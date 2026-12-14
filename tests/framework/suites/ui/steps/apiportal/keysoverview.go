@@ -51,7 +51,7 @@ const (
 func (u *Steps) registerKeysOverviewSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the API Portal has an MCP server the developer can get API keys for$`, u.seedKeyedMCP)
 	sc.Step(`^the developer has an API key for that MCP server$`, u.seedMCPKey)
-	sc.Step(`^the developer regenerates the MCP server key with an expiry on the Keys overview and sees a new key once$`, u.regenerateMCPKey)
+	sc.Step(`^the developer regenerates the MCP server key with an expiry on the Keys overview, sees a new key once and copies it$`, u.regenerateMCPKey)
 	sc.Step(`^the Keys overview lists the MCP server key with its MCP server, its expiry and no application$`, u.overviewListsMCPKey)
 	sc.Step(`^the developer links the MCP server key to the application on the Keys overview, and the key is listed with it$`, u.linkMCPKey)
 	sc.Step(`^the developer unlinks the MCP server key on the Keys overview, and the key is listed with no application$`, u.unlinkMCPKey)
@@ -191,6 +191,9 @@ func (u *Steps) regenerateMCPKey(ctx context.Context) error {
 	}
 	if secret = strings.TrimSpace(secret); secret == "" || secret == old {
 		return fmt.Errorf("regenerating did not show a new key")
+	}
+	if err := u.copyAndCheck(page, page.Locator("#btn-copy-api-key-secret"), "copy-btn--copied", secret); err != nil {
+		return fmt.Errorf("copying the new key: %w", err)
 	}
 	if _, err := page.ExpectNavigation(func() error { return page.Locator("#ak-secret-done").Click() },
 		playwright.PageExpectNavigationOptions{WaitUntil: playwright.WaitUntilStateDomcontentloaded}); err != nil {

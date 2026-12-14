@@ -26,6 +26,8 @@ Feature: API Portal applications, subscriptions and API keys
   Journey APIPUI-021: a developer imports an OAuth2 client, gets tokens with it, links it to an
   application and deletes it.
   Journey APIPUI-022: a developer manages an MCP server's API key from the Keys overview.
+  Journey APIPUI-023: an administrator adds a key manager that registers clients, and a developer
+  generates, updates, uses and deletes an OAuth2 key with it.
   Calling an API with the token or key needs a gateway, which this stack does not run.
 
   Background:
@@ -77,10 +79,14 @@ Feature: API Portal applications, subscriptions and API keys
     Then the OAuth2 key is listed with its key manager and no application
     And the OAuth2 key's details open read-only and show no secret
     And a token request for the OAuth2 key with a wrong consumer secret is refused
-    When the developer gets an access token for the OAuth2 key with its consumer secret
+    When the developer gets an access token for the OAuth2 key with its consumer secret and copies it
     And the developer links the OAuth2 key to the application, and the key is listed with it
     And the developer unlinks the OAuth2 key, and the key is listed with no application
-    And the developer deletes the OAuth2 key, and the OAuth2 Keys page no longer lists it
+    And the developer links the OAuth2 key from the application's page, and removes it there
+    When the administrator disables that key manager, and it is no longer offered to the developer
+    Then the OAuth2 key's details still open, and the key offers no update
+    When the administrator enables that key manager, and it is again offered to the developer
+    Then the developer deletes the OAuth2 key, and the OAuth2 Keys page no longer lists it
 
   @APIP-018
   Scenario: Journey: a developer regenerates, links and revokes an MCP server key from the Keys overview
@@ -88,8 +94,20 @@ Feature: API Portal applications, subscriptions and API keys
     And the developer signs in to the API Portal
     And the API Portal has an application fixture
     And the developer has an API key for that MCP server
-    When the developer regenerates the MCP server key with an expiry on the Keys overview and sees a new key once
+    When the developer regenerates the MCP server key with an expiry on the Keys overview, sees a new key once and copies it
     Then the Keys overview lists the MCP server key with its MCP server, its expiry and no application
     And the developer links the MCP server key to the application on the Keys overview, and the key is listed with it
     And the developer unlinks the MCP server key on the Keys overview, and the key is listed with no application
     And the developer revokes the MCP server key on the Keys overview, and it is listed as revoked without regenerate or revoke actions
+
+  @APIP-015 @APIP-016
+  Scenario: Journey: an administrator adds a key manager that registers clients, and a developer generates, updates, uses and deletes an OAuth2 key with it
+    When the administrator adds a key manager that registers clients, with its endpoints read from the test identity provider's discovery document
+    And the developer signs in to the API Portal
+    And the developer generates an OAuth2 key with a callback URL and two scopes, and copies its secret from the dialog that shows it once
+    Then the OAuth2 key is listed with its key manager and no application
+    And a token request for the OAuth2 key with a wrong consumer secret is refused
+    And the developer gets an access token for the OAuth2 key with its consumer secret
+    When the developer updates the OAuth2 key's name and drops a scope, and the key is listed with the new name
+    Then the developer gets an access token for the OAuth2 key with its consumer secret
+    And the developer deletes the OAuth2 key, and the OAuth2 Keys page no longer lists it

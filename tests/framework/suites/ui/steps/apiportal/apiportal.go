@@ -134,6 +134,7 @@ func (u *Steps) Register(sc *godog.ScenarioContext) {
 	u.registerPlanSteps(sc)
 	u.registerOAuth2KeySteps(sc)
 	u.registerKeysOverviewSteps(sc)
+	u.registerOAuth2RegistrationSteps(sc)
 }
 
 const (

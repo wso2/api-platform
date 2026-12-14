@@ -492,3 +492,206 @@ func TestJWKSEndpointServesTheSigningKeysPublicHalf(t *testing.T) {
 		}
 	}
 }
+
+func dcrRequest(t *testing.T, h http.Handler, method, path, auth, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Host = "testbench:3011"
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestDiscoveryDocumentNamesThePartitionsEndpoints(t *testing.T) {
+	s, err := New()
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	rec := dcrRequest(t, s.Handler(), http.MethodGet, "/block-a/.well-known/openid-configuration", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("discovery status = %d, want 200", rec.Code)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decode discovery: %v", err)
+	}
+	for field, want := range map[string]string{
+		"issuer":                "http://testbench:3011/block-a",
+		"token_endpoint":        "http://testbench:3011/block-a/oauth2/token",
+		"registration_endpoint": "http://testbench:3011/block-a/register",
+	} {
+		if doc[field] != want {
+			t.Errorf("%s = %v, want %q", field, doc[field], want)
+		}
+	}
+}
+
+func TestRegisteredClientLifecycle(t *testing.T) {
+	s, err := New()
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	h := s.Handler()
+
+	if rec := dcrRequest(t, h, http.MethodPost, "/block-a/register", "", `{"client_name":"app"}`); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("register without a credential = %d, want 401", rec.Code)
+	}
+	if rec := dcrRequest(t, h, http.MethodPost, "/block-a/register", "Basic dTpw", `[1]`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("register with a non-object body = %d, want 400", rec.Code)
+	}
+	if rec := dcrRequest(t, h, http.MethodPost, "/block-a/register", "Basic dTpw", `null`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("register with a null body = %d, want 400", rec.Code)
+	}
+	created := dcrRequest(t, h, http.MethodPost, "/block-a/register", "Basic dTpw", `{"client_name":"app","grant_types":["client_credentials"]}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("register status = %d %q, want 201", created.Code, created.Body.String())
+	}
+	var client struct {
+		ID          string `json:"client_id"`
+		Secret      string `json:"client_secret"`
+		AccessToken string `json:"registration_access_token"`
+		ClientURI   string `json:"registration_client_uri"`
+		Name        string `json:"client_name"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &client); err != nil {
+		t.Fatalf("decode registration: %v", err)
+	}
+	if client.ID == "" || client.Secret == "" || client.AccessToken == "" || client.Name != "app" {
+		t.Fatalf("registration = %+v", client)
+	}
+	path := "/block-a/register/" + client.ID
+	if client.ClientURI != "http://testbench:3011"+path {
+		t.Fatalf("registration_client_uri = %q", client.ClientURI)
+	}
+	bearer := "Bearer " + client.AccessToken
+
+	token := func(partition, secret string) int {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/"+partition+"/oauth2/token", strings.NewReader("grant_type=client_credentials"))
+		req.SetBasicAuth(client.ID, secret)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := token("block-a", client.Secret); code != http.StatusOK {
+		t.Fatalf("token for the registered client = %d, want 200", code)
+	}
+	if code := token("block-a", "wrong"); code != http.StatusUnauthorized {
+		t.Fatalf("token with a wrong secret = %d, want 401", code)
+	}
+	if code := token("block-b", client.Secret); code != http.StatusUnauthorized {
+		t.Fatalf("token in another partition = %d, want 401", code)
+	}
+
+	if rec := dcrRequest(t, h, http.MethodGet, path, "Bearer wrong", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("read with a wrong registration token = %d, want 401", rec.Code)
+	}
+	if rec := dcrRequest(t, h, http.MethodGet, "/block-b/register/"+client.ID, bearer, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("read from another partition = %d, want 401", rec.Code)
+	}
+	if rec := dcrRequest(t, h, http.MethodGet, path, bearer, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"client_name":"app"`) || strings.Contains(rec.Body.String(), `"client_secret":`) {
+		t.Fatalf("read = %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := dcrRequest(t, h, http.MethodPut, path, bearer, `{"client_id":"other","client_name":"x"}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("replace naming another client = %d, want 400", rec.Code)
+	}
+	updated := dcrRequest(t, h, http.MethodPut, path, bearer, `{"client_id":"`+client.ID+`","client_name":"renamed"}`)
+	if updated.Code != http.StatusOK || !strings.Contains(updated.Body.String(), `"client_name":"renamed"`) || strings.Contains(updated.Body.String(), "grant_types") {
+		t.Fatalf("replace = %d %q, want the new metadata only", updated.Code, updated.Body.String())
+	}
+	if strings.Contains(updated.Body.String(), `"client_secret":`) {
+		t.Fatalf("replace returned a secret, which announces a rotation: %q", updated.Body.String())
+	}
+	if code := token("block-a", client.Secret); code != http.StatusOK {
+		t.Fatalf("token after replace = %d, want 200: the secret must not change", code)
+	}
+	if rec := dcrRequest(t, h, http.MethodPatch, path, bearer, ""); rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("patch = %d, want 405", rec.Code)
+	}
+	if rec := dcrRequest(t, h, http.MethodDelete, path, bearer, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d, want 204", rec.Code)
+	}
+	if rec := dcrRequest(t, h, http.MethodGet, path, bearer, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("read after delete = %d, want 401", rec.Code)
+	}
+	if code := token("block-a", client.Secret); code != http.StatusUnauthorized {
+		t.Fatalf("token after delete = %d, want 401", code)
+	}
+}
+
+func TestResetForgetsRegisteredClients(t *testing.T) {
+	s, err := New()
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	h := s.Handler()
+	created := dcrRequest(t, h, http.MethodPost, "/block-a/register", "Basic dTpw", `{}`)
+	var client struct {
+		ID          string `json:"client_id"`
+		AccessToken string `json:"registration_access_token"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &client); err != nil {
+		t.Fatalf("decode registration: %v", err)
+	}
+	if rec := dcrRequest(t, h, http.MethodPost, "/block-a/debug/reset", "", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("reset = %d", rec.Code)
+	}
+	if rec := dcrRequest(t, h, http.MethodGet, "/block-a/register/"+client.ID, "Bearer "+client.AccessToken, ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("read after reset = %d, want 401", rec.Code)
+	}
+}
+
+func TestRegistrationIsBoundedPerPartition(t *testing.T) {
+	s, err := New()
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	h := s.Handler()
+	for i := 0; i < maxClients; i++ {
+		if rec := dcrRequest(t, h, http.MethodPost, "/block-a/register", "Basic dTpw", `{}`); rec.Code != http.StatusCreated {
+			t.Fatalf("registration %d = %d", i, rec.Code)
+		}
+	}
+	if rec := dcrRequest(t, h, http.MethodPost, "/block-a/register", "Basic dTpw", `{}`); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("registration past the bound = %d, want 503", rec.Code)
+	}
+	if rec := dcrRequest(t, h, http.MethodPost, "/block-b/register", "Basic dTpw", `{}`); rec.Code != http.StatusCreated {
+		t.Fatalf("registration in another partition = %d, want 201", rec.Code)
+	}
+}
+
+func TestConcurrentRegistrationsGetDistinctClients(t *testing.T) {
+	s, err := New()
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	h := s.Handler()
+	ids := make(chan string, 32)
+	done := make(chan struct{})
+	for i := 0; i < cap(ids); i++ {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			rec := dcrRequest(t, h, http.MethodPost, "/block-a/register", "Basic dTpw", `{}`)
+			var client struct {
+				ID string `json:"client_id"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &client)
+			ids <- client.ID
+		}()
+	}
+	for i := 0; i < cap(ids); i++ {
+		<-done
+	}
+	close(ids)
+	seen := map[string]bool{}
+	for id := range ids {
+		if id == "" || seen[id] {
+			t.Fatalf("registration id %q is empty or repeated", id)
+		}
+		seen[id] = true
+	}
+}

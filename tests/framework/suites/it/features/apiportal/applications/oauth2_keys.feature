@@ -280,3 +280,59 @@ Feature: Developers obtain OAuth2 credentials and tokens through the API Portal
     And the JSON response array "list" should not contain an item with "keyId" equal to "${CTX:keyId}"
     When I send an authenticated API Portal "GET" request to "/oauth2-keys/${CTX:keyId}" as "developer"
     Then the response status code should be 200
+
+  @APIP-016
+  Scenario: An OAuth2 key is registered through a key manager, renamed, used for a token and deleted
+    # A key generated through dynamic client registration shows its secret once, gets tokens with it, and takes a new name through an update
+    Given I generate a unique resource name from "portal-dcr-km" and store it as "kmId"
+    And I generate a unique value from "portal-km-password" and store it as "provisioningPassword"
+    And a unique API Portal resource is created at "/key-managers" as "admin" with values and stored as "kmId":
+      | id            | ${CTX:kmId}                                                          |
+      | displayName   | Registration Key Manager                                             |
+      | tokenEndpoint | http://testbench:3011/${CTX:apiPortalRunnerPartition}/oauth2/token |
+      | provisioning  | {"type":"custom","registrationEndpoint":"http://testbench:3011/${CTX:apiPortalRunnerPartition}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:provisioningPassword}"}} |
+    When a unique API Portal resource is created at "/oauth2-keys" as "developer" with values and stored as "keyId":
+      | keyManagerId | ${CTX:kmId}                                                                              |
+      | properties   | {"client_name":"Registered client","grant_types":["client_credentials"],"scope":["read","write"]} |
+    Then the response status code should be 201
+    And the JSON response field "keyManagerId" should be "${CTX:kmId}"
+    And the JSON response field "name" should be "Registered client"
+    And I store the JSON response field "consumerSecret" as "registeredSecret"
+    When I send an authenticated API Portal "GET" request to "/oauth2-keys/${CTX:keyId}" as "developer"
+    Then the response status code should be 200
+    And the JSON response field "properties.client_name" should be "Registered client"
+    And the response body should not contain "${CTX:registeredSecret}"
+
+    When I send an authenticated API Portal "POST" request to "/oauth2-keys/${CTX:keyId}/generate-token" as "developer" with JSON values:
+      | consumerSecret | not-${CTX:registeredSecret} |
+    Then the response should be a client error
+    When I send an authenticated API Portal "POST" request to "/oauth2-keys/${CTX:keyId}/generate-token" as "developer" with JSON values:
+      | consumerSecret | ${CTX:registeredSecret} |
+    Then the response status code should be 200
+    And the response body should contain "mock-token"
+    And the response body should not contain "${CTX:registeredSecret}"
+
+    # An update replaces the client's metadata at the key manager and renames the key
+    When I send an authenticated API Portal "PUT" request to "/oauth2-keys/${CTX:keyId}" as "developer" with JSON values:
+      | properties | {"client_name":"Renamed client","grant_types":["client_credentials"],"scope":["read"]} |
+    Then the response status code should be 200
+    And the JSON response field "name" should be "Renamed client"
+    When I send an authenticated API Portal "GET" request to "/oauth2-keys" as "developer"
+    Then the response status code should be 200
+    And the JSON response array "list" item with "keyId" equal to "${CTX:keyId}" should have "name" equal to "Renamed client"
+    When I send an authenticated API Portal "GET" request to "/oauth2-keys/${CTX:keyId}" as "developer"
+    Then the response status code should be 200
+    And the JSON response field "properties.client_name" should be "Renamed client"
+    And the response body should not contain "write"
+
+    # Another user cannot update the key
+    When I send an authenticated API Portal "PUT" request to "/oauth2-keys/${CTX:keyId}" as "admin" with JSON values:
+      | properties | {"client_name":"Taken over","grant_types":["client_credentials"]} |
+    Then the response status code should be 404
+    When I send an authenticated API Portal "GET" request to "/oauth2-keys/${CTX:keyId}" as "developer"
+    Then the JSON response field "properties.client_name" should be "Renamed client"
+
+    When I send an authenticated API Portal "DELETE" request to "/oauth2-keys/${CTX:keyId}" as "developer"
+    Then the response status code should be 204
+    When I send an authenticated API Portal "GET" request to "/oauth2-keys/${CTX:keyId}" as "developer"
+    Then the response status code should be 404

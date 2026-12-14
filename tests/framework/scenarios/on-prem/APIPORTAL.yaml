@@ -219,6 +219,8 @@ scenarios:
       refs:
         - feature: suites/ui/features/apiportal/key_managers.feature
           scenario: "Journey: an administrator adds a key manager, disables and enables it, and deletes it"
+        - feature: suites/ui/features/apiportal/applications.feature
+          scenario: "Journey: an administrator adds a key manager that registers clients, and a developer generates, updates, uses and deletes an OAuth2 key with it"
     it:
       status: known-issue
       issue:
@@ -241,6 +243,8 @@ scenarios:
       refs:
         - feature: suites/ui/features/apiportal/applications.feature
           scenario: "Journey: a developer imports an OAuth2 client, gets a token with it, links it to an application and deletes it"
+        - feature: suites/ui/features/apiportal/applications.feature
+          scenario: "Journey: an administrator adds a key manager that registers clients, and a developer generates, updates, uses and deletes an OAuth2 key with it"
     it:
       status: automated
       refs:
@@ -248,6 +252,8 @@ scenarios:
           scenario: "An application maps production and sandbox clients and gets tokens through them"
         - feature: suites/it/features/apiportal/applications/oauth2_keys.feature
           scenario: "An OAuth2 key is imported, linked and removed by its owner only"
+        - feature: suites/it/features/apiportal/applications/oauth2_keys.feature
+          scenario: "An OAuth2 key is registered through a key manager, renamed, used for a token and deleted"
   - id: APIP-017
     title: "MCP servers: lifecycle, validation, isolation and agent routes"
     priority: P0

@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -38,7 +39,9 @@ import (
 var KindAPIPortalOAuth2Key = cleanup.Kind{Name: "api-portal-oauth2-key", Order: 11}
 
 const (
-	keyOAuth2KeyID = "uiAPIPortalOAuth2KeyID"
+	keyOAuth2KeyID          = "uiAPIPortalOAuth2KeyID"
+	keyOAuth2ConsumerKey    = "uiAPIPortalOAuth2ConsumerKey"
+	keyOAuth2ConsumerSecret = "uiAPIPortalOAuth2ConsumerSecret"
 
 	// testIdentityClientID and testIdentityClientSecret are the testbench OAuth2 mock's fixed
 	// client, a mock credential.
@@ -54,9 +57,11 @@ func (u *Steps) registerOAuth2KeySteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the OAuth2 key is listed with its key manager and no application$`, u.oauth2KeyListedWithoutApplication)
 	sc.Step(`^the OAuth2 key's details open read-only and show no secret$`, u.oauth2KeyDetails)
 	sc.Step(`^a token request for the OAuth2 key with a wrong consumer secret is refused$`, u.oauth2TokenRefused)
-	sc.Step(`^the developer gets an access token for the OAuth2 key with its consumer secret$`, u.oauth2TokenIssued)
+	sc.Step(`^the developer gets an access token for the OAuth2 key with its consumer secret( and copies it)?$`, u.oauth2TokenIssued)
 	sc.Step(`^the developer links the OAuth2 key to the application, and the key is listed with it$`, u.linkOAuth2Key)
 	sc.Step(`^the developer unlinks the OAuth2 key, and the key is listed with no application$`, u.unlinkOAuth2Key)
+	sc.Step(`^the developer links the OAuth2 key from the application's page, and removes it there$`, u.linkOAuth2KeyFromApplication)
+	sc.Step(`^the OAuth2 key's details still open, and the key offers no update$`, u.oauth2KeyWithoutUpdate)
 	sc.Step(`^the developer deletes the OAuth2 key, and the OAuth2 Keys page no longer lists it$`, u.deleteOAuth2Key)
 }
 
@@ -144,7 +149,7 @@ func (u *Steps) importOAuth2Key(ctx context.Context) error {
 		_ = u.deletePortalArtifact(ctx, "oauth2-keys", keyID)
 		return fmt.Errorf("registering OAuth2 key for cleanup: %w", err)
 	}
-	if err := tcontext.Set(ctx, keyOAuth2KeyID, keyID); err != nil {
+	if err := setOAuth2Key(ctx, keyID, testIdentityClientID, testIdentityClientSecret); err != nil {
 		return err
 	}
 	if err := u.expect.Locator(page.Locator("#ok-secret-modal")).ToBeVisible(); err != nil {
@@ -163,6 +168,17 @@ func (u *Steps) importOAuth2Key(ctx context.Context) error {
 		return fmt.Errorf("closing the created-key dialog: %w", err)
 	}
 	return nil
+}
+
+// setOAuth2Key stores the scenario's key and the credentials a token request uses.
+func setOAuth2Key(ctx context.Context, keyID, consumerKey, consumerSecret string) error {
+	if err := tcontext.Set(ctx, keyOAuth2KeyID, keyID); err != nil {
+		return err
+	}
+	if err := tcontext.Set(ctx, keyOAuth2ConsumerKey, consumerKey); err != nil {
+		return err
+	}
+	return tcontext.Set(ctx, keyOAuth2ConsumerSecret, consumerSecret)
 }
 
 // oauth2KeyRow returns the OAuth2 Keys page row of the scenario's key.
@@ -187,13 +203,17 @@ func (u *Steps) oauth2KeyListedWithoutApplication(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	consumerKey, err := contextString(ctx, keyOAuth2ConsumerKey)
+	if err != nil {
+		return err
+	}
 	if err := u.expect.Locator(row).ToHaveCount(1); err != nil {
 		return fmt.Errorf("waiting for the OAuth2 key row: %w", err)
 	}
 	if err := u.expect.Locator(row.Locator(".ok-km-name")).ToHaveText(kmName); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(row.Locator(".ok-consumer-key")).ToHaveText(testIdentityClientID); err != nil {
+	if err := u.expect.Locator(row.Locator(".ok-consumer-key")).ToHaveText(consumerKey); err != nil {
 		return err
 	}
 	if err := u.expect.Locator(row).ToHaveAttribute("data-application-id", ""); err != nil {
@@ -240,17 +260,21 @@ func (u *Steps) openOAuth2TokenDialog(ctx context.Context, secret string) (playw
 	if err != nil {
 		return nil, err
 	}
+	consumerKey, err := contextString(ctx, keyOAuth2ConsumerKey)
+	if err != nil {
+		return nil, err
+	}
 	if err := row.Locator(".ok-row-token").Click(); err != nil {
 		return nil, fmt.Errorf("opening the token dialog: %w", err)
 	}
 	if err := u.expect.Locator(page.Locator("#ok-token-modal")).ToBeVisible(); err != nil {
 		return nil, err
 	}
-	if err := u.expect.Locator(page.Locator("#ok-token-consumer-key")).ToHaveText(testIdentityClientID); err != nil {
+	if err := u.expect.Locator(page.Locator("#ok-token-consumer-key")).ToHaveText(consumerKey); err != nil {
 		return nil, err
 	}
 	if err := u.expect.Locator(page.Locator("#ok-token-form")).ToBeVisible(); err != nil {
-		return nil, fmt.Errorf("an imported client should be able to request a token: %w", err)
+		return nil, fmt.Errorf("the key should be able to request a token: %w", err)
 	}
 	return page, page.Locator("#ok-token-secret").Fill(secret)
 }
@@ -267,7 +291,11 @@ func generateTokenResponse(page playwright.Page) (int, error) {
 }
 
 func (u *Steps) oauth2TokenRefused(ctx context.Context) error {
-	page, err := u.openOAuth2TokenDialog(ctx, "not-the-"+testIdentityClientSecret)
+	secret, err := contextString(ctx, keyOAuth2ConsumerSecret)
+	if err != nil {
+		return err
+	}
+	page, err := u.openOAuth2TokenDialog(ctx, "not-the-"+secret)
 	if err != nil {
 		return err
 	}
@@ -290,8 +318,12 @@ func (u *Steps) oauth2TokenRefused(ctx context.Context) error {
 	return u.expect.Locator(page.Locator("#ok-token-modal")).ToBeHidden()
 }
 
-func (u *Steps) oauth2TokenIssued(ctx context.Context) error {
-	page, err := u.openOAuth2TokenDialog(ctx, testIdentityClientSecret)
+func (u *Steps) oauth2TokenIssued(ctx context.Context, copyToken string) error {
+	secret, err := contextString(ctx, keyOAuth2ConsumerSecret)
+	if err != nil {
+		return err
+	}
+	page, err := u.openOAuth2TokenDialog(ctx, secret)
 	if err != nil {
 		return err
 	}
@@ -310,6 +342,15 @@ func (u *Steps) oauth2TokenIssued(ctx context.Context) error {
 	}
 	if err := u.expect.Locator(page.Locator("#ok-token-secret")).ToHaveValue(""); err != nil {
 		return fmt.Errorf("the secret should be cleared once sent: %w", err)
+	}
+	if copyToken != "" {
+		token, err := page.Locator("#ok-token-value").TextContent()
+		if err != nil {
+			return err
+		}
+		if err := u.copyAndCheck(page, page.Locator(`#ok-token-result-modal .ok-copy[data-copy-target="ok-token-value"]`), "is-copied", strings.TrimSpace(token)); err != nil {
+			return fmt.Errorf("copying the access token: %w", err)
+		}
 	}
 	if err := page.Locator("#ok-token-done").Click(); err != nil {
 		return err
@@ -370,6 +411,9 @@ func (u *Steps) unlinkOAuth2Key(ctx context.Context) error {
 }
 
 func (u *Steps) deleteOAuth2Key(ctx context.Context) error {
+	if err := u.openAPIPortalPath(ctx, "/oauth2-keys"); err != nil {
+		return err
+	}
 	page, row, err := u.oauth2KeyRow(ctx)
 	if err != nil {
 		return err
@@ -387,7 +431,11 @@ func (u *Steps) deleteOAuth2Key(ctx context.Context) error {
 	if err := u.expect.Locator(page.Locator("#ok-delete-modal")).ToBeVisible(); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator("#ok-delete-name")).ToHaveText(testIdentityClientID); err != nil {
+	consumerKey, err := contextString(ctx, keyOAuth2ConsumerKey)
+	if err != nil {
+		return err
+	}
+	if err := u.expect.Locator(page.Locator("#ok-delete-name")).ToHaveText(consumerKey); err != nil {
 		return err
 	}
 	if _, err := page.ExpectNavigation(func() error { return page.Locator("#ok-delete-confirm").Click() }); err != nil {
@@ -408,5 +456,142 @@ func (u *Steps) deleteOAuth2Key(ctx context.Context) error {
 		return err
 	}
 	registry.Deregister(KindAPIPortalOAuth2Key, keyID)
+	return nil
+}
+
+// linkOAuth2KeyFromApplication links the key on the application's page, checks it is listed
+// there, removes it there, and checks the OAuth2 Keys page shows it without an application.
+func (u *Steps) linkOAuth2KeyFromApplication(ctx context.Context) error {
+	page, err := u.page(ctx)
+	if err != nil {
+		return err
+	}
+	appID, err := contextString(ctx, keyAPIPortalApplication)
+	if err != nil {
+		return err
+	}
+	keyID, err := contextString(ctx, keyOAuth2KeyID)
+	if err != nil {
+		return err
+	}
+	consumerKey, err := contextString(ctx, keyOAuth2ConsumerKey)
+	if err != nil {
+		return err
+	}
+	if err := u.openAPIPortalPath(ctx, "/applications/"+url.PathEscape(appID)); err != nil {
+		return err
+	}
+	remove := page.Locator(fmt.Sprintf(`#application-oauth2-keys-table .btn-remove-oauth2-key-association[data-key-id=%q]`, keyID))
+	if err := u.expect.Locator(remove).ToHaveCount(0); err != nil {
+		return fmt.Errorf("the key should start without this application: %w", err)
+	}
+	if err := wizardAll(
+		wizardClick(page, "#btn-open-associate-oauth2-key"),
+		u.wizardVisible(page, "#associate-oauth2-key-modal"),
+		func() error {
+			_, err := page.Locator("#associate-oauth2-key-select").SelectOption(playwright.SelectOptionValues{Values: &[]string{keyID}})
+			return err
+		},
+	); err != nil {
+		return fmt.Errorf("choosing the key on the application's page: %w", err)
+	}
+	if _, err := page.ExpectNavigation(func() error { return page.Locator("#btn-submit-associate-oauth2-key").Click() }); err != nil {
+		return fmt.Errorf("associating the key: %w", err)
+	}
+	if err := u.expect.Locator(remove).ToBeVisible(); err != nil {
+		return fmt.Errorf("waiting for the key on the application's page: %w", err)
+	}
+	if err := u.expect.Locator(remove).ToHaveAttribute("data-key-name", consumerKey); err != nil {
+		return err
+	}
+	if _, err := page.ExpectNavigation(func() error { return remove.Click() }); err != nil {
+		return fmt.Errorf("removing the key from the application: %w", err)
+	}
+	if err := u.expect.Locator(remove).ToHaveCount(0); err != nil {
+		return fmt.Errorf("the key should be gone from the application's page: %w", err)
+	}
+	if err := u.openAPIPortalPath(ctx, "/oauth2-keys"); err != nil {
+		return err
+	}
+	_, row, err := u.oauth2KeyRow(ctx)
+	if err != nil {
+		return err
+	}
+	return u.expect.Locator(row).ToHaveAttribute("data-application-id", "")
+}
+
+// oauth2KeyWithoutUpdate checks, while the key's key manager is disabled, that the key's details
+// open read-only with the disabled notice and no secret, and that its menu offers Delete but no
+// Update.
+func (u *Steps) oauth2KeyWithoutUpdate(ctx context.Context) error {
+	if err := u.openAPIPortalPath(ctx, "/oauth2-keys"); err != nil {
+		return err
+	}
+	page, row, err := u.oauth2KeyRow(ctx)
+	if err != nil {
+		return err
+	}
+	if err := row.Locator(".ok-name").Click(); err != nil {
+		return fmt.Errorf("opening the OAuth2 key: %w", err)
+	}
+	modal := page.Locator("#ok-add-modal")
+	if err := u.expect.Locator(modal).ToBeVisible(); err != nil {
+		return err
+	}
+	if err := u.expect.Locator(page.Locator("#ok-fields .ok-fields-notice")).ToContainText("disabled"); err != nil {
+		return fmt.Errorf("the details should say the key manager is disabled: %w", err)
+	}
+	if err := u.expect.Locator(page.Locator("#ok-add-submit")).ToBeHidden(); err != nil {
+		return err
+	}
+	if err := u.expect.Locator(page.Locator("#ok-edit-submit")).ToBeHidden(); err != nil {
+		return err
+	}
+	if err := u.expect.Locator(page.Locator("body")).Not().ToContainText(testIdentityClientSecret); err != nil {
+		return err
+	}
+	if err := page.Locator("#ok-add-close").Click(); err != nil {
+		return err
+	}
+	if err := u.expect.Locator(modal).ToBeHidden(); err != nil {
+		return err
+	}
+	if err := row.Locator(".ok-row-menu").Click(); err != nil {
+		return fmt.Errorf("opening the row menu: %w", err)
+	}
+	visible := playwright.LocatorFilterOptions{Visible: playwright.Bool(true)}
+	if err := u.expect.Locator(page.Locator(".ok-row-delete").Filter(visible)).ToHaveCount(1); err != nil {
+		return fmt.Errorf("the menu should still offer Delete: %w", err)
+	}
+	if err := u.expect.Locator(page.Locator(".ok-row-edit").Filter(visible)).ToHaveCount(0); err != nil {
+		return fmt.Errorf("the menu should offer no Update while the key manager is disabled: %w", err)
+	}
+	return row.Locator(".ok-row-menu").Click()
+}
+
+// copyAndCheck clicks a copy button, waits for its copied state, and checks the clipboard holds
+// want. The page's origin is granted clipboard access first.
+func (u *Steps) copyAndCheck(page playwright.Page, button playwright.Locator, copiedClass, want string) error {
+	base, err := u.apiPortalURL()
+	if err != nil {
+		return err
+	}
+	if err := page.Context().GrantPermissions([]string{"clipboard-read", "clipboard-write"},
+		playwright.BrowserContextGrantPermissionsOptions{Origin: playwright.String(base)}); err != nil {
+		return fmt.Errorf("granting clipboard access: %w", err)
+	}
+	if err := button.Click(); err != nil {
+		return err
+	}
+	if err := u.expect.Locator(button).ToHaveClass(regexpWord(copiedClass)); err != nil {
+		return fmt.Errorf("waiting for the copied state: %w", err)
+	}
+	copied, err := page.Evaluate(`() => navigator.clipboard.readText()`)
+	if err != nil {
+		return fmt.Errorf("reading the clipboard: %w", err)
+	}
+	if got, _ := copied.(string); got != want {
+		return fmt.Errorf("the clipboard holds %q, want %q", got, want)
+	}
 	return nil
 }
