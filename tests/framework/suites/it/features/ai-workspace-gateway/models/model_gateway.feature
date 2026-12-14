@@ -351,6 +351,52 @@ Feature: Model gateway
     Then the response status code should be 400
     And the JSON response field "error.code" should be "invalid_model"
 
+  @FAULT-029
+  Scenario: An endpoint's fault policies see the code and message of the errors it answers itself
+    Given I generate a unique resource name from "fault-endpoint" and store it as "endpoint"
+    And I generate a unique API context from "fault-endpoint" and store it as "endpointContext"
+    And I generate a unique resource name from "fault-endpoint-key" and store it as "keyName"
+    And I generate a unique resource name from "no-such-model" and store it as "unknownModel"
+    When I create model endpoint from "resources/templates/model-endpoint.yaml" with values:
+      | name               | ${CTX:endpoint}           |
+      | apiVersion         | ${CTX:gatewaySpecVersion} |
+      | displayName        | ${CTX:endpoint}           |
+      | version            | v1.0                      |
+      | context            | ${CTX:endpointContext}    |
+      | spec.faultPolicies | [{"name": "error-response-formatter", "version": "v1", "params": {"preset": "openai", "headersToSet": [{"name": "x-error-code", "value": "${Code}"}, {"name": "x-error-type", "value": "${Type}"}, {"name": "x-error-message", "value": "${Message}"}]}}] |
+    Then the response status code should be 201
+    When I send a "POST" request to the "gateway-controller" service at "/model-endpoints/${CTX:endpoint}/api-keys" with body:
+      """
+      {"name": "${CTX:keyName}"}
+      """
+    Then the response status code should be 201
+    And I store the JSON response field "apiKey.apiKey" as "endpointKey"
+
+    When I clear all headers
+    And I set header "Content-Type" to "application/json"
+    And I set header "Authorization" to "Bearer ${CTX:endpointKey}"
+    And I send a "POST" request to "${CTX:endpointContext}/chat/completions" until status 400 with body:
+      """
+      {"messages": [{"role": "user", "content": "Hello"}]}
+      """
+    Then the response header "x-error-code" should be "960001"
+    And the response header "x-error-type" should be "validation"
+    And the response header "x-error-message" should be "You must provide a model parameter."
+
+    # The fault policy renders the error from what the endpoint described, so the client keeps
+    # its code and message rather than a generic one.
+    When I send a "POST" request to "${CTX:endpointContext}/chat/completions" with body:
+      """
+      {"model": "${CTX:unknownModel}", "messages": [{"role": "user", "content": "Hello"}]}
+      """
+    Then the response status code should be 404
+    And the response header "x-error-code" should be "960006"
+    And the response header "x-error-type" should be "routing"
+    And the response header "x-error-message" should be "The requested model does not exist or you do not have access to it."
+    And the JSON response field "error.code" should be "960006"
+    And the JSON response field "error.message" should be "The requested model does not exist or you do not have access to it."
+    And the response body should not contain "${CTX:unknownModel}"
+
   Scenario: A routing policy chooses between a Model's targets
     Given I generate a unique resource name from "rr-provider-a" and store it as "providerA"
     And I generate a unique resource name from "rr-provider-b" and store it as "providerB"
