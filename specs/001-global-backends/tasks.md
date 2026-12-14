@@ -45,7 +45,7 @@ PRs:
   `sdk/core/policy/v1alpha2/action.go` (#4264)
 - [X] T005 [P] Add the fault codes `FaultCodeBackendUnavailable` (905008) and
   `FaultCodeNoBackendAvailable` in `sdk/core/policy/v1alpha2/fault_codes.go` (#4264). The move of
-  `FaultCodeNoBackendAvailable` from 960006 to 960007, after main took 960006, is local.
+  `FaultCodeNoBackendAvailable` from 960006 to 960007, after main took 960006, is pushed on #4264.
 - [X] T006 [P] Add the `StoredBackend` model, with `Revision()`, `ClusterName()` and templates, in
   `gateway/gateway-controller/pkg/models/backend.go` and `backend_template.go` (#4265)
 - [X] T007 Add the `backends` table to `pkg/storage/gateway-controller-db{,.postgres,.sqlserver}.sql`,
@@ -138,7 +138,9 @@ that a Backend names.
   - it covers RestApi, MCP proxies, LLM providers and proxies, and Agents with upstream
     definitions;
   - it skips an API with a same-name definition;
-  - it reads the database and renders each API's templates first.
+  - it reads the database and renders each API's templates first;
+  - an API that cannot be read refuses the delete with 409, since the guard cannot tell whether
+    it names the Backend.
   (#4265)
 - [X] T030 [US4] Refuse the delete of a certificate that a Backend's `tls` names, merged with the
   API certificate guard, in `pkg/api/handlers/backend_handler.go` (#4265)
@@ -157,10 +159,11 @@ that a Backend names.
 - [X] T033 [US5] Add the engine's `BackendName` directive in
   `policy-engine/internal/kernel/translator.go` and `execution_context.go`:
   - last-write-wins with `UpstreamName`, and the API's definition first;
-  - fail closed with 503 905008, the generic body and `x-error-id`;
+  - fail closed with 503, the generic body and `x-error-id` (fault code 905008, which the
+    response does not carry);
   - log the reason.
   (#4265)
-- [X] T034 [US5] Release dynamic-endpoint v1.1.0. In `policies/dynamic-endpoint/policy-definition.yaml`,
+- [X] T034 [US5] Write dynamic-endpoint v1.1.0 (tagging it is T064). In `policies/dynamic-endpoint/policy-definition.yaml`,
   `targetUpstream` is the only parameter, annotated `name`, with `additionalProperties: false`.
   `dynamicendpoint.go` sets `UpstreamName` and `BackendName` together (gc#508)
 - [X] T035 [P] [US5] Add policy scenarios in `policies/dynamic-endpoint/it/features/dynamic_endpoint.feature`
@@ -184,10 +187,12 @@ that a Backend names.
   Set and strip `x-target-upstream-host` (#4265)
 - [X] T039 [US6] Map DNS failure and cache overflow to 101503 and 303001 in
   `policy-engine/internal/kernel/fault_source.go` (#4265)
-- [X] T040 [P] [US6] Add scenarios GWBE-008 (templated, 503) and GWBE-009 (access control) in
-  `backend_templated_access_control.feature`, with the `backend-access-control` block (#4534)
-- [X] T041 [US6] Write the reference custom policy `dynamic-backend-router`, kept for reference
-  only and not to be merged (gc#414)
+- [X] T040 [P] [US6] Add scenarios GWBE-008 (templated, 503) in `backend_management.feature` and
+  GWBE-009 (access control) in `backend_templated_access_control.feature`, with the
+  `backend-access-control` block (#4534)
+- [X] T041 [US6] Write the reference implementation of per-request routing, kept for reference
+  only and not to be merged (gc#414: `policies/dynamic-endpoint` with the expression parameters).
+  `dynamic-backend-router` is only the example name of a custom policy built from it.
 
 ---
 
@@ -330,8 +335,10 @@ tests (T053) and the `ap gateway apply` integration scenarios GWBE-013 and GWBE-
 - [ ] T083 Path canonicalization defaults, #4541 (exception 2/2)
 - [ ] T084 Load certificates on an immutable gateway, so that a Backend whose `tls` names one can
   load
-- [ ] T085 Operator: move a Backend when a label change makes a different gateway select it.
-  Today a relabel does not move it, and the previous gateway keeps its copy.
+- [ ] T085 Operator: remove a Backend from the previous gateway when a label change makes a
+  different gateway select it. Today a relabel deploys it to the newly selected gateway and leaves
+  the previous gateway's copy, and a relabel on a Backend whose last deploy failed waits for a
+  spec change.
 - [X] T086 DNS cache validation message: it said "must be from 1000" although 0 (keep the default)
   is accepted, and the template did not say that 0 means the default (#4265)
 

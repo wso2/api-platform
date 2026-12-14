@@ -29,8 +29,10 @@ Each entry follows the plan template: Decision, Rationale, Alternatives consider
 
 - **Decision**: Extend dynamic-endpoint to v1.1.0, additively. It keeps its name and its one
   parameter, `targetUpstream`. Per-request routing is a custom policy that declares
-  `x-choreolabs-backend-routing`; the reference is `dynamic-backend-router`
-  (wso2/gateway-controllers#414). Revised 2026-12-10, after the phase-1 demo.
+  `x-choreolabs-backend-routing`. The reference implementation is wso2/gateway-controllers#414
+  (`policies/dynamic-endpoint` with the expression parameters); `dynamic-backend-router` is only
+  the example name of a custom policy built from it, and is in no public repository. Revised
+  2026-12-10, after the phase-1 demo.
 - **Rationale**: The demo review kept the built-in policy to one fixed-target parameter. The
   gateway hard-codes no policy name, so a custom policy gets the same routes and delete guard.
 - **Alternatives considered**: Per-request routing in the built-in policy (the design until
@@ -64,7 +66,8 @@ Each entry follows the plan template: Decision, Rationale, Alternatives consider
 ## D6. A value that can't be routed
 
 - **Decision**: 503, with one generic response for every cause. Revised 2026-12-02.
-  - The engine answers 905008 for a Backend it can't route to.
+  - The engine answers the generic 503 for a Backend it can't route to. The fault code is
+    905008, which the response does not carry.
   - A custom policy records its own rejection with the shared policy code. The code now has this
     as `FaultCodeNoBackendAvailable = 960007`; the design says 960006.
 - **Rationale**: A caller can't tell a missing Backend from one the API may not reach. No
@@ -211,8 +214,9 @@ Each entry follows the plan template: Decision, Rationale, Alternatives consider
   - The immutable loader creates Backends first.
   - The control plane must deploy the Backend first (D21).
 - **The built-in dynamic-endpoint v1.1.0 keeps only `targetUpstream`** (D3, D4, D7). It refuses
-  any other parameter. Per-request routing moved to the custom policy `dynamic-backend-router`.
-  The GWBE-007 and GWBE-011 scenarios and the expression routing were kept on backup branches.
+  any other parameter. Per-request routing moved to a custom policy (reference implementation:
+  wso2/gateway-controllers#414). The GWBE-007 and GWBE-011 scenarios and the expression routing
+  were kept on backup branches.
 - **A dropped policy xDS update is a main bug.** Under CPU starvation it could leave the policy
   engine routing to a removed cluster. It is fixed separately in #4649.
 

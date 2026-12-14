@@ -84,9 +84,9 @@ spec:
 ## **Key Behaviours**
 
 * **Missing Backend, two answers** - An upstream reference to a missing Backend is refused at deploy (400). A `targetUpstream` naming one deploys, answers 503 (`905008`) per request, and starts routing as soon as the Backend is created.
-* **dynamic-endpoint behaviour change** - v1.1.0 reaches every API that uses the policy as `v1`. An API with no upstream definitions and no sandbox whose `targetUpstream` names nothing now gets 503 instead of reaching its main upstream.
+* **dynamic-endpoint behaviour change** - v1.1.0 reaches every API that uses the policy as `v1`. An API with no upstream definitions and no sandbox whose `targetUpstream` names nothing now gets 503 instead of reaching its main upstream. A GraphQL API, and an Agent with no upstream definitions, keeps the v1.0 behaviour: `targetUpstream` is ignored there.
 * **Brief update window** - During a Backend update a request can get the router's own 503 (no error code) while the router and the policy engine catch up. It never reaches the wrong revision.
-* **Only REST APIs take a reference** - Other API kinds reach a Backend only through a policy.
+* **Only REST APIs take a reference** - Other API kinds reach a Backend only through a policy. A GraphQL API, and an Agent with no upstream definitions, has one fixed upstream, so a policy cannot route it to a Backend.
 * **Labels do not route** - Name routing ignores labels; a custom policy can read them.
 
 # Challenges and solutions
@@ -107,6 +107,6 @@ spec:
 
 * Phase 2: platform-api and the portal create Backends and deploy them per gateway or to all gateways. Whether to refuse an API deploy until its Backend is on that gateway is still open.
 * An acknowledgement-gated cutover to close the update window; dial-time address checks; atomic guards across replicas. The full list is in the Implementation document, §9.
-* Open before release: performance targets and a run, the dynamic-endpoint behaviour change, a rollback test, and the security and architecture reviews (Specification document, §7).
+* Open before release: performance targets and a perf-lab run, the dynamic-endpoint behaviour change, and the security and architecture reviews (Specification document, §7). A rollback was tested on SQLite and PostgreSQL on 2026-12-14.
 
 <!-- [image1]: <path-or-data-uri> -->

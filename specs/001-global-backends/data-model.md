@@ -18,7 +18,7 @@ metadata:
 spec:
   displayName: Orders backend for tenant B   # optional, max 253
   description: ...                           # optional, max 1023
-  basePath: /v1           # optional; starts with "/", no trailing "/"; replaces the API context
+  basePath: /v1           # optional; starts with "/", no trailing "/", path characters only; replaces the API context
   endpoints:              # one or more
     - url: http://orders-tenant-b:9080   # scheme://host[:port]; no path, query, fragment or user info
       weight: 70                         # 0–100; omitted or 0 counts as 1
@@ -38,8 +38,10 @@ spec:
 | `spec.endpoints[].url` | Has a host and an optional port of 1–65535. No user info: credentials are refused with 400. All endpoints use one scheme. |
 | `spec.endpoints[].url` | Checked against `controller.server.network_security.access_control` on create, update, startup and replica sync. A refusal names the field, not the URL. |
 | `spec.endpoints[].weight` | 0–100, using the same check as `upstreamDefinitions` (`validateUpstreamDefinitionsList`). |
+| `spec.basePath` | Starts with `/`, does not end with `/`, and holds path characters only: `?`, `#` and spaces are refused with 400 (validator). |
 | `spec.tls` | The named certificates must exist (`UpstreamTLSValidator`). |
 | Request body | At most 256 KiB, else 413 (`pkg/api/handlers/backend_handler.go`). |
+| All Backends of a gateway | Their published records stay under 8 MiB together. A create or update that would take them over is refused with 400 on `spec`; a write that does not grow them is allowed (`pkg/backend/service.go`). |
 
 ### Templated Backend
 
@@ -176,6 +178,7 @@ Not counted:
    │                   │
    │            DELETE /backends/{id}
    │                   ├─ a deployed API names it as a fixed target → 409, stays Stored
+   │                   ├─ a deployed API cannot be read, so the check cannot be made → 409, stays Stored
    │                   └─ otherwise → rows deleted, record removed, cluster removed → Gone
    │                                   (requests still choosing it get 503 905008)
    └── POST again with the same name → new UUID → new revisions

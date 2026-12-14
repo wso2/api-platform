@@ -55,8 +55,10 @@
   - the audit block on SQLite, including GWAUD-005 (SC-009);
   - the `backends` DDL and its `next/` migration step checked on PostgreSQL 16 and SQL Server;
   - a scripted end-to-end walkthrough of the feature (183 checks), on the same code.
-  The dynamic-endpoint policy suite last ran on 10 Dec, before the rebase. No performance outcome
-  is measured yet.
+  The dynamic-endpoint policy suite passed on 14 Dec 2026 on images built from #4265: 169
+  scenarios in 28 runs on SQLite, PostgreSQL and SQL Server. A first local performance comparison
+  ran the same day with one Backend; the perf-lab run and 1k and 10k Backends are not measured
+  yet.
 - **SC-008 is met** (2026-12-14). The management API is covered by handler tests and the GWBE
   scenarios, replicas by `pkg/backend` syncer tests, Kubernetes by the operator's controller
   tests, immutable files by `pkg/immutable/backend_loader_test.go` (T053), and the CLI by the

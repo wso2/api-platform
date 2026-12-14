@@ -5,7 +5,7 @@
 **Input**: Feature specification from `/specs/001-global-backends/spec.md`
 
 **Note**: This plan was written after the implementation, to record it in the Spec Kit workflow.
-Every path below exists in the code at #4265's head (ff80b6ef4).
+Every path below exists in the code at the head of #4265.
 
 ## Summary
 
@@ -21,8 +21,8 @@ An API reaches a Backend in three ways:
 
 1. A REST API's `upstream.main.ref` or `upstream.sandbox.ref` names it. Deploy is refused with
    400 if the Backend does not exist.
-2. The built-in dynamic-endpoint v1.1.0's `targetUpstream` names it. Requests get 503 (905008)
-   until the Backend exists.
+2. The built-in dynamic-endpoint v1.1.0's `targetUpstream` names it. Requests get 503 (fault
+   code 905008) until the Backend exists.
 3. A custom policy chooses it per request through the SDK.
 
 In every case, the API's own upstream definition of the same name wins.
@@ -46,7 +46,8 @@ mixes versions. Deleting a Backend that a deployed API names as a fixed target i
 `backends` table and an `artifacts` row per Backend. Also an in-memory Backend store.
 
 **Testing**:
-- Go unit tests in `sdk/core`, the policy engine, the controller, the CLI and the operator.
+- Go unit tests in `sdk/core`, the policy engine, the controller and the operator. The CLI's
+  Backend path has integration scenarios only (GWBE-013, GWBE-014).
 - Integration scenarios in `tests/framework` (GWBE, GWAUD-005), on SQLite, PostgreSQL and SQL
   Server.
 - The dynamic-endpoint integration suite in wso2/gateway-controllers.
@@ -70,20 +71,22 @@ are not measured yet (spec Open Question 1).
 
 **Constraints**:
 - Backend request bodies of at most 256 KiB.
+- The Backends of one gateway stay under 8 MiB of published records together.
 - A templated-host DNS cache of 1024 hosts with a 300000 ms TTL by default.
 - Byte-identical routing for APIs that name no Backend.
 - The controller and runtime are upgraded together.
 - PostgreSQL and SQL Server need the migration step before the upgrade.
 
-**Scale/Scope**: About 98 files in #4265 (+13970/−974 against its base), 19 in #4529, 16 in #4534
-and 17 in gc#508. The number of Backends per gateway is not bounded by design; scale is to be
-measured.
+**Scale/Scope**: About 120 files in #4265 (about +15,700/−1,000 lines against its base), with
+smaller changes in #4529, #4534 and gc#508; the counts change with each push. The Backends of one
+gateway are bounded by size, not by number (8 MiB of published records together); scale within
+that bound is to be measured.
 
 ## Constitution Check
 
 *GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
 
-Against `.specify/memory/constitution.md` v1.0.0.
+Against `.specify/memory/constitution.md` v1.0.0, which is not committed to this repository.
 
 | Principle | Status | Evidence |
 |---|---|---|
@@ -124,8 +127,8 @@ Against `.specify/memory/constitution.md` v1.0.0.
 
 **IV. Tests**
 
-- IV-1: Scenario list `tests/framework/scenarios/on-prem/GWBE.yaml` with GWBE-001..006, 008, 009,
-  010 and 012. GWBE-007 and GWBE-011 are retired.
+- IV-1: Scenario list `tests/framework/scenarios/on-prem/GWBE.yaml` with GWBE-001 to GWBE-006,
+  GWBE-008 to GWBE-010 and GWBE-012 to GWBE-017 (#4534). GWBE-007 and GWBE-011 are retired.
 - IV-2: The cleanup registry covers the `Backend` kind.
 - IV-3: Positive controls were added for GWBE-002 and GWBE-010 on 2026-12-14. Judgement items
   remain: `@type:negative` tags, a hard-coded apiVersion.
@@ -267,6 +270,6 @@ wso2/docs-api-platform (#840): en/docs/api-gateway/next/backends/global-backends
 | The shared policy code for "no Backend available" is `960006`. This is in the design, #4264, #4265, gc#414 and the final plan. | `FaultCodeNoBackendAvailable = "960007"`. Main now uses `960006` for `FaultCodeModelNotFound`. #4264 and #4265 use `960007` as of 2026-12-14. |
 | Gateway storage is "still schema v6", and Backends add "no schema-version bump" (design). | `currentSchemaVersion = 7` (from main). `backends` is created in `migrateSchemaV6ToV7`. The feature itself adds no bump. |
 | "Labels only organize Backends; routing never reads them" (design, final plan). | The SDK exposes `BackendInfo.Labels` and `MatchesLabels`, and the OpenAPI says a custom policy can read labels. Built-in routing by name never reads them. |
-| The schema-file comments say Backends are routed "through the dynamic-endpoint policy". | Upstream references also route to Backends (`pkg/config/api_validator.go`, `default_backend`). The comment was stale at 7917a2e59. #4265's commit 2f0dc6430 rewords it in all three `gateway-controller-db*.sql` files to "an upstream ref or a policy" (T057, done). |
+| The schema-file comments say Backends are routed "through the dynamic-endpoint policy". | Upstream references also route to Backends (`pkg/config/api_validator.go`, `default_backend`). The comment was stale. #4265 rewords it in all three `gateway-controller-db*.sql` files to "an upstream ref or a policy" (T057, done). |
 | The design's testing table says the GWBE scenarios cover immutable mode, CLI apply and replicas. It also lists `pkg/immutable` tests for Backends loaded before APIs. | Resolved on 2026-12-14. `pkg/immutable/backend_loader_test.go` (#4265, T053) covers Backends loaded before APIs, and GWBE-013 and GWBE-014 (#4534, T054) cover `ap gateway apply`. Replica sync is covered by `pkg/backend` syncer tests. |
-| Before 2026-12-14 the PR heads had `TEXT` columns, no `Location` header, and no GWAUD-005. | Resolved: pushed on 2026-12-14 (#4265 at ff80b6ef4, #4534 at ce4e317e2) with `VARCHAR` and binary columns, the `Location` header and a documented 503, and GWAUD-005. |
+| Before 2026-12-14 the PR heads had `TEXT` columns, no `Location` header, and no GWAUD-005. | Resolved: pushed to #4265 and #4534 on 2026-12-14, with `VARCHAR` and binary columns, the `Location` header and a documented 503, and GWAUD-005. |

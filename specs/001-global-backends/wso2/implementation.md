@@ -65,7 +65,7 @@ A Backend created again under a name that was deleted gets a new UUID, so its re
 
 ## **2.3 Behaviour**
 
-* **Divertible routes.** A route selects its cluster from `x-target-upstream` only when a policy on it sets a parameter annotated `x-choreolabs-backend-routing`, a policy's `systemParameters` declare one, the route's own upstream reference names a Backend, or the API has upstream definitions or a sandbox upstream (those routes already diverted). Every other route keeps its fixed cluster, so APIs that name no Backend get byte-identical route configuration.
+* **Divertible routes.** A route selects its cluster from `x-target-upstream` only when a policy on it sets a parameter annotated `x-choreolabs-backend-routing`, a policy's `systemParameters` declare one, the route's own upstream reference names a Backend, or the API has upstream definitions or a sandbox upstream (those routes already diverted). Every other route keeps its fixed cluster, so APIs that name no Backend get byte-identical route configuration. The policy conditions hold for the kinds deployed as REST APIs (RestApi, MCP proxy, LLM provider, LLM proxy). A GraphQL API's route, and an Agent's without upstream definitions, always keeps its fixed cluster: there a name set as both `UpstreamName` and `BackendName` stays an upstream name, so the request goes to the API's own upstream as in v1.0, and a directive that names only a Backend fails closed (`fixed_route`).
 * **Resolution order.** `UpstreamName` and `BackendName` share one last-write-wins slot across the policy chain. For a name set as both, the engine uses the API's own upstream definition of that name, else the Backend of that name, else fails closed.
 * **Binding.** A route with `default_backend` binds the request to that Backend's current record and pins the revision. A policy's choice overrides it.
 * **Revision pin.** The pin comes from binding or from `BackendClusterName`. The engine routes only while the record still names the pinned cluster, otherwise it fails closed (`revision_changed`).
@@ -83,7 +83,7 @@ content-type: application/json
 ```
 
 * **Router-side failures for templated Backends.** DNS failure for the expanded host maps to `101503`; DNS cache or pending-lookup overflow maps to `303001`. The cache's address filter drops every address the access control refuses.
-* **dynamic-endpoint v1.1.0.** APIs keep referring to the policy as `v1`, so a gateway built with v1.1.0 applies it to existing APIs. A `targetUpstream` that names neither a definition nor a Backend is accepted at deploy and answers `503` per request until a Backend of that name exists. This changes one v1.0 case: on an API with no upstream definitions and no sandbox, v1.0 ignored such a name and sent the request to the main upstream.
+* **dynamic-endpoint v1.1.0.** APIs keep referring to the policy as `v1`, so a gateway built with v1.1.0 applies it to existing APIs. A `targetUpstream` that names neither a definition nor a Backend is accepted at deploy and answers `503` per request until a Backend of that name exists. This changes one v1.0 case: on an API with no upstream definitions and no sandbox, v1.0 ignored such a name and sent the request to the main upstream. A GraphQL API, and an Agent with no upstream definitions, keeps that v1.0 behaviour. v1.1.0 drops space around `targetUpstream`; names otherwise match exactly, including case.
 
 # **3\. Gateway Controller Implementation**
 
@@ -99,6 +99,7 @@ Validation lives in `pkg/config/backend_validator.go`, `pkg/backend/service.go`,
 | :---- | :---- |
 | Body cannot be read or parsed as YAML or JSON | 400, "failed to parse Backend configuration" (or "Failed to read request body"), no field. |
 | Body larger than 256 KiB | 413 "Request body too large". |
+| A create or update would take the gateway's Backends over 8 MiB of published records together | 400, field `spec`. A write that does not grow them is allowed. |
 | `apiVersion` is not `gateway.choreolabs.com/v1` | 400, field `apiVersion`. |
 | `kind` is not `Backend` | 400, field `kind`. |
 | `metadata.name` is not 3-40 lowercase letters and digits with single hyphens between them | 400, field `metadata.name`. |
@@ -112,7 +113,7 @@ Validation lives in `pkg/config/backend_validator.go`, `pkg/backend/service.go`,
 | An endpoint URL's port is outside 1-65535 | 400, field `spec.endpoints[i].url`. |
 | An endpoint URL carries a username or password | 400, field `spec.endpoints[i].url`. |
 | An endpoint weight is outside 0-100 | 400, field `spec.endpoints[i].weight`. An omitted or 0 weight counts as 1. |
-| `spec.basePath` does not start with `/`, or ends with `/` | 400, field `spec.basePath`. |
+| `spec.basePath` does not start with `/`, ends with `/`, or holds `?`, `#` or a space | 400, field `spec.basePath`. |
 | `spec.timeout.connect` is not a duration such as `2s` or `500ms` | 400, field `spec.timeout.connect`. |
 | `spec.tls` names a certificate the gateway does not have | 400, naming the `spec.tls` field. |
 | `spec.tls` is set but an endpoint is `http://` | 400, field `spec.endpoints[i].url`. |
@@ -121,11 +122,13 @@ Validation lives in `pkg/config/backend_validator.go`, `pkg/backend/service.go`,
 | `POST` with a name that already exists | 409. |
 | `PUT` whose `metadata.name` differs from `{id}` | 400, field `metadata.name`: a Backend cannot be renamed. |
 | `GET`, `PUT` or `DELETE` of an unknown `{id}` | 404. |
-| `DELETE` while a deployed API names the Backend as a fixed target | 409; `errors` lists each API and the field that names the Backend. |
+| `DELETE` while a deployed API names the Backend as a fixed target | 409; `errors` lists each API, and the field that names the Backend for a RestApi or an Agent. |
+| `DELETE` while a deployed API cannot be read, for example because a secret its templates name is gone | 409, "Can't verify that Backend '<name>' is unused: <Kind> '<api>' can't be read. Fix or undeploy it, then delete the Backend"; `errors` names the API. |
 | Certificate `DELETE` while a Backend's `tls` names the certificate | 409; names each Backend and its field. |
 | Any `/backends` call when the storage cannot hold Backends | 503 "Global backends are not available on this gateway". |
 | RestApi deploy whose `upstream.main.ref` or `upstream.sandbox.ref` names neither an upstream definition nor an existing Backend | 400, field `spec.upstream.main.ref` or `spec.upstream.sandbox.ref`, "... and no Backend named 'orders' exists". Nothing is deployed. An undeploy is never refused for this. |
 | RestApi whose upstream names a templated Backend | Accepted with warning `BACKEND_TEMPLATED` on that field. |
+| `PUT` that makes templated a Backend that deployed REST APIs use as their own upstream | Accepted; the response carries a `BACKEND_TEMPLATED` warning for each such API. |
 | dynamic-endpoint v1.1.0 configuration with `targetUpstream` omitted, or with any other parameter | Deploy refused (the policy schema has one required parameter and `additionalProperties: false`). |
 
 ## **3.3 Storage Model**
@@ -149,12 +152,12 @@ Each Backend is one row in a new `backends` table (`uuid`, `gateway_id`, `handle
 2. Refuse a `metadata.name` that differs from `{id}` (400). The storage layer repeats this check.
 3. Update `configuration` and `updated_at`, and the `artifacts` row's `updated_at` and `deployed_at`, in one transaction.
 4. Apply: a change to endpoints, weights, base path, TLS or timeout is a new revision. The new cluster is pushed before the record names it, and the old cluster is removed only after the record has moved. A change to labels, display name or description updates the record only.
-5. Publish a `BACKEND` event, audit `UPDATE`, answer 200.
+5. Publish a `BACKEND` event, audit `UPDATE`, answer 200 with any warnings in `status.warnings`: the `tls` findings, and `BACKEND_TEMPLATED` for each deployed REST API that uses a Backend this update made templated as its own upstream.
 
 **Delete (`DELETE /backends/{id}`)**
 
 1. Load the stored Backend (404 if missing).
-2. Compute the fixed-target references from the database, rendering each deployed API's templates first. Counted: a RestApi's `upstream.main.ref` and `upstream.sandbox.ref`; policy parameters annotated `name`, at API or operation level, on every kind deployed as a REST API (RestApi, MCP proxy, LLM provider, LLM proxy); an Agent's policy parameters when the Agent has upstream definitions. Not counted: an API with an upstream definition of the Backend's name, per-request (expression) choices, and values set only in gateway configuration.
+2. Compute the fixed-target references from the database, rendering each deployed API's templates first. If a deployed API cannot be read, for example because a secret its templates name is gone, answer 409 naming that API: the gateway cannot tell whether it names the Backend. Counted: a RestApi's `upstream.main.ref` and `upstream.sandbox.ref`; policy parameters annotated `name`, at API or operation level, on every kind deployed as a REST API (RestApi, MCP proxy, LLM provider, LLM proxy); an Agent's policy parameters when the Agent has upstream definitions. Not counted: an API with an upstream definition of the Backend's name, per-request (expression) choices, and values set only in gateway configuration.
 3. Any reference answers 409 listing each API, its kind when not a RestApi, and the field path (given for RestApi and Agent).
 4. Delete the `backends` and `artifacts` rows in one transaction, withdraw the record, then remove the cluster. Publish a `BACKEND` event, audit `DELETE`, answer 200 with `{"status":"success","message":"Backend deleted successfully","id":"orders"}`.
 
@@ -192,7 +195,7 @@ Invariants: no operation edits or redeploys an API. Creating a Backend never red
 
 * **CLI.** `ap gateway apply -f orders-backend.yaml` with `kind: Backend` creates the Backend through `POST /backends`, or updates it through `PUT /backends/{name}` when one of that name exists (`BackendHandler` in `cli/src/internal/gateway/resources.go`, paths in `cli/src/utils/constants.go`). There is no dedicated `ap gateway backend` command group.
 * **Immutable gateway.** The loader (`pkg/immutable/loader.go`) creates Backends in its first pass, before APIs, so file order does not matter. A Backend file on a gateway without Backend storage fails the load. An immutable gateway cannot load certificates, so a Backend whose `tls` names one fails to load, and the error names the field and the certificate. The immutable middleware refuses `POST`, `PUT` and `DELETE` with 405, including on `/backends`.
-* **Kubernetes operator.** CRD `backends.gateway.choreolabs.com`, version `v1`, namespaced, with a CEL rule enforcing the name rule. `BackendReconciler` deploys the CR to the gateway its namespace and labels select, and sends the CR's labels as the Backend's labels. The finalizer `gateway.choreolabs.com/backend-finalizer` stays while the gateway answers 409, so the CR stays terminating until no API names the Backend. A RestApi refused for a missing Backend is marked not programmed with reason `BackendNotFound` and deployed again once a Backend CR of that name (in any namespace) is programmed or relabelled. A relabel that selects a different gateway does not remove the Backend from the previous gateway.
+* **Kubernetes operator.** CRD `backends.gateway.choreolabs.com`, version `v1`, namespaced, with a CEL rule enforcing the name rule. `BackendReconciler` deploys the CR to the gateway its namespace and labels select, and sends the CR's labels as the Backend's labels. The finalizer `gateway.choreolabs.com/backend-finalizer` stays while the gateway answers 409, so the CR stays terminating until no API names the Backend. A RestApi refused for a missing Backend is marked not programmed with reason `BackendNotFound` and deployed again once a Backend CR of that name (in any namespace) is programmed or relabelled. A relabel that selects a different gateway deploys the Backend there and does not remove it from the previous gateway; a relabel on a CR whose last deploy failed waits for a spec change. A delete the gateway refuses with 409 is shown in the CR's `Programmed` condition message and retried every 30 seconds. A Backend name is gateway-wide, so CRs of one name in different namespaces that select the same gateway share one gateway Backend.
 * **Control plane.** Backends are never pushed to the control plane in phase 1: `pkg/controlplane/sync.go` skips `KindBackend`.
 
 # **4\. Configuration**
@@ -235,15 +238,15 @@ The full questionnaire is the Security Impact Review Questionnaire.
 | Policy engine | Resolution order, revision pin, templated hosts, fail-closed body, fault mapping. |
 | Immutable loader | Backends before APIs; missing Backend; gateway without Backend storage (`pkg/immutable/backend_loader_test.go`). |
 | Operator | CRD schema, controller, `BackendNotFound` retry, finalizer on 409. |
-| Integration | GWBE-001 to GWBE-006, GWBE-008 to GWBE-010, GWBE-012 to GWBE-014 and GWAUD-005, plus the existing sandbox-routing and path-rewrite scenarios, on SQLite, PostgreSQL and SQL Server. The dynamic-endpoint suite in wso2/gateway-controllers. |
-| Performance | The design's plan (request overhead; 1, 1k and 10k Backends). Not run yet. |
-| Rollback | The previous image on the new schema, with and without Backend references. Not run yet. |
+| Integration | GWBE-001 to GWBE-006, GWBE-008 to GWBE-010, GWBE-012 to GWBE-017 and GWAUD-005, plus the existing sandbox-routing and path-rewrite scenarios, on SQLite, PostgreSQL and SQL Server. The dynamic-endpoint suite in wso2/gateway-controllers. |
+| Performance | The design's plan (request overhead; 1, 1k and 10k Backends). A first local comparison ran on 2026-12-14 with one Backend and met the request-overhead gate. The perf-lab run, 1k and 10k Backends and control-plane scale are still to do. |
+| Rollback | The previous image on the new schema, with and without Backend references. Run on 2026-12-14 on SQLite and PostgreSQL (23 checks on each, all passed). Immutable mode and SQL Server are not tested. |
 
 # **8\. Rollout**
 
-* **Phasing**: Merge order: (1) #4592; (2) #4264, then tag `sdk/core` v0.6.0; (3) #4265 with the policy-engine `go.mod` bump to v0.6.0; (4) #4529 and #4534, then release the test framework; (5) wso2/gateway-controllers#508, then tag dynamic-endpoint v1.1.0 before the gateway release build and update the gateway build pins; (6) the product docs ([wso2/docs-api-platform#840](https://github.com/wso2/docs-api-platform/pull/840)) with the gateway release. #4649 can merge at any time. Before release: push the 2026-12-14 review commits, re-run the GWBE, sandbox-routing and audit scenarios and the dynamic-endpoint suite on the rebased code on all three databases, run the performance plan, test a rollback, and complete the threat model, reviews and incident runbook.
+* **Phasing**: Merge order: (1) #4592; (2) #4264, then tag `sdk/core` v0.6.0; (3) #4265 with the policy-engine `go.mod` bump to v0.6.0; (4) #4529 and #4534, then release the test framework; (5) wso2/gateway-controllers#508, then tag dynamic-endpoint v1.1.0 before the gateway release build and update the gateway build pins; (6) the product docs ([wso2/docs-api-platform#840](https://github.com/wso2/docs-api-platform/pull/840)) with the gateway release. #4649 can merge at any time. Done on 2026-12-14: the review commits were pushed, the GWBE, sandbox-routing and audit scenarios and the dynamic-endpoint suite passed on the rebased code, a rollback was tested on SQLite and PostgreSQL, a first local performance comparison ran, and the threat model draft and the incident runbook were written. Before release: run the performance plan in the perf lab, including 1,000 and 10,000 Backends; get the architecture, security and peer reviews and approvals; and decide whether a `905008`-rate metric or alert is needed.
 * **Default state**: On. Nothing changes for APIs that name no Backend. dynamic-endpoint v1.1.0 applies to every API that uses the policy as `v1`, which changes the one v1.0 case described in §2.3.
-* **Rollback**: Before rolling back, change every API whose upstream reference names a Backend: an older controller refuses such an API at startup and, with default settings, does not start. The `backends` table can stay. On Kubernetes, delete the Backend CRs first while the current operator can still remove them; otherwise clear their finalizer by hand. A rollback has not been tested yet.
+* **Rollback**: Before rolling back, change every API whose upstream reference names a Backend: an older controller refuses such an API at startup and, with default settings, does not start. The `backends` table can stay. On Kubernetes, delete the Backend CRs first while the current operator can still remove them; otherwise clear their finalizer by hand. A rollback was tested on 2026-12-14 on SQLite and PostgreSQL; immutable mode and SQL Server were not.
 
 # **9\. Future Work**
 
@@ -257,5 +260,5 @@ The full questionnaire is the Security Impact Review Questionnaire.
 * Publish a large catalog at startup in one snapshot.
 * Dial-time address checks for API upstreams and fixed Backend endpoints (exception 1), and path canonicalization defaults (exception 2).
 * Certificate loading on an immutable gateway.
-* Operator: move a Backend when a relabel selects a different gateway.
+* Operator: remove a Backend from the previous gateway when a relabel selects a different gateway.
 * Phase 2 (control plane), phase 3 (other API kinds' upstreams, Kubernetes HTTPRoute references, Backends in the config dump, expression selection over upstream definitions) and phase 4 (per-Backend resilience).

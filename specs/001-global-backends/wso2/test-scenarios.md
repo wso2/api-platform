@@ -9,9 +9,9 @@ Requirement IDs (`FR-nnn`, `SC-nnn`) are those of the Global Backends (phase 1, 
 | Backend create, read, list, replace, delete | Yes | Yes | Yes | GWBE-001 to GWBE-003. |
 | Validation and network access control | Yes | Yes | No | GWBE-002, GWBE-008, GWBE-009. Some shared upstream rules have no Backend-specific test (§4). |
 | Roles | Yes | Yes | Yes | GWBE-004. Unauthenticated calls rely on the shared middleware's own tests. |
-| Upstream reference to a Backend | Yes | Yes | Yes | GWBE-010, GWBE-012. |
-| dynamic-endpoint `targetUpstream` | Yes | Yes | No | GWBE-005, GWBE-006, GWBE-012, and the dynamic-endpoint suite in wso2/gateway-controllers. |
-| A Backend change reaches the APIs; revisions | Yes | No | Yes | Publish-order and revision unit tests; a scripted end-to-end walkthrough that updates Backends and routes through them passed 183 of 183 checks on 2026-12-14, on the rebased code. No integration scenario in the repository routes after an update. |
+| Upstream reference to a Backend | Yes | Yes | Yes | GWBE-010, GWBE-012, GWBE-015 (sandbox reference). |
+| dynamic-endpoint `targetUpstream` | Yes | Yes | No | GWBE-005, GWBE-006, GWBE-012, GWBE-017 (503 until the Backend exists), and the dynamic-endpoint suite in wso2/gateway-controllers. |
+| A Backend change reaches the APIs; revisions | Yes | Yes | Yes | GWBE-016 updates a Backend and routes through APIs that use it by `upstream.main.ref` and by `targetUpstream`. Publish-order and revision unit tests; a scripted end-to-end walkthrough that updates Backends and routes through them passed 183 of 183 checks on 2026-12-14, on the rebased code. |
 | Delete guard and certificate guard | Yes | Yes | Yes | GWBE-005, GWBE-006, GWBE-010. The certificate guard is unit-tested only. |
 | Templated Backends | Yes | Yes | No | GWBE-008, GWBE-009. |
 | Per-request routing by a custom policy | Yes | No | No | Policy engine unit tests only; the integration scenarios for it were retired when per-request routing left the built-in policy. |
@@ -22,8 +22,8 @@ Requirement IDs (`FR-nnn`, `SC-nnn`) are those of the Global Backends (phase 1, 
 | Audit | Yes | Yes | No | GWAUD-005, run on SQLite only. |
 | Database engines | Yes | Yes | No | GWBE scenarios passed on SQLite, PostgreSQL and SQL Server. |
 | Unchanged behaviour for APIs that name no Backend | Yes | Yes | No | Existing sandbox-routing and path-rewrite scenarios pass unchanged. |
-| Performance | No | No | No | Not run (§8). |
-| Upgrade and rollback | No | Partly | No | Fresh and upgraded schemas exercised by the GWBE runs; rollback not tested. |
+| Performance | No | No | Partly | A first local comparison ran on 2026-12-14 with one Backend; the perf-lab run is not done (§8). |
+| Upgrade and rollback | No | Partly | Yes | Fresh and upgraded schemas exercised by the GWBE runs. Rollback tested on 2026-12-14 on SQLite and PostgreSQL (23 checks on each, all passed); immutable mode and SQL Server not tested. |
 
 # 2. Preconditions and Test Data
 
@@ -42,8 +42,8 @@ Requirement IDs (`FR-nnn`, `SC-nnn`) are those of the Global Backends (phase 1, 
 | TS-5 | FR-009, FR-012 | Base path rewrite | 1. Backend with base path `/v1`; API context `/orders/v1.0` reaches it. 2. Call `/orders/v1.0/items`. 3. Backend with no base path; call the API's context with nothing after it and `?limit=10`. | 2: the backend receives `/v1/items` (end-to-end walkthrough; GWBE-005 asserts the base path). 3: 200; the backend receives path `/` and query `limit=10` (GWBE-012, by upstream reference and by `targetUpstream`). |
 | TS-6 | FR-009, FR-012, FR-020 | An API's own definition wins (GWBE-006) | 1. Create Backend `X`. 2. Deploy API A with its own upstream definition `X` and `targetUpstream: X`. 3. Deploy control API B with `targetUpstream: X` and no such definition. 4. Call both. 5. Delete `X`. 6. Delete B, then `X`. | 4: A reaches its own definition, B reaches the Backend. 5: 409 naming only B. 6: 200; A's routing unchanged. |
 | TS-7 | FR-011 | Other API kinds' upstream references | Deploy an LLM provider, MCP proxy or Agent whose upstream reference names a Backend and no definition of its own. | The reference resolves only against the API's own definitions, as before. No Backend-specific test identified. |
-| TS-8 | FR-012, FR-017, SC-004 | `targetUpstream` naming a Backend that does not exist yet | 1. Deploy an API with `targetUpstream: tenant-b`. 2. Call it. 3. Create Backend `tenant-b`. 4. Call it again. 5. Delete the Backend. | 1: deploy succeeds. 2: 503, `x-error-id` header, body `{"error":"Service Unavailable","message":"The request could not be processed.","error_id"}` matching the header. 4: 200 under the Backend's base path, no redeploy. 5: 409 naming the API (dynamic-endpoint suite). |
-| TS-9 | FR-018, FR-019, SC-001 | A Backend change reaches the API without a redeploy | 1. API routed to Backend `orders` with base path `/v1`. 2. Replace the Backend with base path `/v2` (or new endpoints). 3. Call the API repeatedly. | Replace 200; within seconds the backend receives `/v2/items`; the API is not edited or redeployed. During the switch a request may get a 503 with no error code. The end-to-end walkthrough and syncer unit tests only. |
+| TS-8 | FR-012, FR-017, SC-004 | `targetUpstream` naming a Backend that does not exist yet | 1. Deploy an API with `targetUpstream: tenant-b`. 2. Call it. 3. Create Backend `tenant-b`. 4. Call it again. 5. Delete the Backend. | 1: deploy succeeds. 2: 503, `x-error-id` header, body `{"error":"Service Unavailable","message":"The request could not be processed.","error_id"}` matching the header. 4: 200 under the Backend's base path, no redeploy. 5: 409 naming the API (GWBE-017 for steps 1 to 4; dynamic-endpoint suite). |
+| TS-9 | FR-018, FR-019, SC-001 | A Backend change reaches the API without a redeploy | 1. API routed to Backend `orders` with base path `/v1`. 2. Replace the Backend with base path `/v2` (or new endpoints). 3. Call the API repeatedly. | Replace 200; within seconds the backend receives `/v2/items`; the API is not edited or redeployed. During the switch a request may get a 503 with no error code. GWBE-016, the end-to-end walkthrough and syncer unit tests. |
 | TS-10 | FR-019, SC-007 | Revisions | 1. Replace a Backend's endpoints. 2. Replace only its labels. | 1: the new revision's cluster is added before the record moves, the old one removed after; both serve until the new record is published (unit tests). 2: record updated, same revision. |
 | TS-11 | FR-020, SC-003 | Delete guard | 1. Delete a Backend named by a deployed API's `upstream.main.ref` (GWBE-010). 2. Delete one named by `targetUpstream` (GWBE-005). 3. Delete the APIs, then the Backend. | 1, 2: 409 listing each API and field (`spec.upstream.main.ref`, or the policy parameter); the APIs keep serving. 3: 200. |
 | TS-12 | FR-021 | Certificate guard | 1. Create a Backend whose `tls.trustedCAs` names a certificate. 2. Delete the certificate. | 409 naming the Backend and the field (handler unit tests). |
@@ -81,7 +81,7 @@ One row per row of the validation table in the Implementation document, §3.2, i
 | TS-N13 | Port out of range | `http://host:70000` | 400 naming `spec.endpoints[0].url` (validator unit test). |
 | TS-N14 | User info in URL | `https://user:pass@orders.example.com` | 400 naming `spec.endpoints[0].url` (validator unit test). |
 | TS-N15 | Weight out of range | `weight: 101` | 400 naming `spec.endpoints[0].weight`. No Backend-specific test identified. |
-| TS-N16 | Bad base path | `basePath: /v1/` | 400 naming `spec.basePath` (GWBE-002). |
+| TS-N16 | Bad base path | `basePath: /v1/`, or one that holds `?`, `#` or a space, such as `/v1?tenant=a` | 400 naming `spec.basePath` (GWBE-002; validator unit tests for the other characters). |
 | TS-N17 | Bad connect timeout | `timeout.connect: soon` | 400 naming `spec.timeout.connect`. No Backend-specific test identified. |
 | TS-N18 | TLS names an unknown certificate | `tls.trustedCAs: [missing-ca]` | 400 naming the `spec.tls` field. No Backend-specific test identified. |
 | TS-N19 | TLS with an `http://` endpoint | `tls: {}` with `http://` | 400 naming `spec.endpoints[0].url` (validator unit test). |
@@ -124,15 +124,15 @@ One row per row of the validation table in the Implementation document, §3.2, i
 | :---- | :---- | :---- |
 | TS-U1 | Upgrade an existing deployment with data present | SQLite: the 6-to-7 step creates `backends`; existing APIs unchanged. PostgreSQL and SQL Server: after the provided step, the controller starts; running the step twice is a no-op. Exercised by the GWBE runs on all three engines. |
 | TS-U2 | Old client against the new API | Unaffected: the RestApi schema is unchanged. A client that strictly validates the warning enum may not know `BACKEND_TEMPLATED`. |
-| TS-U3 | API using dynamic-endpoint `v1` with no upstream definitions and no sandbox, and an unknown `targetUpstream`, after upgrade | 503 (`905008`) where v1.0 sent the request to the main upstream (the dynamic-endpoint suite's formerly known-issue scenario now passes on newer gateways). |
-| TS-U4 | Roll back to the previous image on the new schema, with and without Backend references | Not yet tested. Expected per design: without references it starts; with an API whose upstream names a Backend, the older controller refuses that API at startup. |
+| TS-U3 | API using dynamic-endpoint `v1` with no upstream definitions and no sandbox, and an unknown `targetUpstream`, after upgrade | 503 (fault code `905008`) where v1.0 sent the request to the main upstream (the dynamic-endpoint suite's formerly known-issue scenario now passes on newer gateways). A GraphQL API, and an Agent with no upstream definitions, keeps the v1.0 behaviour. |
+| TS-U4 | Roll back to the previous image on the new schema, with and without Backend references | Tested on 2026-12-14 on SQLite and PostgreSQL (23 checks on each, all passed). Without references the previous controller starts. With an API whose upstream names a Backend it exits at startup under default settings, and no API answers. Not tested: immutable mode and SQL Server. |
 | TS-U5 | Newer controller with an older policy engine | An API whose upstream names a Backend gets 503; upgrade both together. Not tested. |
 
 # 8. Performance Scenarios
 
 | ID | Scenario | Target | Measured |
 | :---- | :---- | :---- | :---- |
-| TS-P1 | Request overhead of routing to a Backend through `targetUpstream`, against v1.0 routing to an upstream definition | Within ±3% of v1.0 (proposed; not confirmed) | Not yet available |
+| TS-P1 | Request overhead of routing to a Backend through `targetUpstream`, against v1.0 routing to an upstream definition | Within ±3% of v1.0 (proposed; not confirmed) | Within 1% in a first local comparison with one Backend (2026-12-14; not a perf-lab run) |
 | TS-P2 | Request overhead with 1, 1,000 and 10,000 Backends | Flat across Backend counts (proposed; not confirmed) | Not yet available |
 | TS-P3 | Control-plane cost: create, update and startup publish with many Backends; time until a change is routable | To be set from the first run | Not yet available (startup publish is known to be quadratic in the Backend count) |
 
