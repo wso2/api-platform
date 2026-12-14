@@ -28,7 +28,6 @@ CREATE TABLE IF NOT EXISTS subscription_plan_conditions (
     condition_id VARCHAR(63) NOT NULL,
     condition_type VARCHAR(40) NOT NULL,
     params BYTEA NOT NULL,
-    sort_order INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, plan_uuid) REFERENCES subscription_plans(portal_id, uuid) ON DELETE CASCADE
 );

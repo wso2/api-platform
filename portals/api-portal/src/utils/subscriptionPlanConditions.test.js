@@ -322,3 +322,22 @@ test('custom params are measured while they are walked, and refuse non-finite nu
     assert.throws(() => normalizeConditions([{ id: 'promo', type: 'custom', params: { quota: Infinity } }]), /infinite or NaN/);
     assert.doesNotThrow(() => normalizeConditions([{ id: 'promo', type: 'custom', params: { quota: 5 } }]));
 });
+
+test('conditions are kept in one order: requests, tool calls, tokens, then custom conditions A to Z', () => {
+    const { sortConditions, normalizeConditions: normalize } = require('./subscriptionPlanConditions');
+    const given = [
+        { id: 'zone-limit', type: 'custom' },
+        { id: 'tokens', type: 'token-count' },
+        { id: 'beta', type: 'custom' },
+        { id: 'requests', type: 'request-count' },
+        { id: 'alpha', type: 'custom' },
+        { id: 'tool-calls', type: 'tool-call-count' },
+    ];
+    assert.deepEqual(sortConditions(given).map((c) => c.id), ['requests', 'tool-calls', 'tokens', 'alpha', 'beta', 'zone-limit']);
+    assert.equal(given[0].id, 'zone-limit', 'the given list is left as it is');
+    const normalized = normalize([
+        { id: 'region', type: 'custom', params: {} },
+        { type: 'request-count', params: { limits: [{ count: 5, timeAmount: 1, timeUnit: 'MINUTE' }] } },
+    ]);
+    assert.deepEqual(normalized.map((c) => c.id), ['requests', 'region']);
+});

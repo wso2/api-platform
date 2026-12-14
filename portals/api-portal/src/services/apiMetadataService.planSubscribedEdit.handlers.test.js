@@ -156,9 +156,9 @@ const SEED = `
         ('map-silver', 'api-1', 'plan-silver', '${PORTAL}', 'test');
     INSERT INTO subscriptions (uuid, created_by, updated_by, api_uuid, plan_uuid, org_uuid, portal_id, token, status) VALUES
         ('sub-g1', 'user-1', 'user-1', 'api-1', 'plan-gold', '${ORG}', '${PORTAL}', 'token-g1', 'ACTIVE');
-    INSERT INTO subscription_plan_conditions (uuid, plan_uuid, portal_id, condition_id, condition_type, params, sort_order)
+    INSERT INTO subscription_plan_conditions (uuid, plan_uuid, portal_id, condition_id, condition_type, params)
         VALUES ('c1', 'plan-gold', '${PORTAL}', 'requests', 'request-count',
-            CAST('{"onExceed":"reject","limits":[{"timeUnit":"MINUTE","count":100,"timeAmount":1}]}' AS BLOB), 0);
+            CAST('{"onExceed":"reject","limits":[{"timeUnit":"MINUTE","count":100,"timeAmount":1}]}' AS BLOB));
 `;
 
 function runProbe(name, seedSql, probe) {

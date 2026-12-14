@@ -101,7 +101,8 @@ const yamlPlan = (fn, text) => call(fn, as({ files: { subscriptionPlan: [{ buffe
 const window_ = (count, timeAmount, timeUnit) => ({ count, timeAmount, timeUnit });
 const db = new Database(DB_FILE);
 const conditionRows = (handle) => db.prepare(
-    'SELECT c.condition_id FROM subscription_plan_conditions c JOIN subscription_plans p ON p.uuid = c.plan_uuid WHERE p.handle = ? ORDER BY c.sort_order'
+    'SELECT c.condition_id FROM subscription_plan_conditions c JOIN subscription_plans p ON p.uuid = c.plan_uuid WHERE p.handle = ?'
+    + " ORDER BY CASE c.condition_type WHEN 'request-count' THEN 0 WHEN 'tool-call-count' THEN 1 WHEN 'token-count' THEN 2 ELSE 3 END, c.condition_id"
 ).all(handle).map((r) => r.condition_id);
 const legacyRows = (handle) => db.prepare(
     'SELECT l.limit_type, l.limit_count FROM subscription_plan_limits l JOIN subscription_plans p ON p.uuid = l.plan_uuid WHERE p.handle = ? ORDER BY l.limit_count'

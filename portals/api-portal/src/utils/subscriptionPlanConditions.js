@@ -191,6 +191,18 @@ function normalizeCustomParams(field, params) {
  * Validates a plan's conditions and returns them with the defaults filled in. Throws a
  * ValidationError with the Platform API's message for the first problem found.
  */
+// A plan's conditions are kept in one order: the request-count condition, the tool-call-count one,
+// the token-count one, then the custom conditions by id, A to Z.
+const CONDITION_TYPE_RANK = Object.freeze({ [TYPE.REQUEST_COUNT]: 0, [TYPE.TOOL_CALL_COUNT]: 1, [TYPE.TOKEN_COUNT]: 2 });
+
+/** The conditions in their one order (a new array; the given one is left as it is). */
+function sortConditions(conditions) {
+    const rank = (c) => (Object.prototype.hasOwnProperty.call(CONDITION_TYPE_RANK, c.type) ? CONDITION_TYPE_RANK[c.type] : 3);
+    return [...conditions].sort((a, b) => rank(a) - rank(b)
+        || String(a.id).toLowerCase().localeCompare(String(b.id).toLowerCase(), 'en')
+        || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
 function normalizeConditions(conditions) {
     if (!Array.isArray(conditions)) {
         throw new ValidationError('conditions must be a list');
@@ -199,7 +211,7 @@ function normalizeConditions(conditions) {
         throw new ValidationError(`a plan can have at most ${MAX_CONDITIONS} conditions`);
     }
     const seenIds = new Set();
-    return conditions.map((c, i) => {
+    return sortConditions(conditions.map((c, i) => {
         const field = `conditions[${i}]`;
         if (!isObject(c)) throw new ValidationError(`${field}: a condition must be an object`);
         const type = typeof c.type === 'string' ? c.type.trim() : '';
@@ -233,7 +245,7 @@ function normalizeConditions(conditions) {
         }
         seenIds.add(id);
         return { id, type, params };
-    });
+    }));
 }
 
 /**
@@ -420,6 +432,7 @@ module.exports = {
     BUILT_IN_IDS,
     STORED_LIMIT_TYPES,
     normalizeConditions,
+    sortConditions,
     windowsFromLimits,
     limitCondition,
     withCondition,
