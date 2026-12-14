@@ -3666,7 +3666,7 @@ type CreateSubscriptionPlanRequest struct {
 	// Id Handle (URL-friendly slug) for the plan. Immutable after creation. At most 40 characters; a longer one is refused with 400 "id must be at most 40 characters".
 	Id *string `json:"id,omitempty" yaml:"id,omitempty"`
 
-	// Limits Request limits, for clients that predate conditions; use conditions instead. Each limit is a window of the plan's request-count condition (only REQUEST_COUNT limits are accepted), and whether requests over the limit are blocked is taken from the first one.
+	// Limits Request limits, for clients that predate conditions; use conditions instead. Each limit is a window of the plan's request-count condition (only REQUEST_COUNT limits are accepted), and whether requests over the limit are blocked is taken from the first one. As before conditions, only the first limit is validated: a later limit that is invalid, or repeats a window length already given, is skipped, and at most ten windows are kept. Send conditions to have every window validated.
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	Limits *[]SubscriptionPlanLimit `json:"limits,omitempty" yaml:"limits,omitempty"`
 
@@ -6264,7 +6264,7 @@ type SubscriptionPlan struct {
 	// Id Handle (slug) for the subscription plan
 	Id *string `json:"id,omitempty" yaml:"id,omitempty"`
 
-	// Limits The windows of the plan's request-count condition, for clients that predate conditions; empty when the plan has none. On update, limits replace only the request-count condition and keep the plan's other conditions; [] removes it.
+	// Limits The windows of the plan's request-count condition, for clients that predate conditions; empty when the plan has none. On update, limits replace only the request-count condition and keep the plan's other conditions; [] removes it. As on create, only the first limit is validated: a later limit that is invalid, or repeats a window length already given, is skipped, and at most ten windows are kept. Send conditions to have every window validated.
 	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	Limits *[]SubscriptionPlanLimit `json:"limits,omitempty" yaml:"limits,omitempty"`
 
