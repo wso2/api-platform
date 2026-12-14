@@ -173,7 +173,7 @@ func (sm *SnapshotManager) UpdateSnapshot(ctx context.Context) error {
 				entry.StopOnQuotaReach = plan.StopOnQuotaReach
 				entry.PlanName = plan.PlanName
 				entry.PlanId = plan.ID
-				entry.Conditions = policyConditions(plan.EffectiveConditions())
+				entry.Conditions = policyConditions(plan.EffectiveConditions(), sm.logger, plan.ID)
 			}
 			if s.BillingCustomerID != nil {
 				entry.BillingCustomerId = s.BillingCustomerID
@@ -214,9 +214,23 @@ func (sm *SnapshotManager) UpdateSnapshot(ctx context.Context) error {
 }
 
 // policyConditions converts a plan's conditions to the policy engine's shape.
-func policyConditions(conditions []models.SubscriptionPlanCondition) []policyenginev1.SubscriptionCondition {
+//
+// A condition whose params the xDS resource can't carry (a number past float64, such as 1e400, which
+// a custom condition can hold) is left out with a warning: kept, it would fail the whole snapshot,
+// and with it every other subscription's update.
+func policyConditions(conditions []models.SubscriptionPlanCondition, logger *slog.Logger, planID string) []policyenginev1.SubscriptionCondition {
 	out := make([]policyenginev1.SubscriptionCondition, 0, len(conditions))
 	for _, c := range conditions {
+		if len(c.Params) > 0 {
+			var v any
+			if err := json.Unmarshal(c.Params, &v); err != nil {
+				if logger != nil {
+					logger.Warn("Leaving out a plan condition whose params can't be sent to the policy engine",
+						slog.String("plan_id", planID), slog.String("condition_id", c.ID), slog.Any("error", err))
+				}
+				continue
+			}
+		}
 		out = append(out, policyenginev1.SubscriptionCondition{ID: c.ID, Type: c.Type, Params: c.Params})
 	}
 	return out
