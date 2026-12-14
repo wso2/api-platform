@@ -671,7 +671,9 @@ function PlanAttachmentPanel({
   const [search, setSearch] = useState('');
   const [rowsPerPage, setRowsPerPage] = useState(PAGE_SIZE_OPTIONS[0]);
 
-  const { dirty, markSaved, saved } = useDirtyTracking({ planIds, policies });
+  // The resource policies too: a validation move edits them, and undoing the plan selection alone
+  // would otherwise hide Discard while the move is still unsaved.
+  const { dirty, markSaved, saved } = useDirtyTracking({ ops, planIds, policies });
   const changeCount = dirty ? Math.max(1, countChanges(saved, { planIds, policies })) : 0;
 
   const allPlans = (plansQuery.data?.list ?? []).filter((plan): plan is DisplayablePlan =>
