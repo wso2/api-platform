@@ -945,6 +945,35 @@ function validatePortalAccessKeysConfig(cfg) {
 
 validatePortalAccessKeysConfig(config);
 
+// The Settings sections that settings.hidden_sections can hide.
+const SETTINGS_SECTIONS = ['webhooks', 'portal-access-keys'];
+
+/**
+ * settings.hidden_sections: a TOML array, or a comma-separated string (from an environment
+ * variable); kept as an array. An unknown entry aborts startup, so a typo can't leave a
+ * section showing that was meant to be hidden.
+ */
+function normalizeHiddenSections(cfg) {
+    const raw = cfg.settings?.hiddenSections;
+    const list = typeof raw === 'string' ? raw.split(',').map((s) => s.trim()).filter(Boolean) : raw;
+    const valid = SETTINGS_SECTIONS.map((s) => `"${s}"`).join(', ');
+    if (!Array.isArray(list)) {
+        process.stderr.write(`[FATAL] settings.hidden_sections must be a list, got ${JSON.stringify(raw)}. Valid entries are ${valid}.\n`);
+        process.exit(1);
+    }
+    const unknown = list.filter((s) => !SETTINGS_SECTIONS.includes(s));
+    if (unknown.length) {
+        process.stderr.write(
+            `[FATAL] settings.hidden_sections contains unknown ${unknown.length === 1 ? 'entry' : 'entries'}: ` +
+            `${unknown.map((s) => JSON.stringify(s)).join(', ')}. Valid entries are ${valid}.\n`
+        );
+        process.exit(1);
+    }
+    cfg.settings.hiddenSections = list;
+}
+
+normalizeHiddenSections(config);
+
 /**
  * auth.idp.issuer_template / jwks_url_template: each, when set, must
  * carry exactly one {org} placeholder — without it every organization would share one

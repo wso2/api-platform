@@ -537,6 +537,16 @@ auto_create_subscription_plans = true    # Auto-create Bronze/Silver/Gold/Unlimi
 enabled = true
 
 # =============================================================================
+# SETTINGS PAGE
+# =============================================================================
+# Sections to leave out of Settings: any of "webhooks" and "portal-access-keys".
+# Display only: webhook deliveries, keys already made and the REST API keep working.
+# To turn the keys themselves off, use portal_access_keys.enabled above.
+# An unrecognised entry aborts startup, so a typo can't leave a section showing.
+[api_portal.settings]
+hidden_sections = []
+
+# =============================================================================
 # ARTIFACTS
 # =============================================================================
 # Which artifact types this portal serves — an allowlist. A type left out of the

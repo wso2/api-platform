@@ -69,6 +69,10 @@ disabled = '{{ env "APIP_AP_MONETIZATION_DISABLED" "false" }}'
 [api_portal.portal_access_keys]
 enabled = '{{ env "APIP_AP_PORTAL_ACCESS_KEYS_ENABLED" "true" }}'
 
+[api_portal.settings]
+# Comma-separated, e.g. "webhooks,portal-access-keys"; empty hides nothing.
+hidden_sections = '{{ env "APIP_AP_SETTINGS_HIDDEN_SECTIONS" "" }}'
+
 [api_portal.billing.moesif]
 collector_application_id = '{{ env "APIP_AP_BILLING_MOESIF_COLLECTOR_APPLICATION_ID" "" }}'
 management_key           = '{{ env "APIP_AP_BILLING_MOESIF_MANAGEMENT_KEY" "" }}'

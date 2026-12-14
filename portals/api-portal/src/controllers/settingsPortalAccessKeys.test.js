@@ -53,7 +53,7 @@ Handlebars.registerPartial('cfg-modals', modals);
 const renderPage = Handlebars.compile(page);
 
 function render(showPortalAccessKeys) {
-    const context = { basePath: '/portal', slots: {}, showMonetization: true, showPortalAccessKeys, controlPlaneKeys: [] };
+    const context = { basePath: '/portal', slots: {}, showMonetization: true, showIntegrations: true, showWebhooks: true, showPortalAccessKeys, controlPlaneKeys: [] };
     const html = renderPage(context);
     return { html, scripts: context.slots.scripts || '' };
 }

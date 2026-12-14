@@ -395,6 +395,13 @@ const DEFAULTS = {
     portalAccessKeys: {
         enabled: true,
     },
+    // Sections the Settings page leaves out: 'webhooks', 'portal-access-keys'
+    // (SETTINGS_SECTIONS in configLoader.js). Display only: webhook deliveries, keys already
+    // made and the REST API keep working. To turn the keys themselves off, see
+    // portalAccessKeys above.
+    settings: {
+        hiddenSections: [],
+    },
     // Which artifact types this portal serves. An allowlist: a type not listed here
     // gets no nav entry, no landing-page section, and 404s on its routes. Any
     // combination is valid, and a new artifact type is a new entry rather than a

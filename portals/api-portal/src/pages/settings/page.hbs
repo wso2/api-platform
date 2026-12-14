@@ -40,7 +40,9 @@
 <script src='{{basePath}}/technical-scripts/revenue-totals.js' defer></script>
 <script src='{{basePath}}/technical-scripts/settings-revenue.js' defer></script>
 {{/if}}
+{{#if showWebhooks}}
 <script src='{{basePath}}/technical-scripts/settings-webhooks.js' defer></script>
+{{/if}}
 {{#if showPortalAccessKeys}}
 <script src='{{basePath}}/technical-scripts/settings-cpkeys.js' defer></script>
 {{/if}}
@@ -51,7 +53,9 @@
 <div id="cfg-page-config" data-org-id="{{orgId}}" data-base-url="{{baseUrl}}" hidden></div>
 <script type="application/json" id="cfg-org-apis-data">{{{ json orgAllAPIs }}}</script>
 <script type="application/json" id="cfg-plans-data">{{{ json orgPlans }}}</script>
+{{#if showWebhooks}}
 <script type="application/json" id="cfg-webhooks-data">{{{ json webhookSubscribers }}}</script>
+{{/if}}
 {{#if showPortalAccessKeys}}
 <script type="application/json" id="cfg-cpkeys-data">{{{ json controlPlaneKeys }}}</script>
 {{/if}}
@@ -108,7 +112,9 @@
       {{> cfg-revenue-panel}}
       {{/if}}
 
+      {{#if showWebhooks}}
       {{> cfg-webhooks-panel}}
+      {{/if}}
 
       {{#if showPortalAccessKeys}}
       {{> cfg-cpkeys-panel}}

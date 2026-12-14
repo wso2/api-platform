@@ -93,6 +93,20 @@ Then:
 - keys already made are kept, and work again once the setting is `true`. Deleting an organization still
   deletes its keys.
 
+### Hide the panel only
+
+To keep the keys working but leave their panel out of **Settings**:
+
+```toml
+[api_portal.settings]
+hidden_sections = ["portal-access-keys"]
+```
+
+(or `APIP_AP_SETTINGS_HIDDEN_SECTIONS=portal-access-keys` with the shipped `config.toml`) and restart the
+portal. Add `"webhooks"` to the list (comma-separated in the environment variable) to hide **Webhooks** too.
+This changes only the page: keys already made are still accepted, webhooks are still delivered, and both
+can still be managed through the REST API.
+
 ## Upgrading an existing database
 
 The keys live in two tables, `control_plane_key_groups` and `control_plane_keys`. A SQLite portal

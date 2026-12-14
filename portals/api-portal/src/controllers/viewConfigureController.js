@@ -275,12 +275,19 @@ const loadSettingsPage = async (req, res) => {
         };
         templateContent.currencies = CURRENCIES;
 
+        // A section in settings.hidden_sections is left out of the page, and its data isn't read.
+        const { hiddenSections } = config.settings;
+        const showWebhooks = !hiddenSections.includes('webhooks');
+        templateContent.showWebhooks = showWebhooks;
+
         let webhookSubscribers = [];
-        try {
-            const webhookSubscriberRecords = await whDao.list(orgId);
-            webhookSubscribers = webhookSubscriberRecords.map(r => new WebhookSubscriberDTO(r));
-        } catch (err) {
-            logger.warn('Failed to load webhook subscribers for settings page', { error: err.message });
+        if (showWebhooks) {
+            try {
+                const webhookSubscriberRecords = await whDao.list(orgId);
+                webhookSubscribers = webhookSubscriberRecords.map(r => new WebhookSubscriberDTO(r));
+            } catch (err) {
+                logger.warn('Failed to load webhook subscribers for settings page', { error: err.message });
+            }
         }
         templateContent.webhookSubscribers = webhookSubscribers;
         // Grouped by event-type prefix so the picker renders as categories rather than a
@@ -290,13 +297,13 @@ const loadSettingsPage = async (req, res) => {
             [...VALID_EVENT_TYPES].filter((type) => !HIDDEN_EVENT_TYPES.has(type)));
 
         // Control plane key groups with their keys: shown by name, last four characters and
-        // last use; never the key. No panel while Portal Access Keys are off or their tables
-        // are missing (src/utils/portalAccessKeys.js).
+        // last use; never the key. No panel while it is hidden, or Portal Access Keys are off or
+        // their tables are missing (src/utils/portalAccessKeys.js).
         let controlPlaneKeys = [];
         let showPortalAccessKeys = false;
         let controlPlaneKeysLoadError = false;
         try {
-            showPortalAccessKeys = await portalAccessKeys.isAvailable();
+            showPortalAccessKeys = !hiddenSections.includes('portal-access-keys') && await portalAccessKeys.isAvailable();
         } catch (err) {
             logger.warn('Could not tell whether Portal Access Keys are available', { error: err.message });
         }
@@ -316,6 +323,8 @@ const loadSettingsPage = async (req, res) => {
             }
         }
         templateContent.showPortalAccessKeys = showPortalAccessKeys;
+        // The menu heading over the two, left out when neither is shown.
+        templateContent.showIntegrations = showWebhooks || showPortalAccessKeys;
         templateContent.controlPlaneKeysLoadError = controlPlaneKeysLoadError;
         templateContent.controlPlaneKeyLimit = controlPlaneKeyService.MAX_GROUPS_PER_ORG;
         templateContent.controlPlaneKeys = controlPlaneKeys;
