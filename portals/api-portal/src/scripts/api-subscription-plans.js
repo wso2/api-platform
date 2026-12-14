@@ -102,6 +102,12 @@
           _plansRoot = document.getElementById('subscriptionPlans');
           readExistingSubscriptions();
           bindViewButtons();
+          // As when the page loads: the switch rules, and a suspended subscription's card (a switch
+          // between free plans keeps the subscription's status).
+          if (window.applyPlanSwitchRules) window.applyPlanSwitchRules();
+          (window.existingSubscriptions || []).forEach(function (sub) {
+            if (sub.status === 'INACTIVE') updateCardSuspendedState(sub.policyName || sub.subscriptionPlanName, true);
+          });
           return true;
         } catch (_) {
           return false;
@@ -347,6 +353,16 @@
         document.getElementById('apiUnsubDialog').style.display = 'flex';
       }
 
+      // What unsubscribing leaves open: a plan the API no longer offers (deprecated or withdrawn) can't
+      // be subscribed to again.
+      function resubscribeNote(planName) {
+        var card = Array.prototype.filter.call(document.querySelectorAll('#subscriptionPlans .aov-plan-card'),
+          function (c) { return c.dataset && c.dataset.policyName === planName; })[0];
+        var notOffered = card && card.querySelector('.aov-plan-badge--deprecated');
+        return notOffered ? 'This plan is no longer offered, so you can\'t subscribe to it again.'
+          : 'You can subscribe again at any time.';
+      }
+
       function askUnsub() {
         if (!_sub) return;
         _unsubAction = 'unsub';
@@ -358,7 +374,7 @@
         } else {
           desc = 'You\'ll lose access to this API, and its subscription token will stop working. '
             + (_sub.paid ? 'Usage up to now is billed on a final invoice. ' : '')
-            + 'You can subscribe again at any time.';
+            + resubscribeNote(_sub.policyName || _sub.subscriptionPlanName);
         }
         showUnsubDialog(
           { before: 'Unsubscribe from ', name: _sub.subscriptionPlanName, after: ' plan?', id: 'apiUnsubPlanName' },

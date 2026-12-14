@@ -155,8 +155,24 @@
       return n;
     }
     if (text === 'true' || text === 'false') return text === 'true';
-    if (/^[[{]/.test(text)) { try { return JSON.parse(text); } catch (e) { /* plain text */ } }
+    if (/^[[{]/.test(text)) {
+      try {
+        var parsed = JSON.parse(text);
+        // As for a single number: a nested number JSON can't carry (1e309 would be sent as null, and
+        // one past 2^53 changes) keeps the whole value as the text typed.
+        if (!jsonSafe(parsed)) return text;
+        return parsed;
+      } catch (e) { /* plain text */ }
+    }
     return text;
+  }
+
+  /* Whether every number at every level of a parsed JSON value survives being sent as it is. */
+  function jsonSafe(value) {
+    if (typeof value === 'number') return isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
+    if (Array.isArray(value)) return value.every(jsonSafe);
+    if (value && typeof value === 'object') return Object.keys(value).every(function (k) { return jsonSafe(value[k]); });
+    return true;
   }
 
   /* ── the one-line summary a condition row shows ── */
@@ -427,8 +443,8 @@
           var val = raw.trim();
           // A saved pair left as it was goes back as it was saved, its key's spaces, the value's
           // spaces and its type included; only edited or new keys are trimmed.
-          var untouched = row.dataset.savedText !== undefined && row.dataset.savedKey === rawKey
-            && raw === row.dataset.savedText;
+          var valueUntouched = row.dataset.savedText !== undefined && raw === row.dataset.savedText;
+          var untouched = valueUntouched && row.dataset.savedKey === rawKey;
           var k = untouched ? rawKey : rawKey.trim();
           if (!k && !val) return;
           if (!k) throw new Error('Each value of the condition ' + id + ' needs a key.');
@@ -437,13 +453,21 @@
             throw new Error('The key ' + POLICY_KEY + ' is reserved for the custom policy; use another key in ' + id + '.');
           }
           if (Object.prototype.hasOwnProperty.call(params, k)) throw new Error('The condition ' + id + ' has the key ' + k + ' twice.');
-          params[k] = untouched ? JSON.parse(row.dataset.savedValue) : parseValue(val);
+          // A value left as it was keeps its saved type, even when only its key was renamed.
+          params[k] = valueUntouched ? JSON.parse(row.dataset.savedValue) : parseValue(val);
         });
-        if (pName || pVersion) {
+        var savedPolicy = el.querySelector('.pln-policy-name').dataset.savedPolicy;
+        var saved = savedPolicy ? JSON.parse(savedPolicy) : null;
+        // A saved policy whose fields weren't changed goes back as it was saved: not re-checked (the
+        // API took it), and with no version added when it had none.
+        var policyUntouched = saved && pName === saved.name
+          && (pVersion === (saved.version || '') || (!saved.version && pVersion === 'v1'));
+        if (policyUntouched) {
+          params[POLICY_KEY] = saved;
+        } else if (pName || pVersion) {
           if (!POLICY_NAME.test(pName)) throw new Error('Enter the policy name, for example region-guard.');
           if (pVersion && !POLICY_VERSION.test(pVersion)) throw new Error('Enter a version such as v1.');
-          var savedPolicy = el.querySelector('.pln-policy-name').dataset.savedPolicy;
-          var policy = savedPolicy ? JSON.parse(savedPolicy) : {};
+          var policy = saved ? JSON.parse(savedPolicy) : {};
           policy.name = pName;
           policy.version = pVersion || policy.version || 'v1';
           params[POLICY_KEY] = policy;
@@ -1155,6 +1179,14 @@
   // Whether a save is in flight: the form stays open until it settles, and the page reloads with
   // the saved plan, so leaving for another plan meanwhile would lose that one's draft.
   var savingPlan = false;
+  // While a plan is being saved, Settings' other panels (the sidebar, and the billing and meter set-up
+  // links) can't be opened: the save ends by reloading the plans, which would discard a draft
+  // started on another panel meanwhile.
+  document.addEventListener('click', function (e) {
+    if (!savingPlan) return;
+    var link = e.target.closest && e.target.closest('.cfg-nav-item, a[href^="#cfg-"]');
+    if (link) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
   // Whether the conditions were changed since the form opened: untouched conditions of a saved plan
   // are left out of the save without being read or checked again.
   var conditionsChanged = false;

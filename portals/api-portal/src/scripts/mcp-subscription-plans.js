@@ -85,6 +85,12 @@
           _plansRoot = document.getElementById('subscriptionPlans');
           readExistingSubscriptions();
           bindViewButtons();
+          // As when the page loads: the switch rules, and a suspended subscription's card (a switch
+          // between free plans keeps the subscription's status).
+          if (window.applyPlanSwitchRules) window.applyPlanSwitchRules();
+          (window.existingSubscriptions || []).forEach(function (sub) {
+            if (sub.status === 'INACTIVE') updateCardSuspendedState(sub.policyName || sub.subscriptionPlanName, true);
+          });
           return true;
         } catch (_) {
           return false;
@@ -308,7 +314,7 @@
 
       var UNSUB_DEFAULTS = {
         title: function (planName) { return { before: 'Unsubscribe from ', name: planName, after: ' plan?', id: 'mcpUnsubPlanName' }; },
-        desc: 'You\'ll lose access to this MCP server, and its subscription token will stop working. You can subscribe again at any time.',
+        desc: 'You\'ll lose access to this MCP server, and its subscription token will stop working.',
         confirm: 'Unsubscribe',
       };
 
@@ -338,17 +344,27 @@
         document.getElementById('mcpUnsubDialog').style.display = 'flex';
       }
 
+      // What unsubscribing leaves open: a plan the API no longer offers (deprecated or withdrawn) can't
+      // be subscribed to again.
+      function resubscribeNote(planName) {
+        var card = Array.prototype.filter.call(document.querySelectorAll('#subscriptionPlans .aov-plan-card'),
+          function (c) { return c.dataset && c.dataset.policyName === planName; })[0];
+        var notOffered = card && card.querySelector('.aov-plan-badge--deprecated');
+        return notOffered ? 'This plan is no longer offered, so you can\'t subscribe to it again.'
+          : 'You can subscribe again at any time.';
+      }
+
       function askUnsub() {
         if (!_sub) return;
         _unsubAction = 'unsub';
         _switchArgs = null;
-        var desc = UNSUB_DEFAULTS.desc;
+        var desc = UNSUB_DEFAULTS.desc + ' ' + resubscribeNote(_sub.policyName || _sub.subscriptionPlanName);
         if (_sub.paid && _sub.byUsage === false) {
           desc = 'Your subscription will remain active until '
             + (_sub.periodEnd ? formatBillingDate(_sub.periodEnd) : 'the end of the period') + '.';
         } else if (_sub.paid) {
           desc = 'You\'ll lose access to this MCP server, and its subscription token will stop '
-            + 'working. Usage up to now is billed on a final invoice. You can subscribe again at any time.';
+            + 'working. Usage up to now is billed on a final invoice. ' + resubscribeNote(_sub.policyName || _sub.subscriptionPlanName);
         }
         showUnsubDialog(
           UNSUB_DEFAULTS.title(_sub.subscriptionPlanName),
