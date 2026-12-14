@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -324,6 +325,51 @@ func TestService_CreatePublishesClusterThenRecordAndTellsReplicas(t *testing.T) 
 	assert.Equal(t, eventhub.EventTypeBackend, f.events.sent[0].EventType)
 	assert.Equal(t, "CREATE", f.events.sent[0].Action)
 	assert.Equal(t, stored.UUID, f.events.sent[0].EntityID)
+}
+
+// The Backend records travel in one policy-xDS response, so a write that would take them over the
+// catalog budget is refused before anything is stored; a write that does not grow them is allowed
+// even over it, so a catalog that is too big can still shrink.
+func TestService_CatalogSizeIsBounded(t *testing.T) {
+	f := newFixture(t)
+	assert.Equal(t, 8<<20, f.svc.maxCatalogBytes, "half of the 16 MiB policy-xDS response")
+
+	_, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+	all, err := f.db.GetAllBackends()
+	require.NoError(t, err)
+	oneBackend, err := catalogBytes(all)
+	require.NoError(t, err)
+	f.svc.maxCatalogBytes = oneBackend + 10
+	f.rec.take()
+
+	_, err = f.svc.Create(yamlReq(tenantB))
+	var invalid *ValidationError
+	require.ErrorAs(t, err, &invalid)
+	require.ErrorIs(t, err, ErrValidation)
+	require.Len(t, invalid.Errors, 1)
+	assert.Equal(t, "spec", invalid.Errors[0].Field)
+	assert.Contains(t, invalid.Errors[0].Message, fmt.Sprintf("more than the %d allowed", oneBackend+10))
+	_, err = f.svc.Get("tenant-b")
+	assert.ErrorIs(t, err, ErrNotFound, "a refused create stores nothing")
+	assert.Empty(t, f.rec.take(), "and publishes nothing")
+
+	longer := strings.Replace(tenantA, "basePath: /v1", "basePath: /v1/"+strings.Repeat("a", 64), 1)
+	_, err = f.svc.Update("tenant-a", yamlReq(longer))
+	require.ErrorAs(t, err, &invalid)
+	kept, err := f.svc.Get("tenant-a")
+	require.NoError(t, err)
+	assert.Equal(t, "/v1", *kept.Configuration.Spec.BasePath, "a refused update keeps the stored Backend")
+
+	// Over the budget already: a write that shrinks the records is allowed, one that grows them
+	// is not.
+	f.svc.maxCatalogBytes = 10
+	unlabelled := strings.Replace(tenantA, "  labels:\n    team: orders\n", "", 1)
+	require.NotEqual(t, tenantA, unlabelled)
+	_, err = f.svc.Update("tenant-a", yamlReq(unlabelled))
+	require.NoError(t, err)
+	_, err = f.svc.Update("tenant-a", yamlReq(tenantA))
+	require.ErrorAs(t, err, &invalid)
 }
 
 func TestService_DuplicateNameConflicts(t *testing.T) {
@@ -1291,10 +1337,14 @@ func TestSyncer_ABackgroundPublishReleasesWithdrawnClusters(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, listable(f.svc.syncer, "tenant-a"), "the withdrawal failed, so the cluster stays")
 
-	f.rec.failSnapshots = 1 // tenant-b is stored but not installed
+	// tenant-b is stored but not installed, and the foreground re-push fails too, so nothing in
+	// the foreground completes the withdrawal: only the background publish below can.
+	f.rec.failSnapshots = 1
+	f.rec.failPushes = 1
 	_, err = f.svc.Create(yamlReq(tenantB))
 	require.NoError(t, err)
 	f.rec.take()
+	require.True(t, listable(f.svc.syncer, "tenant-a"), "the withdrawal is still pending")
 
 	// Another change's snapshot, applied with the real after-apply hook, holds tenant-b's cluster
 	// and tenant-a's, which its record may still name.
@@ -1306,7 +1356,12 @@ func TestSyncer_ABackgroundPublishReleasesWithdrawnClusters(t *testing.T) {
 	listed := f.svc.syncer.ClusterView().ListBackends()
 	require.Len(t, listed, 1)
 	assert.Equal(t, "tenant-b", listed[0].GetHandle())
-	assert.Contains(t, f.rec.take(), "snapshot[tenant-b,]")
+	// The other change's snapshot still held tenant-a's cluster; the background publish's release
+	// came after it.
+	ops := f.rec.take()
+	held, released := slices.Index(ops, "snapshot[tenant-a,tenant-b,]"), slices.Index(ops, "snapshot[tenant-b,]")
+	require.NotEqual(t, -1, held, "ops: %v", ops)
+	assert.Greater(t, released, held, "ops: %v", ops)
 }
 
 // listableLocked reports whether a cluster listing would include a revision of the named Backend:

@@ -19,6 +19,7 @@
 package backend
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -27,6 +28,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
@@ -145,6 +148,9 @@ type Service struct {
 	gatewayID      string
 	logger         *slog.Logger
 	now            func() time.Time
+	// maxCatalogBytes bounds the encoded size of every Backend's record together
+	// (maxBackendCatalogBytes; tests lower it).
+	maxCatalogBytes int
 }
 
 // ServiceConfig carries the Service's collaborators.
@@ -170,18 +176,81 @@ func NewService(cfg ServiceConfig) *Service {
 		validator = config.NewBackendValidator(nil)
 	}
 	return &Service{
-		db:             cfg.DB,
-		parser:         config.NewParser(),
-		validator:      validator,
-		routing:        config.BuildBackendRoutingIndex(cfg.PolicyDefinitions),
-		latestVersions: config.BuildLatestVersionIndex(cfg.PolicyDefinitions),
-		deployedAPIs:   cfg.DeployedRestAPIs,
-		syncer:         cfg.Syncer,
-		events:         cfg.Events,
-		gatewayID:      cfg.GatewayID,
-		logger:         logger,
-		now:            time.Now,
+		db:              cfg.DB,
+		parser:          config.NewParser(),
+		validator:       validator,
+		routing:         config.BuildBackendRoutingIndex(cfg.PolicyDefinitions),
+		latestVersions:  config.BuildLatestVersionIndex(cfg.PolicyDefinitions),
+		deployedAPIs:    cfg.DeployedRestAPIs,
+		syncer:          cfg.Syncer,
+		events:          cfg.Events,
+		gatewayID:       cfg.GatewayID,
+		logger:          logger,
+		now:             time.Now,
+		maxCatalogBytes: maxBackendCatalogBytes,
 	}
+}
+
+// maxBackendCatalogBytes bounds the encoded size of the Backend records together. They reach the
+// policy engine in the one lazy-resource response every lazy resource kind shares, and policy xDS
+// caps a response at 16 MiB (policyXDSMaxMessageSize); half of that is left for the other kinds.
+// A write that would take the records over it is refused, so a stored Backend never makes that
+// response undeliverable. Writes on two replicas at once can overshoot it by those writes, which
+// the other half absorbs.
+const maxBackendCatalogBytes = 8 << 20
+
+// checkCatalogSize refuses a create or update that would take the Backend records over
+// maxCatalogBytes. A write that does not grow them is allowed even over it, so a catalog that is
+// already too big can still shrink.
+func (s *Service) checkCatalogSize(candidate *models.StoredBackend) error {
+	all, err := s.db.GetAllBackends()
+	if err != nil {
+		return fmt.Errorf("reading backends to check the catalog size: %w", err)
+	}
+	after := make([]*models.StoredBackend, 0, len(all)+1)
+	for _, backend := range all {
+		if backend.GetHandle() != candidate.GetHandle() {
+			after = append(after, backend)
+		}
+	}
+	after = append(after, candidate)
+	afterBytes, err := catalogBytes(after)
+	if err != nil {
+		return err
+	}
+	if afterBytes <= s.maxCatalogBytes {
+		return nil
+	}
+	beforeBytes, err := catalogBytes(all)
+	if err != nil {
+		return err
+	}
+	if afterBytes <= beforeBytes {
+		return nil
+	}
+	return &ValidationError{Errors: []config.ValidationError{{Field: "spec", Message: fmt.Sprintf(
+		"the gateway's Backends would take %d bytes of configuration, more than the %d allowed; "+
+			"delete Backends that are no longer used, or shorten basePath and labels", afterBytes, s.maxCatalogBytes)}}}
+}
+
+// catalogBytes is the encoded size of the Backends' records as the lazy-resource response carries
+// them: JSON turned into a protobuf Struct.
+func catalogBytes(backends []*models.StoredBackend) (int, error) {
+	records := make([]interface{}, 0, len(backends))
+	for _, backend := range backends {
+		resource := Resource(backend)
+		records = append(records, map[string]interface{}{
+			"id": resource.ID, "resource_type": resource.ResourceType, "resource": resource.Resource})
+	}
+	raw, err := json.Marshal(map[string]interface{}{"resources": records})
+	if err != nil {
+		return 0, fmt.Errorf("encoding backend records: %w", err)
+	}
+	var encoded structpb.Struct
+	if err := encoded.UnmarshalJSON(raw); err != nil {
+		return 0, fmt.Errorf("encoding backend records: %w", err)
+	}
+	return proto.Size(&encoded), nil
 }
 
 // Request is the payload of a create or update.
@@ -225,6 +294,9 @@ func (s *Service) Create(req Request) (*models.StoredBackend, error) {
 		return nil, fmt.Errorf("failed to generate backend ID: %w", err)
 	}
 	stored := &models.StoredBackend{UUID: id.String(), Configuration: *cfg, Origin: req.Origin}
+	if err := s.checkCatalogSize(stored); err != nil {
+		return nil, err
+	}
 	if err := s.db.SaveBackend(stored); err != nil {
 		return nil, err
 	}
@@ -251,6 +323,9 @@ func (s *Service) Update(name string, req Request) (*models.StoredBackend, error
 		Configuration: *cfg,
 		Origin:        existing.Origin,
 		CreatedAt:     existing.CreatedAt,
+	}
+	if err := s.checkCatalogSize(updated); err != nil {
+		return nil, err
 	}
 	if err := s.db.UpdateBackend(updated); err != nil {
 		if storage.IsNotFoundError(err) {

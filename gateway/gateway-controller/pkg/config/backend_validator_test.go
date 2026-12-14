@@ -189,6 +189,33 @@ func TestBackendValidator_EnvelopeAndLabels(t *testing.T) {
 	assert.Contains(t, got, "metadata.labels")
 }
 
+// A basePath may not carry a query or fragment delimiter, or anything else outside the path
+// characters; the shared rule's error alone answers a basePath it refuses.
+func TestBackendValidator_BasePathHasOnlyPathCharacters(t *testing.T) {
+	for _, bad := range []string{"/a?", "/a#", "/v1/items?", "/a ", "/a\u00e9"} {
+		e := validBackend()
+		e.Spec.BasePath = &bad
+		errs := NewBackendValidator(nil).Validate(e)
+		require.Len(t, errs, 1, bad)
+		assert.Equal(t, "spec.basePath", errs[0].Field, bad)
+		assert.Contains(t, errs[0].Message, "'?', '#'", bad)
+	}
+	for _, good := range []string{"/a", "/v1/items", "/a.b~c", "/a%20b", "/a:b@c"} {
+		e := validBackend()
+		e.Spec.BasePath = &good
+		assert.Empty(t, NewBackendValidator(nil).Validate(e), good)
+	}
+	e := validBackend()
+	e.Spec.BasePath = nil
+	assert.Empty(t, NewBackendValidator(nil).Validate(e), "an omitted basePath is root")
+
+	trailing := "/v1/"
+	e.Spec.BasePath = &trailing
+	errs := NewBackendValidator(nil).Validate(e)
+	require.Len(t, errs, 1)
+	assert.Contains(t, errs[0].Message, "must not end with '/'")
+}
+
 func TestBackendValidator_MessagesNameTheBackendsFields(t *testing.T) {
 	e := validBackend()
 	e.Spec.Endpoints = []backendEndpoint{{Url: "http://orders-tenant-a:9080/v1"}}

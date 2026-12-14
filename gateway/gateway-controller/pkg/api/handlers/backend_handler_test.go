@@ -411,6 +411,16 @@ func TestBackendHandlers_DatabaseFailureIs500(t *testing.T) {
 	require.True(t, blocked)
 	assert.Equal(t, http.StatusInternalServerError, status)
 	assert.Equal(t, "Failed to verify certificate references", resp.Message)
+
+	// A 409 the deployed-API check found still answers, with its references, when the Backends
+	// cannot be read; for the identity check too.
+	apiConflict := api.ErrorResponse{Status: "error", Message: "certificate 'billing-ca' is referenced by API 'orders'"}
+	for _, identity := range []bool{false, true} {
+		resp, status, blocked = s.certificateDeleteConflict("billing-ca", identity, apiConflict, http.StatusConflict, true)
+		require.True(t, blocked)
+		assert.Equal(t, http.StatusConflict, status)
+		assert.Equal(t, apiConflict, resp)
+	}
 }
 
 // A refused delete lists each referencing API, naming the kind when it is not a REST API and the

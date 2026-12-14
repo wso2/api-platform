@@ -111,6 +111,11 @@ func TestDeniedPrefixes_MatchesThePolicy(t *testing.T) {
 		"loopback only":                {BlockLoopback: true},
 		"allow carve-out covers a /8":  {BlockPrivate: true, AllowCIDRs: []*net.IPNet{cidrOf(t, "10.0.0.0/8")}},
 		"IPv4 network in 16-byte form": {DenyCIDRs: []*net.IPNet{{IP: net.ParseIP("198.51.100.0"), Mask: net.CIDRMask(120, 128)}}},
+		// IPv6 networks that contain the IPv4-mapped block, which the policy checks as IPv4.
+		"every IPv6 address denied":            {DenyCIDRs: []*net.IPNet{cidrOf(t, "::/0")}},
+		"IPv6 network around the mapped block": {DenyCIDRs: []*net.IPNet{cidrOf(t, "::/64"), cidrOf(t, "::fffe:0:0/95")}},
+		"IPv6 and IPv4 denies together": {DenyCIDRs: []*net.IPNet{cidrOf(t, "::/0"), cidrOf(t, "93.184.216.0/24")},
+			AllowCIDRs: []*net.IPNet{cidrOf(t, "2606:4700::/32")}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			prefixes := policy.DeniedPrefixes()

@@ -6272,7 +6272,7 @@ components:
         basePath:
           type: string
           description: Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with '/' and must not end with '/'; omit for root.
-          pattern: '^/[a-zA-Z0-9\-._~!$&''()*+,;=:@%/]*[^/]$'
+          pattern: '^/[a-zA-Z0-9\-._~!$&''()*+,;=:@%/]*[a-zA-Z0-9\-._~!$&''()*+,;=:@%]$'
           example: /v1
         timeout:
           $ref: "#/components/schemas/UpstreamTimeout"

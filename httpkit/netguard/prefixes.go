@@ -34,6 +34,9 @@ import (
 //   - the same IPv4 ranges embedded in 6to4 (2002::/16) and NAT64 (64:ff9b::/96) addresses, which
 //     the policy refuses whatever AllowCIDRs says about the IPv6 address itself.
 //
+// IPv6 ranges never cover IPv4-mapped addresses: the policy checks such an address as IPv4, so an
+// IPv6 network such as ::/0 does not refuse it there, and its range form leaves ::ffff:0:0/96 out.
+//
 // The zero Policy refuses every address and has no range form; it returns nil, as does a policy
 // that refuses nothing.
 func (p Policy) DeniedPrefixes() []netip.Prefix {
@@ -78,9 +81,16 @@ func (p Policy) DeniedPrefixes() []netip.Prefix {
 		}
 	}
 
+	// IPv6 deny ranges also skip the IPv4-mapped block; the IPv4 ranges add their mapped forms.
+	ipv6Holes := append(holes[:len(holes):len(holes)], ipv4MappedPrefix)
+
 	var out []netip.Prefix
 	for _, prefix := range deny {
-		for _, kept := range subtractPrefixes(prefix, holes) {
+		cut := holes
+		if !prefix.Addr().Is4() {
+			cut = ipv6Holes
+		}
+		for _, kept := range subtractPrefixes(prefix, cut) {
 			out = append(out, kept)
 			if kept.Addr().Is4() {
 				v4 := kept.Addr().As4()
@@ -94,6 +104,9 @@ func (p Policy) DeniedPrefixes() []netip.Prefix {
 	}
 	return out
 }
+
+// ipv4MappedPrefix is ::ffff:0:0/96, the IPv4-mapped IPv6 addresses.
+var ipv4MappedPrefix = netip.MustParsePrefix("::ffff:0:0/96")
 
 // prefixOf converts a net.IPNet into a netip.Prefix, with IPv4 networks in their 4-byte form.
 func prefixOf(cidr *net.IPNet) (netip.Prefix, bool) {
