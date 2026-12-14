@@ -1,0 +1,491 @@
+# Feature Specification: Global Backends (phase 1, gateway)
+
+**Feature Branch**: `001-global-backends`. The spec was written after the fact; the code is on
+`feature/global-dynamic-endpoints` and the PRs listed in `plan.md`.
+**Created**: 2026-12-14
+**Status**: Draft (retroactive; the implementation is in review)
+**Input**: Design discussion wso2/api-platform discussion #4177 and its final-plan comment,
+tracking issue wso2/api-platform#4269, and the full design exported on 2026-12-11.
+
+## Background
+
+Today each API carries its own copy of its backend's URL, TLS settings and timeout. When ten APIs
+share one backend, changing that backend means editing and redeploying ten APIs. The built-in
+dynamic routing policy can only target upstream definitions declared inside the same API.
+
+It also fails silently in two cases:
+
+- A target that names no definition deploys fine, and every request then gets an empty 503.
+- On an API with no upstream definitions and no sandbox, the policy is ignored. Requests reach the
+  main upstream.
+
+A **Backend** is a named upstream that the gateway holds once, outside any API. APIs refer to it
+by name. A change to the Backend reaches every API that routes to it, with no API edit or
+redeploy.
+
+## User Scenarios & Testing *(mandatory)*
+
+### User Story 1 - Manage a gateway-wide Backend (Priority: P1)
+
+A platform team defines a backend once on the gateway: its name, endpoints, weights, base path,
+connection timeout, TLS settings and labels. They list, read, replace and delete it later.
+
+**Why this priority**: Every other story needs a Backend to exist.
+
+**Independent Test**: Create, read, list, replace and delete a Backend through the gateway's
+management interface, and check each field and each refusal. No API is needed.
+
+**Acceptance Scenarios**:
+
+1. **Given** an administrator and a valid Backend definition, **When** they create it, **Then**
+   the gateway stores it and answers 201. The answer holds the Backend and the location of the
+   new Backend.
+2. **Given** a Backend named `orders`, **When** an administrator creates another Backend named
+   `orders`, **Then** the gateway refuses it as a conflict (409).
+3. **Given** a definition with an invalid name, mixed `http` and `https` endpoints, an endpoint
+   without a host, an endpoint URL with a username or password, or a wrong kind or version,
+   **When** it is submitted, **Then** the gateway refuses it (400) and names each field at fault.
+4. **Given** the gateway's network access control denies an endpoint's destination, **When** the
+   Backend is created or replaced, **Then** the gateway refuses it (400). The answer names the
+   field, never the URL.
+5. **Given** a user with only the developer role, **When** they list or read Backends, **Then**
+   they succeed. **When** they create, replace or delete one, **Then** they are refused.
+6. **Given** a Backend `orders`, **When** an administrator replaces it with a definition whose name
+   is `orders-v2`, **Then** the gateway refuses it (400): a Backend cannot be renamed.
+7. **Given** a request body larger than the gateway's limit, **When** it is sent to create or
+   replace a Backend, **Then** the gateway refuses it as too large (413).
+
+---
+
+### User Story 2 - Use a Backend as an API's own upstream (Priority: P1)
+
+An API developer names a shared Backend as the API's main or sandbox upstream instead of copying
+its URL into the API.
+
+**Why this priority**: This is the most direct way to share one backend across many APIs, and it
+needs no policy.
+
+**Independent Test**: Deploy an API whose main upstream reference names a Backend. Check the 400
+before the Backend exists, the routing after it exists, and the precedence of the API's own
+upstream definition.
+
+**Acceptance Scenarios**:
+
+1. **Given** no upstream definition and no Backend named `orders`, **When** an API whose main
+   upstream reference is `orders` is deployed, **Then** the gateway refuses it (400). The answer
+   names `spec.upstream.main.ref` and says no Backend of that name exists, and nothing is
+   deployed.
+2. **Given** a Backend `orders` with no base path, **When** the same API is deployed and called,
+   **Then** the request reaches the Backend with the API-relative path, for example `/items`.
+3. **Given** a Backend `orders` with base path `/v1`, **When** the API with context
+   `/orders/v1.0` is called at `/orders/v1.0/items`, **Then** the Backend receives `/v1/items`.
+4. **Given** an API that has its own upstream definition named `orders`, **When** a Backend
+   `orders` also exists, **Then** the API's requests go to its own definition, never to the
+   Backend.
+5. **Given** a templated Backend, **When** an API names it as its upstream, **Then** the API
+   deploys with a `BACKEND_TEMPLATED` warning on that field. The requests that use that upstream
+   get the generic 503, unless a custom policy supplies a valid key.
+6. **Given** an API of a kind other than REST API, **When** its upstream reference names a
+   Backend, **Then** the reference is treated as naming one of the API's own definitions, as
+   before.
+
+---
+
+### User Story 3 - Change a Backend without touching the APIs that use it (Priority: P1)
+
+Operations change a Backend's endpoints, weights, TLS settings, timeout or base path once.
+Every API that routes to it follows, with no API edit or redeploy.
+
+**Why this priority**: This is the problem the feature exists to solve.
+
+**Independent Test**: With an API routed to a Backend, replace the Backend's endpoints, then call
+the API and confirm the new endpoints receive the traffic. The API's stored configuration stays
+unchanged.
+
+**Acceptance Scenarios**:
+
+1. **Given** an API that routes to Backend `orders`, **When** an administrator replaces the
+   Backend's endpoint URL, **Then** the API's later requests reach the new endpoint, and the API
+   is neither edited nor redeployed.
+2. **Given** a Backend update in progress, **When** requests arrive, **Then** no request combines
+   one version's base path with another version's endpoints.
+3. **Given** a change to a Backend's labels or display name only, **When** it is applied,
+   **Then** no new revision is made and routing is unchanged.
+
+---
+
+### User Story 4 - The gateway protects Backends that APIs depend on (Priority: P2)
+
+A platform team cannot delete a Backend that a deployed API names as a fixed target. They also
+cannot delete a certificate that a Backend's TLS settings name.
+
+**Why this priority**: Without the guard, one delete would break every API that names the
+Backend.
+
+**Independent Test**: Deploy an API that names a Backend. Try to delete the Backend, then delete
+the API and try again.
+
+**Acceptance Scenarios**:
+
+1. **Given** a deployed API whose `spec.upstream.main.ref` names Backend `orders`, **When** an
+   administrator deletes `orders`, **Then** the gateway refuses (409). It lists the API and the
+   field, and the API keeps serving.
+2. **Given** a deployed API whose dynamic routing policy's `targetUpstream` names `orders`,
+   **When** an administrator deletes `orders`, **Then** the gateway refuses (409) and names the
+   API and the policy field.
+3. **Given** the only API that named `orders` is deleted, **When** the administrator deletes
+   `orders`, **Then** the delete succeeds (200).
+4. **Given** an API with its own upstream definition named `orders`, **When** the Backend `orders`
+   is deleted, **Then** that API does not block the delete.
+5. **Given** a Backend whose TLS settings name a certificate, **When** an administrator deletes
+   that certificate, **Then** the gateway refuses (409) and names the Backend.
+
+---
+
+### User Story 5 - Route to a fixed Backend with the built-in dynamic routing policy (Priority: P2)
+
+An API developer sends every request of an API, or of one operation, to a named Backend through
+the built-in dynamic-endpoint policy's `targetUpstream` parameter (policy version 1.1.0).
+
+**Why this priority**: It lets one operation of an API use a shared Backend. It also turns the
+policy's two silent failures into clear ones.
+
+**Independent Test**: Attach the policy with `targetUpstream` naming a Backend that does not exist
+yet. Call the API, create the Backend, then call it again.
+
+**Acceptance Scenarios**:
+
+1. **Given** an API whose policy's `targetUpstream` names `tenant-b`, and no Backend or definition
+   of that name, **When** the API is deployed, **Then** the deploy succeeds. **When** it is
+   called, **Then** the answer is 503 with code 905008, the message
+   `The request could not be processed.` and an `x-error-id` header.
+2. **Given** the Backend `tenant-b` is then created, **When** the API is called, **Then** the
+   request reaches the Backend under the Backend's base path, with no API redeploy.
+3. **Given** the API has an upstream definition named `tenant-b`, **When** the API is called,
+   **Then** the request goes to that definition, as in policy version 1.0.
+4. **Given** a policy configuration with any parameter other than `targetUpstream`, **When** it is
+   deployed, **Then** the gateway refuses it.
+
+---
+
+### User Story 6 - Route per request through a custom policy (Priority: P3)
+
+A platform team routes each request to a Backend chosen from the request context, for example a
+tenant header or a token claim. They do this with a custom policy built on the policy SDK. The
+same mechanism serves templated Backends, whose host carries a key that the policy supplies, such
+as `https://api-{env}.example.com`.
+
+**Why this priority**: The built-in policy does not route per request (decision 3). Teams that
+need it build a custom policy; the reference is `dynamic-backend-router`.
+
+**Independent Test**: Build a gateway with a custom policy that sets a Backend name per request.
+Check that requests reach the chosen Backend, and that an unknown or refused choice gets the
+generic 503.
+
+**Acceptance Scenarios**:
+
+1. **Given** a custom policy that chooses Backend `tenant-acme` for a request, **When** that
+   Backend exists, **Then** the request reaches it. A Backend created later is reachable with no
+   API redeploy.
+2. **Given** the chosen Backend does not exist, was deleted during the request, or changed after
+   the policy checked it, **When** the request is routed, **Then** the answer is the generic 503
+   (905008). The log records the Backend name and the reason under the error ID.
+3. **Given** a templated Backend, **When** a policy supplies no valid key, or a key whose host the
+   access control denies, **Then** the request gets the generic 503 and never reaches any host.
+4. **Given** a client sends the internal header that carries a templated host, **When** the
+   request is routed, **Then** the gateway removes or overwrites it, so a client can never choose
+   the host.
+
+---
+
+### User Story 7 - Manage Backends through every gateway channel (Priority: P3)
+
+Operations manage Backends the same way as other gateway resources:
+
+- with the `ap` CLI;
+- as files on an immutable gateway;
+- as Kubernetes custom resources through the gateway operator;
+- on gateways with several controller replicas.
+
+**Why this priority**: Phase 1 targets on-premises gateways, which use all of these channels.
+
+**Independent Test**: Apply a Backend file with the CLI. Start an immutable gateway with Backend
+and API files. Apply a Backend resource and a REST API resource on Kubernetes in either order.
+Change a Backend on one replica and route through another.
+
+**Acceptance Scenarios**:
+
+1. **Given** a Backend file, **When** it is applied with `ap gateway apply -f`, **Then** the
+   Backend is created, or updated if one of that name exists.
+2. **Given** an immutable gateway whose artifact directory holds an API and the Backend it names,
+   **When** the gateway starts, **Then** it creates the Backends before the APIs, so the API
+   serves from the start.
+3. **Given** a REST API resource whose upstream names a Backend resource not yet applied on
+   Kubernetes, **When** it is reconciled, **Then** it is marked not programmed with reason
+   `BackendNotFound`. It is deployed again once the Backend resource is programmed.
+4. **Given** a Backend resource whose delete the gateway refuses (409), **When** it is deleted on
+   Kubernetes, **Then** it stays terminating until no API names it.
+5. **Given** two controller replicas, **When** a Backend is changed through one, **Then** the
+   other applies the change too.
+
+---
+
+### User Story 8 - Audit Backend changes (Priority: P3)
+
+A security officer sees who created, replaced or deleted a Backend, in the same audit outputs as
+other gateway resources.
+
+**Why this priority**: The delivery checklist requires audit records for changes to new
+resources.
+
+**Independent Test**: With audit enabled, create, replace and delete a Backend, and read the
+audit output.
+
+**Acceptance Scenarios**:
+
+1. **Given** audit is enabled, **When** a Backend is created, replaced or deleted, **Then** one
+   record per change is written, with resource type `backend`, the Backend's name and the user.
+2. **Given** audit is enabled, **When** a change is refused with 400, 404 or 409, **Then** no
+   record is written. A change that fails with an internal error is recorded as failed.
+3. **Given** audit is disabled (the default), **When** Backends change, **Then** nothing is
+   recorded.
+
+---
+
+### Edge Cases
+
+- **Same name.** An API has an upstream definition with the same name as a Backend. The API's
+  definition always wins, for upstream references and for `targetUpstream`. Creating a Backend
+  never redirects such an API.
+- **Undeploy.** An API whose reference names a missing Backend is never blocked from being
+  undeployed.
+- **In-flight change.** A Backend is deleted, or changes revision, while a request is being
+  routed to it. The request gets the generic 503 (`revision_changed`, or deleted during the
+  request). It never reaches the wrong endpoints.
+- **Update window.** During a Backend update, the router and the policy engine apply the change at
+  different moments. A request can briefly get a 503 with no error code. No bound on this window
+  is specified (see Open Questions).
+- **Templated hosts.** A key expands to a host that does not resolve, resolves only to refused
+  addresses, or does not fit in the full DNS cache. The request gets a 503.
+- **Missing table.** A gateway on PostgreSQL or SQL Server starts without the Backends table. The
+  controller refuses to start.
+- **Storage without Backend support.** The storage cannot hold Backends. Every Backend operation
+  answers 503 "Global backends are not available on this gateway".
+- **Behaviour change.** An existing API uses dynamic-endpoint v1 with no upstream definitions and
+  no sandbox, and its `targetUpstream` names nothing. With v1.1.0 it gets 503 (905008), where v1.0
+  sent the request to the main upstream.
+- **Rollback.** A gateway is rolled back to a release without Backends while an API's upstream
+  reference names a Backend. The older controller refuses that API at startup and, with its
+  default settings, does not start. Such APIs must be changed first.
+- **Replica races.** A Backend delete races an API deploy, or a certificate delete races a Backend
+  write, on different replicas. The guards are not atomic across replicas. This is a known
+  limitation, the same as the existing API guards.
+- **Per-request choices.** A Backend chosen only per request by a custom policy, or named only by
+  a gateway-config default, does not block a delete. Those requests get 503 afterwards.
+- **Immutable gateway with TLS.** An immutable gateway cannot load certificates. A Backend whose
+  TLS names one fails to load, and the error names the field and the certificate.
+
+## Requirements *(mandatory)*
+
+### Functional Requirements
+
+**Backend resource and management**
+
+- **FR-001**: Administrators MUST be able to create, list, read, replace and delete Backends. A
+  Backend is a named upstream held by one gateway and available to every API on that gateway.
+- **FR-002**: A Backend name MUST be 3–40 characters of lowercase letters and digits, with single
+  hyphens between them. It MUST be unique on its gateway and MUST NOT change after creation.
+- **FR-003**: A Backend definition MUST support:
+  - one or more endpoints, each with a relative weight from 0 to 100 (an unset or 0 weight counts
+    as 1);
+  - an optional base path;
+  - an optional connection timeout;
+  - optional TLS settings: a client identity, trusted CAs and host-name verification;
+  - an optional display name (up to 253 characters) and description (up to 1023 characters);
+  - optional labels.
+- **FR-004**: The system MUST refuse an invalid Backend definition and name each field at fault.
+  This covers:
+  - the wrong kind or version;
+  - an invalid name;
+  - endpoints that mix schemes;
+  - an endpoint without a host, or with a path, query, fragment, username or password;
+  - TLS settings that name certificates the gateway does not have.
+- **FR-005**: The system MUST check every Backend endpoint against the gateway's network access
+  control on create, on replace, at startup and on replica sync.
+  - A refused endpoint MUST be reported by field, never by URL.
+  - A stored Backend that the access control does not permit MUST NOT be served.
+- **FR-006**: Only administrators MUST be able to change Backends. Administrators and developers
+  MUST be able to read them.
+- **FR-007**: The system MUST refuse a Backend request body larger than its limit.
+- **FR-008**: Every Backend operation MUST answer "service unavailable" when the gateway's storage
+  cannot hold Backends.
+
+**How APIs reach Backends**
+
+- **FR-009**: A REST API's main or sandbox upstream reference MUST be able to name a Backend.
+  - This applies only when the API has no upstream definition of that name.
+  - An upstream definition of that name MUST always take precedence over a Backend.
+- **FR-010**: The system MUST refuse to deploy an API whose upstream reference names neither one
+  of its upstream definitions nor an existing Backend. The refusal MUST name the field. The system
+  MUST NOT refuse an undeploy for this reason.
+- **FR-011**: Only REST APIs MUST be able to name a Backend in their upstream reference. Other API
+  kinds keep references to their own definitions only.
+- **FR-012**: The built-in dynamic routing policy (version 1.1.0) MUST accept a Backend name in its
+  fixed-target parameter.
+  - The API's own upstream definition of that name MUST take precedence.
+  - A name that matches neither MUST be accepted at deploy and MUST fail closed per request until
+    a Backend of that name exists.
+  - The policy MUST accept no other parameter.
+- **FR-013**: The policy SDK MUST let a custom policy:
+  - look up a Backend by name;
+  - route a request to it, optionally pinned to the revision the policy checked;
+  - supply a key for a templated Backend;
+  - check a templated host against the gateway's access control.
+
+**Templated Backends**
+
+- **FR-014**: A Backend MAY be templated. It then has exactly one endpoint, and the first label of
+  that endpoint's host holds a placeholder that its author names.
+  - The key a policy supplies MUST fill that one DNS label only.
+  - A client MUST NOT be able to choose the host.
+- **FR-015**: An API whose upstream names a templated Backend MUST deploy with a warning on that
+  field. Its requests MUST fail closed unless a policy supplies a valid key.
+- **FR-016**: The number of distinct templated hosts the gateway resolves at once MUST be bounded,
+  with an operator-configurable bound and expiry. A request beyond the bound MUST fail rather than
+  evict hosts in use.
+
+**Routing behaviour**
+
+- **FR-017**: Every request that cannot be routed to its Backend MUST get the same answer: status
+  503, a generic message, and an error ID in a header and in the body.
+  - Such a request MUST NOT fall back to the API's own upstream or reach any other backend.
+  - The log MUST record the Backend name and the reason under the error ID.
+- **FR-018**: A change to a Backend MUST take effect for every API that routes to it, without
+  editing or redeploying those APIs.
+- **FR-019**: A change to a Backend's endpoints, weights, base path, TLS settings or timeout MUST
+  create a new revision.
+  - Each request MUST be served by one revision only.
+  - A change to labels or display name only MUST NOT create a revision.
+
+**Guards**
+
+- **FR-020**: The system MUST refuse to delete a Backend that a deployed API names as a fixed
+  target, in its upstream reference or a fixed-target policy parameter.
+  - The refusal MUST list each API and field.
+  - An API with an upstream definition of the same name MUST NOT block the delete.
+- **FR-021**: The system MUST refuse to delete a certificate that a Backend's TLS settings name,
+  and MUST name the Backend.
+
+**Storage, replicas and channels**
+
+- **FR-022**: The system MUST store Backends on every supported database engine.
+  - An existing database MUST be upgradable by a provided, re-runnable step.
+  - The controller MUST refuse to start when its database lacks the Backends table.
+- **FR-023**: A Backend change made through one controller replica MUST be applied by every other
+  replica.
+- **FR-024**: An immutable gateway MUST load Backend files and create Backends before APIs, so the
+  order of the files does not matter.
+- **FR-025**: The CLI MUST create or update a Backend from a file.
+- **FR-026**: The Kubernetes operator MUST sync Backend resources to the selected gateway.
+  - It MUST retry a REST API refused for a missing Backend once that Backend is programmed.
+  - It MUST keep a Backend resource while the gateway refuses its delete.
+- **FR-027**: When audit is enabled, the system MUST record each Backend create, replace and delete
+  with resource type `backend`.
+- **FR-028**: In this phase, Backends MUST stay local to their gateway: the gateway MUST NOT push
+  them to the control plane.
+
+### Key Entities
+
+- **Backend**: a named upstream held by one gateway. It has a name, optional labels, a display
+  name and description, endpoints with weights, a base path, a connection timeout and TLS
+  settings. APIs refer to it by name.
+- **Backend revision**: one version of a Backend's routing settings (endpoints, weights, base
+  path, TLS settings, timeout). A request is served by a single revision.
+- **Templated Backend**: a Backend whose single endpoint has a placeholder in the first host
+  label. It is reachable only when a policy supplies a key.
+- **Backend record**: what routing policies read about a Backend: its name, current revision,
+  base path, labels, and for a templated Backend the URL template and host rule.
+- **Fixed-target reference**: a deployed API field that names a Backend, either an upstream
+  reference or a fixed-target policy parameter. It is what the delete guard counts.
+- **Audit record**: one entry per Backend change. It has the action, resource type `backend`, the
+  name, the actor and the outcome.
+
+## Success Criteria *(mandatory)*
+
+### Measurable Outcomes
+
+- **SC-001**: Changing a Backend's endpoints requires zero edits or redeploys of the APIs that
+  route to it, in every tested routing path: upstream reference, fixed policy target and custom
+  policy.
+- **SC-002**: 100% of deploy attempts whose upstream reference names a missing Backend are refused
+  with the field named, and none leaves a deployed API behind.
+- **SC-003**: 100% of delete attempts on a Backend that a deployed API names as a fixed target are
+  refused, listing every such API and field, and the APIs keep serving.
+- **SC-004**: Every request the gateway cannot route to a Backend gets the identical generic answer
+  with an error ID. The tests show zero empty-body answers and zero requests sent to another
+  backend.
+- **SC-005**: APIs that name no Backend behave exactly as before.
+  - Their generated routing configuration is unchanged.
+  - The existing dynamic routing and sandbox-routing scenarios pass unchanged.
+- **SC-006**: The Backend scenarios pass on all three supported database engines.
+- **SC-007**: No request mixes two revisions of a Backend: zero requests reach one revision's
+  endpoints with another revision's base path.
+- **SC-008**: A Backend can be managed through each channel (management API, CLI, immutable files,
+  Kubernetes), and each channel is covered by a passing test.
+- **SC-009**: With audit enabled, each successful Backend create, replace or delete yields exactly
+  one audit record in every configured output.
+
+Performance success criteria are not set yet; see Open Questions.
+
+## Assumptions
+
+- Backends are curated by gateway administrators, as API upstream URLs are today. The network
+  access control bounds where they can point.
+- The controller and the router runtime of a gateway are upgraded together.
+- Operators of PostgreSQL and SQL Server gateways apply the provided step before they upgrade.
+  SQLite gateways upgrade automatically.
+- The policy SDK is released as `sdk/core` v0.6.0. The PRs assume this version; it is not tagged
+  yet.
+- APIs refer to the dynamic routing policy by major version (`v1`). A gateway built with version
+  1.1.0 therefore applies it to existing APIs.
+- When several policies in a chain set a target, the last one wins. A routing policy is placed
+  last among routing policies.
+
+## Out of Scope
+
+- **Control plane (phase 2).** platform-api and the portal will create, show and deploy Backends
+  per gateway, or to all gateways. Decisions 14, 17 and 21 belong to that phase.
+- **Per-request expression routing in the built-in dynamic routing policy.** It is the job of a
+  custom policy (decision 3). The reference custom policy (`dynamic-backend-router`,
+  wso2/gateway-controllers#414) is not merged.
+- **Phase 3:**
+  - Backend references from other API kinds' upstreams;
+  - Kubernetes HTTPRoute references to Backends;
+  - Backends in the config dump;
+  - expression selection over an API's own upstream definitions.
+- **Phase 4: per-Backend resilience** (health checks, outlier detection, circuit breakers,
+  retries).
+- Routing to arbitrary URLs supplied by the client, and choosing a Backend from the request body.
+- A label filter on the Backend list, and a dedicated `ap gateway backend` command group.
+
+## Open Questions
+
+1. **Performance targets.** The design's performance plan sets relative gates, for example
+   "within ±3% of v1.0 targetUpstream", for request overhead and for 1, 1k and 10k Backends. For
+   control-plane scale it says "gates set from the first run". No run has been made.
+   [NEEDS CLARIFICATION: confirm the data-plane gates, and set the control-plane and
+   time-to-routable targets, before release.]
+2. **Update window.** During a Backend update, a request can get a 503 with no error code while
+   the router and the policy engine catch up. Gating the cutover on xDS acknowledgements is a
+   follow-up. [NEEDS CLARIFICATION: is an unbounded, brief 503 window acceptable for phase 1,
+   or is the acknowledgement-gated cutover a release blocker?]
+3. **dynamic-endpoint behaviour change.** APIs that relied on v1.0 ignoring an unknown
+   `targetUpstream` start getting 503 after the upgrade. The release notes document this, but it
+   is not yet agreed with the leads or measured on existing deployments. [NEEDS CLARIFICATION:
+   accept, measure first, or mitigate?]
+4. Control plane: should platform-api refuse to deploy an API until the Backend it names is
+   deployed to that gateway (decision 21, open)? This is phase 2.
+5. Should the feature be hidden or qualified for control-plane-managed gateways until phase 2,
+   since their users cannot create Backends before then?
+6. Is a metric or alert needed for the rate of 905008 answers? Only logs and the error code exist
+   today.
