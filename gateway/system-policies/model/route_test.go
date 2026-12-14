@@ -348,6 +348,7 @@ func TestABodyThatIsNotAJSONObjectIsRefused(t *testing.T) {
 				t.Fatalf("expected a refusal, got %T", action)
 			}
 			assertOpenAIError(t, response, 400, "invalid_request_error", "", DispatchErrorInvalidJSON)
+			assertFault(t, response, "960001", policy.FaultTypeValidation)
 		})
 	}
 }
@@ -628,6 +629,7 @@ func TestABodyPhaseSwitchAwayFromTheCommittedProviderFailsClosed(t *testing.T) {
 		t.Fatalf("expected a refusal, got %T", action)
 	}
 	assertOpenAIError(t, response, 500, "server_error", "", "routing_conflict")
+	assertFault(t, response, "960000", policy.FaultTypeMediation)
 	if _, routed := shared.Metadata[MetadataModelTarget]; routed {
 		t.Fatalf("a refused request recorded a target: %v", shared.Metadata[MetadataModelTarget])
 	}

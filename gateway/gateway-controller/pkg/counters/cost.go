@@ -70,6 +70,9 @@ type totalKey struct {
 	window int64
 }
 
+// maxCostMicros is the most a row's cost holds: a trillion dollars, where the amount still fits.
+const maxCostMicros = 1e18
+
 // NewCostRow makes the row of the cost counter id's total in the month starting at window,
 // as source counted it. ok is false when the counter names nothing or the total is nothing.
 func NewCostRow(id string, window int64, source string, usd, missing, unavailable float64) (CostRow, bool) {
@@ -78,7 +81,7 @@ func NewCostRow(id string, window int64, source string, usd, missing, unavailabl
 	if !ok || len(values) == 0 {
 		return CostRow{}, false
 	}
-	micros := max(int64(math.Round(usd*1e6)), 0)
+	micros := int64(max(min(math.Round(usd*1e6), maxCostMicros), 0))
 	missingCount, unavailableCount := uint64(math.Round(max(missing, 0))), uint64(math.Round(max(unavailable, 0)))
 	if micros == 0 && missingCount == 0 && unavailableCount == 0 {
 		return CostRow{}, false
