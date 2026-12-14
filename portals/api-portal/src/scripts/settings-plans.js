@@ -73,6 +73,8 @@
     box.querySelectorAll('.cfg-cond-tip-row[data-moved]').forEach(function(r) { r.remove(); });
     box.querySelectorAll('.cfg-cond-chip[hidden]').forEach(function(c) { c.hidden = false; });
     var added = box.querySelector('.cfg-cond-chip--more[data-added]');
+    // A keyboard user on the +N chip keeps their place when it is rebuilt.
+    var hadFocus = Boolean(added && added.contains(document.activeElement));
     if (added) added.remove();
     var more = box.querySelector('.cfg-cond-chip--more');
     if (more) setMoreCount(more);
@@ -86,6 +88,13 @@
       setMoreCount(more);
     }
     box.classList.remove('is-measuring');
+    if (hadFocus) {
+      var focusTo = box.querySelector('.cfg-cond-chip--more') || chips[0];
+      if (focusTo) {
+        if (focusTo.tabIndex < 0) focusTo.tabIndex = -1;
+        focusTo.focus();
+      }
+    }
     // The first chip always stays, and is cut when it alone is wider than the column: its full value is
     // then given on hover and to a keyboard or screen reader user.
     var first = chips[0];

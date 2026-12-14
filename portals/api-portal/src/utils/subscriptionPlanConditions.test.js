@@ -314,3 +314,11 @@ test('a fractional window an earlier release stored is still readable', () => {
     assert.doesNotThrow(() => windowsFromLimits(limits));
     assert.equal(windowsFromLimits(limits).length, 1);
 });
+
+test('custom params are measured while they are walked, and refuse non-finite numbers', () => {
+    const big = 'x'.repeat(1024 * 1024);
+    const aliased = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`k${i}`, big]));
+    assert.throws(() => normalizeConditions([{ id: 'promo', type: 'custom', params: aliased }]), /at most 4096 bytes/);
+    assert.throws(() => normalizeConditions([{ id: 'promo', type: 'custom', params: { quota: Infinity } }]), /infinite or NaN/);
+    assert.doesNotThrow(() => normalizeConditions([{ id: 'promo', type: 'custom', params: { quota: 5 } }]));
+});

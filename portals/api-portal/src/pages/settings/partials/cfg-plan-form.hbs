@@ -35,11 +35,15 @@
     <label for="pol-desc">Description</label>
     <textarea id="pol-desc" class="cfg-form-input" rows="3" placeholder="What subscribers get on this plan"></textarea>
   </div>
-  <div class="cfg-form-group">
-    <label for="pol-refid">External reference ID <span class="pln-optional">(optional)</span></label>
-    <input type="text" id="pol-refid" class="cfg-form-input cfg-form-input--mono" placeholder="e.g. 7c9e6679-7425-40de-944b-e07fc1f90ae7" />
-    <p class="cfg-field-hint">UUID linking this plan to an external billing or quota system.</p>
-  </div>
+  {{!-- Rarely needed: closed unless the plan already has an external reference (plan-editor.js). --}}
+  <details class="pln-advanced" id="pln-advanced">
+    <summary class="pln-advanced-summary">Advanced</summary>
+    <div class="cfg-form-group pln-advanced-body">
+      <label for="pol-refid">External reference ID <span class="pln-optional">(optional)</span></label>
+      <input type="text" id="pol-refid" class="cfg-form-input cfg-form-input--mono" placeholder="e.g. 7c9e6679-7425-40de-944b-e07fc1f90ae7" />
+      <p class="cfg-field-hint">UUID linking this plan to an external billing or quota system.</p>
+    </div>
+  </details>
 </section>
 
 <section class="pln-card" id="pln-conditions-card" aria-labelledby="pln-conditions-h">
