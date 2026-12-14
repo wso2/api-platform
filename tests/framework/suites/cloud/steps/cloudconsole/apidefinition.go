@@ -455,16 +455,7 @@ func (s *Steps) assertValidation(ctx context.Context, outcome string) error {
 // replaceDefinition uploads a specs fixture as the synthetic REST API's definition and keeps the
 // definition the API has afterwards.
 func (s *Steps) replaceDefinition(ctx context.Context, fixture string) error {
-	id, err := requiredValue(ctx, primaryAPI.id)
-	if err != nil {
-		return err
-	}
-	body, contentType, err := documentForm([][2]string{{"file", specFieldPrefix + fixture}})
-	if err != nil {
-		return err
-	}
-	resp, err := s.doAuthenticatedContent(ctx, http.MethodPut,
-		restAPIsCollection+"/"+url.PathEscape(id)+"/openapi", contentType, body)
+	resp, err := s.sendReplaceDefinition(ctx, fixture)
 	if err != nil {
 		return err
 	}

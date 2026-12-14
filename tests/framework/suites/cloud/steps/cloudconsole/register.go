@@ -206,6 +206,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 
 	s.registerIdentitySteps(sc)
 	s.registerAPIDefinitionSteps(sc)
+	s.registerRestrictedCallerSteps(sc)
 	s.registerDeploymentSteps(sc)
 	s.registerBuildSteps(sc)
 	s.registerGraphQLSteps(sc)
@@ -253,7 +254,14 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 func (s *Steps) registerIdentitySteps(sc stepRegistrar) {
 	sc.Step(`^the APIP cloud console token should be a JWT that has not expired$`, s.assertTokenIsLiveJWT)
 	sc.Step(`^the APIP cloud console token should carry an organisation claim$`, s.assertTokenCarriesOrganisation)
-	sc.Step(`^I send an authenticated "([^"]*)" request to the APIP cloud path "([^"]*)"$`, s.sendAuthenticatedRequest)
+	sc.Step(`^I send an authenticated "([^"]*)" request to the APIP cloud path "([^"]*)"$`,
+		func(ctx context.Context, method, path string) error {
+			path, err := expandCloudValue(ctx, path)
+			if err != nil {
+				return err
+			}
+			return s.sendAuthenticatedRequest(ctx, method, path)
+		})
 	sc.Step(`^a "([^"]*)" request to the APIP cloud path "([^"]*)" should give the same result when the "([^"]*)" header names another organisation$`,
 		s.assertForeignOrganisationHeaderIgnored)
 	sc.Step(`^I send a "([^"]*)" request to the APIP cloud path "([^"]*)" without an Authorization header$`, s.sendWithoutAuthorization)
@@ -530,6 +538,10 @@ func deleteCloudResource(ctx context.Context, client *httpx.Client, base, bearer
 // because the file is replaced as its token nears expiry; a token from the environment is read
 // once and kept in the context.
 func bearerToken(ctx context.Context) (string, error) {
+	// A step that sends a restricted caller's request holds that caller's token for its own length.
+	if token := optionalValue(ctx, keyCallerToken); token != "" {
+		return token, nil
+	}
 	if strings.TrimSpace(os.Getenv(cloudConsoleAccessTokenFileEnv)) != "" {
 		return consoleToken()
 	}
