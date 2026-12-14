@@ -2714,7 +2714,7 @@ func (c *Config) validateTimeoutConfig() error {
 			maxBackendDNSCacheHosts, dnsCache.MaxHosts)
 	}
 	if dnsCache.HostTTLMs < 0 || (dnsCache.HostTTLMs != 0 && (dnsCache.HostTTLMs < 1000 || dnsCache.HostTTLMs > int64(constants.MaxReasonableTimeoutMs))) {
-		return fmt.Errorf("router.upstream.backend_dns_cache.host_ttl_ms must be from 1000 to %d, got: %d",
+		return fmt.Errorf("router.upstream.backend_dns_cache.host_ttl_ms must be 0 (the default) or from 1000 to %d, got: %d",
 			constants.MaxReasonableTimeoutMs, dnsCache.HostTTLMs)
 	}
 
