@@ -86,6 +86,11 @@ func TestCreateSubscriptionPlan_RefusesBadConditions(t *testing.T) {
 		"two request-count":             `{"planName":"P3","conditions":[{"type":"request-count","params":{"limits":[{"count":1,"timeUnit":"DAY"}]}},{"type":"request-count","params":{"limits":[{"count":2,"timeUnit":"HOUR"}]}}]}`,
 		"custom without id":             `{"planName":"P4","conditions":[{"type":"custom","params":{}}]}`,
 		"null conditions":               `{"planName":"P5","conditions":null}`,
+		"conditions and an empty unit":  `{"planName":"P6","conditions":[],"throttleLimitUnit":""}`,
+		"conditions and null throttle":  `{"planName":"P7","conditions":[],"throttleLimitCount":null,"throttleLimitUnit":null}`,
+		// With conditions, the request-count condition's onExceed decides; a stopOnQuotaReach next to
+		// them would be silently replaced, so it is refused.
+		"conditions and stopOnQuotaReach": `{"planName":"P8","stopOnQuotaReach":false,"conditions":[{"type":"request-count","params":{"limits":[{"count":1,"timeUnit":"DAY"}]}}]}`,
 	} {
 		code, resp := createPlanViaHandler(t, server, body)
 		assert.Equal(t, http.StatusBadRequest, code, "%s: %s", name, resp)

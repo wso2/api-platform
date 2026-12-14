@@ -14,7 +14,7 @@ require (
 	github.com/wso2/api-platform/common v0.0.0
 	github.com/wso2/api-platform/gateway/gateway-controller v0.0.0
 	github.com/wso2/api-platform/httpkit v0.0.0-local
-	github.com/wso2/api-platform/sdk/core v0.5.2
+	github.com/wso2/api-platform/sdk/core v0.5.2 // as gateway-controller, which it builds on: the first release with the subscription plan condition fields; Go picks a newer one when another module needs it
 	google.golang.org/protobuf v1.36.12
 )
 
