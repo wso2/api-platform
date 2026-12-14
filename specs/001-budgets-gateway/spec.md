@@ -276,7 +276,7 @@ Switches
 Receiving and keeping budgets
 
 - **FR-003**: The gateway MUST apply control-plane budget create, update, disable, enable and delete within about 5 seconds (`budget.created`, `budget.updated`, `budget.deleted`), and fetch the full list (`GET /budgets`) on every connect, keeping newer copies and removing control-plane budgets no longer listed.
-- **FR-003a**: Only one such sync MUST run at a time. It MUST delete the unlisted budgets before it saves the listed ones, and MUST leave a budget that a live event touched during the sync as the event made it.
+- **FR-003a**: Only one such sync MUST run at a time. It MUST delete the unlisted budgets before it saves the listed ones, and MUST delete only budgets it held before it asked for the list. It MUST NOT bring back a budget a live event deleted during the sync, nor replace a budget with an older copy.
 - **FR-004**: Active and inactive budgets MUST be stored in their own `budgets` table so a restart enforces them without the control plane; a delete MUST remove the budget and keep its spend (FR-029). PostgreSQL and SQL Server need the release's storage migration.
 - **FR-005**: A budget from the control plane MUST be read-only in the gateway API (409) and never pushed back.
 - **FR-006**: An older or repeated control-plane copy MUST NOT overwrite a newer one.
