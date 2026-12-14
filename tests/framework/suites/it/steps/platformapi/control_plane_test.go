@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -1959,12 +1959,12 @@ func TestAuditExpectationsReadTheTable(t *testing.T) {
 	require.NoError(t, tcontext.Set(ctx, "token", "token-1"))
 
 	want, err := auditExpectations(ctx, valuesTable(
-		[]string{"action", " resourceId ", "performedBy"},
+		[]string{"action", " resourceId ", "actorId"},
 		[]string{"CREATE", "${CTX:token}", "admin"},
 	))
 
 	require.NoError(t, err)
-	require.Equal(t, []string{"action", "resourceId", "performedBy"}, want.columns)
+	require.Equal(t, []string{"action", "resourceId", "actorId"}, want.columns)
 	require.Equal(t, [][]string{{"CREATE", "token-1", "admin"}}, want.rows)
 	none, err := auditExpectations(ctx, valuesTable([]string{"action"}))
 	require.NoError(t, err)
@@ -1992,32 +1992,43 @@ func TestAuditExpectationsRejectABadTable(t *testing.T) {
 
 func TestAuditExpectationMatchComparesTheListedFieldsInAnyOrder(t *testing.T) {
 	want := auditExpectation{
-		columns: []string{"action", "performedBy"},
+		columns: []string{"action", "actorId"},
 		rows:    [][]string{{"CREATE", "admin"}, {"REVOKE", "admin"}},
 	}
-	created := map[string]string{"action": "CREATE", "performedBy": "admin", "resourceId": "token-1"}
-	revoked := map[string]string{"action": "REVOKE", "performedBy": "admin", "resourceId": "token-1"}
+	created := map[string]string{"action": "CREATE", "actorId": "admin", "resourceId": "token-1"}
+	revoked := map[string]string{"action": "REVOKE", "actorId": "admin", "resourceId": "token-1"}
 
 	require.NoError(t, want.match([]map[string]string{revoked, created}))
 	require.ErrorContains(t, want.match([]map[string]string{created}), "want [CREATE | admin; REVOKE | admin]")
 	require.Error(t, want.match([]map[string]string{created, revoked, revoked}))
-	require.Error(t, want.match([]map[string]string{created, {"action": "REVOKE", "performedBy": "****"}}))
+	require.Error(t, want.match([]map[string]string{created, {"action": "REVOKE", "actorId": "****"}}))
 	require.NoError(t, auditExpectation{columns: []string{"action"}}.match(nil))
 }
 
 func TestAuditLogRecordsKeepOnlyAuditLines(t *testing.T) {
 	logs := "───── platform-api ─────\n" +
 		`{"time":"t","level":"INFO","msg":"Platform API started"}` + "\n" +
-		`platform-api-1  | {"time":"t","logType":"audit","action":"CREATE","resourceType":"gateway_token","resourceId":"token-1","organizationId":"org-1","performedBy":"admin"}` + "\n" +
-		`{"logType":"audit","action":` + "\n"
+		`platform-api-1  | {"time":"t","msg":"AUDIT","logger":"audit","eventId":"e-1","action":"CREATE","status":"success","resourceType":"gateway_token","resourceId":"token-1","actorId":"admin","orgId":"idp-org-1","organizationId":"org-1"}` + "\n" +
+		`{"time":"t","msg":"AUDIT","logger":"other","action":"CREATE","resourceId":"token-1"}` + "\n" +
+		`{"msg":"AUDIT","logger":"audit","action":` + "\n"
 
 	records := auditLogRecords(logs)
 
 	require.Len(t, records, 1)
 	require.Equal(t, map[string]string{
-		"action": "CREATE", "resourceType": "gateway_token", "resourceId": "token-1",
-		"organizationId": "org-1", "performedBy": "admin",
+		"action": "CREATE", "status": "success", "resourceType": "gateway_token", "resourceId": "token-1",
+		"orgId": "idp-org-1", "organizationId": "org-1", "actorId": "admin",
 	}, records[0])
+}
+
+func TestAuditTableExpectationsRejectAnOutputOnlyField(t *testing.T) {
+	require.NoError(t, auditExpectation{columns: []string{"action", "resourceType", "organizationId"}}.checkTableColumns())
+	require.ErrorContains(t, auditExpectation{columns: []string{"actorId"}}.checkTableColumns(),
+		`"actorId" is only in the output lines`)
+	require.ErrorContains(t, auditExpectation{columns: []string{"action", "status"}}.checkTableColumns(),
+		`"status" is only in the output lines`)
+	require.ErrorContains(t, auditExpectation{columns: []string{"orgId"}}.checkTableColumns(),
+		`"orgId" is only in the output lines`)
 }
 
 func TestAuditPlaceholderFollowsTheEngine(t *testing.T) {

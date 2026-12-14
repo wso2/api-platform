@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -14,7 +14,6 @@
  * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
- *
  */
 
 package handler
@@ -137,7 +136,11 @@ func (h *MCPProxyDeploymentHandler) UndeployMCPProxyDeployment(w http.ResponseWr
 		return apperror.ValidationFailed.New("MCP proxy ID is required")
 	}
 
-	deployment, err := h.deploymentService.UndeployDeploymentByHandle(proxyId, deploymentId, gatewayId, orgId)
+	actor, err := resolveActorErr(r, h.identity, "undeploy MCP proxy")
+	if err != nil {
+		return err
+	}
+	deployment, err := h.deploymentService.UndeployDeploymentByHandle(proxyId, deploymentId, gatewayId, orgId, actor)
 	if err != nil {
 		// DP-originated artifacts are read-only: undeployment cannot be initiated from the CP.
 		return serviceError(err, fmt.Sprintf("failed to undeploy MCP proxy %s deployment %s on gateway %s", proxyId, deploymentId, gatewayId))
@@ -169,7 +172,11 @@ func (h *MCPProxyDeploymentHandler) RestoreMCPProxyDeployment(w http.ResponseWri
 		return apperror.ValidationFailed.New("MCP proxy ID is required")
 	}
 
-	deployment, err := h.deploymentService.RestoreMCPDeploymentByHandle(proxyId, deploymentId, gatewayId, orgId)
+	actor, err := resolveActorErr(r, h.identity, "restore MCP proxy deployment")
+	if err != nil {
+		return err
+	}
+	deployment, err := h.deploymentService.RestoreMCPDeploymentByHandle(proxyId, deploymentId, gatewayId, orgId, actor)
 	if err != nil {
 		// DP-originated artifacts are read-only: restore cannot be initiated from the CP.
 		return serviceError(err, fmt.Sprintf("failed to restore MCP proxy %s deployment %s on gateway %s", proxyId, deploymentId, gatewayId))
@@ -197,7 +204,11 @@ func (h *MCPProxyDeploymentHandler) DeleteMCPProxyDeployment(w http.ResponseWrit
 		return apperror.ValidationFailed.New("Deployment ID is required")
 	}
 
-	err := h.deploymentService.DeleteDeploymentByHandle(proxyId, deploymentId, orgId)
+	actor, err := resolveActorErr(r, h.identity, "delete MCP proxy deployment")
+	if err != nil {
+		return err
+	}
+	err = h.deploymentService.DeleteDeploymentByHandle(proxyId, deploymentId, orgId, actor)
 	if err != nil {
 		return serviceError(err, fmt.Sprintf("failed to delete MCP proxy %s deployment %s", proxyId, deploymentId))
 	}

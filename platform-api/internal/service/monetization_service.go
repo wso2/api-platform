@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -35,7 +36,20 @@ import (
 type MonetizationService struct {
 	meterRepo   repository.MeterRepository
 	pricingRepo repository.SubscriptionPlanPricingRepository
+	auditRepo   repository.AuditRepository
 	slogger     *slog.Logger
+}
+
+// SetAuditRepository records meter changes in the audit trail. Webhook events carry no user,
+// so the actor is empty.
+func (s *MonetizationService) SetAuditRepository(repo repository.AuditRepository) {
+	s.auditRepo = repo
+}
+
+func (s *MonetizationService) recordAudit(action, meterUUID, orgUUID string) {
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record(action, meterUUID, auditResourceMeter, orgUUID, "")
+	}
 }
 
 // NewMonetizationService creates a monetization service.
@@ -72,7 +86,15 @@ func (s *MonetizationService) UpsertMeterFromWebhook(meter *model.Meter) error {
 		}
 		meter.UUID = existing.UUID
 	}
-	return s.meterRepo.Upsert(meter)
+	if err := s.meterRepo.Upsert(meter); err != nil {
+		return err
+	}
+	action := "CREATE"
+	if existing != nil {
+		action = "UPDATE"
+	}
+	s.recordAudit(action, meter.UUID, meter.OrganizationUUID)
+	return nil
 }
 
 // pricedHere reports whether any plan's pricing here has a price on the meter.
@@ -105,5 +127,9 @@ func (s *MonetizationService) DeleteMeterFromWebhook(orgUUID, handle string, occ
 		s.slogger.Warn("Ignoring an API Portal deletion of a meter a plan here prices", "orgId", orgUUID, "meter", handle)
 		return nil
 	}
-	return s.meterRepo.Delete(orgUUID, handle)
+	if err := s.meterRepo.Delete(orgUUID, handle); err != nil {
+		return err
+	}
+	s.recordAudit("DELETE", existing.UUID, orgUUID)
+	return nil
 }

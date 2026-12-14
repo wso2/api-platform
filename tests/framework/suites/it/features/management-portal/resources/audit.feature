@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @platform-api-audit
 Feature: Audit records of control-plane changes
@@ -39,17 +37,17 @@ Feature: Audit records of control-plane changes
       | CREATE | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 |
       | REVOKE | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 |
     And the platform-api log should have exactly these audit records for "${CTX:token}":
-      | action | resourceType  | organizationId                       | performedBy |
-      | CREATE | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin       |
-      | REVOKE | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin       |
+      | action | status  | resourceType  | orgId                                | organizationId                       | actorId |
+      | CREATE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
+      | REVOKE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
     And the platform-api audit file should have exactly these audit records for "${CTX:token}":
-      | action | resourceType  | organizationId                       | performedBy |
-      | CREATE | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin       |
-      | REVOKE | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin       |
+      | action | status  | resourceType  | orgId                                | organizationId                       | actorId |
+      | CREATE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
+      | REVOKE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
     And the platform-api audit receiver should have exactly these audit records for "${CTX:token}":
-      | action | resourceType  | organizationId                       | performedBy |
-      | CREATE | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin       |
-      | REVOKE | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin       |
+      | action | status  | resourceType  | orgId                                | organizationId                       | actorId |
+      | CREATE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
+      | REVOKE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
 
   Scenario: Reads and rejected requests are not recorded
     Given I generate a unique resource name from "audit-gw" and store it as "gateway"
