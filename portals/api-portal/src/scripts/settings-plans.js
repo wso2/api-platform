@@ -135,6 +135,8 @@
   /* ── deprecate; adding and editing a plan open its own page ── */
   // DELETE deprecates the plan: it is kept for its subscriptions and offers, which keep working.
   var pendingDelPlanId = null;
+  // The button that opened the deprecation dialog, to give the focus back to when it closes.
+  var deprecateOpener = null;
   document.addEventListener('click', function(e) {
     if (e.target.closest('.cfg-plan-delete-btn')) {
       var btn = e.target.closest('.cfg-plan-delete-btn');
@@ -155,6 +157,7 @@
         inUse.style.display = 'none';
       }
       pendingDelPlanId = btn.dataset.id;
+      deprecateOpener = btn;
       document.getElementById('cfg-delete-plan-modal').style.display = 'flex';
       return;
     }
@@ -203,6 +206,7 @@
       setInert(false);
       document.getElementById('cfg-delete-plan-modal').style.display = 'none';
       pendingDelPlanId = null;
+      if (deprecateOpener && document.body.contains(deprecateOpener)) deprecateOpener.focus();
     });
   });
 }());

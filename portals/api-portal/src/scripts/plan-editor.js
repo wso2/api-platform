@@ -438,8 +438,11 @@
         seen[id] = true;
         // No prototype: a key such as __proto__ is kept as a value of its own.
         var params = Object.create(null);
-        var pName = el.querySelector('.pln-policy-name').value.trim();
-        var pVersion = el.querySelector('.pln-policy-version').value.trim();
+        // As typed (for comparing with what the fields showed) and trimmed (for a changed policy).
+        var rawPName = el.querySelector('.pln-policy-name').value;
+        var rawPVersion = el.querySelector('.pln-policy-version').value;
+        var pName = rawPName.trim();
+        var pVersion = rawPVersion.trim();
         el.querySelectorAll('.pln-pair').forEach(function (row) {
           var rawKey = row.querySelector('.pln-pair-key').value;
           var raw = row.querySelector('.pln-pair-value').value;
@@ -469,15 +472,20 @@
         // Compared with what the fields showed when the form opened (a version the editor can't show
         // as text, such as 2, shows as v1), not with the saved values themselves.
         var shown = customPolicyOf({ policy: saved || {} });
-        var policyUntouched = saved && shown && pName === shown.name && pVersion === shown.version;
+        var nameUntouched = Boolean(saved && shown && rawPName === shown.name);
+        var versionUntouched = Boolean(saved && shown && rawPVersion === shown.version);
+        var policyUntouched = nameUntouched && versionUntouched;
         if (policyUntouched) {
           params[POLICY_KEY] = saved;
         } else if (pName || pVersion) {
-          if (!POLICY_NAME.test(pName)) throw new Error('Enter the policy name, for example region-guard.');
-          if (pVersion && !POLICY_VERSION.test(pVersion)) throw new Error('Enter a version such as v1.');
+          // Only a field that was changed is checked: one left as shown is the saved value, which the API took.
+          if (!nameUntouched && !POLICY_NAME.test(pName)) throw new Error('Enter the policy name, for example region-guard.');
+          if (!versionUntouched && pVersion && !POLICY_VERSION.test(pVersion)) throw new Error('Enter a version such as v1.');
           var policy = saved ? JSON.parse(savedPolicy) : {};
-          policy.name = pName;
-          policy.version = pVersion || policy.version || 'v1';
+          // A field left as shown keeps its saved value (a version of 2 stays 2 when only the name changes).
+          if (!nameUntouched) policy.name = pName;
+          if (!versionUntouched) policy.version = pVersion || policy.version || 'v1';
+          else if (policy.version === undefined) policy.version = 'v1';
           params[POLICY_KEY] = policy;
         }
         return { id: id, type: 'custom', params: params };
