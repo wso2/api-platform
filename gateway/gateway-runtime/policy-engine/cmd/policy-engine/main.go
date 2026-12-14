@@ -158,8 +158,14 @@ func main() {
 			"extproc_port", cfg.PolicyEngine.Server.ExtProcPort)
 	}
 
+	// With tracing on, gateway-controller can say where spans go and with which key, over xDS
+	var tracingTarget *tracing.Target
+	if cfg.TracingConfig.Enabled {
+		tracingTarget = tracing.NewTarget()
+	}
+
 	// Initialize tracing (if enabled in config)
-	tracingShutdown, err := tracing.InitTracer(cfg)
+	tracingShutdown, err := tracing.InitTracerWithTarget(cfg, tracingTarget)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to initialize tracer", "error", err)
 		os.Exit(1)
@@ -265,7 +271,7 @@ func main() {
 		// gateway-controller on the policy server connection); until then the engine does
 		// not connect.
 		startCounterSync(ctx, cfg, *xdsServerAddr)
-		xdsClient, err = initializeXDSClient(ctx, cfg, *xdsServerAddr, k, reg, resolvers)
+		xdsClient, err = initializeXDSClient(ctx, cfg, *xdsServerAddr, k, reg, resolvers, tracingTarget)
 		if err != nil {
 			slog.ErrorContext(ctx, "Failed to initialize xDS client", "error", err)
 			os.Exit(1)
@@ -547,11 +553,14 @@ func (c *componentPrefixWriter) Write(p []byte) (int, error) {
 }
 
 // initializeXDSClient initializes and starts the xDS client
-func initializeXDSClient(ctx context.Context, cfg *config.Config, serverAddr string, k *kernel.Kernel, reg *registry.PolicyRegistry, resolvers resolver.ResolverRegistry) (*xdsclient.Client, error) {
+func initializeXDSClient(ctx context.Context, cfg *config.Config, serverAddr string, k *kernel.Kernel, reg *registry.PolicyRegistry, resolvers resolver.ResolverRegistry, tracingTarget *tracing.Target) (*xdsclient.Client, error) {
 	slog.InfoContext(ctx, "Initializing xDS client",
 		"server", serverAddr)
 
 	xdsConfig := xdsClientConfig(cfg, serverAddr)
+	if tracingTarget != nil {
+		xdsConfig.TracingTarget = tracingTarget
+	}
 
 	client, err := xdsclient.NewClient(xdsConfig, k, reg, resolvers)
 	if err != nil {

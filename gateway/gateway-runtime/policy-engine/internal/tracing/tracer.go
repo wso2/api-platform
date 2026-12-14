@@ -43,6 +43,12 @@ import (
 // If tracing is disabled in the configuration, this is a no-op and a
 // no-op shutdown function is returned.
 func InitTracer(cfg *config.Config) (func(), error) {
+	return InitTracerWithTarget(cfg, nil)
+}
+
+// InitTracerWithTarget is InitTracer whose spans go through target, when it is not nil:
+// where the config file says until gateway-controller gives target a tracing target.
+func InitTracerWithTarget(cfg *config.Config, target *Target) (func(), error) {
 	// If tracing not enabled, return no-op
 	ctx := context.Background()
 	if cfg == nil || !cfg.TracingConfig.Enabled {
@@ -130,9 +136,15 @@ func InitTracer(cfg *config.Config) (func(), error) {
 
 	slog.InfoContext(ctx, "Using trace sampler", "sampling_rate", samplingRate)
 
+	var spanExporter sdktrace.SpanExporter = exporter
+	if target != nil {
+		target.useFallback(exporter)
+		spanExporter = target
+	}
+
 	// Create trace provider with batch span processor
 	tp := sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exporter,
+		sdktrace.WithBatcher(spanExporter,
 			sdktrace.WithBatchTimeout(batchTimeout),
 			sdktrace.WithMaxExportBatchSize(maxBatch),
 		),

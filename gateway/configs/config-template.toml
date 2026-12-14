@@ -1734,6 +1734,12 @@ append_resource_path_to_backend = false
 # TRACING CONFIGURATION
 # =============================================================================
 
+# With tracing enabled, a control plane that sends the tracing.updated event can change
+# where the policy engine sends its spans, and the bearer token it sends, without a
+# restart: the gateway-controller passes it to the policy engine over policy xDS and keeps
+# it in memory only. Until such an event arrives, also after a gateway-controller
+# restart, the policy engine uses endpoint and insecure from here, and the token in its
+# OTEL_EXPORTER_OTLP_TRACES_HEADERS. The event never changes the router's tracing.
 [tracing]
 enabled = false
 endpoint = "otel-collector:4317"

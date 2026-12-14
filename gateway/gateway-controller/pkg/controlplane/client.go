@@ -197,6 +197,8 @@ type Client struct {
 	secretSyncer                 secretSyncer
 	secretHashCache              sync.Map // handle → last-known Platform API hash (string)
 	eventGatewayHooks            ControlPlaneEventGatewayHooks
+	// tracingTargets takes tracing.updated events; nil leaves them unasked for and ignored.
+	tracingTargets TracingTargetSink
 
 	// DP->CP push retry tuning.
 	pushMaxAttempts   int
@@ -500,9 +502,8 @@ func (c *Client) Connect() error {
 		c.logger.Warn("TLS certificate verification disabled (insecure_skip_verify=true)")
 	}
 
-	// Add api-key header for authentication
-	headers := http.Header{}
-	headers.Add("api-key", c.config.Token)
+	// The api-key header authenticates; accept-events lists the optional events this gateway takes
+	headers := c.connectHeaders()
 
 	// Dial WebSocket: URL from well-known discovery with fallback to default path.
 	conn, resp, err := dialer.Dial(wsURL, headers)
@@ -1481,6 +1482,8 @@ func redactSensitiveEventPayload(eventType string) string {
 		return "[REDACTED - contains sensitive subscription token]"
 	case "apikey.created", "apikey.updated", "apikey.revoked":
 		return "[REDACTED - contains sensitive API key data]"
+	case TracingUpdatedEvent:
+		return "[REDACTED - contains a tracing key]"
 	default:
 		return "[REDACTED]"
 	}
@@ -1523,7 +1526,8 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 
 	// Log the event to console (skip payload for events with sensitive data)
 	isSensitiveEvent := eventType == "apikey.created" || eventType == "apikey.updated" || eventType == "apikey.revoked" ||
-		eventType == "subscription.created" || eventType == "subscription.updated" || eventType == "subscription.deleted"
+		eventType == "subscription.created" || eventType == "subscription.updated" || eventType == "subscription.deleted" ||
+		eventType == TracingUpdatedEvent
 	if isSensitiveEvent {
 		redactMsg := redactSensitiveEventPayload(eventType)
 		c.logger.Info("Received WebSocket event",
@@ -1616,6 +1620,8 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.dispatchEventGatewayHook(event["type"], func(h ControlPlaneEventGatewayHooks) { h.HandleWebBrokerAPIDeleted(c, event) })
 	case "application.updated":
 		c.handleApplicationUpdatedEvent(event)
+	case TracingUpdatedEvent:
+		c.handleTracingUpdatedEvent(event)
 	default:
 		c.logger.Info("Received unknown event type (will be processed when handlers are implemented)",
 			slog.String("type", eventType),

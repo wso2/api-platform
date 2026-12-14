@@ -38,6 +38,9 @@ const (
 	// RouteConfigTypeURL is the custom type URL for route config (metadata + resolver)
 	RouteConfigTypeURL = "api-platform.wso2.org/v1.RouteConfig"
 
+	// TracingTargetTypeURL is the custom type URL for where the policy engine sends its spans
+	TracingTargetTypeURL = "api-platform.wso2.org/v1.TracingTarget"
+
 	// Default configuration values
 	DefaultConnectTimeout        = 10 * time.Second
 	DefaultRequestTimeout        = 5 * time.Second

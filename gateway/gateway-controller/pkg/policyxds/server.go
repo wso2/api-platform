@@ -75,6 +75,7 @@ type Server struct {
 	lazyResourceSnapshotMgr  *lazyresourcexds.LazyResourceSnapshotManager
 	subscriptionSnapshotMgr  *subscriptionxds.SnapshotManager
 	webhookSecretSnapshotMgr WebhookSecretCacheProvider
+	tracingTargets           *TracingTargetPublisher
 	port                     int
 	mtls                     *serverMTLS
 	onFirstConnect           chan struct{}
@@ -186,6 +187,8 @@ func NewServer(snapshotManager *SnapshotManager, apiKeySnapshotMgr *apikeyxds.AP
 		webhookSecretCache = s.webhookSecretSnapshotMgr.GetCache()
 	}
 	combinedCache := NewCombinedCache(policyCache, apiKeyCache, lazyResourceCache, subscriptionCache, routeConfigCache, eventChannelCache, webhookSecretCache, logger)
+	s.tracingTargets = NewTracingTargetPublisher(logger)
+	servedCache := tracingTargetRouter{rest: combinedCache, targets: s.tracingTargets.GetCache()}
 
 	callbacks := &serverCallbacks{
 		logger:            logger,
@@ -194,7 +197,7 @@ func NewServer(snapshotManager *SnapshotManager, apiKeySnapshotMgr *apikeyxds.AP
 		pendingNonces:     make(map[int64]string),
 		allowedIdentities: allowedIdentities,
 	}
-	xdsServer := server.NewServer(context.Background(), combinedCache, callbacks)
+	xdsServer := server.NewServer(context.Background(), servedCache, callbacks)
 
 	// Register ADS (Aggregated Discovery Service) for policy distribution
 	discoverygrpc.RegisterAggregatedDiscoveryServiceServer(grpcServer, xdsServer)
@@ -230,6 +233,11 @@ func (s *Server) Start() error {
 	}
 
 	return nil
+}
+
+// TracingTargets returns the publisher that serves the policy engine where to send its spans.
+func (s *Server) TracingTargets() *TracingTargetPublisher {
+	return s.tracingTargets
 }
 
 // Stop gracefully stops the policy xDS server

@@ -81,6 +81,7 @@ type Client struct {
 	lazyResourceVersion      string
 	subscriptionStateVersion string
 	routeConfigVersion       string
+	tracingTargetVersion     string
 	currentNonce             string
 	// disconnectedSince is when the connection to the controller was last lost; zero
 	// while connected. It is kept across failed reconnect attempts, so it marks the
@@ -583,6 +584,17 @@ func (c *Client) sendDiscoveryRequest(versionInfo, responseNonce string) error {
 		return fmt.Errorf("failed to send route config request: %w", err)
 	}
 
+	// Ask for the tracing target with no version, so the controller sends it on every connect
+	if c.config.TracingTarget != nil {
+		if err := stream.Send(&discoveryv3.DiscoveryRequest{
+			TypeUrl:       TracingTargetTypeURL,
+			ResponseNonce: responseNonce,
+			Node:          c.discoveryNode(),
+		}); err != nil {
+			return fmt.Errorf("failed to send tracing target request: %w", err)
+		}
+	}
+
 	return nil
 }
 
@@ -627,6 +639,8 @@ func (c *Client) processStream(stream discoveryv3.AggregatedDiscoveryService_Str
 				currentVersion = c.subscriptionStateVersion
 			case RouteConfigTypeURL:
 				currentVersion = c.routeConfigVersion
+			case TracingTargetTypeURL:
+				currentVersion = c.tracingTargetVersion
 			}
 			c.mu.RUnlock()
 
@@ -652,6 +666,8 @@ func (c *Client) processStream(stream discoveryv3.AggregatedDiscoveryService_Str
 			c.subscriptionStateVersion = resp.VersionInfo
 		case RouteConfigTypeURL:
 			c.routeConfigVersion = resp.VersionInfo
+		case TracingTargetTypeURL:
+			c.tracingTargetVersion = resp.VersionInfo
 		}
 		c.currentNonce = resp.Nonce
 		c.configReceived = true
@@ -676,6 +692,8 @@ func (c *Client) processStream(stream discoveryv3.AggregatedDiscoveryService_Str
 			resourceType = "lazy_resource"
 		case SubscriptionStateTypeURL:
 			resourceType = "subscription_state"
+		case TracingTargetTypeURL:
+			resourceType = "tracing_target"
 		default:
 			resourceType = "unknown"
 		}
@@ -766,6 +784,9 @@ func (c *Client) handleDiscoveryResponse(resp *discoveryv3.DiscoveryResponse) er
 	case RouteConfigTypeURL:
 		// Handle route config updates (metadata + resolver)
 		return c.handler.HandleRouteConfigUpdate(c.ctx, resp.Resources, resp.VersionInfo)
+
+	case TracingTargetTypeURL:
+		return c.handleTracingTarget(resp.Resources)
 
 	default:
 		return fmt.Errorf("unexpected type URL: %s", resp.TypeUrl)
