@@ -86,6 +86,11 @@ class SqlSessionStore extends session.Store {
         this._pruneTimer.unref?.();
     }
 
+    /** Stops the prune timer, so no prune runs once the database is being closed. */
+    close() {
+        clearInterval(this._pruneTimer);
+    }
+
     async get(sid, callback) {
         try {
             const portalId = getPortalId();

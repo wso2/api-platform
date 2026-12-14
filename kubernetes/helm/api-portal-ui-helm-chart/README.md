@@ -210,7 +210,8 @@ every key below with `api-portal-ui.`.
   normalized. `host`/`port`/`database`/`user`, `sslmode` (`disable` | `verify-full`), and
   pool tuning also live here.
 - `config.health.*` — the `/health` and `/ready` endpoints (also under `/api-portal`).
-  `cacheTtl` sets how long an evaluated result is reused. `allowedClients` lists the IPs
+  The checks run in the background every `cacheTtl`, and probes are answered from the
+  latest result without waiting on the database. `allowedClients` lists the IPs
   or CIDRs allowed to call them; when the list is set, others get 403.
   Only the connection's peer address counts, never `X-Forwarded-For`. The default is
   `["*"]`, which allows every client, so kubelet probes pass even with an older config that

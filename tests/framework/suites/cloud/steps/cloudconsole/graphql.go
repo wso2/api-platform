@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -24,6 +26,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/cucumber/godog"
@@ -81,6 +84,11 @@ func (s *Steps) registerGraphQLSteps(sc stepRegistrar) {
 	sc.Step(`^I submit a synthetic GraphQL API creation request with:$`, s.submitGraphQLAPI)
 	sc.Step(`^I update the synthetic GraphQL API with:$`, s.updateGraphQLAPI)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API until status (\d+)$`, s.sendGraphQLRequest)
+	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API until status (\d+), never repeating a request whose answer was lost$`,
+		s.sendCountedGraphQLRequest)
+	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API$`, s.sendGraphQLOnce)
+	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API until the (\d+) requests its rate limit allows are used up$`,
+		s.useUpGraphQLRateLimit)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API with header "([^"]*)" set to the (API key|other API key) until status (\d+)$`,
 		s.sendGraphQLRequestWithAPIKey)
 	sc.Step(`^I send the GraphQL request "([^"]*)" to the synthetic GraphQL API until the (GraphQL backend|echo backend) answers$`,
@@ -285,6 +293,17 @@ func (s *Steps) sendGraphQLRequest(ctx context.Context, request string, want int
 	return s.sendGraphQL(ctx, request, nil, want)
 }
 
+// sendCountedGraphQLRequest waits for a GraphQL API under a rate limit to answer, without repeating
+// a request whose answer was lost, so the requests the gateway counts start with the one that
+// answers.
+func (s *Steps) sendCountedGraphQLRequest(ctx context.Context, request string, want int) error {
+	call, err := s.graphQLCall(ctx, request, nil)
+	if err != nil {
+		return err
+	}
+	return s.sendCountedRequestUntilStatus(ctx, call, want)
+}
+
 // graphQLKeySlots names the scenario keys that hold an API key's value and id: the first key
 // created, or the other one.
 func graphQLKeySlots(which string) (value, id string) {
@@ -316,6 +335,42 @@ func (s *Steps) sendGraphQL(ctx context.Context, request string, headers map[str
 		return err
 	}
 	return s.sendRequestUntilStatus(ctx, call, want)
+}
+
+// sendGraphQLOnce posts a GraphQL request to the synthetic GraphQL API once and publishes the answer,
+// whatever its status, so a scenario can count requests against a limit.
+func (s *Steps) sendGraphQLOnce(ctx context.Context, request string) error {
+	httpx.ClearPublished(ctx)
+	call, err := s.graphQLCall(ctx, request, nil)
+	if err != nil {
+		return err
+	}
+	return s.sendDataPlaneOnce(ctx, call)
+}
+
+// useUpGraphQLRateLimit sends the GraphQL request until the limit's requests are used up, counting
+// the requests the wait for the route already spent, and requires each to be served. The next
+// request is then the first past the limit.
+func (s *Steps) useUpGraphQLRateLimit(ctx context.Context, request string, limit int) error {
+	counted := 0
+	if spent := optionalValue(ctx, keyCountedRequests); spent != "" {
+		var err error
+		if counted, err = strconv.Atoi(spent); err != nil {
+			return fmt.Errorf("the counted requests %q are not a number", spent)
+		}
+	}
+	if counted > limit {
+		return fmt.Errorf("the wait for the route spent %d requests, past the limit of %d", counted, limit)
+	}
+	for sent := counted; sent < limit; sent++ {
+		if err := s.sendGraphQLOnce(ctx, request); err != nil {
+			return err
+		}
+		if err := s.assertCloudResponseStatus(ctx, http.StatusOK); err != nil {
+			return fmt.Errorf("request %d of the %d the limit allows: %w", sent+1, limit, err)
+		}
+	}
+	return nil
 }
 
 // sendGraphQLUntilAnsweredBy posts a GraphQL request to the synthetic GraphQL API until the named

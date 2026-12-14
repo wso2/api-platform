@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -20,6 +20,7 @@ package utils
 
 import (
 	"database/sql"
+	"time"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
@@ -245,6 +246,10 @@ func (m *testMockDB) UpdateCPSyncStatus(uuid, cpArtifactID string, status models
 		return nil
 	}
 	return storage.ErrNotFound
+}
+
+func (m *testMockDB) UpdateCPSyncStatusIfUnchanged(uuid, cpArtifactID string, status models.CPSyncStatus, reason string, expectedUpdatedAt time.Time) (time.Time, bool, error) {
+	return time.Now(), true, m.UpdateCPSyncStatus(uuid, cpArtifactID, status, reason)
 }
 
 func (m *testMockDB) GetConfigByCPArtifactID(cpArtifactID string) (*models.StoredConfig, error) {

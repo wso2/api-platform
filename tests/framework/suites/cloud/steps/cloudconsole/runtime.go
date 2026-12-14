@@ -19,6 +19,7 @@
 package cloudconsole
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -26,6 +27,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/cucumber/godog"
 
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
@@ -42,14 +45,16 @@ var generatedRequestID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4
 func (s *Steps) registerRuntimeSteps(sc stepRegistrar) {
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)"$`, s.sendOnce)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with the header "([^"]*)" set to "([^"]*)"$`, s.sendOnceWithHeader)
+	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with the headers:$`, s.sendOnceWithHeaders)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with a JSON body of (\d+) bytes$`, s.sendOnceWithJSONBody)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until it times out after (\d+) seconds with status (\d+)$`, s.sendUntilTimedOut)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until the response header "([^"]*)" is "([^"]*)"$`, s.sendUntilHeader)
 	sc.Step(`^the response header "([^"]*)" should (be|not be|contain) "([^"]*)"$`, s.assertResponseHeader)
-	sc.Step(`^I store the response header "([^"]*)" as "([^"]*)"$`, s.storeResponseHeader)
+	sc.Step(`^I store the response (header|field) "([^"]*)" as "([^"]*)"$`, s.storeResponseValue)
 	sc.Step(`^the response should carry a request ID the gateway generated$`, s.assertGeneratedRequestID)
 	sc.Step(`^the response body should be empty$`, s.assertEmptyBody)
-	sc.Step(`^the cloud API response should not report "([^"]*)"$`, s.assertResponseOmits)
+	sc.Step(`^the cloud API response should (report|not report) "([^"]*)"$`, s.assertResponseField)
+	sc.Step(`^the echoed request header "([^"]*)" should be "([^"]*)"$`, s.assertEchoedHeader)
 }
 
 // sendOnce sends one data-plane request and publishes the answer, whatever its status.
@@ -70,6 +75,30 @@ func (s *Steps) sendOnceWithHeader(ctx context.Context, method, target, name, va
 	return s.sendDataPlaneOnce(ctx, httpx.Request{Method: method, URL: target, Headers: map[string]string{name: resolved}})
 }
 
+// sendOnceWithHeaders sends one data-plane request with the headers of a name and value table.
+func (s *Steps) sendOnceWithHeaders(ctx context.Context, method, target string, table *godog.Table) error {
+	httpx.ClearPublished(ctx)
+	values, err := tableValues(table)
+	if err != nil {
+		return err
+	}
+	headers := make(map[string]string, len(values))
+	seen := make(map[string]string, len(values))
+	for name, value := range values {
+		// Header names are case-insensitive, so two that differ only by case would leave the one
+		// sent to map order.
+		key := strings.ToLower(name)
+		if previous, duplicate := seen[key]; duplicate {
+			return fmt.Errorf("header %q duplicates %q: names differ only by case", name, previous)
+		}
+		seen[key] = name
+		if headers[name], err = expandCloudValue(ctx, value); err != nil {
+			return err
+		}
+	}
+	return s.sendDataPlaneOnce(ctx, httpx.Request{Method: method, URL: target, Headers: headers})
+}
+
 // sendOnceWithJSONBody sends a JSON document of exactly size bytes: a string field padded to fill it.
 func (s *Steps) sendOnceWithJSONBody(ctx context.Context, method, target string, size int) error {
 	httpx.ClearPublished(ctx)
@@ -81,15 +110,20 @@ func (s *Steps) sendOnceWithJSONBody(ctx context.Context, method, target string,
 }
 
 // sendUntilHeader sends a data-plane request until the answer carries a header with the value, so a
-// scenario can wait for a route that only its own operation serves.
+// scenario can wait for a route that only its own operation serves. An empty value waits for the
+// header to be gone from a successful answer, not merely empty: a transient error answer carries no
+// header either, so it does not end the wait.
 func (s *Steps) sendUntilHeader(ctx context.Context, method, target, name, value string) error {
 	want, err := expandCloudValue(ctx, value)
 	if err != nil {
 		return err
 	}
 	return s.sendRequestUntil(ctx, httpx.Request{Method: method, URL: target}, func(response *httpx.Response) bool {
-		got, _ := headerValue(response.Headers, name)
-		return got == want
+		got, present := headerValue(response.Headers, name)
+		if want == "" {
+			return response.Succeeded() && !present
+		}
+		return present && got == want
 	}, fmt.Sprintf("to answer with %s: %s", name, want))
 }
 
@@ -115,10 +149,11 @@ func (s *Steps) sendUntilTimedOut(ctx context.Context, method, target string, se
 
 // timeoutWindow is how long a timeout of the given seconds may take to be answered: no sooner than
 // the timeout less timeoutTolerance, and no later than the timeout plus timeoutOverhead for the
-// request's own round trip, so a timeout that doubled does not pass.
+// request's own round trip. The overhead is capped below the timeout itself, so a timeout that
+// doubled never passes, however short.
 func timeoutWindow(seconds int) (floor, ceiling time.Duration) {
 	timeout := time.Duration(seconds) * time.Second
-	return time.Duration(float64(timeout) * (1 - timeoutTolerance)), timeout + timeoutOverhead
+	return time.Duration(float64(timeout) * (1 - timeoutTolerance)), timeout + min(timeoutOverhead, timeout*9/10)
 }
 
 // jsonBodyOfSize returns a JSON object of exactly size bytes.
@@ -185,6 +220,43 @@ func (s *Steps) assertResponseHeader(ctx context.Context, name, relation, expect
 	return nil
 }
 
+// storeResponseValue keeps a header of the published response, or a dotted field of its JSON body,
+// under key.
+func (s *Steps) storeResponseValue(ctx context.Context, kind, name, key string) error {
+	if kind == "field" {
+		return storeResponseField(ctx, name, key)
+	}
+	return s.storeResponseHeader(ctx, name, key)
+}
+
+// storeResponseField keeps a text or number field of the published JSON response under key.
+func storeResponseField(ctx context.Context, path, key string) error {
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	// Numbers stay as written: a float64 would round an id past 2^53.
+	decoder := json.NewDecoder(bytes.NewReader(response.Body))
+	decoder.UseNumber()
+	var document any
+	if err := decoder.Decode(&document); err != nil {
+		return fmt.Errorf("the response is not JSON: %w (%s)", err, response.Describe())
+	}
+	if decoder.More() {
+		return fmt.Errorf("the response is not one JSON value (%s)", response.Describe())
+	}
+	got, present := documentPath(document, path)
+	switch value := got.(type) {
+	case string:
+		if present && value != "" {
+			return tcontext.Set(ctx, key, value)
+		}
+	case json.Number:
+		return tcontext.Set(ctx, key, value.String())
+	}
+	return fmt.Errorf("the response has no text or number %q to store (%s)", path, response.Describe())
+}
+
 func (s *Steps) storeResponseHeader(ctx context.Context, name, key string) error {
 	got, present, response, err := publishedHeader(ctx, name)
 	if err != nil {
@@ -218,19 +290,51 @@ func (s *Steps) assertEmptyBody(ctx context.Context) error {
 	return nil
 }
 
-// assertResponseOmits checks that a dotted path is absent from the published response, which must
-// be a JSON object: null, an array or a scalar holds no path, so it would pass any omission.
-func (s *Steps) assertResponseOmits(ctx context.Context, path string) error {
+// assertResponseField checks that a dotted path is present in, or absent from, the published JSON
+// response. An absence is checked only in a JSON object: null, an array or a scalar holds no path,
+// so it would pass any omission.
+func (s *Steps) assertResponseField(ctx context.Context, relation, path string) error {
 	response, err := httpx.Published(ctx)
 	if err != nil {
 		return err
 	}
-	var document map[string]any
-	if err := json.Unmarshal(response.Body, &document); err != nil || document == nil {
+	var document any
+	if err := json.Unmarshal(response.Body, &document); err != nil {
+		return fmt.Errorf("the response is not JSON: %w (%s)", err, response.Describe())
+	}
+	if _, object := document.(map[string]any); relation == "not report" && !object {
 		return fmt.Errorf("the response is not a JSON object (%s)", response.Describe())
 	}
-	if got, present := documentPath(document, path); present {
-		return fmt.Errorf("the response reports %s as %v, want it absent (%s)", path, got, response.Describe())
+	_, present := documentPath(document, path)
+	switch {
+	case relation == "report" && !present:
+		return fmt.Errorf("the response does not report %s (%s)", path, response.Describe())
+	case relation == "not report" && present:
+		// The value is what should not be there, such as a credential, so neither it nor the body is
+		// repeated.
+		return fmt.Errorf("the response (HTTP %d) reports %s, want it absent; its value and body are withheld",
+			response.StatusCode, path)
+	case relation != "report" && relation != "not report":
+		return fmt.Errorf("unsupported field relation %q", relation)
+	}
+	return nil
+}
+
+func (s *Steps) assertEchoedHeader(ctx context.Context, name, expected string) error {
+	want, err := expandCloudValue(ctx, expected)
+	if err != nil {
+		return err
+	}
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	got, present := echoedHeader(response.Body, name)
+	if !present {
+		return fmt.Errorf("the echoed request has no %q header: %s", name, response.Describe())
+	}
+	if got != want {
+		return fmt.Errorf("the echoed request's %q header is %q, want %q", name, got, want)
 	}
 	return nil
 }

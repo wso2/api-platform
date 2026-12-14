@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 /* eslint-disable no-undef */
 const path = require('path');
 const fs = require('fs');
@@ -1341,6 +1342,9 @@ function validateTemplateExpressions(strContent) {
         const isWholeContextRef = (n) => n && n.type === 'PathExpression' && Array.isArray(n.parts)
             && ((n.data === true && n.parts.length === 1 && String(n.parts[0]).toLowerCase() === 'root')
                 || (!n.data && n.depth === 0 && n.parts.length === 0));
+        // The same, at any depth: this, `.`, `..`, `../..` or @root, with nothing after it.
+        const isBareContextRef = (n) => isWholeContextRef(n)
+            || (n && n.type === 'PathExpression' && !n.data && Array.isArray(n.parts) && n.parts.length === 0);
 
         class ExpressionGuard extends Handlebars.Visitor {
             // Covers {{helper ...}}, {{#helper ...}} and (helper ...) subexpressions.
@@ -1355,7 +1359,16 @@ function validateTemplateExpressions(strContent) {
                 }
             }
             MustacheStatement(node) { this.checkCallable(node); super.MustacheStatement(node); }
-            BlockStatement(node) { this.checkCallable(node); super.BlockStatement(node); }
+            BlockStatement(node) {
+                this.checkCallable(node);
+                // {{#each this}}, {{#each ..}} or {{#each @root}} walks every key of a render
+                // context and prints it. The default theme only loops over named lists.
+                if (helperHead(node) === 'each' && Array.isArray(node.params)
+                    && node.params.some(isBareContextRef)) {
+                    reject('looping over the whole context is not allowed');
+                }
+                super.BlockStatement(node);
+            }
             SubExpression(node) { this.checkCallable(node); super.SubExpression(node); }
             // Runs for every path — output, helper argument, hash value or block param.
             PathExpression(node) {

@@ -19,19 +19,37 @@
 package main
 
 import (
-	"net/http"
+	"log/slog"
+	"time"
 
+	coreconfig "github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health/dbcheck"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
 )
 
-// newHealthHandler answers the admin server's health probes. The event gateway
-// controller does not check its dependencies, so it uses the shared health handler with
-// no checks registered: every evaluation is healthy. The shared handler gives the same
-// body, headers, method handling and controller.health.allowed_clients enforcement as
-// the gateway controller. A nil allowed answers every client.
-func newHealthHandler(allowed *health.AllowedClients) http.Handler {
-	return health.NewChecker(health.Options{
+// newHealthChecker builds the checker behind the admin server's health probes, with one
+// check: the controller's storage database on pool, deciding from the operation outcomes
+// recorded in window by every pool of the controller, as on the gateway controller. It
+// gives the same body, headers, method handling, logging and
+// controller.health.allowed_clients enforcement as the gateway controller. The caller
+// starts it, so probes are answered from a result refreshed in the background, and stops
+// it before closing the database pools.
+func newHealthChecker(cfg *coreconfig.Config, pool dbcheck.Pool, window *observe.Window,
+	log *slog.Logger) (*health.Checker, error) {
+	hc := cfg.Controller.Health
+	allowed, err := health.ParseAllowedClients("controller.health", hc.AllowedClients)
+	if err != nil {
+		return nil, err
+	}
+	checker := health.NewChecker(health.Options{
 		HealthyStatus:  "healthy",
+		CacheTTL:       hc.CacheTTL,
+		Logger:         log,
+		DebugLogger:    log,
 		AllowedClients: allowed,
-	}).Handler()
+	})
+	checker.Register("database", dbcheck.New(pool, window, hc.Database, time.Now).Check,
+		health.WithTimeout(hc.Database.CheckTimeout))
+	return checker, nil
 }

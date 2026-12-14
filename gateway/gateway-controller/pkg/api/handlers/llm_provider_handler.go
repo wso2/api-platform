@@ -85,6 +85,7 @@ func (s *APIServer) CreateLLMProvider(w http.ResponseWriter, r *http.Request) {
 		CorrelationID: correlationID,
 		Origin:        models.OriginGatewayAPI,
 		Logger:        log,
+		Actor:         actorFromRequest(r),
 	})
 	if err != nil {
 		log.Error("Failed to create LLM provider", slog.Any("error", err))
@@ -191,6 +192,7 @@ func (s *APIServer) UpdateLLMProvider(w http.ResponseWriter, r *http.Request, id
 		Origin:        models.OriginGatewayAPI,
 		CorrelationID: correlationID,
 		Logger:        log,
+		Actor:         actorFromRequest(r),
 	})
 	if err != nil {
 		log.Error("Failed to update LLM provider configuration", slog.Any("error", err))
@@ -202,6 +204,11 @@ func (s *APIServer) UpdateLLMProvider(w http.ResponseWriter, r *http.Request, id
 				Status:  "error",
 				Message: utils.PolicyDefinitionMissingUserMessage,
 			})
+			return
+		}
+		// An undeploy of a provider that Models target is refused naming them.
+		if storage.IsConflictError(err) {
+			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: err.Error()})
 			return
 		}
 		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
@@ -228,9 +235,14 @@ func (s *APIServer) DeleteLLMProvider(w http.ResponseWriter, r *http.Request, id
 	log := middleware.GetLogger(r, s.logger)
 	correlationID := middleware.GetCorrelationID(r)
 
-	cfg, err := s.llmDeploymentService.DeleteLLMProvider(id, correlationID, log)
+	cfg, err := s.llmDeploymentService.DeleteLLMProvider(id, correlationID, actorFromRequest(r), log)
 	if err != nil {
 		log.Warn("Failed to delete LLM provider configuration", slog.String("handle", id))
+		// A provider that Models target cannot be deleted; the message names them.
+		if storage.IsConflictError(err) {
+			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: err.Error()})
+			return
+		}
 		// Check if it's a not found error
 		if strings.Contains(err.Error(), "not found") {
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
