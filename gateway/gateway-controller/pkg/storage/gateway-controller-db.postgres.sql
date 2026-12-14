@@ -216,7 +216,7 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     throttle_limit_count INTEGER,
     throttle_limit_unit TEXT,
     -- The plan's conditions as a JSON array (added in schema version 8); NULL for a plan synced before conditions.
-    conditions TEXT,
+    conditions BYTEA,
     expiry_time TIMESTAMPTZ,
     status TEXT NOT NULL CHECK(status IN ('ACTIVE', 'INACTIVE')) DEFAULT 'ACTIVE',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
