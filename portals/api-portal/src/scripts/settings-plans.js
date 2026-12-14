@@ -173,8 +173,17 @@
   document.getElementById('cfg-del-plan-confirm').addEventListener('click', function() {
     if (!pendingDelPlanId) return;
     var cancel = document.getElementById('cfg-del-plan-cancel');
+    var modal = document.getElementById('cfg-delete-plan-modal');
+    // Everything behind the dialog is inert while the request runs, for the keyboard as for the mouse.
+    // The dialog sits inside the page, so the siblings of each of its ancestors are what lies behind it.
+    var behind = [];
+    for (var node = modal; node && node.parentElement && node !== document.body; node = node.parentElement) {
+      Array.prototype.forEach.call(node.parentElement.children, function (el) { if (el !== node) behind.push(el); });
+    }
+    var setInert = function (on) { behind.forEach(function (el) { el.inert = on; }); };
     deprecating = true;
     cancel.disabled = true;
+    setInert(true);
     withButtonBusy(this, 'Deprecating…', async function() {
       try {
         var res = await fetch(window.apiPortalApi.root('/subscription-plans/'+encodeURIComponent(pendingDelPlanId)), {
@@ -191,6 +200,7 @@
       } catch(e) { await showAlert('The portal could not be reached. Check your connection and try again.', 'error'); }
       deprecating = false;
       cancel.disabled = false;
+      setInert(false);
       document.getElementById('cfg-delete-plan-modal').style.display = 'none';
       pendingDelPlanId = null;
     });
