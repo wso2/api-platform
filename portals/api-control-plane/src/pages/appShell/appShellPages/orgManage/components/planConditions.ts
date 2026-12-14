@@ -46,11 +46,7 @@ export const BUILT_IN_IDS: Record<BuiltInType, string> = {
 };
 
 /** The built-in types, in the order the API Portal offers them. */
-export const BUILT_IN_TYPES: BuiltInType[] = [
-  'request-count',
-  'tool-call-count',
-  'token-count',
-];
+export const BUILT_IN_TYPES: BuiltInType[] = ['request-count', 'tool-call-count', 'token-count'];
 
 export const TIME_UNITS: TimeUnit[] = ['MINUTE', 'HOUR', 'DAY', 'MONTH'];
 export const TOKEN_TYPES: TokenType[] = ['total', 'prompt', 'completion'];
@@ -82,8 +78,7 @@ export const customPolicyOf = (condition: {
 }): { name: string; version: string } | null => {
   if (isBuiltInType(condition.type)) return null;
   const policy = (condition.params as Record<string, unknown> | undefined)?.[CUSTOM_POLICY_KEY] as
-    | { name?: unknown; version?: unknown }
-    | undefined;
+    { name?: unknown; version?: unknown } | undefined;
   if (!policy || typeof policy !== 'object' || typeof policy.name !== 'string' || !policy.name) {
     return null;
   }
@@ -163,10 +158,19 @@ export const draftsFromConditions = (conditions: PlanCondition[] | undefined): C
   (conditions ?? []).map((condition) => {
     const params = (condition.params ?? {}) as Record<string, unknown>;
     if (!isBuiltInType(condition.type)) {
+      // "policy" is the editor's policy fields only when it holds a named policy; any other value
+      // (say "gold") is one of the condition's own values, kept as a pair.
+      const rawPolicy = params[CUSTOM_POLICY_KEY];
+      const policy =
+        rawPolicy &&
+        typeof rawPolicy === 'object' &&
+        !Array.isArray(rawPolicy) &&
+        typeof (rawPolicy as { name?: unknown }).name === 'string'
+          ? (rawPolicy as { name?: unknown; version?: unknown })
+          : undefined;
       const pairs = Object.entries(params)
-        .filter(([name]) => name !== CUSTOM_POLICY_KEY)
+        .filter(([name]) => !(name === CUSTOM_POLICY_KEY && policy))
         .map(([name, value]) => newPair(name, value));
-      const policy = params[CUSTOM_POLICY_KEY] as { name?: unknown; version?: unknown } | undefined;
       return {
         ...newCondition('custom'),
         id: condition.id ?? '',
@@ -413,7 +417,9 @@ export const checkConditions = (drafts: ConditionDraft[]): ConditionsCheck => {
           });
           continue;
         }
-        if (name === CUSTOM_POLICY_KEY) {
+        // "policy" is reserved for the policy fields only while they are filled in; otherwise it is
+        // an ordinary value (a saved one such as "gold" is kept).
+        if (name === CUSTOM_POLICY_KEY && (draft.policyName.trim() || draft.policyVersion.trim())) {
           fail(draft.key, fieldKeys.pairName(draft.key, pair.key), {
             message: messages.pairKeyReserved,
             values: { name },

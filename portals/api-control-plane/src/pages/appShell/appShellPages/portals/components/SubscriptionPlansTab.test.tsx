@@ -109,7 +109,10 @@ describe('SubscriptionPlansTab', () => {
     expect(screen.getByText('For trying the API out.')).toBeInTheDocument();
     expect(screen.getByText('For production traffic.')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: /Legacy/ })).toHaveTextContent('Inactive');
-    expect(screen.getByRole('checkbox', { name: /Legacy/ })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('checkbox', { name: /Legacy/ })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
     expect(summaryText('2 of 3 plans selected')).toBeInTheDocument();
   });
 
@@ -157,7 +160,8 @@ describe('SubscriptionPlansTab', () => {
     const starter = aSubscriptionPlan({
       description: 'Small teams.',
       displayName: 'Starter',
-      expiryTime: '2027-03-31T00:00:00Z',
+      // Far in the future, so the plan hasn't expired whenever the test runs.
+      expiryTime: '2099-03-31T12:00:00Z',
       id: 'starter',
       pricing: aPlanPricing({
         subscriptionPlanId: 'starter',
@@ -173,7 +177,7 @@ describe('SubscriptionPlansTab', () => {
 
     const card = await screen.findByRole('checkbox', { name: /Starter/ });
     expect(card).toHaveTextContent('Small teams.');
-    expect(card).toHaveTextContent(/Expires .*2027/);
+    expect(card).toHaveTextContent(/Expires .*2099/);
     expect(card).not.toHaveTextContent('$');
     const bronzeCard = screen.getByRole('checkbox', { name: /Bronze/ });
     expect(bronzeCard).not.toHaveTextContent(/1,000|requests|Unlimited/);
@@ -209,7 +213,11 @@ describe('SubscriptionPlansTab', () => {
     });
 
     it('greys an attached plan since made inactive or deprecated: kept ticked when held, never ticked anew', async () => {
-      const retired = aSubscriptionPlan({ deprecated: true, displayName: 'Retired', id: 'retired' });
+      const retired = aSubscriptionPlan({
+        deprecated: true,
+        displayName: 'Retired',
+        id: 'retired',
+      });
       server.use(collection(PLANS_PATH, [bronze, legacy, retired]));
       const onChange = vi.fn();
 
@@ -237,7 +245,9 @@ describe('SubscriptionPlansTab', () => {
       await user.click(retiredCard);
       expect(onChange).not.toHaveBeenCalled();
       await user.click(legacyCard);
-      expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ subscriptionPlanIds: [] }));
+      expect(onChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ subscriptionPlanIds: [] }),
+      );
     });
 
     it('warns that publishing removes the live listing’s plans the draft leaves out or that are no longer attached', async () => {
@@ -551,7 +561,9 @@ describe('SubscriptionPlansTab', () => {
     const card = await screen.findByRole('checkbox', { name: /Bronze/ });
     expect(card.querySelectorAll('.MuiChip-root')).toHaveLength(0);
     // Edited is never shown in the draft; the inactive plan wears only its Inactive chip.
-    const legacyChips = screen.getByRole('checkbox', { name: /Legacy/ }).querySelectorAll('.MuiChip-root');
+    const legacyChips = screen
+      .getByRole('checkbox', { name: /Legacy/ })
+      .querySelectorAll('.MuiChip-root');
     expect(legacyChips).toHaveLength(1);
     expect(legacyChips[0]).toHaveTextContent('Inactive');
   });
@@ -657,7 +669,12 @@ describe('SubscriptionPlansTab: a deprecated plan', () => {
   });
 
   it('read-only: tags a deprecated plan the listing holds, over Inactive, and explains it', async () => {
-    const tin = aSubscriptionPlan({ deprecated: true, displayName: 'Tin', id: 'tin', status: 'INACTIVE' });
+    const tin = aSubscriptionPlan({
+      deprecated: true,
+      displayName: 'Tin',
+      id: 'tin',
+      status: 'INACTIVE',
+    });
     server.use(collection(PLANS_PATH, [bronze, copper, tin]));
 
     const { user } = renderTab({

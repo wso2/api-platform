@@ -38,7 +38,9 @@ describe('PlanCard', () => {
   });
 
   it('published: a plain plan has no chip and keeps its description', () => {
-    renderWithProviders(<PlanCard displayName="Plan" description={description} readOnly selected />);
+    renderWithProviders(
+      <PlanCard displayName="Plan" description={description} readOnly selected />,
+    );
 
     const card = screen.getByRole('checkbox', { name: /Plan/ });
     expect(chipsOf(card)).toHaveLength(0);
@@ -46,7 +48,9 @@ describe('PlanCard', () => {
   });
 
   it('published: an edited plan gets an outlined chip with no icon, right after the name', () => {
-    renderWithProviders(<PlanCard displayName="Plan" edited description={description} readOnly selected />);
+    renderWithProviders(
+      <PlanCard displayName="Plan" edited description={description} readOnly selected />,
+    );
 
     const card = screen.getByRole('checkbox', { name: /Plan/ });
     const [chip] = chipsOf(card);
@@ -60,7 +64,9 @@ describe('PlanCard', () => {
   });
 
   it('published: an inactive plan gets an outlined chip and keeps its description', () => {
-    renderWithProviders(<PlanCard displayName="Plan" inactive description={description} readOnly selected />);
+    renderWithProviders(
+      <PlanCard displayName="Plan" inactive description={description} readOnly selected />,
+    );
 
     const card = screen.getByRole('checkbox', { name: /Plan/ });
     const chips = chipsOf(card);
@@ -74,7 +80,9 @@ describe('PlanCard', () => {
   });
 
   it('published: an inactive plan that was also edited wears Inactive but hides its description', () => {
-    renderWithProviders(<PlanCard displayName="Plan" edited inactive description={description} readOnly selected />);
+    renderWithProviders(
+      <PlanCard displayName="Plan" edited inactive description={description} readOnly selected />,
+    );
 
     const card = screen.getByRole('checkbox', { name: /Plan/ });
     const chips = chipsOf(card);
@@ -96,9 +104,13 @@ describe('PlanCard', () => {
   });
 
   it('draft: shows no since-last-publish line', () => {
-    renderWithProviders(<PlanCard deleted displayName="Plan" edited description={description} selected />);
+    renderWithProviders(
+      <PlanCard deleted displayName="Plan" edited description={description} selected />,
+    );
 
-    expect(screen.getByRole('checkbox', { name: /Plan/ })).not.toHaveTextContent('since last publish');
+    expect(screen.getByRole('checkbox', { name: /Plan/ })).not.toHaveTextContent(
+      'since last publish',
+    );
   });
 
   it('shows no limit or price, only the name and the description', () => {
@@ -111,12 +123,18 @@ describe('PlanCard', () => {
 
   it('shows when a plan expires in a chip under its name', () => {
     renderWithProviders(
-      // Midday UTC: the same calendar day in every time zone from UTC-11 to UTC+11.
-      <PlanCard displayName="Plan" expiryTime="2027-03-31T12:00:00Z" selected={false} />,
+      // Far in the future, so the plan hasn't expired whenever the test runs.
+      <PlanCard displayName="Plan" expiryTime="2099-03-31T12:00:00Z" selected={false} />,
     );
 
+    // The date as the host's time zone shows it, as the card does (Apr 1 in Pacific/Auckland).
+    const shown = new Date('2099-03-31T12:00:00Z').toLocaleDateString('en-US', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
     const [chip] = chipsOf(screen.getByRole('checkbox', { name: /Plan/ }));
-    expect(chip).toHaveTextContent(/^Expires Mar 31, 2027$/);
+    expect(chip).toHaveTextContent(`Expires ${shown}`);
     // On its own line under the name's, not beside the name.
     expect(screen.getByText('Plan').nextElementSibling).toBeNull();
     expect(screen.getByText('Plan').parentElement?.nextElementSibling).toBe(chip);

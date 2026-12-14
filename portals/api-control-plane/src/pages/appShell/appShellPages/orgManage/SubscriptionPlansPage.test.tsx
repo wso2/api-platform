@@ -131,16 +131,18 @@ describe('SubscriptionPlansPage', () => {
       'Actions',
     ]);
     expect(
-      screen.getByText('Define the plans your APIs offer, and the limits and pricing each one gives a subscriber.'),
+      screen.getByText(
+        'Define the plans your APIs offer, and the limits and pricing each one gives a subscriber.',
+      ),
     ).toBeInTheDocument();
     const bronze = screen.getByText('Bronze').closest('tr')!;
     // The description is for the plan's page, not the list.
     expect(within(bronze).queryByText('For partners')).not.toBeInTheDocument();
     // One chip per window: the request condition's two windows read as two Requests chips.
     // The Conditions cell's chips; the Status cell has its own.
-    const chips = Array.from(bronze.querySelectorAll('td')[1].querySelectorAll('.MuiChip-root')).map(
-      (chip) => chip.textContent,
-    );
+    const chips = Array.from(
+      bronze.querySelectorAll('td')[1].querySelectorAll('.MuiChip-root'),
+    ).map((chip) => chip.textContent);
     expect(chips).toEqual([
       'Requests1,000 / hr',
       'Requests20,000 / day',
@@ -153,7 +155,9 @@ describe('SubscriptionPlansPage', () => {
     // The Status column is text; the switch is an action.
     expect(within(bronze.querySelectorAll('td')[3]).getByText('Active')).toBeInTheDocument();
     expect(within(gold.querySelectorAll('td')[3]).getByText('Inactive')).toBeInTheDocument();
-    expect(within(bronze.querySelectorAll('td')[4]).getByRole('checkbox', { name: 'Bronze, active' })).toBeInTheDocument();
+    expect(
+      within(bronze.querySelectorAll('td')[4]).getByRole('checkbox', { name: 'Bronze, active' }),
+    ).toBeInTheDocument();
   });
 
   it('says what the status switch and the deprecate action do', async () => {
@@ -162,22 +166,29 @@ describe('SubscriptionPlansPage', () => {
 
     await screen.findByText('Bronze');
     await user.hover(screen.getByRole('checkbox', { name: 'Bronze, active' }));
-    expect(await screen.findByRole('tooltip')).toHaveTextContent(/temporarily stops this plan from being attached/);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      /temporarily stops this plan from being attached/,
+    );
     await user.unhover(screen.getByRole('checkbox', { name: 'Bronze, active' }));
     await user.hover(screen.getByRole('button', { name: 'Deprecate Bronze' }));
     await waitFor(() =>
-      expect(screen.getByRole('tooltip')).toHaveTextContent(/permanently stops this plan from being attached/),
+      expect(screen.getByRole('tooltip')).toHaveTextContent(
+        /permanently stops this plan from being attached/,
+      ),
     );
   });
 
-  it('has no tooltip on a chip itself: the chip already shows its limit', async () => {
+  it('has no tooltip on a chip that shows its whole condition, and one when requests past it are allowed', async () => {
     server.use(collection(PLANS, plans));
     const { user } = renderPage();
 
     await screen.findByText('Bronze');
-    await user.hover(screen.getAllByText('Requests')[0]);
+    // Prompt tokens rejects past its limit: the chip shows everything.
     await user.hover(screen.getByText('Prompt tokens'));
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    // Requests allows past its limit, which the chip doesn't show: its tooltip says so.
+    await user.hover(screen.getAllByText('Requests')[0]);
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Allowed past the limit');
   });
 
   it('shows three condition chips at most, and a "+N" chip listing the rest', async () => {
@@ -369,7 +380,14 @@ describe('SubscriptionPlansPage', () => {
       collection(PLANS, plans, { record: requests }),
       resource(`${PLANS}/bronze`, {
         ...bronzePlan,
-        usage: { drafts: 0, inUse: true, mcpProxies: 1, publications: 1, restApis: 2, subscriptions: 4 },
+        usage: {
+          drafts: 0,
+          inUse: true,
+          mcpProxies: 1,
+          publications: 1,
+          restApis: 2,
+          subscriptions: 4,
+        },
       }),
       noContent('delete', `${PLANS}/bronze`, { record: requests }),
     );
