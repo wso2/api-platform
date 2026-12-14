@@ -279,6 +279,7 @@ jobs:
             --set gateway.helm.chartName=oci://registry.registry.svc.cluster.local:5000/charts/gateway \
             --set gateway.helm.chartVersion=0.0.0-test \
             --set gateway.helm.plainHTTP=true \
+            --set "gateway.valuesPolicy.allowedImageRegistries={${{ env.DOCKER_REGISTRY }}/,ghcr.io/wso2/api-platform/,registry.wso2.com/wso2-api-platform/}" \
             --wait --timeout 5m
 
           kubectl wait --for=condition=ready pod -l app.kubernetes.io/name=gateway-operator -n operator --timeout=120s
@@ -2265,6 +2266,7 @@ jobs:
             --set gateway.helm.chartName=oci://registry.registry.svc.cluster.local:5000/charts/gateway \
             --set gateway.helm.chartVersion=0.0.0-test \
             --set gateway.helm.plainHTTP=true \
+            --set "gateway.valuesPolicy.allowedImageRegistries={${{ env.DOCKER_REGISTRY }}/,ghcr.io/wso2/api-platform/,registry.wso2.com/wso2-api-platform/}" \
             --set watchNamespaces="{scoped-test}" \
             --wait --timeout 5m
 
