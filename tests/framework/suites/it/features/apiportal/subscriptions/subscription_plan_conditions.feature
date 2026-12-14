@@ -38,11 +38,12 @@ Feature: The conditions of a subscription plan
     And the JSON response field "conditions[0].id" should be "requests"
     And the JSON response array field "conditions[0].params.limits" should have 2 items
     And the JSON response field "conditions[0].params.onExceed" should be "reject"
-    And the JSON response field "conditions[1].id" should be "tokens"
-    And the JSON response field "conditions[1].params.onExceed" should be "allow"
-    And the JSON response field "conditions[1].params.tokenType" should be "total"
-    And the JSON response field "conditions[2].id" should be "tool-calls"
-    And the JSON response field "conditions[2].params.limits[0].timeAmount" should be 5
+    # Conditions come back in one order: requests, tool calls, tokens, then custom conditions by id
+    And the JSON response field "conditions[1].id" should be "tool-calls"
+    And the JSON response field "conditions[1].params.limits[0].timeAmount" should be 5
+    And the JSON response field "conditions[2].id" should be "tokens"
+    And the JSON response field "conditions[2].params.onExceed" should be "allow"
+    And the JSON response field "conditions[2].params.tokenType" should be "total"
     And the JSON response field "conditions[3].id" should be "region-limit"
     And the JSON response field "conditions[3].params.regions" should be "eu,us"
     And the JSON response field "conditions[3].params.policy.name" should be "region-guard"
