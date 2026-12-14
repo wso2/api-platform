@@ -95,6 +95,29 @@ spec:
             kinds are unchanged, and so is a model endpoint that names its own
             error_format.
 
+        - keys:
+            - key: router.policy_engine.enable_empty_chain_bypass
+              type: boolean
+              default: true
+          action: |
+            set - false keeps the previous behaviour, where every route goes through the
+            policy engine. Left on, a REST API route with no policies and no fault
+            policies, with analytics and traffic logging off, skips the policy engine and
+            the Lua filter.
+
+              [router.policy_engine]
+              enable_empty_chain_bypass = false
+
+            Helm: gateway.config.router.policy_engine.enable_empty_chain_bypass
+          detail: >
+            New and on by default. Responses on those routes are unchanged: the engine had
+            nothing to run there, and a route with upstream definitions or a sandbox
+            upstream is sent to the default cluster the engine would have chosen. What
+            changes is what the policy engine sees. Its request metrics and trace spans no
+            longer include requests on those routes, and those routes keep serving while
+            the policy engine is unavailable, where they failed before. Attaching a
+            policy to a route sends it back through the engine.
+
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:

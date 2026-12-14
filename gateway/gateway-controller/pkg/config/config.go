@@ -957,9 +957,12 @@ type PolicyEngineConfig struct {
 	MessageTimeoutMs uint32          `koanf:"message_timeout_ms"`
 	TLS              PolicyEngineTLS `koanf:"tls"` // TLS configuration (TCP mode only)
 	// EnableEmptyChainBypass lets a RestApi route with nothing for the policy engine to
-	// do (no policies, no fault policies, no collector, no dynamic upstream) skip the
-	// ext_proc call and the Lua filter. Default true; false sends every route through
-	// the engine as before.
+	// do skip the ext_proc call and the Lua filter (see RouteNeedsPolicyEngine). Default
+	// true; false sends every route through the engine as before.
+	//
+	// migrate:next added/breaking
+	//   New and on by default. Responses are unchanged, but the policy engine's metrics
+	//   and spans no longer cover routes with no policies; false keeps the old behaviour.
 	EnableEmptyChainBypass bool `koanf:"enable_empty_chain_bypass"`
 }
 

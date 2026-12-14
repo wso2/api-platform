@@ -574,8 +574,8 @@ gateway:
 
         # Let a REST API route with nothing for the policy engine to do skip it (no
         # ext_proc call, no Lua filter): no policies or fault policies on the route,
-        # analytics and traffic logging off, no upstream definitions or sandbox upstream.
-        # Set to false to send every route through the policy engine.
+        # and analytics and traffic logging off. Set to false to send every route
+        # through the policy engine.
         enable_empty_chain_bypass: true
 
         # TLS configuration for policy engine connection
