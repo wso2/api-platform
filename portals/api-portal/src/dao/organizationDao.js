@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -314,6 +314,11 @@ const deleteOrgDependents = async (orgUuid, t) => {
      */
     await exec.execute(
         `DELETE FROM oauth2_consumer_key_app_mappings
+          WHERE key_uuid IN (SELECT uuid FROM oauth2_consumer_keys WHERE org_uuid = ?)`,
+        [orgUuid]
+    );
+    await exec.execute(
+        `DELETE FROM oauth2_consumer_key_agent_mappings
           WHERE key_uuid IN (SELECT uuid FROM oauth2_consumer_keys WHERE org_uuid = ?)`,
         [orgUuid]
     );

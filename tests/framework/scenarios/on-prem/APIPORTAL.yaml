@@ -245,6 +245,27 @@ scenarios:
           scenario: "An application maps production and sandbox clients and gets tokens through them"
         - feature: suites/it/features/apiportal/applications/oauth2_keys.feature
           scenario: "An OAuth2 key is imported, linked and removed by its owner only"
+  - id: APIP-067
+    title: "AI agent keys: a key manager that supports AI agents creates agent keys (ThunderID, with an agent endpoint) or links existing agents, updates, rotates and deletes them, limits their grants, and refuses them elsewhere"
+    priority: P0
+    ui:
+      status: exempt
+      reason: AI agent keys are offered through the REST API only; the portal has no page for them yet.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/applications/agent_keys.feature
+          scenario: "A developer creates an agent key, gets tokens with its secret, rotates it and deletes it"
+        - feature: suites/it/features/apiportal/applications/agent_keys.feature
+          scenario: "An agent key acts for users with the grants chosen, and reads them back"
+        - feature: suites/it/features/apiportal/applications/agent_keys.feature
+          scenario: "Agent keys are refused on a key manager that does not support AI agents, for a bad or taken name and for settings they do not take"
+        - feature: suites/it/features/apiportal/applications/agent_keys.feature
+          scenario: "An administrator limits the grants agent keys take, and turns agent support off and on"
+        - feature: suites/it/features/apiportal/applications/agent_keys.feature
+          scenario: "An agent made outside the portal is linked by its client ID, gets tokens, and is only unlinked"
+        - feature: suites/it/features/apiportal/applications/agent_keys.feature
+          scenario: "Only agent keys have their secret rotated"
   - id: APIP-017
     title: "MCP servers: lifecycle, validation, isolation and agent routes"
     priority: P0

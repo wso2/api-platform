@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -265,6 +265,23 @@ test('_applyKeyManagerSettings narrows grant_types to the admin-permitted set', 
         emit(out.properties.find((p) => p.name === 'grant_types').options.map((o) => o.value));
     `);
     assert.deepEqual(result, ['client_credentials', 'refresh_token']);
+});
+
+test('_applyKeyManagerSettings narrows every agent key grant to the admin-permitted set, keeping client_credentials', () => {
+    const result = runProbe(`
+        const meta = { ...${metaLiteral}, agentKeys: { grantTypes: [
+            { value: 'client_credentials' }, { value: 'authorization_code' }, { value: 'refresh_token' },
+            { value: 'urn:ietf:params:oauth:grant-type:token-exchange' }] } };
+        const agentGrants = (supportedGrantTypes) => svc._applyKeyManagerSettings(meta, { supportedGrantTypes }, { handle: 'km-1' })
+            .agentKeys.grantTypes.map((g) => g.value);
+        emit([agentGrants(['authorization_code']),
+            agentGrants(['authorization_code', 'urn:ietf:params:oauth:grant-type:token-exchange']), agentGrants([]).length]);
+    `);
+    assert.deepEqual(result, [
+        ['client_credentials', 'authorization_code'],
+        ['client_credentials', 'authorization_code', 'urn:ietf:params:oauth:grant-type:token-exchange'],
+        4,
+    ]);
 });
 
 test('_applyKeyManagerSettings leaves other properties untouched while narrowing', () => {

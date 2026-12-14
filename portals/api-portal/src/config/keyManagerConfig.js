@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -40,6 +40,11 @@
  *     client_id     = "my-system-app"
  *     client_secret = '{{ env "THUNDER_CLIENT_SECRET" }}'
  *
+ *     [api_portal.key_manager.settings]           # optional
+ *     supported_grant_types       = ["client_credentials"]
+ *     supports_agents             = true
+ *     agent_registration_endpoint = "https://thunder.example.com/agents"
+ *
  * Secrets use the portal's own {{ env "NAME" }} interpolation (resolved by
  * configLoader before this runs, and fail-closed when the variable is unset),
  * not the ${NAME} form the standalone POC implemented — one interpolation
@@ -57,6 +62,7 @@
  */
 
 const { registeredTypes, getDriver } = require('../keymanagers/core/registry');
+const { validateSettings } = require('../keymanagers/core/settings');
 const constants = require('../utils/constants');
 const { ApiKey, BasicAuth, ClientCredentials, MutualTLS } = require('../keymanagers/core/authenticators');
 
@@ -211,10 +217,27 @@ function normalizeInstance(entry, i) {
         );
     }
 
+    let settings = { supportedGrantTypes: [], agentRegistrationEndpoint: '', supportsAgents: false };
+    if (entry.settings !== undefined) {
+        if (!entry.settings || typeof entry.settings !== 'object' || Array.isArray(entry.settings)) {
+            throw new Error(`${where}: [api_portal.key_manager.settings] must be a table`);
+        }
+        const checked = validateSettings(type, entry.settings, {
+            closed: true,
+            agentSupport: true,
+            name: (key) => `settings.${key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)}`,
+        });
+        if (checked.error) throw new Error(`${where}: ${checked.error}`);
+        settings = checked.settings;
+    }
+
     return {
         id,
         type,
         keyType,
+        supportedGrantTypes: settings.supportedGrantTypes,
+        agentRegistrationEndpoint: settings.agentRegistrationEndpoint,
+        supportsAgents: settings.supportsAgents,
         displayName: need('name', 'name'),
         description: typeof entry.description === 'string' ? entry.description : '',
         registrationEndpoint: need('registrationEndpoint', 'registration_endpoint'),

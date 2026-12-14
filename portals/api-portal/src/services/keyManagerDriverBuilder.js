@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -83,7 +83,10 @@ const DB_CLIENT_POLICY = Object.freeze({
 });
 
 function cacheKey(orgId, record, updatedAt) {
-    return `${orgId}:${record.keyManagerUuid}:${updatedAt || ''}`;
+    // Postgres and SQL Server return a Date, whose default text stops at the second: two edits
+    // in one second would share a key and the second would be served the first one's driver.
+    const version = updatedAt instanceof Date ? updatedAt.toISOString() : (updatedAt || '');
+    return `${orgId}:${record.keyManagerUuid}:${version}`;
 }
 
 /**
@@ -126,6 +129,7 @@ async function forKeyManager(orgId, km) {
                 // is stamped with it, so an omission here does not fail loudly —
                 // it silently records sandbox keys as production.
                 keyType: km.key_type,
+                supportsAgents: Number(km.supports_agents) === 1,
             },
             (url, opts = {}) => client.request({ url, ...opts })
         );
@@ -155,6 +159,8 @@ async function forKeyManager(orgId, km) {
         // has no `description` field yet.
         description: cfg.description || '',
         registrationEndpoint: cfg.registrationEndpoint,
+        agentRegistrationEndpoint: cfg.agentRegistrationEndpoint || '',
+        supportsAgents: Number(km.supports_agents) === 1,
         tokenEndpoint: km.token_endpoint,
         authorizeEndpoint: cfg.authorizeEndpoint,
         // Lives on `key_managers`, not on the configuration row, because a
@@ -192,4 +198,4 @@ function clearCache() {
     instanceCache.clear();
 }
 
-module.exports = { forKeyManager, clearCache, DB_CLIENT_POLICY };
+module.exports = { forKeyManager, clearCache, cacheKey, DB_CLIENT_POLICY };

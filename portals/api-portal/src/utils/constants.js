@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -381,6 +381,7 @@ module.exports = {
         OAUTH2_KEY_ALREADY_ASSOCIATED: "A key is already associated with this application. Remove it to associate another.",
         APPLICATION_NOT_FOUND: "Application not found",
         OAUTH2_KEY_OPERATION_UNSUPPORTED: "The key manager does not support this operation",
+        AGENT_KEYS_TURNED_OFF: "This key manager no longer makes AI agent keys. Ask an administrator to turn on AI agent support for it.",
         OAUTH2_KEY_TOKEN_ERROR: "Error while generating the access token",
         WEBHOOK_SUBSCRIBER_CREATE_ERROR: "Error while creating webhook subscriber",
         WEBHOOK_SUBSCRIBER_UPDATE_ERROR: "Error while updating webhook subscriber",

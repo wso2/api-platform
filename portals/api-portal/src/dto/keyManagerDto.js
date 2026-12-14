@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -51,6 +51,7 @@ function toProvisioningView(cfg) {
     if (cfg.supportedGrantTypes && cfg.supportedGrantTypes.length) {
         view.supportedGrantTypes = cfg.supportedGrantTypes;
     }
+    if (cfg.agentRegistrationEndpoint) view.agentRegistrationEndpoint = cfg.agentRegistrationEndpoint;
     return view;
 }
 
@@ -84,6 +85,7 @@ class KeyManagerDTO {
         // for a config entry; for a stored one it depends on whether someone has
         // supplied its provisioning configuration.
         if (km.canGenerateKeys !== undefined) this.canGenerateKeys = !!km.canGenerateKeys;
+        if (km.supports_agents !== undefined) this.supportsAgents = !!km.supports_agents;
         /*
          * Which driver handles this key manager, and the fact the settings table
          * shows: it is fixed at creation and decides whether keys are registered

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -26,6 +26,7 @@ const { buildOutboundAgents } = require('./config/httpClientOptions');
 const webhookDispatcher = require('./services/webhooks/dispatcher');
 const webhookDeliveryWorker = require('./services/webhooks/deliveryWorker');
 const db = require('./db/driver');
+const { addMissingColumns } = require('./db/sqliteColumnUpgrades');
 const { seedDefaultOrg } = require('./services/seederService');
 const orgContext = require('./utils/orgContext');
 const orgDao = require('./dao/organizationDao');
@@ -146,6 +147,8 @@ async function ensureSchema() {
     for (const statement of splitSchemaStatements(schemaSql)) {
         await db.execute(statement);
     }
+    const added = await addMissingColumns(db);
+    if (added.length) logger.info('Database: added columns to existing tables', { columns: added });
     logger.info('Database: SQLite schema ensured ✓');
 }
 

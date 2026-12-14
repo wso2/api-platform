@@ -1,5 +1,5 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ *  Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
  *  Licensed under the Apache License, Version 2.0 (the "License");
  *  you may not use this file except in compliance with the License.
@@ -343,6 +343,8 @@ CREATE TABLE dbo.key_managers (
     -- Not a CHECK constraint (R4-NO-ENUM-CHECK) — validated in the service layer
     -- against constants.KEY_TYPE.
     key_type VARCHAR(20) NOT NULL DEFAULT 'PRODUCTION',
+    -- 1: supports AI agents (developers also get AI agent keys here). 0: application keys only.
+    supports_agents SMALLINT NOT NULL DEFAULT 0,
     created_by VARCHAR(255) NOT NULL,
     created_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
     updated_by VARCHAR(255) NOT NULL,
@@ -620,6 +622,24 @@ CREATE TABLE dbo.oauth2_consumer_key_app_mappings (
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_oauth2_key_app_mapping_app' AND object_id = OBJECT_ID(N'dbo.oauth2_consumer_key_app_mappings'))
 CREATE INDEX idx_oauth2_key_app_mapping_app ON dbo.oauth2_consumer_key_app_mappings(app_uuid);
 
+-- Marks an oauth2_consumer_keys row as an AI agent key; the agent's client id is the
+-- key's consumer_key. No org_uuid: it comes through the key. agent_id has no FK: it
+-- lives in the identity server.
+IF OBJECT_ID(N'dbo.oauth2_consumer_key_agent_mappings', N'U') IS NULL
+CREATE TABLE dbo.oauth2_consumer_key_agent_mappings (
+    key_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    -- The agent's ID in the identity server, for an agent the portal created (rotate and
+    -- delete use it). NULL for a linked agent.
+    agent_id VARCHAR(255),
+    -- 1: the agent may act on behalf of users.
+    acts_for_users SMALLINT NOT NULL DEFAULT 0,
+    created_by VARCHAR(255) NOT NULL,
+    created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    PRIMARY KEY (portal_id, key_uuid),
+    FOREIGN KEY (portal_id, key_uuid) REFERENCES oauth2_consumer_keys(portal_id, uuid) ON DELETE CASCADE
+);
+
 
 -- The driver configuration that makes a `key_managers` row usable for Dynamic
 -- Client Registration. Separate from `key_managers` because that table has
@@ -679,6 +699,9 @@ CREATE TABLE dbo.key_manager_configurations (
     --     types a portal user may pick. Absent/empty means "whatever the driver
     --     offers", which is the backwards-compatible default. An admin restriction,
     --     not a capability statement: the key manager may well support more.
+    --   agentRegistrationEndpoint — string (URL). Where AI agents are registered
+    --     (ThunderID: its /agents URL). Present only while key_managers.supports_agents
+    --     is 1, on a driver that can make agent keys.
     --
     -- VARCHAR(1023), not TEXT (R3-NO-TEXT) and not JSONB (R3-JSONB) — no repository
     -- query reads inside it; it is fetched whole with the row and parsed in JS.
