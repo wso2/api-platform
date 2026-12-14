@@ -101,8 +101,14 @@ local function compute_upstream_path(handle, target_path, api_context, upstream_
     else
       handle:logInfo("compute_upstream_path: prefix mismatch, not stripping")
     end
+  elseif api_context == "/" then
+    -- A root context leaves nothing to strip, so the path is complete once the base path is on
+    -- it. The route's rewrite for a root context matches every path and would add the API's own
+    -- base path to it again.
+    stripped = true
+    handle:logInfo("compute_upstream_path: root api_context, nothing to strip")
   else
-    handle:logInfo("compute_upstream_path: api_context empty or /, not stripping")
+    handle:logInfo("compute_upstream_path: no api_context, not stripping")
   end
 
   -- Prepend upstream base path

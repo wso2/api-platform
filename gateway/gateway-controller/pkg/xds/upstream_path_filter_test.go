@@ -207,8 +207,12 @@ func TestRequestTransformationScript_HandsACompletedPathToTheUpstreamFilter(t *t
 	assert.Contains(t, s, `if relative_path == "" then relative_path = "/" `+
 		`elseif string.sub(relative_path, 1, 1) == "?" then relative_path = "/" .. relative_path end`)
 
-	// compute_upstream_path says whether it stripped the context, on every path it returns.
-	assert.Equal(t, 1, strings.Count(s, "stripped = true"), "only stripping the context completes a path")
+	// compute_upstream_path says whether the path is complete, on every path it returns: the
+	// context was stripped, or the context is the root, which leaves nothing to strip. A path that
+	// came with no context is not complete, and the route's own rewrite maps it.
+	assert.Equal(t, 2, strings.Count(s, "stripped = true"), "a stripped context or a root context completes a path")
+	assert.Contains(t, s, `elseif api_context == "/" then stripped = true`)
+	assert.Contains(t, s, `if api_context ~= "" and api_context ~= "/" then`)
 	assert.Equal(t, 4, strings.Count(s, ", stripped"), "every computed path is returned with its flag")
 	assert.Contains(t, s, `local final_path, complete = compute_upstream_path(`)
 

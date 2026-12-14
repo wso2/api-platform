@@ -83,3 +83,14 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/routes/policy_upstream_path.feature
           scenario: "A redirected request to the root operation with a query string reaches the upstream's root path"
+  - id: UPATH-007
+    title: "Deploy an API with the root context whose dynamic-endpoint policy sends an operation's requests to another upstream definition, then call that operation; the upstream receives the target's base path once, without the API's own base path before it."
+    priority: P1
+    ui:
+      status: exempt
+      reason: "Routing a request to an upstream definition is a gateway behaviour with no portal journey; the Management Portal only deploys the policy."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/routes/policy_upstream_path.feature
+          scenario: "A redirected request on an API with a root context reaches the target's base path once"
