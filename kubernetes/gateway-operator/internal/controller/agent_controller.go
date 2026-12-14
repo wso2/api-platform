@@ -147,17 +147,11 @@ func (a *agentAdapter) onExternalDepsApplied(ctx context.Context, c client.Clien
 func (a *agentAdapter) Deploy(ctx context.Context, k8sClient client.Client, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) (DeployResult, error) {
 	cr := obj.(*apiv1.Agent)
 
-	// Fingerprint the external dependencies before anything below reads them.
-	// This covers the same two sources the resolution steps consume — the
-	// upstream auth credential and every policy-params valueFrom ref — so
-	// computing it first means the annotation onExternalDepsApplied writes can
-	// only ever name a revision at or older than what was deployed. Computing it
-	// after the reads inverts that: a concurrent Secret/ConfigMap write landing
-	// between a read and the fingerprint would record a revision that was never
-	// deployed, and needsRedeployForExternalDeps would then match it and skip the
-	// redeploy, losing the update. The worst case in this order is a redundant
-	// redeploy, which converges. A failure here aborts before anything is
-	// resolved or deployed.
+	// Read each referenced Secret and ConfigMap once: the fingerprint and the
+	// values sent to the gateway come from the same revision (see
+	// deploySnapshotClient). Fingerprinting first also stops the deploy before
+	// anything is resolved if a referenced object is missing.
+	k8sClient = newDeploySnapshotClient(k8sClient)
 	fp, err := agentExternalDepsFingerprint(ctx, k8sClient, cr)
 	if err != nil {
 		return DeployResult{}, err

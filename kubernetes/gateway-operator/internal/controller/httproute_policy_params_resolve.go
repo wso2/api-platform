@@ -54,6 +54,10 @@ const (
 // string values read from either a Secret or a ConfigMap, so gateway-controller receives
 // the same JSON shape as inline RestApi policies.
 func resolveAPIConfigPolicyParamsValueFrom(ctx context.Context, c client.Client, routeNS string, spec *apiv1.APIConfigData, log *slog.Logger) (string, error) {
+	// Read each referenced Secret and ConfigMap once, so the returned
+	// fingerprint names the same revision the resolved values come from (see
+	// deploySnapshotClient).
+	c = newDeploySnapshotClient(c)
 	fp, err := computeRestApiPolicyValueFromFingerprint(ctx, c, routeNS, spec)
 	if err != nil {
 		return "", err
