@@ -424,7 +424,7 @@ type planRow struct {
 	createdAt, updatedAt    time.Time
 }
 
-var planConditionColumns = []string{"uuid", "subscription_plan_uuid", "organization_uuid", "condition_id", "condition_type", "params", "sort_order"}
+var planConditionColumns = []string{"uuid", "subscription_plan_uuid", "organization_uuid", "condition_id", "condition_type", "params"}
 
 // planConditionValues is the subscription_plan_conditions row for a v1 plan's throttle limit, as a
 // request-count condition, or nil when the plan has no limit (§ plans §6).
@@ -436,7 +436,7 @@ func planConditionValues(r planRow, createdAt time.Time) []any {
 		Count: int(r.throttleCount.Int64), TimeAmount: 1, TimeUnit: mapThrottleUnit(r.throttleUnit),
 	}}, boolToSmallint(r.stopOnQuota) != 0)
 	conditionUUID := detUUID("spcondition|"+r.uuid+"|"+condition.ID, createdAt)
-	return []any{conditionUUID, r.uuid, r.orgUUID, condition.ID, condition.Type, []byte(condition.Params), 0}
+	return []any{conditionUUID, r.uuid, r.orgUUID, condition.ID, condition.Type, []byte(condition.Params)}
 }
 
 func (m *subscriptionPlansMigrator) Migrate(ctx context.Context, rc *RunContext) (*ResourceReport, error) {
