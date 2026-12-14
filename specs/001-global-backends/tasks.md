@@ -270,19 +270,45 @@ tests (T053) and the `ap gateway apply` integration scenarios GWBE-013 and GWBE-
   3. Tag dynamic-endpoint v1.1.0 before the gateway release build.
   4. Update the gateway build pins.
 - [ ] T065 Merge docs#840 with the gateway release
-- [ ] T066 Re-run the dynamic-endpoint policy suite (gc#508) on the rebased code. The GWBE and
+- [x] T066 Re-run the dynamic-endpoint policy suite (gc#508) on the rebased code. The GWBE and
   `sandbox_routing` scenarios on SQLite, PostgreSQL and SQL Server, GWAUD-005, and the end-to-end
-  demo walkthrough (183 checks) already passed on the rebased code on 2026-12-14.
+  demo walkthrough (183 checks) already passed on the rebased code on 2026-12-14. The policy suite
+  passed on images built from #4265 at `d66a7d1da` on 2026-12-14: 169 scenarios in 28 runs on
+  SQLite, PostgreSQL and SQL Server, including the Backend scenarios (503 until the Backend exists,
+  409 on delete while named, an upstream definition wins over a Backend of the same name).
 - [ ] T068 Run the design's performance plan and record the results in `gateway/perf/README.md`
-  (spec Open Question 1)
+  (spec Open Question 1). A first local comparison ran on 2026-12-14 (one laptop, runtime 2 CPUs,
+  one Backend), kept outside the repository because it is not a perf-lab run: `main` at
+  `1eeae313e` against #4265 at `d66a7d1da`, every request answered 200.
+  - Routes that name no Backend: unchanged (plain about 12,400 against 12,800 req/s; upstream
+    definition plus dynamic-endpoint 4,237 against 4,205).
+  - Backend routes: `upstream.main.ref` 4,207 and dynamic-endpoint `targetUpstream` 4,201 req/s,
+    within 1% of today's upstream-definition route, so the ±3% gate is met at one Backend.
+  - At 10 TPS every route had p95 under 4.3 ms and p99 under 5 ms.
+  - Still to do: the perf-lab run, 1k and 10k Backends, and control-plane scale.
 - [ ] T069 Decide spec Open Questions 2 (the update window) and 3 (the dynamic-endpoint behaviour
   change)
-- [ ] T070 Test a rollback: the previous image on the new schema, with and without Backend
-  references
+- [x] T070 Test a rollback: the previous image on the new schema, with and without Backend
+  references. Done 2026-12-14 on SQLite and PostgreSQL: images from #4265 (`d66a7d1da`) to images
+  from `main` (`1eeae313e`) on the same database, and forward again; 23 checks each, all passed.
+  - A Backend that no API names: the previous controller starts, APIs serve, and the Backend is
+    still there after rolling forward. It logs `Unknown event type received event_type=BACKEND`
+    once per Backend change.
+  - An API whose `upstream.main.ref` names a Backend: the previous controller exits ("upstream
+    definition 'X' referenced but no definitions provided"), and the runtime gets no
+    configuration, so every API stops answering. With `skip_invalid_deployments_on_startup = true`
+    it starts; that API answers 404, and the rest serve.
+  - `targetUpstream` naming a Backend: on an API with no upstream definitions or sandbox, the
+    previous dynamic-endpoint (v1.0) sends the traffic to the main upstream.
+  - Not tested: immutable mode and SQL Server.
 - [ ] T071 Write the threat model, and get the architecture, security and peer reviews and named
-  approvers for the DB schema and the SDK API (delivery checklist)
+  approvers for the DB schema and the SDK API (delivery checklist). The threat model draft was
+  written on 2026-12-14 from the team template: 6 interactions, 10 residual risks with proposed
+  states, 2 security exceptions requested (no dial-time address check for fixed endpoints;
+  escaped slashes, #4541) and 7 issues to create. The reviews and approvals are still to do.
 - [ ] T072 Write an incident runbook (startup refusal, 905008, rollback), and decide whether a
-  905008-rate metric or alert is needed
+  905008-rate metric or alert is needed. The runbook was written on 2026-12-14, kept outside the
+  repository, with every log line checked against #4265. The metric decision is still open.
 
 ## Follow-ups (known limitations listed in #4265)
 

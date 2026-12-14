@@ -472,7 +472,13 @@ Performance success criteria are not set yet; see Open Questions.
 
 1. **Performance targets.** The design's performance plan sets relative gates, for example
    "within ±3% of v1.0 targetUpstream", for request overhead and for 1, 1k and 10k Backends. For
-   control-plane scale it says "gates set from the first run". No run has been made.
+   control-plane scale it says "gates set from the first run". A first local run (2026-12-14,
+   one laptop, one Backend) met the data-plane gate: a Backend route, by `upstream.main.ref` or
+   by `targetUpstream`, was within 1% of today's upstream-definition `targetUpstream` route in
+   maximum throughput, and routes that name no Backend were unchanged from `main`. At 10 TPS
+   every route had p95 under 4.3 ms and p99 under 5 ms. A Backend route has about a third of a
+   plain route's maximum throughput, the same as any route the policy engine handles. Not yet
+   measured: 1k and 10k Backends, control-plane scale, and time to routable.
    [NEEDS CLARIFICATION: confirm the data-plane gates, and set the control-plane and
    time-to-routable targets, before release.]
 2. **Update window.** During a Backend update, a request can get a 503 with no error code while

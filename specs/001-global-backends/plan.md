@@ -64,7 +64,9 @@ Plus a policy in a separate repository.
 
 **Performance Goals**: NEEDS CLARIFICATION. The design's performance plan sets relative gates,
 for example "within ±3% of v1.0 targetUpstream" and "flat across Backend counts" for 1, 1k and
-10k Backends. It sets control-plane gates "from the first run". No run has been made.
+10k Backends. It sets control-plane gates "from the first run". The first local run
+(2026-12-14, one Backend) met the request-overhead gate; Backend counts and control-plane scale
+are not measured yet (spec Open Question 1).
 
 **Constraints**:
 - Backend request bodies of at most 256 KiB.
