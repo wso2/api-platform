@@ -134,6 +134,8 @@ func (s *Steps) assertManifestReportsPolicy(ctx context.Context, rawName, versio
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, localGatewayStateTimeout)
+	defer cancel()
 	var policy map[string]any
 	err = retry.Await(ctx, retry.Options{Timeout: localGatewayStateTimeout, Interval: 3 * time.Second},
 		func(ctx context.Context) (map[string]any, error) {
@@ -392,6 +394,8 @@ func deleteCustomPolicyVersionRetrying(ctx context.Context, client *httpx.Client
 	if _, _, found := strings.Cut(id, customPolicyVersionsPart); !found {
 		return deleteCustomPolicyVersion(ctx, client, base, token, id)
 	}
+	ctx, cancel := context.WithTimeout(ctx, finalizerDeleteTimeout)
+	defer cancel()
 	return retry.Await(ctx, retry.Options{Timeout: finalizerDeleteTimeout, Interval: 5 * time.Second},
 		func(ctx context.Context) (bool, error) {
 			if err := deleteCustomPolicyVersion(ctx, client, base, token, id); err != nil {

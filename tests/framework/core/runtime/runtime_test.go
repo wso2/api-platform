@@ -112,6 +112,11 @@ func TestLaunchComposeInstanceRefusesWhatItCannotStart(t *testing.T) {
 		require.ErrorContains(t, err, want, path)
 		require.NoError(t, topo.claimSuffix("platform-gateway", "-x", 0), "a refused launch claims no suffix")
 	}
+	topo := &Topology{Block: block}
+	stack, err := topo.LaunchComposeInstanceWithFiles(context.Background(), "platform-gateway", "-x",
+		nil, map[string][]byte{"dir/a.yaml": []byte("x"), "./dir/a.yaml": []byte("y")})
+	require.Nil(t, stack)
+	require.ErrorContains(t, err, `more than one file is given for "dir/a.yaml"`)
 }
 
 func TestClaimSuffixRefusesANameAlreadyOnTheNetwork(t *testing.T) {

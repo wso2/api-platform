@@ -47,13 +47,19 @@ func (t *Topology) LaunchComposeInstanceWithFiles(
 	if suffix == "" {
 		return nil, fmt.Errorf("runtime: another instance of %s needs a suffix to tell it apart", component)
 	}
-	for path := range files {
+	cleaned := make(map[string][]byte, len(files))
+	for path, content := range files {
 		if err := validateStagePath(path); err != nil {
 			return nil, err
 		}
-		if clean := filepath.Clean(path); clean == "api-platform.env" || clean == "config.toml" {
+		clean := filepath.Clean(path)
+		if clean == "api-platform.env" || clean == "config.toml" {
 			return nil, fmt.Errorf("runtime: %q is generated for every instance of %s", path, component)
 		}
+		if _, dup := cleaned[clean]; dup {
+			return nil, fmt.Errorf("runtime: more than one file is given for %q", clean)
+		}
+		cleaned[clean] = content
 	}
 	var def *components.Definition
 	overlay, replicas := "", 0
@@ -86,7 +92,7 @@ func (t *Topology) LaunchComposeInstanceWithFiles(
 		}
 		generated["config.toml"] = content
 	}
-	for path, content := range files {
+	for path, content := range cleaned {
 		generated[path] = content
 	}
 	spec := def.Compose.WithGenerated(generated)
