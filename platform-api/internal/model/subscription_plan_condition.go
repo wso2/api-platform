@@ -22,6 +22,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"sort"
+	"strings"
 )
 
 // Condition types. A plan has at most one condition of each built-in type.
@@ -31,6 +33,35 @@ const (
 	ConditionTypeTokenCount    = "token-count"
 	ConditionTypeCustom        = "custom"
 )
+
+// conditionTypeRank orders a plan's conditions by type: requests, tool calls, tokens, then custom.
+var conditionTypeRank = map[string]int{
+	ConditionTypeRequestCount:  0,
+	ConditionTypeToolCallCount: 1,
+	ConditionTypeTokenCount:    2,
+}
+
+// SortConditions puts a plan's conditions in their one order: the request-count condition, the
+// tool-call-count one, the token-count one, then the custom conditions by ID, A to Z. Conditions
+// are kept in no other order, so every reader shows them alike.
+func SortConditions(conditions []SubscriptionPlanCondition) {
+	rank := func(c SubscriptionPlanCondition) int {
+		if r, ok := conditionTypeRank[c.Type]; ok {
+			return r
+		}
+		return len(conditionTypeRank)
+	}
+	sort.SliceStable(conditions, func(i, j int) bool {
+		a, b := conditions[i], conditions[j]
+		if rank(a) != rank(b) {
+			return rank(a) < rank(b)
+		}
+		if la, lb := strings.ToLower(a.ID), strings.ToLower(b.ID); la != lb {
+			return la < lb
+		}
+		return a.ID < b.ID
+	})
+}
 
 // Fixed IDs of the built-in conditions, the same in every plan.
 const (
