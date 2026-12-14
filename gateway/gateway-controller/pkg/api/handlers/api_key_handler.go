@@ -446,6 +446,20 @@ func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request,
 	// then the handle can't say which is meant, and the ID must be used.
 	cfg, err := s.db.GetConfigByKindAndHandle(models.KindRestApi, handle)
 	mcpCfg, mcpErr := s.db.GetConfigByKindAndHandle(models.KindMcp, handle)
+	// A failed lookup of either kind leaves the handle unresolved: without it, a REST API could be
+	// chosen without knowing whether an MCP proxy shares its handle.
+	for _, lookupErr := range []error{err, mcpErr} {
+		if lookupErr != nil && !storage.IsNotFoundError(lookupErr) {
+			log.Error("Failed to look up API configuration by handle",
+				slog.String("handle", handle),
+				slog.Any("error", lookupErr))
+			httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
+				Status:  "error",
+				Message: "Failed to resolve API identifier",
+			})
+			return "", fmt.Errorf("database error")
+		}
+	}
 	switch {
 	case err == nil && cfg != nil && mcpErr == nil && mcpCfg != nil:
 		log.Warn("Handle names both a REST API and an MCP proxy", slog.String("handle", handle))

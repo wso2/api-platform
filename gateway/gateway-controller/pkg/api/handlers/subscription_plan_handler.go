@@ -72,6 +72,11 @@ func requestConditions(in []api.SubscriptionPlanCondition) ([]models.Subscriptio
 	return models.NormalizeConditions(conditions)
 }
 
+// stopOnQuotaReachWithConditions refuses stopOnQuotaReach next to conditions: with conditions, whether
+// requests over the limit are rejected is the request-count condition's onExceed, which would
+// silently replace it.
+const stopOnQuotaReachWithConditions = "send stopOnQuotaReach with throttleLimitCount, not with conditions; with conditions, set onExceed on the request-count condition"
+
 // CreateSubscriptionPlan implements ServerInterface.CreateSubscriptionPlan (POST /subscription-plans)
 func (s *APIServer) CreateSubscriptionPlan(w http.ResponseWriter, r *http.Request) {
 	log := middleware.GetLogger(r, s.logger)
@@ -110,8 +115,15 @@ func (s *APIServer) CreateSubscriptionPlan(w http.ResponseWriter, r *http.Reques
 	}
 	var conditions []models.SubscriptionPlanCondition
 	if req.Conditions != nil {
-		if req.ThrottleLimitCount != nil {
+		// As on update, by which fields were sent: an empty or null throttle field still counts.
+		_, countSent := fields["throttleLimitCount"]
+		_, unitSent := fields["throttleLimitUnit"]
+		if countSent || unitSent {
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: "send conditions or throttleLimitCount and throttleLimitUnit, not both"})
+			return
+		}
+		if _, stopSent := fields["stopOnQuotaReach"]; stopSent {
+			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: stopOnQuotaReachWithConditions})
 			return
 		}
 		var err error
@@ -274,6 +286,10 @@ func (s *APIServer) UpdateSubscriptionPlan(w http.ResponseWriter, r *http.Reques
 	_, conditionsSent := fields["conditions"]
 	if conditionsSent && (countSent || unitSent) {
 		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: "send conditions or throttleLimitCount and throttleLimitUnit, not both"})
+		return
+	}
+	if _, stopSent := fields["stopOnQuotaReach"]; conditionsSent && stopSent {
+		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: stopOnQuotaReachWithConditions})
 		return
 	}
 	if conditionsSent {

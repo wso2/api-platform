@@ -6853,8 +6853,9 @@ components:
         subscriptionPlans:
           type: array
           description: >
-            Names of the subscription plans this MCP proxy offers. A subscription to the proxy must
-            use one of them. When empty, any active plan can be used.
+            Names of the subscription plans this MCP proxy offers. A subscription to the proxy that names
+            a plan must name one of them; a subscription may also have no plan, and an update can remove
+            its plan by sending subscriptionPlanId as null. When empty, any active plan can be used.
           items:
             type: string
         faultPolicies:
