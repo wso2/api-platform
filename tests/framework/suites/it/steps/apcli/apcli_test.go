@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -505,6 +505,26 @@ func TestDeployFromTemplateRegistersABudgetWhoseApplyFailed(t *testing.T) {
 	for _, pending := range reg.Pending() {
 		require.NotEqual(t, cleanup.KindBudget, pending.Kind, "the scenario's own delete removes the entry")
 	}
+}
+
+func TestDeployFromTemplateAppliesABackendAndRegistersItForCleanup(t *testing.T) {
+	ctx, reg := testContext(t)
+	t.Setenv(EnvBinary, fakeCLI(t))
+	s := &Steps{topo: &runtime.Topology{}, featureRoot: t.TempDir(), deployed: map[string]cleanup.Kind{}}
+
+	require.NoError(t, s.deployFromTemplate(ctx, "apply", "Backend", "resources/templates/backend.yaml",
+		valueTable(t, "apiVersion", "gateway.choreolabs.com/v1", "name", "orders",
+			"spec.endpoints", `[{"url":"http://testbench:3000"}]`)))
+	require.NoError(t, s.commandOutcome(ctx, "succeed"))
+
+	var registered []string
+	for _, pending := range reg.Pending() {
+		if pending.Kind == cleanup.KindBackend {
+			registered = append(registered, pending.ID)
+		}
+	}
+	require.Equal(t, []string{"orders"}, registered)
+	require.Equal(t, cleanup.KindBackend, s.deployed["backend/orders"])
 }
 
 func TestCreatedID(t *testing.T) {

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -69,6 +69,9 @@ var cliResources = map[string]cliResource{
 	"MCP proxy":    {verb: "apply", group: "mcp", artifact: true},
 	"subscription": {verb: "create", group: "subscription", cleanup: cleanup.KindSubscription},
 	"Budget":       {verb: "apply", group: "budget", artifact: true},
+	// The CLI has no Backend group: a scenario reads and deletes a Backend through the
+	// management API, and the cleanup sweep deletes what it leaves.
+	"Backend": {verb: "apply", group: "backend", artifact: true},
 }
 
 // Steps holds one scenario's CLI session. Register builds a fresh instance for every
@@ -93,7 +96,7 @@ func Register(sc *godog.ScenarioContext, topo *runtime.Topology, featureRoot str
 	sc.Step(`^the "ap" CLI is available$`, s.cliAvailable)
 	sc.Step(`^the CLI uses (the platform gateway|a gateway at "[^"]*") as "([^"]*)"$`, s.useGateway)
 	sc.Step(`^I run ap with arguments "([^"]*)"$`, s.runWithArguments)
-	sc.Step(`^I (apply|create) (API|MCP proxy|subscription|Budget) from "([^"]*)" through the CLI with values:$`, s.deployFromTemplate)
+	sc.Step(`^I (apply|create) (API|MCP proxy|subscription|Budget|Backend) from "([^"]*)" through the CLI with values:$`, s.deployFromTemplate)
 	sc.Step(`^the CLI command should (succeed|fail)$`, s.commandOutcome)
 	sc.Step(`^the CLI (output|error output) should (contain|not contain) "([^"]*)"$`, s.outputContains)
 }

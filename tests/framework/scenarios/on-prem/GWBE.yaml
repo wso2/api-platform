@@ -129,3 +129,25 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/core/backend_management.feature
           scenario: "A root request keeps its query string on its way to a Backend with no base path, chosen by <chosen by>"
+  - id: GWBE-013
+    title: "Apply a Backend with ap gateway apply; the CLI reports it applied and the management API returns it with base path /v1; applying it again with base path /v2 reports it updated, and the management API returns /v2."
+    priority: P1
+    ui:
+      status: exempt
+      reason: Backends are managed through the gateway management API and the ap CLI only; no portal or console page creates or deploys them.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/cli/gateway/backend.feature
+          scenario: "A Backend is created and then updated with ap gateway apply"
+  - id: GWBE-014
+    title: "Apply a valid Backend with ap gateway apply, then apply it again with endpoints that mix http and https; the CLI fails with the controller's message, and the stored Backend keeps base path /v1."
+    priority: P2
+    ui:
+      status: exempt
+      reason: Backends are managed through the gateway management API and the ap CLI only; no portal or console page creates or deploys them.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/cli/gateway/backend.feature
+          scenario: "A Backend the gateway refuses is not applied, and the stored Backend keeps its base path"
