@@ -347,6 +347,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	subscriptionService.SetBillingRepository(subscriptionBillingRepo)
 	subscriptionPlanService := service.NewSubscriptionPlanService(subscriptionPlanRepo, gatewayRepo, orgRepo, gatewayEventsService, auditService, slogger)
 	subscriptionPlanService.SetPricingRepositories(meterRepo, subscriptionPlanPricingRepo)
+	orgService.SetDefaultPlanSeeder(subscriptionPlanService.SeedDefaultPlans)
 	monetizationService := service.NewMonetizationService(meterRepo, subscriptionPlanPricingRepo, slogger)
 	internalGatewayService := service.NewGatewayInternalAPIService(apiRepo, subscriptionRepo, subscriptionPlanRepo, llmProviderRepo, llmProxyRepo, mcpProxyRepo, agentProxyRepo, graphqlAPIRepo, deploymentRepo, gatewayRepo, orgRepo, projectRepo, apiKeyRepo, artifactRepo, secretRepo, cfg, slogger)
 	internalGatewayService.SetBillingRepository(subscriptionBillingRepo)
