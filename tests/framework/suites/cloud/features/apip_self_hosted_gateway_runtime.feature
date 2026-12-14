@@ -234,6 +234,10 @@ Feature: APIP cloud self-hosted gateway connected to the cloud control plane
     When I create a REST API on the local self-hosted APIP gateway in the APIP test project
     Then I send a "GET" request to "${CTX:cloudLocalGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 200
     And the cloud should not hold the REST API from the local gateway within 60 seconds
+    # Positive control: the same lookup finds a REST API the cloud holds
+    When I create a synthetic REST API in the APIP test project
+    And I read the synthetic REST API
+    Then the cloud API response status code should be 200
 
   @ID_APIP_SELF_HOSTED_GATEWAY_013 @type:negative
   Scenario: A definition uploaded in the cloud for a REST API a self-hosted gateway created is stored, but its operations do not change and it cannot be deployed from the cloud
@@ -258,3 +262,13 @@ Feature: APIP cloud self-hosted gateway connected to the cloud control plane
     And the cloud API response should report:
       | code | ARTIFACT_READ_ONLY |
     And I send a "GET" request to "${CTX:cloudLocalGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 200
+    # Positive control: the same deployment request deploys a REST API created in the cloud to the same gateway
+    When I create a synthetic REST API in the APIP test project
+    And I request a deployment of the synthetic REST API with:
+      | environment | ${CTX:cloudGatewayEnvironment} |
+      | gatewayId   | ${CTX:cloudGatewayID}          |
+    Then the cloud API response status code should be 201
+    And the synthetic REST API deployment should become DEPLOYED
+    And I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 200
+    When I undeploy the synthetic REST API
+    Then the synthetic REST API deployment should become UNDEPLOYED
