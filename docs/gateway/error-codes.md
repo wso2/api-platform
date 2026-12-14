@@ -108,7 +108,11 @@ The engine answers it when it would route the request to:
   `revision_changed=true`;
 - a templated Backend without a valid key. The log marks it with `key_rejected=true`;
 - a templated Backend whose key expands its host to a hostname the network access control
-  denies. The log marks it with `host_refused=true`.
+  denies. The log marks it with `host_refused=true`;
+- a Backend, from a route that has one fixed upstream: a GraphQL API's, or an Agent's that has
+  no upstream definitions. Only a policy that names a Backend and nothing else gets here. A
+  fixed `targetUpstream` is ignored on such a route, as it was before Backends existed, and the
+  request goes to the API's own upstream. The log marks it with `fixed_route=true`.
 
 The request fails closed rather than falling back to the API's own upstream, and the gateway
 doesn't retry it. Later requests succeed with no change to the API once the cause is gone: the

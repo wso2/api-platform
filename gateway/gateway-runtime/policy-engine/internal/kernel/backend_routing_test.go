@@ -1262,3 +1262,69 @@ func TestBackendRouting_BodylessRequestsBodyPoliciesSeeTheHeaderPhaseBackend(t *
 		})
 	}
 }
+
+// fixedRouteExecCtx is a request on a route with one fixed cluster: the controller published
+// neither a default cluster nor a Backend for it, as for a GraphQLApi's route or an Agent's
+// without upstream definitions. The router ignores the header the engine sets there.
+func fixedRouteExecCtx() *PolicyExecutionContext {
+	execCtx := newBackendRoutingExecCtx()
+	execCtx.defaultUpstreamCluster = ""
+	execCtx.upstreamDefinitionPaths = nil
+	return execCtx
+}
+
+// dynamic-endpoint names its target as both an upstream definition and a Backend. On a route the
+// router can't divert, that keeps meaning what it meant before Backends existed: the request
+// stays on the route's own upstream, with its path untouched, whether or not a Backend of that
+// name exists. Routing "to the Backend" there would only prefix the Backend's base path to a
+// request that still goes to the route's own upstream.
+func TestBackendRouting_AFixedRouteIgnoresANameThatIsAlsoABackend(t *testing.T) {
+	withBackends(t, map[string]string{"tenant-a": "/v1"})
+	both := func(name string) policy.UpstreamRequestHeaderModifications {
+		return policy.UpstreamRequestHeaderModifications{UpstreamName: strPtr(name), BackendName: strPtr(name)}
+	}
+
+	for _, name := range []string{"tenant-a", "tenant-gone"} {
+		t.Run(name, func(t *testing.T) {
+			execCtx := fixedRouteExecCtx()
+			resp, err := TranslateRequestHeaderActions(headerPhase(both(name)), &registry.PolicyChain{}, execCtx)
+			require.NoError(t, err, "no 503: the request is served as it was before the upgrade")
+
+			assert.Nil(t, execCtx.routing.backend, "the engine does not record a Backend it can't route to")
+			extProc := resp.DynamicMetadata.GetFields()[constants.ExtProcFilterName].GetStructValue()
+			assert.NotContains(t, extProc.GetFields(), "target_upstream_base_path", "the Backend's base path is not applied")
+			assert.NotContains(t, extProc.GetFields(), "path", "the request path is left to the route")
+			assert.NotEqual(t, "backend_"+name, targetUpstreamHeader(t, resp))
+		})
+	}
+}
+
+// A policy that names only a Backend chose that Backend and nothing else, so on a route the
+// router can't divert the request fails closed instead of going to the route's own upstream.
+func TestBackendRouting_AFixedRouteFailsClosedForABackendOnlyTarget(t *testing.T) {
+	withBackends(t, map[string]string{"tenant-a": "/v1"})
+
+	resp, err := TranslateRequestHeaderActions(
+		headerPhase(policy.UpstreamRequestHeaderModifications{BackendName: strPtr("tenant-a")}),
+		&registry.PolicyChain{}, fixedRouteExecCtx())
+
+	assert.Nil(t, resp)
+	var unavailable *backendUnavailableError
+	require.True(t, errors.As(err, &unavailable), "expected backendUnavailableError, got %v", err)
+	assert.True(t, unavailable.fixedRoute)
+	assert.Equal(t, "tenant-a", unavailable.name)
+	assert.Contains(t, unavailable.Error(), "fixed upstream")
+}
+
+// A route is divertible when the controller published a default cluster for it, or the Backend
+// its own upstream names.
+func TestRouteCanBeDiverted(t *testing.T) {
+	execCtx := fixedRouteExecCtx()
+	assert.False(t, routeCanBeDiverted(execCtx))
+
+	execCtx.defaultUpstreamCluster = "upstream_main_orders"
+	assert.True(t, routeCanBeDiverted(execCtx))
+
+	execCtx.defaultUpstreamCluster, execCtx.defaultBackend = "", "orders"
+	assert.True(t, routeCanBeDiverted(execCtx))
+}

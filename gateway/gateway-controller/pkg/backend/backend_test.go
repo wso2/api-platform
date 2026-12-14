@@ -782,9 +782,91 @@ func TestService_DeleteIsRefusedWhileADeployedAPIsTemplatesCantBeRendered(t *tes
 	_, err = f.svc.Delete("tenant-a", "corr-10")
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrInUse)
+	var unverified *ReferenceCheckError
+	require.ErrorAs(t, err, &unverified, "the refusal names the API to fix, so it is not an internal error")
+	assert.Equal(t, "tenant-a", unverified.Name)
+	assert.Equal(t, models.KindRestApi, unverified.API.Kind)
+	assert.Equal(t, "orders-api", unverified.API.Handle)
 	assert.ErrorContains(t, err, "RestApi 'orders-api'")
+	assert.NotContains(t, err.Error(), "orders-backend", "the secret's name stays out of the response")
 	_, ok := f.store.Get("tenant-a")
 	assert.True(t, ok, "a refused delete changes nothing")
+
+	// A database that can't be read is still an internal error.
+	f.readDeployed = func() ([]*models.StoredConfig, error) { return nil, errors.New("database is down") }
+	_, err = f.svc.Delete("tenant-a", "corr-11")
+	require.Error(t, err)
+	assert.False(t, errors.As(err, &unverified))
+}
+
+// The delete guard reads what every deployed API renders to. It must not run the check that
+// deployment runs on a rendering: that check resolves every upstream host of every API, and an
+// API it would refuse today names the same Backends it named when it was deployed.
+func TestService_DeleteReadsDeployedAPIsWithoutThePostRenderCheck(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+	_, err = f.svc.Create(yamlReq(strings.Replace(tenantA, "name: tenant-a", "name: tenant-c", 1)))
+	require.NoError(t, err)
+	saveRestAPI(t, f, "0000-orders-1-0000-000000000000", "orders-api", func(spec *api.APIConfigData) {
+		spec.Upstream.Main = api.Upstream{Ref: api.Ptr("tenant-a")}
+	})
+	saveRestAPI(t, f, "0000-billing-1-0000-00000000000", "billing-api", func(*api.APIConfigData) {})
+	f.readDeployed = DeployedRestAPIsFrom(f.configs, nil, secretsOf{}, nil)
+
+	checked := 0
+	templateengine.SetPostRenderCheck(func(string, any) error {
+		checked++
+		return errors.New("refused by network access control")
+	})
+	t.Cleanup(func() { templateengine.SetPostRenderCheck(nil) })
+
+	_, err = f.svc.Delete("tenant-c", "corr-12")
+	require.NoError(t, err, "an API the check would refuse does not block an unrelated delete")
+	_, err = f.svc.Delete("tenant-a", "corr-13")
+	require.ErrorIs(t, err, ErrInUse, "and its references are still read")
+	assert.Zero(t, checked, "the check ran on a read")
+}
+
+// An update can make a plain Backend templated while deployed APIs use it as their own upstream.
+// Those APIs were deployed without a warning and are not redeployed, so the update's response
+// says which APIs now get 503. A policy that names the Backend can supply the key, so it is not
+// warned about.
+func TestService_WarnsWhenATemplatedBackendIsAnAPIsOwnUpstream(t *testing.T) {
+	f := newFixture(t)
+	created, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+	saveRestAPI(t, f, "0000-orders-1-0000-000000000000", "orders-api", func(spec *api.APIConfigData) {
+		spec.Upstream.Main = api.Upstream{Ref: api.Ptr("tenant-a")}
+	})
+	saveRestAPI(t, f, "0000-sandbox-1-0000-00000000000", "sandbox-api", func(spec *api.APIConfigData) {
+		spec.Upstream.Sandbox = &api.Upstream{Ref: api.Ptr("tenant-a")}
+	})
+	saveRestAPI(t, f, "0000-policy-1-0000-000000000000", "policy-api", func(spec *api.APIConfigData) {
+		spec.Policies = &[]api.Policy{{Name: "dynamic-endpoint", Version: "v1",
+			Params: &map[string]interface{}{"targetUpstream": "tenant-a"}}}
+	})
+	f.readDeployed = DeployedRestAPIsFrom(f.configs, nil, secretsOf{}, nil)
+	assert.Empty(t, f.svc.Warnings(created), "a plain Backend is fine as an upstream")
+
+	updated, err := f.svc.Update("tenant-a", yamlReq(strings.Replace(tenantA,
+		"http://orders-tenant-a:9080", "http://orders-{env}.example.com:9080", 1)))
+	require.NoError(t, err, "the update is not refused")
+
+	warnings := f.svc.Warnings(updated)
+	require.Len(t, warnings, 2)
+	fields := []string{}
+	for _, w := range warnings {
+		assert.Equal(t, WarningBackendTemplated, w.Code)
+		assert.Equal(t, "spec.endpoints[0].url", w.Field)
+		fields = append(fields, w.Message)
+	}
+	assert.Contains(t, fields[0], "API 'orders-api' uses this Backend as its own upstream (spec.upstream.main.ref)")
+	assert.Contains(t, fields[1], "API 'sandbox-api' uses this Backend as its own upstream (spec.upstream.sandbox.ref)")
+
+	// A warning that can't be computed never fails the response of a write already made.
+	f.readDeployed = func() ([]*models.StoredConfig, error) { return nil, errors.New("database is down") }
+	assert.Empty(t, f.svc.Warnings(updated))
 }
 
 // Changing a secret doesn't redeploy the APIs that render it: the route in place keeps the

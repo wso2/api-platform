@@ -320,8 +320,14 @@ func (rdc *RuntimeDeployConfig) EffectiveCanonicalChainKey(routeKey string, rout
 //     Envoy can route to that cluster directly (see PinnedCluster). Without a default the
 //     engine has no header to set, so the route is left as it is.
 //   - The route names no error format for the engine to render.
+//   - The route's own upstream is not a global Backend. Such a route has no cluster of its
+//     own: the engine binds each request to the Backend's current revision cluster, so it
+//     is needed even with an empty chain.
 func (rdc *RuntimeDeployConfig) RouteNeedsPolicyEngine(routeKey string, route *Route) bool {
 	if rdc == nil || route == nil {
+		return true
+	}
+	if route.Upstream.DefaultBackend != "" {
 		return true
 	}
 	if rdc.Metadata.Kind != string(KindRestApi) {
@@ -346,7 +352,7 @@ func (rdc *RuntimeDeployConfig) RouteNeedsPolicyEngine(routeKey string, route *R
 // its default cluster when no policy redirects it; without the engine the route names that
 // cluster directly. Any other route already names its cluster.
 func (r *RouteUpstream) PinnedCluster() (string, bool) {
-	if r == nil || !r.UseClusterHeader || r.DefaultCluster == "" {
+	if r == nil || !r.UseClusterHeader || r.DefaultCluster == "" || r.DefaultBackend != "" {
 		return "", false
 	}
 	return r.DefaultCluster, true

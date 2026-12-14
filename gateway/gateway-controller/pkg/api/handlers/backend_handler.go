@@ -184,10 +184,11 @@ func (s *APIServer) auditBackendFailure(r *http.Request, action, name string, er
 func backendServiceStatus(err error) int {
 	var invalid *backend.ValidationError
 	var inUse *backend.InUseError
+	var unverified *backend.ReferenceCheckError
 	switch {
 	case errors.As(err, &invalid):
 		return http.StatusBadRequest
-	case errors.As(err, &inUse), storage.IsConflictError(err):
+	case errors.As(err, &inUse), errors.As(err, &unverified), storage.IsConflictError(err):
 		return http.StatusConflict
 	case errors.Is(err, backend.ErrNotFound):
 		return http.StatusNotFound
@@ -207,6 +208,7 @@ func (s *APIServer) backendsAvailable(w http.ResponseWriter) bool {
 func (s *APIServer) writeBackendServiceError(w http.ResponseWriter, log *slog.Logger, op, name string, err error) {
 	var invalid *backend.ValidationError
 	var inUse *backend.InUseError
+	var unverified *backend.ReferenceCheckError
 	switch {
 	case errors.As(err, &invalid):
 		log.Warn("Backend configuration invalid", slog.String("operation", op), slog.Any("error", err))
@@ -228,6 +230,13 @@ func (s *APIServer) writeBackendServiceError(w http.ResponseWriter, log *slog.Lo
 			errs = append(errs, e)
 		}
 		writeBackendError(w, http.StatusConflict, inUse.Error(), &errs)
+	case errors.As(err, &unverified):
+		// The cause can quote a template or a secret's name, so it goes to the log only.
+		log.Warn("Backend delete refused: a deployed API can't be read", slog.String("operation", op),
+			slog.String("name", name), slog.Any("error", unverified.API))
+		writeBackendError(w, http.StatusConflict, unverified.Error(), &[]api.ValidationError{{
+			Message: stringPtr(fmt.Sprintf("%s '%s' can't be read", unverified.API.Kind, unverified.API.Handle)),
+		}})
 	case errors.Is(err, backend.ErrNotFound):
 		writeBackendError(w, http.StatusNotFound, fmt.Sprintf("Backend '%s' not found", name), nil)
 	case storage.IsConflictError(err):

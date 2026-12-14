@@ -527,8 +527,9 @@ const backendUnavailableMessage = "The request could not be processed."
 
 // handleBackendUnavailable builds a 503 for a request routed to a global Backend it can't reach:
 // a fixed target or an API's own upstream that names a Backend not deployed yet, one removed
-// while the request was in flight, one that changed after a policy checked it, or a templated
-// Backend named without a valid key for its host. The client payload is the same in every case;
+// while the request was in flight, one that changed after a policy checked it, a templated
+// Backend named without a valid key for its host, or a Backend chosen on a route whose upstream
+// is fixed. The client payload is the same in every case;
 // the Backend name and the reason go to the log under the correlation id.
 func (ec *PolicyExecutionContext) handleBackendUnavailable(
 	ctx context.Context,
@@ -546,6 +547,7 @@ func (ec *PolicyExecutionContext) handleBackendUnavailable(
 		"revision_changed", missing.revisionChanged,
 		"key_rejected", missing.keyRejected,
 		"host_refused", missing.hostRefused,
+		"fixed_route", missing.fixedRoute,
 	)
 
 	failure := engineFailure{

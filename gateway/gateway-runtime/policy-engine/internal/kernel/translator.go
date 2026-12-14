@@ -117,10 +117,12 @@ func (d upstreamRedirectDirective) isSet() bool {
 // settle narrows a directive that names both an upstream definition and a Backend to the one it
 // routes to. A policy that named both (dynamic-endpoint's targetUpstream) lets the API's own
 // upstream definition take precedence, so creating a Backend can never redirect an API away from
-// a definition it declares.
+// a definition it declares. On a route the router cannot divert, the name also stays an upstream
+// definition's, which is all it could mean before Backends existed: the request keeps the
+// route's own upstream, as it always has there.
 func (d upstreamRedirectDirective) settle(execCtx *PolicyExecutionContext) upstreamRedirectDirective {
 	if d.name != nil && d.backend != nil {
-		if _, local := execCtx.upstreamDefinitionPaths[*d.name]; local {
+		if _, local := execCtx.upstreamDefinitionPaths[*d.name]; local || !routeCanBeDiverted(execCtx) {
 			d.backend, d.backendCluster, d.backendKey = nil, nil, nil
 		} else {
 			d.name = nil
@@ -129,9 +131,19 @@ func (d upstreamRedirectDirective) settle(execCtx *PolicyExecutionContext) upstr
 	return d
 }
 
+// routeCanBeDiverted reports whether the router picks this route's cluster from the header the
+// engine sets. The controller publishes a default cluster, or the Backend the route's own
+// upstream names, for exactly those routes. Any other route has one fixed cluster (a GraphQLApi's
+// route, an Agent's without upstream definitions): the router ignores the header there, so a
+// redirect to a Backend would only prefix the Backend's base path to a request that still goes to
+// the route's own upstream.
+func routeCanBeDiverted(execCtx *PolicyExecutionContext) bool {
+	return execCtx.defaultUpstreamCluster != "" || execCtx.defaultBackend != ""
+}
+
 // backendUnavailableError is a directive that named a global Backend this gateway does not
-// hold, no longer holds at the revision the policy checked, can't reach without a valid key, or
-// may not reach at the host the key expands to.
+// hold, no longer holds at the revision the policy checked, can't reach without a valid key,
+// may not reach at the host the key expands to, or can't reach from a route with a fixed upstream.
 // The request fails closed with a 503, whichever the cause: falling back
 // to the route's default upstream would send it to a backend the policy explicitly did not
 // choose, and routing to the Backend's new revision would skip the policy's checks.
@@ -145,6 +157,9 @@ type backendUnavailableError struct {
 	// hostRefused reports that the host a templated Backend's key expands to is refused by the
 	// gateway's network access control hostname rules.
 	hostRefused bool
+	// fixedRoute reports that the route has one fixed cluster, so the router can't send the
+	// request to the Backend, whether or not this gateway holds it.
+	fixedRoute bool
 }
 
 func (e *backendUnavailableError) Error() string {
@@ -155,6 +170,8 @@ func (e *backendUnavailableError) Error() string {
 		return fmt.Sprintf("global backend %q is templated and the request has no valid key for it", e.name)
 	case e.hostRefused:
 		return fmt.Sprintf("global backend %q expands to a host the network access control refuses", e.name)
+	case e.fixedRoute:
+		return fmt.Sprintf("the route has a fixed upstream and can't be diverted to global backend %q", e.name)
 	}
 	return fmt.Sprintf("global backend %q is not available on this gateway", e.name)
 }
@@ -178,6 +195,11 @@ type upstreamRedirect struct {
 func resolveUpstreamRedirect(execCtx *PolicyExecutionContext, d upstreamRedirectDirective) (r upstreamRedirect, ok bool, err error) {
 	d = d.settle(execCtx)
 	if d.backend != nil {
+		if !routeCanBeDiverted(execCtx) {
+			// The policy chose a Backend and nothing else. Leaving the request on the route's
+			// own upstream would send it somewhere the policy did not choose.
+			return upstreamRedirect{}, false, &backendUnavailableError{name: *d.backend, fixedRoute: true}
+		}
 		backend, found := lookupBackend(*d.backend)
 		if !found {
 			return upstreamRedirect{}, false, &backendUnavailableError{name: *d.backend}
