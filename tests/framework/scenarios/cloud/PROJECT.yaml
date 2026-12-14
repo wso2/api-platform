@@ -148,3 +148,13 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_project.feature
           scenario: "A platform project's deployment pipeline is left out of the pipeline list while the organisation's own pipeline is listed"
+  - id: ID_APIP_PROJECT_016
+    title: "Creating a project with a name that derives a platform project's handle is refused as a reserved name, and the platform project stays hidden."
+    priority: P1
+    layer: cloud-owned
+    cloud:
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_project.feature
+          scenario: "A project named after a platform project is refused as a reserved name, and the platform project stays hidden"
+      note: "The create is sent only when the organisation holds no project record under the platform project's handle; otherwise the platform would give it another handle and create a project the run could not remove."

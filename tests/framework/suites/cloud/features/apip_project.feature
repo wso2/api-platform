@@ -93,8 +93,11 @@ Feature: APIP cloud project lifecycle
       | pipeline | default |
 
   # The platform project scenarios read the managed API Portal's platform project, api-portal-<login
-  # environment>, which WSO2 Cloud keeps in the organisation for the portal's sign-in. They create
-  # nothing: the one create they send is refused. The apip-project runner runs only these.
+  # environment>, which WSO2 Cloud keeps in the organisation for the portal's sign-in. apip-platform-api
+  # keeps no project record for it, so to the cloud API it doesn't exist; an organisation that still
+  # holds a record written before that change sees it as its own, so these run where such records are
+  # removed. They create nothing: the creates they send are refused. The apip-project runner runs only
+  # these.
   @ID_APIP_PROJECT_012 @layer:cloud-owned @platform-project
   Scenario: A platform project is left out of the project list while the organisation's own project is listed
     Given I obtain an APIP cloud console token
@@ -127,6 +130,19 @@ Feature: APIP cloud project lifecycle
     And I find an active managed API Portal
     And I find the platform project of the managed API Portal's login environment
     When I create an APIP project under the platform project's handle
+    Then the cloud API response status code should be 409
+    When I send an authenticated "GET" request to the APIP cloud path "/projects/${CTX:cloudScenarioProject}"
+    Then the cloud API response status code should be 200
+    When I send an authenticated "GET" request to the APIP cloud path "/projects/${CTX:cloudPlatformProject}"
+    Then the cloud API response status code should be 404
+
+  @ID_APIP_PROJECT_016 @layer:cloud-owned @type:negative @platform-project
+  Scenario: A project named after a platform project is refused as a reserved name, and the platform project stays hidden
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active managed API Portal
+    And I find the platform project of the managed API Portal's login environment
+    When I create an APIP project named after the platform project
     Then the cloud API response status code should be 409
     When I send an authenticated "GET" request to the APIP cloud path "/projects/${CTX:cloudScenarioProject}"
     Then the cloud API response status code should be 200

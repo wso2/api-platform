@@ -14735,25 +14735,52 @@ func TestAssertListedForProjectReadsEveryPage(t *testing.T) {
 	require.ErrorContains(t, steps.assertListedForProject(ctx, "APIP project", "include", "other project"), "unknown project")
 }
 
-func TestCreateProjectUnderPlatformHandleIsNeverRegistered(t *testing.T) {
+func TestCreateProjectForPlatformProjectIsNeverRegistered(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
 	status := http.StatusConflict
+	listed := []map[string]any{{"id": "apip-test-project-2"}}
 	var body map[string]string
+	posts := 0
 	steps, ctx, local, registry := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
-		require.Equal(t, http.MethodPost, r.Method)
 		require.Equal(t, "/projects", r.URL.Path)
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, map[string]any{"count": len(listed), "list": listed,
+				"pagination": map[string]int{"total": len(listed), "offset": 0, "limit": 20}})
+			return
+		}
+		require.Equal(t, http.MethodPost, r.Method)
+		posts++
+		body = nil
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		if status == http.StatusCreated {
+			writeJSON(w, status, map[string]string{"id": "api-portal-development-1"})
+			return
+		}
 		writeJSON(w, status, map[string]string{"code": "conflict"})
 	})
-	require.ErrorContains(t, steps.createProjectUnderPlatformHandle(ctx), "not found the platform project")
+	const byHandle, byName = "under the platform project's handle", "named after the platform project"
+	require.ErrorContains(t, steps.createProjectForPlatformProject(ctx, byHandle), "not found the platform project")
 	local.Set(keyPlatformProject, "api-portal-development")
 
-	require.NoError(t, steps.createProjectUnderPlatformHandle(ctx))
+	require.NoError(t, steps.createProjectForPlatformProject(ctx, byHandle))
 	require.Equal(t, "api-portal-development", body["id"])
 	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusConflict))
 
+	require.NoError(t, steps.createProjectForPlatformProject(ctx, byName))
+	_, hasID := body["id"]
+	require.False(t, hasID, "a create by name names no id")
+	require.Equal(t, "api-portal-development", body["displayName"])
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusConflict), "the create's answer, not the list's, is published")
+
 	status = http.StatusCreated
-	require.ErrorContains(t, steps.createProjectUnderPlatformHandle(ctx), "remove its APIP record by hand")
+	require.ErrorContains(t, steps.createProjectForPlatformProject(ctx, byHandle), "remove its APIP record by hand")
+	require.ErrorContains(t, steps.createProjectForPlatformProject(ctx, byName), `"api-portal-development-1"`,
+		"the created project is named for removal")
+
+	sent := posts
+	listed = append(listed, map[string]any{"id": "api-portal-development"})
+	require.ErrorContains(t, steps.createProjectForPlatformProject(ctx, byName), "remove the record first")
+	require.Equal(t, sent, posts, "no create by name is sent while the organisation holds a record under the handle")
 	require.Empty(t, registry.Pending(), "the platform project's handle is never registered for cleanup")
 }
 

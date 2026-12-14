@@ -18,6 +18,7 @@ package cloudconsole
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -31,9 +32,11 @@ import (
 // A platform project is a project WSO2 Cloud keeps in the organisation for one of its products,
 // marked with the cloud.wso2.com/platform-project label. A managed API Portal has one for each
 // login environment, named api-portal-<environment>, with a deployment pipeline of the same name.
-// The organisation did not create it, so the cloud API treats it as absent: the project and
-// pipeline lists leave it out, a read of it answers not found, and a create under its handle is
-// refused as a duplicate.
+// The organisation did not create it, so apip-platform-api keeps no project record for it, and to
+// the cloud API it doesn't exist: the project list leaves it out, a read of it or of its deployment
+// pipeline answers not found, and a create under its handle, or with a name that derives it, is
+// refused. The pipeline list leaves its pipeline out by the label. An organisation that still holds
+// a record written before apip-platform-api stopped writing one sees the project as its own.
 const (
 	// keyPlatformProject holds the platform project of the managed API Portal's login environment.
 	keyPlatformProject = "cloudPlatformProject"
@@ -52,7 +55,7 @@ func (s *Steps) registerPlatformProjectSteps(sc stepRegistrar) {
 	sc.Step(`^I find the platform project of the managed API Portal's login environment$`, s.findPortalPlatformProject)
 	sc.Step(`^the (APIP project|deployment pipeline) list should (include|not include) the (APIP test project|platform project)$`,
 		s.assertListedForProject)
-	sc.Step(`^I create an APIP project under the platform project's handle$`, s.createProjectUnderPlatformHandle)
+	sc.Step(`^I create an APIP project (under the platform project's handle|named after the platform project)$`, s.createProjectForPlatformProject)
 }
 
 // platformProjectOf returns the platform project of a managed API Portal's login environment.
@@ -178,25 +181,51 @@ func checkListed(what, name string, want bool, items []map[string]any) error {
 	return nil
 }
 
-// createProjectUnderPlatformHandle asks for a project with the platform project's handle and
-// publishes the answer. The handle belongs to WSO2 Cloud, not to the run, so it is not registered
-// for cleanup: cleanup deletes a project by its handle and would reach the platform project. A
-// create the platform accepts fails the step, naming the record that has to be removed by hand.
-func (s *Steps) createProjectUnderPlatformHandle(ctx context.Context) error {
+// createProjectForPlatformProject asks for a project that would be the platform project's, and
+// publishes the answer: either under its handle, or by a name that derives its handle (the request
+// names no id). The handle belongs to WSO2 Cloud, not to the run, so it is not registered for
+// cleanup: cleanup deletes a project by its handle and would reach the platform project. A create
+// the platform accepts fails the step, naming the record that has to be removed by hand.
+//
+// By name, the request is sent only when the organisation holds no project record under the
+// platform project's handle: with one, the platform derives a free handle and creates a project
+// the run could not remove.
+func (s *Steps) createProjectForPlatformProject(ctx context.Context, how string) error {
 	id, err := requiredValue(ctx, keyPlatformProject)
 	if err != nil {
 		return fmt.Errorf("the scenario has not found the platform project: %w", err)
 	}
-	resp, err := s.doAuthenticated(ctx, http.MethodPost, projectsCollection, map[string]string{
-		"id": id, "displayName": "Synthetic duplicate of " + id,
+	request := map[string]string{
+		"displayName": "Synthetic duplicate of " + id,
 		"description": "Sent by the APIP cloud integration test, which expects it to be refused.",
-	})
+	}
+	if how == "under the platform project's handle" {
+		request["id"] = id
+	} else {
+		items, err := s.listEveryPage(ctx, projectsCollection)
+		if err != nil {
+			return err
+		}
+		if checkListed("APIP project list", id, false, items) != nil {
+			return fmt.Errorf("the organisation holds an APIP project record under the platform project's handle %q, "+
+				"so a create by its name would be given another handle and could not be removed: remove the record first", id)
+		}
+		request["displayName"] = id
+	}
+	resp, err := s.doAuthenticated(ctx, http.MethodPost, projectsCollection, request)
 	if err != nil {
 		return err
 	}
 	if resp.StatusCode == http.StatusCreated {
-		return fmt.Errorf("the platform created an APIP project under the platform project's handle %q: "+
-			"remove its APIP record by hand, and leave the WSO2 Cloud project of the same name in place", id)
+		created := id
+		var project struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(resp.Body, &project) == nil && project.ID != "" {
+			created = project.ID
+		}
+		return fmt.Errorf("the platform created an APIP project %q for the platform project %q: "+
+			"remove its APIP record by hand, and leave the WSO2 Cloud project of the same name in place", created, id)
 	}
 	return nil
 }
