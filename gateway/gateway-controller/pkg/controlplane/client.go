@@ -172,11 +172,11 @@ type Client struct {
 	budgetApplier   utils.ControlPlaneBudgetApplier
 	// budgetReconcileMu lets one budget sync run at a time (every connect starts one).
 	budgetReconcileMu sync.Mutex
-	// budgetTouched holds the IDs of the budgets live events touched while a budget sync
-	// runs (budgetSyncs counts the syncs running), so the sync leaves them as the events made them.
+	// budgetDeleted holds the IDs of the budgets live events deleted while a budget sync
+	// runs (budgetSyncs counts the syncs running), so the sync does not bring them back.
 	budgetSyncMu  sync.Mutex
 	budgetSyncs   int
-	budgetTouched map[string]struct{}
+	budgetDeleted map[string]struct{}
 	// budgetUsage reports budget spend; nil when budgets are not reported.
 	budgetUsage *BudgetUsageReporter
 	// costReporter sends the AI cost totals; nil when cost tracking is off.

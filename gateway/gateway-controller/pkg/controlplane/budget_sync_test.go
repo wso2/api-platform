@@ -205,6 +205,73 @@ func TestSyncBudgets_SavesAReplacementWhoseEventFailedMeanwhile(t *testing.T) {
 	assert.Equal(t, map[string]string{"b-new": "org-monthly"}, applier.stored)
 }
 
+// versionedBudgetApplier keeps the budget service's rule: a copy no newer than the stored
+// one is ignored, without an error.
+type versionedBudgetApplier struct {
+	stored map[string]time.Time // budget ID to the control plane's change time
+}
+
+func (f *versionedBudgetApplier) ApplyControlPlaneBudget(b utils.ControlPlaneBudget, _ string, _ *slog.Logger) error {
+	if at, ok := f.stored[b.BudgetID]; !ok || b.UpdatedAt.After(at) {
+		f.stored[b.BudgetID] = b.UpdatedAt.UTC()
+	}
+	return nil
+}
+
+func (f *versionedBudgetApplier) DeleteControlPlaneBudget(id, _ string, _ *slog.Logger) error {
+	delete(f.stored, id)
+	return nil
+}
+
+func (f *versionedBudgetApplier) ControlPlaneBudgetIDs() ([]string, error) {
+	return slices.Collect(maps.Keys(f.stored)), nil
+}
+
+// syncDuringEvent syncs a gateway holding stored, delivering a budget.updated event for id
+// (changed at 10:00) while the list, which has listed, is being fetched.
+func syncDuringEvent(t *testing.T, stored map[string]time.Time, id string, listed map[string]time.Time) map[string]time.Time {
+	t.Helper()
+	var client *Client
+	client = newManifestTLSServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		client.handleBudgetEvent(budgetEvent(t, "budget.updated", id, id))
+		budgets := []utils.ControlPlaneBudget{}
+		for _, listedID := range slices.Sorted(maps.Keys(listed)) {
+			budgets = append(budgets, utils.ControlPlaneBudget{
+				BudgetID: listedID, UpdatedAt: listed[listedID], Budget: json.RawMessage(`{}`),
+			})
+		}
+		_ = json.NewEncoder(w).Encode(budgets)
+	})
+	applier := &versionedBudgetApplier{stored: stored}
+	client.SetBudgetApplier(applier)
+	client.syncBudgets()
+	return applier.stored
+}
+
+func changedAt(hour int) time.Time { return time.Date(2026, 11, 14, hour, 0, 0, 0, time.UTC) }
+
+// A repeat of an older change arriving during the sync changes nothing, so the newer copy
+// the sync fetched is still saved.
+func TestSyncBudgets_SavesANewerCopyWhenAnOlderEventArrivesMeanwhile(t *testing.T) {
+	stored := syncDuringEvent(t, map[string]time.Time{"b-1": changedAt(10)}, "b-1",
+		map[string]time.Time{"b-1": changedAt(11)})
+	assert.Equal(t, map[string]time.Time{"b-1": changedAt(11)}, stored)
+}
+
+// The same for a budget the control plane no longer has: it is still dropped.
+func TestSyncBudgets_DropsAnUnlistedBudgetWhenAnOlderEventArrivesMeanwhile(t *testing.T) {
+	stored := syncDuringEvent(t, map[string]time.Time{"b-keep": changedAt(10), "b-gone": changedAt(10)}, "b-gone",
+		map[string]time.Time{"b-keep": changedAt(10)})
+	assert.Equal(t, map[string]time.Time{"b-keep": changedAt(10)}, stored)
+}
+
+// A change newer than the fetched list, applied during the sync, is not set back.
+func TestSyncBudgets_KeepsAChangeAnEventMadeMeanwhile(t *testing.T) {
+	stored := syncDuringEvent(t, map[string]time.Time{"b-1": changedAt(8)}, "b-1",
+		map[string]time.Time{"b-1": changedAt(9)})
+	assert.Equal(t, map[string]time.Time{"b-1": changedAt(10)}, stored)
+}
+
 // signalBudgetApplier reports each budget it is asked to save on a channel.
 type signalBudgetApplier struct {
 	applied chan utils.ControlPlaneBudget
@@ -296,7 +363,7 @@ func TestBudgetEvents_OutsideASyncLeaveNothingBehind(t *testing.T) {
 	assert.Empty(t, applier.stored)
 	client.budgetSyncMu.Lock()
 	defer client.budgetSyncMu.Unlock()
-	assert.Empty(t, client.budgetTouched)
+	assert.Empty(t, client.budgetDeleted)
 }
 
 func TestSyncBudgets_KeepsBudgetsWhenTheControlPlaneFails(t *testing.T) {
