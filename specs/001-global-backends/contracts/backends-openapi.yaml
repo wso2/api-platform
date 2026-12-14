@@ -27,7 +27,9 @@ paths:
         Add a gateway-wide Backend. The gateway turns it into an Envoy cluster,
         `backend_<name>_<revision>`. A REST API routes to the Backend when its
         `upstream.main.ref` or `upstream.sandbox.ref` names it, and an API routes to it
-        through the dynamic-endpoint policy when `targetUpstream` names it. A REST API
+        through the dynamic-endpoint policy when `targetUpstream` names it. A GraphQL API,
+        and an Agent with no upstream definitions, has one fixed upstream, so a policy
+        can't route its requests to a Backend. A REST API
         whose upstream names a Backend that doesn't exist is refused (`400`), so create the
         Backend first; changing it later needs no change to those APIs. An API's own
         upstream definition comes first: when the API has one of the same name, its
@@ -39,6 +41,9 @@ paths:
         (main or sandbox) get `503`, unless a custom policy routes them to the Backend with a
         valid key; requests that use the API's other upstream are not affected. Each change to the Backend's endpoints,
         weights, base path, TLS settings or timeout is a new revision with its own cluster.
+        The Backends of one gateway reach the policy engine together, and that
+        configuration must stay under 8 MiB: a create or update that would take it over
+        is refused (`400` on `spec`).
       operationId: createBackend
       x-basicauth-roles: [admin]
       tags:
@@ -191,7 +196,12 @@ paths:
         How long this can last depends on how quickly Envoy and the policy engine apply
         configuration; the gateway sets no bound on it. A change to labels alone updates
         the record only. The APIs that route to the Backend pick up the change without
-        being edited or redeployed.
+        being edited or redeployed. An update that gives the endpoint host a placeholder
+        makes the Backend templated. It is not refused while deployed REST APIs use the
+        Backend as their own upstream (`upstream.main.ref` or `upstream.sandbox.ref`);
+        the response then carries a `BACKEND_TEMPLATED` warning for each such API, and
+        requests that use that upstream get `503` unless a custom policy routes them to
+        the Backend with a valid key.
       operationId: updateBackend
       x-basicauth-roles: [admin]
       tags:
@@ -257,8 +267,11 @@ paths:
         Delete a gateway-wide Backend. The gateway refuses the delete with `409` while a
         deployed API names the Backend as a fixed target, in dynamic-endpoint's
         `targetUpstream` or in the API's own `upstream.main.ref` or `upstream.sandbox.ref`,
-        and has no upstream definition of that name. Once the policy engine applies the
-        withdrawal of the Backend's record, a request that a custom policy routes to the
+        and has no upstream definition of that name. It also refuses the delete with
+        `409` while a deployed API can't be read, for example because a secret its
+        templates name no longer exists, since the gateway then can't tell whether that
+        API names the Backend; the response names the API to fix or undeploy first. Once
+        the policy engine applies the withdrawal of the Backend's record, a request that a custom policy routes to the
         deleted Backend by a name it chooses per request no longer reaches its endpoints,
         and gets `503` unless the policy routes it elsewhere. If sending the withdrawal
         fails, the delete still succeeds, and the Backend's record and cluster stay in
@@ -301,7 +314,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Conflict - the Backend is the fixed target of deployed APIs
+          description: Conflict - the Backend is the fixed target of deployed APIs, or a deployed API can't be read to check
           content:
             application/json:
               schema:
@@ -374,7 +387,9 @@ components:
               description: >
                 Server-managed lifecycle fields. Populated on responses. status.id is
                 the Backend's metadata.name. Create and update responses add
-                status.warnings when the Backend's tls settings warrant one.
+                status.warnings when the Backend's tls settings warrant one, and an
+                update's when it makes templated a Backend that deployed REST APIs use
+                as their own upstream.
               allOf:
                 - $ref: '#/components/schemas/ResourceStatus'
       example:
@@ -421,8 +436,8 @@ components:
           maxLength: 1023
         basePath:
           type: string
-          description: Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with '/' and must not end with '/'; omit for root.
-          pattern: '^/[a-zA-Z0-9\-._~!$&''()*+,;=:@%/]*[^/]$'
+          description: Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with '/', must not end with '/', and holds path characters only ('?', '#' and spaces are refused); omit for root.
+          pattern: '^/[a-zA-Z0-9\-._~!$&''()*+,;=:@%/]*[a-zA-Z0-9\-._~!$&''()*+,;=:@%]$'
           example: /v1
         timeout:
           $ref: "#/components/schemas/UpstreamTimeout"

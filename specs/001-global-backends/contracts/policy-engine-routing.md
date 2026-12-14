@@ -27,6 +27,14 @@ A divertible route:
 A route that is not divertible keeps its fixed cluster. APIs that name no Backend get unchanged
 route configuration.
 
+The two policy conditions hold for the kinds deployed as REST APIs (RestApi, MCP proxy, LLM
+provider, LLM proxy). A GraphQL API's route, and an Agent's without upstream definitions, is
+never divertible. On such a route:
+
+- a name set as both `UpstreamName` and `BackendName` (dynamic-endpoint's `targetUpstream`) stays
+  an upstream name, so the request goes to the API's own upstream, as in v1.0;
+- a directive that names only a Backend fails closed (section 4, `fixed_route`).
+
 When any templated Backend exists, the route configuration also:
 
 - enables the dynamic forward proxy filter;
@@ -95,12 +103,16 @@ content-type: application/json
 - The fault code is `905008` (`FaultCodeBackendUnavailable`), with fault type upstream and
   direction request. The terminal reason is `TerminalReasonBackendUnavailable`.
 - The engine logs a warning with `error_id`, `request_id`, `phase`, `route_key`, `backend`,
-  `revision_changed`, `key_rejected` and `host_refused`. The log covers all five causes:
+  `revision_changed`, `key_rejected`, `host_refused` and `fixed_route`. The log covers all six
+  causes:
   - the Backend is missing;
   - the Backend was deleted during the request;
   - its revision changed;
   - the key was rejected;
-  - the host was refused.
+  - the host was refused;
+  - the route has one fixed upstream, and a policy named only a Backend.
+- The response carries no fault code: fault policies see `905008`, the client sees the body
+  above.
 - The request is never sent to the API's own upstream or to another backend.
 
 ## 5. Router-side failures for templated Backends

@@ -27,8 +27,11 @@ Rules:
 - `UpstreamName` and `BackendName` share one last-write-wins slot across the policy chain.
 - A result that sets both routes to the API's upstream definition named `UpstreamName` when the
   route has one, and otherwise to the Backend named `BackendName`.
-- A Backend the gateway does not hold fails closed with 503 (`905008`). The request never falls
-  back to another upstream.
+- A Backend the gateway does not hold fails closed with the generic 503 (fault code `905008`,
+  which the response does not carry). The request never falls back to another upstream.
+- On a route with one fixed upstream (a GraphQL API's, or an Agent's without upstream
+  definitions), a result that sets both keeps the API's own upstream, and one that sets only
+  `BackendName` fails closed (`fixed_route`).
 - With `BackendClusterName` set, the request reaches the Backend only while its record still
   names that cluster. Otherwise it fails closed (`revision_changed`). A change to labels or the
   display name keeps the cluster name, so a check on labels is not pinned.
@@ -112,7 +115,11 @@ that the parameter names Backends:
 | Value | Meaning | Effect in the controller |
 |---|---|---|
 | `name` | A fixed target, such as dynamic-endpoint's `targetUpstream`. | The route becomes divertible, and the value counts as a fixed-target reference for the delete guard. |
-| `expression` | A per-request choice, such as `dynamic-backend-router`'s `backendExpression`. | The route becomes divertible; the value is not counted by the delete guard. |
+| `expression` | A per-request choice, such as `backendExpression` in the reference implementation (wso2/gateway-controllers#414). | The route becomes divertible; the value is not counted by the delete guard. |
+
+A route becomes divertible this way on the kinds deployed as REST APIs (RestApi, MCP proxy, LLM
+provider, LLM proxy). A GraphQL API's route, and an Agent's without upstream definitions, keeps
+its one fixed upstream.
 
 A policy's `systemParameters` can also make a route divertible. The controller validates such
 parameters against the policy's JSON schema only. For example, an expression that does not
@@ -124,5 +131,6 @@ Delivered in wso2/gateway-controllers#508, at `policies/dynamic-endpoint/`.
 
 - The only parameter is `targetUpstream`, annotated `x-choreolabs-backend-routing: name` and
   `x-wso2-policy-advanced-param: true`, with `additionalProperties: false`.
-- The policy sets `UpstreamName` and `BackendName` to the same value.
+- The policy sets `UpstreamName` and `BackendName` to the same value. It drops space around
+  `targetUpstream`; names otherwise match exactly, including case.
 - `go.mod` requires `sdk/core v0.6.0`.

@@ -80,7 +80,7 @@ Query parameters:
 | `metadata.annotations` | map of string | No | Arbitrary non-identifying metadata. |
 | `spec.displayName` | string | No | At most 253 characters. |
 | `spec.description` | string | No | At most 1023 characters. |
-| `spec.basePath` | string | No | Prefixed to every request routed to the Backend after the API context is stripped. Starts with `/`, does not end with `/`. Omit for root. |
+| `spec.basePath` | string | No | Prefixed to every request routed to the Backend after the API context is stripped. Starts with `/`, does not end with `/`, and holds path characters only (`?`, `#` and spaces are refused). Omit for root. |
 | `spec.timeout.connect` | string | No | Connection timeout, for example `2s` or `500ms`. |
 | `spec.endpoints` | array | Yes | One or more. |
 | `spec.endpoints[].url` | string | Yes | `scheme://host[:port]`, `http` or `https`. No path, query, fragment or user info. All endpoints use one scheme; a Backend with `tls` uses `https`. A templated Backend has exactly one endpoint whose first host label holds one placeholder, for example `https://api-{env}.example.com`. |
@@ -114,7 +114,7 @@ Management API errors use `{"status":"error","message":"...","errors":[{"field":
 
 | Status | Condition | Body |
 | :---- | :---- | :---- |
-| 400 | Invalid definition, or an endpoint refused by the network access control | `message` "Backend configuration validation failed"; one `errors` entry per field. An access-control refusal names the field only, never the URL. |
+| 400 | Invalid definition, an endpoint refused by the network access control, or a create that would take the gateway's Backends over 8 MiB of published records together | `message` "Backend configuration validation failed"; one `errors` entry per field. An access-control refusal names the field only, never the URL. The size refusal names `spec`. |
 | 401 | No credentials, or invalid credentials | `{"code":"skip_authz","message":"no valid authentication credentials provided"}` when no authenticator applies; `{"code":"authentication_failed","message":"authentication failed"}` when credentials fail. Existing shared behaviour, unchanged by this feature. |
 | 403 | Caller lacks the `admin` role | `{"code":"forbidden","message":"forbidden"}` |
 | 409 | A Backend of that name already exists | `message` naming the conflict. |
@@ -251,13 +251,13 @@ Path parameters:
 
 Body and fields as in §2. `metadata.name` must equal `{id}`.
 
-**Response** - `200 OK`: the Backend, as in §2, with `status.warnings` when warranted.
+**Response** - `200 OK`: the Backend, as in §2, with `status.warnings` when warranted. An update that makes templated a Backend that deployed REST APIs use as their own upstream is accepted, with one `BACKEND_TEMPLATED` warning for each such API.
 
 **Error responses**
 
 | Status | Condition | Body |
 | :---- | :---- | :---- |
-| 400 | Invalid definition; access-control refusal; `metadata.name` differs from `{id}` ("a Backend cannot be renamed") | As in §2. |
+| 400 | Invalid definition; access-control refusal; an update that would take the gateway's Backends over 8 MiB together; `metadata.name` differs from `{id}` ("a Backend cannot be renamed") | As in §2. |
 | 401 | No credentials, or invalid credentials | As in §2. |
 | 403 | Caller lacks the `admin` role | `{"code":"forbidden","message":"forbidden"}` |
 | 404 | No Backend of that name | As in §4. |
@@ -310,7 +310,8 @@ Path parameters:
 | 401 | No credentials, or invalid credentials | As in §2. |
 | 403 | Caller lacks the `admin` role | `{"code":"forbidden","message":"forbidden"}` |
 | 404 | No Backend of that name | As in §4. |
-| 409 | A deployed API names the Backend as a fixed target (its `upstream.main.ref` or `upstream.sandbox.ref`, or a policy parameter such as dynamic-endpoint's `targetUpstream`) and has no upstream definition of that name | `message` "Backend 'billing-eu' is the fixed target of deployed APIs: ..."; one `errors` entry per API, with the field path (for example `spec.upstream.main.ref`) and "referenced by API 'orders-api-v1.0'". |
+| 409 | A deployed API names the Backend as a fixed target (its `upstream.main.ref` or `upstream.sandbox.ref`, or a policy parameter such as dynamic-endpoint's `targetUpstream`) and has no upstream definition of that name | `message` "Backend 'billing-eu' is the fixed target of deployed APIs: ..."; one `errors` entry per reference, with "referenced by API 'orders-api-v1.0'" and, for a RestApi or an Agent, the field path (for example `spec.upstream.main.ref`). |
+| 409 | A deployed API cannot be read, for example because a secret its templates name is gone, so the gateway cannot tell whether it names the Backend | `message` "Can't verify that Backend 'billing-eu' is unused: RestApi 'orders-api-v1.0' can't be read. Fix or undeploy it, then delete the Backend"; one `errors` entry naming the API. |
 | 500 | Unexpected failure | `message` "Failed to delete backend". |
 | 503 | Storage cannot hold Backends | As in §2. |
 

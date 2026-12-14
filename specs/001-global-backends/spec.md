@@ -157,8 +157,9 @@ yet. Call the API, create the Backend, then call it again.
 
 1. **Given** an API whose policy's `targetUpstream` names `tenant-b`, and no Backend or definition
    of that name, **When** the API is deployed, **Then** the deploy succeeds. **When** it is
-   called, **Then** the answer is 503 with code 905008, the message
-   `The request could not be processed.` and an `x-error-id` header.
+   called, **Then** the answer is 503 with the message `The request could not be processed.`
+   and an `x-error-id` header. The response carries no code; fault policies see the failure as
+   905008.
 2. **Given** the Backend `tenant-b` is then created, **When** the API is called, **Then** the
    request reaches the Backend under the Backend's base path, with no API redeploy.
 3. **Given** the API has an upstream definition named `tenant-b`, **When** the API is called,
@@ -176,7 +177,8 @@ same mechanism serves templated Backends, whose host carries a key that the poli
 as `https://api-{env}.example.com`.
 
 **Why this priority**: The built-in policy does not route per request (decision 3). Teams that
-need it build a custom policy; the reference is `dynamic-backend-router`.
+need it build a custom policy from the reference implementation (wso2/gateway-controllers#414),
+for example under the name `dynamic-backend-router`.
 
 **Independent Test**: Build a gateway with a custom policy that sets a Backend name per request.
 Check that requests reach the chosen Backend, and that an unknown or refused choice gets the
@@ -272,8 +274,11 @@ audit output.
 - **Storage without Backend support.** The storage cannot hold Backends. Every Backend operation
   answers 503 "Global backends are not available on this gateway".
 - **Behaviour change.** An existing API uses dynamic-endpoint v1 with no upstream definitions and
-  no sandbox, and its `targetUpstream` names nothing. With v1.1.0 it gets 503 (905008), where v1.0
-  sent the request to the main upstream.
+  no sandbox, and its `targetUpstream` names nothing. With v1.1.0 it gets 503 (fault code
+  905008), where v1.0 sent the request to the main upstream. This applies to REST APIs, MCP
+  proxies and LLM providers and proxies. A GraphQL API, and an Agent with no upstream
+  definitions, has one fixed upstream and keeps the v1.0 behaviour: `targetUpstream` is ignored
+  there.
 - **Rollback.** A gateway is rolled back to a release without Backends while an API's upstream
   reference names a Backend. The older controller refuses that API at startup and, with its
   default settings, does not start. Such APIs must be changed first.
@@ -309,6 +314,7 @@ audit output.
   - an invalid name;
   - endpoints that mix schemes;
   - an endpoint without a host, or with a path, query, fragment, username or password;
+  - a base path that holds `?`, `#` or a space;
   - TLS settings that name certificates the gateway does not have.
 - **FR-005**: The system MUST check every Backend endpoint against the gateway's network access
   control on create, on replace, at startup and on replica sync.
@@ -316,7 +322,9 @@ audit output.
   - A stored Backend that the access control does not permit MUST NOT be served.
 - **FR-006**: Only administrators MUST be able to change Backends. Administrators and developers
   MUST be able to read them.
-- **FR-007**: The system MUST refuse a Backend request body larger than its limit.
+- **FR-007**: The system MUST refuse a Backend request body larger than its limit (256 KiB). It
+  MUST refuse a create or replace that would take the gateway's Backends over their combined size
+  limit (8 MiB of published records).
 - **FR-008**: Every Backend operation MUST answer "service unavailable" when the gateway's storage
   cannot hold Backends.
 
@@ -329,7 +337,9 @@ audit output.
   of its upstream definitions nor an existing Backend. The refusal MUST name the field. The system
   MUST NOT refuse an undeploy for this reason.
 - **FR-011**: Only REST APIs MUST be able to name a Backend in their upstream reference. Other API
-  kinds keep references to their own definitions only.
+  kinds keep references to their own definitions only. They reach a Backend only through a
+  policy; a GraphQL API, and an Agent with no upstream definitions, has one fixed upstream, so a
+  policy cannot route it to a Backend.
 - **FR-012**: The built-in dynamic routing policy (version 1.1.0) MUST accept a Backend name in its
   fixed-target parameter.
   - The API's own upstream definition of that name MUST take precedence.
@@ -371,8 +381,10 @@ audit output.
 
 - **FR-020**: The system MUST refuse to delete a Backend that a deployed API names as a fixed
   target, in its upstream reference or a fixed-target policy parameter.
-  - The refusal MUST list each API and field.
+  - The refusal MUST list each API, and the field for a REST API or an Agent.
   - An API with an upstream definition of the same name MUST NOT block the delete.
+  - The system MUST also refuse the delete while a deployed API cannot be read, because it cannot
+    tell whether that API names the Backend.
 - **FR-021**: The system MUST refuse to delete a certificate that a Backend's TLS settings name,
   and MUST name the Backend.
 
@@ -420,7 +432,8 @@ audit output.
 - **SC-002**: 100% of deploy attempts whose upstream reference names a missing Backend are refused
   with the field named, and none leaves a deployed API behind.
 - **SC-003**: 100% of delete attempts on a Backend that a deployed API names as a fixed target are
-  refused, listing every such API and field, and the APIs keep serving.
+  refused, listing every such API (and the field, for a REST API or an Agent), and the APIs keep
+  serving.
 - **SC-004**: Every request the gateway cannot route to a Backend gets the identical generic answer
   with an error ID. The tests show zero empty-body answers and zero requests sent to another
   backend.
@@ -456,8 +469,10 @@ Performance success criteria are not set yet; see Open Questions.
 - **Control plane (phase 2).** platform-api and the portal will create, show and deploy Backends
   per gateway, or to all gateways. Decisions 14, 17 and 21 belong to that phase.
 - **Per-request expression routing in the built-in dynamic routing policy.** It is the job of a
-  custom policy (decision 3). The reference custom policy (`dynamic-backend-router`,
-  wso2/gateway-controllers#414) is not merged.
+  custom policy (decision 3). The reference implementation (wso2/gateway-controllers#414,
+  `policies/dynamic-endpoint` with the expression parameters) is not merged.
+  `dynamic-backend-router` is only the example name of a custom policy built from it; it is in
+  no public repository.
 - **Phase 3:**
   - Backend references from other API kinds' upstreams;
   - Kubernetes HTTPRoute references to Backends;
