@@ -244,13 +244,14 @@ func (r *SubscriptionPlanRepo) saveConditionsTx(tx *sql.Tx, plan *model.Subscrip
 	`), plan.UUID); err != nil {
 		return fmt.Errorf("failed to clear subscription plan conditions: %w", err)
 	}
-	for i, c := range plan.Conditions {
+	model.SortConditions(plan.Conditions)
+	for _, c := range plan.Conditions {
 		if _, err := tx.Exec(r.db.Rebind(`
 			INSERT INTO subscription_plan_conditions (uuid, subscription_plan_uuid, organization_uuid,
-				condition_id, condition_type, params, sort_order)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
+				condition_id, condition_type, params)
+			VALUES (?, ?, ?, ?, ?, ?)
 		`),
-			uuid.New().String(), plan.UUID, plan.OrganizationUUID, c.ID, c.Type, []byte(c.Params), i,
+			uuid.New().String(), plan.UUID, plan.OrganizationUUID, c.ID, c.Type, []byte(c.Params),
 		); err != nil {
 			return fmt.Errorf("failed to insert subscription plan condition %s: %w", c.ID, err)
 		}
@@ -436,7 +437,7 @@ func (r *SubscriptionPlanRepo) readConditions(byUUID map[string]*model.Subscript
 		SELECT subscription_plan_uuid, condition_id, condition_type, params
 		FROM subscription_plan_conditions
 		WHERE subscription_plan_uuid IN (`+inPlaceholders(len(planUUIDs))+`)
-		ORDER BY subscription_plan_uuid, sort_order
+		ORDER BY subscription_plan_uuid, condition_id
 	`), planUUIDs...)
 	if err != nil {
 		return fmt.Errorf("failed to read subscription plan conditions: %w", err)
@@ -454,7 +455,13 @@ func (r *SubscriptionPlanRepo) readConditions(byUUID map[string]*model.Subscript
 			p.Conditions = append(p.Conditions, c)
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range byUUID {
+		model.SortConditions(p.Conditions)
+	}
+	return nil
 }
 
 // loadLegacyLimits reads old REQUEST_COUNT rows as each plan's request-count condition.

@@ -20,6 +20,7 @@ package model
 
 import (
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -127,5 +128,25 @@ func TestWindowKey(t *testing.T) {
 	}
 	if WindowKey(153722867280912960, "HOUR") != WindowKey(6405119470038040, "DAY") {
 		t.Errorf("windows of the same length past the int range should match")
+	}
+}
+
+func TestSortConditionsPutsBuiltInsFirstThenCustomAToZ(t *testing.T) {
+	conditions := []SubscriptionPlanCondition{
+		{ID: "zone-limit", Type: ConditionTypeCustom},
+		{ID: ConditionIDTokens, Type: ConditionTypeTokenCount},
+		{ID: "Beta", Type: ConditionTypeCustom},
+		{ID: ConditionIDRequests, Type: ConditionTypeRequestCount},
+		{ID: "alpha", Type: ConditionTypeCustom},
+		{ID: ConditionIDToolCalls, Type: ConditionTypeToolCallCount},
+	}
+	SortConditions(conditions)
+	var got []string
+	for _, c := range conditions {
+		got = append(got, c.ID)
+	}
+	want := []string{ConditionIDRequests, ConditionIDToolCalls, ConditionIDTokens, "alpha", "Beta", "zone-limit"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("order = %v, want %v", got, want)
 	}
 }

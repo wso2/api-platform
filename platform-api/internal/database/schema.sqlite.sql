@@ -138,7 +138,7 @@ CREATE TABLE IF NOT EXISTS subscription_plan_limits (
     UNIQUE(subscription_plan_uuid, limit_type, time_amount, time_unit)
 );
 
--- Subscription plan conditions (one row per condition, in sort_order). condition_type is
+-- Subscription plan conditions (one row per condition). condition_type is
 -- request-count, tool-call-count, token-count or custom. params is JSON, for example
 -- {"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}.
 -- Replaces subscription_plan_limits; a plan with no rows here is read from that table.
@@ -149,7 +149,6 @@ CREATE TABLE IF NOT EXISTS subscription_plan_conditions (
     condition_id VARCHAR(63) NOT NULL,
     condition_type VARCHAR(40) NOT NULL,
     params BLOB NOT NULL,
-    sort_order INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (subscription_plan_uuid) REFERENCES subscription_plans(uuid) ON DELETE CASCADE,
     FOREIGN KEY (organization_uuid) REFERENCES organizations(uuid) ON DELETE CASCADE,
     UNIQUE(subscription_plan_uuid, condition_id)
