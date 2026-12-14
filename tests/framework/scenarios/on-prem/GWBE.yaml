@@ -53,7 +53,7 @@ scenarios:
         - feature: suites/it/features/gateway/core/backend_management.feature
           scenario: "A duplicate name is refused, and a Backend cannot be renamed"
   - id: GWBE-004
-    title: "As a developer, read a Backend (200) but create one or delete one (403 each), while an admin creates the same Backend (201) and deletes the same one (200)."
+    title: "As a developer, read a Backend (200) but create, update or delete one (403 each), while an admin creates the same Backend (201), updates the same one (200) and deletes it (200)."
     priority: P1
     ui:
       status: exempt
