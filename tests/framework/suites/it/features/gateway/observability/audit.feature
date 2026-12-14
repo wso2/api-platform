@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -11,10 +10,9 @@
 # Unless required by applicable law or agreed to in writing,
 # software distributed under the License is distributed on an
 # "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-# KIND, either express or implied. See the License for the
+# KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @GWAUD @audit
 Feature: Audit records of management API changes
@@ -140,3 +138,35 @@ Feature: Audit records of management API changes
       | CREATE | budget       | succeeded | admin       | ${CTX:correlationId} |
       | UPDATE | budget       | succeeded | admin       | ${CTX:correlationId} |
       | DELETE | budget       | succeeded | admin       | ${CTX:correlationId} |
+
+  @GWAUD-005
+  Scenario: Backend changes are recorded in every output
+    Given I generate a unique resource name from "audit-backend" and store it as "backendName"
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion     | ${CTX:backendSpecVersion}         |
+      | name           | ${CTX:backendName}                |
+      | spec.endpoints | [{"url":"http://testbench:3000"}] |
+    Then the response status code should be 201
+    When I update Backend "${CTX:backendName}" from "resources/templates/backend.yaml" with values:
+      | apiVersion     | ${CTX:backendSpecVersion}         |
+      | name           | ${CTX:backendName}                |
+      | spec.basePath  | /v2                               |
+      | spec.endpoints | [{"url":"http://testbench:3000"}] |
+    Then the response status code should be 200
+    When I delete the Backend "${CTX:backendName}"
+    Then the response status code should be 200
+    And the gateway-controller log should have exactly these audit records for "${CTX:backendName}":
+      | action | resourceType | outcome   | performedBy | correlationId        |
+      | CREATE | backend      | succeeded | admin       | ${CTX:correlationId} |
+      | UPDATE | backend      | succeeded | admin       | ${CTX:correlationId} |
+      | DELETE | backend      | succeeded | admin       | ${CTX:correlationId} |
+    And the gateway audit file should have exactly these audit records for "${CTX:backendName}":
+      | action | resourceType | outcome   | performedBy | correlationId        |
+      | CREATE | backend      | succeeded | admin       | ${CTX:correlationId} |
+      | UPDATE | backend      | succeeded | admin       | ${CTX:correlationId} |
+      | DELETE | backend      | succeeded | admin       | ${CTX:correlationId} |
+    And the gateway audit receiver should have exactly these audit records for "${CTX:backendName}":
+      | action | resourceType | outcome   | performedBy | correlationId        |
+      | CREATE | backend      | succeeded | admin       | ${CTX:correlationId} |
+      | UPDATE | backend      | succeeded | admin       | ${CTX:correlationId} |
+      | DELETE | backend      | succeeded | admin       | ${CTX:correlationId} |
