@@ -249,7 +249,8 @@ const messages = defineMessages({
   },
   subtitle: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.subtitle',
-    defaultMessage: 'Define the plans your APIs offer, and the limits and pricing each one gives a subscriber.',
+    defaultMessage:
+      'Define the plans your APIs offer, and the limits and pricing each one gives a subscriber.',
   },
   title: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.SubscriptionPlansPage.title',
@@ -260,6 +261,43 @@ const messages = defineMessages({
     defaultMessage: 'Failed to update the plan.',
   },
 });
+
+type PlanStatusSwitchProps = {
+  busy: boolean;
+  checked: boolean;
+  /** Set by Can when the user may not change the plan; Can then shows its own explanation. */
+  disabled?: boolean;
+  hint: string;
+  label: string;
+  onToggle: () => void;
+};
+
+/** A plan's Active switch with its hint. Disabled by Can, it is a plain disabled switch. */
+function PlanStatusSwitch({
+  busy,
+  checked,
+  disabled,
+  hint,
+  label,
+  onToggle,
+}: PlanStatusSwitchProps) {
+  const control = (
+    <Switch
+      checked={checked}
+      disabled={disabled || busy}
+      onChange={onToggle}
+      size="small"
+      slotProps={{ input: { 'aria-label': label } }}
+    />
+  );
+  if (disabled) return control;
+  return (
+    <Tooltip title={hint}>
+      {/* A span, so the tooltip still shows while the switch is busy. */}
+      <span>{control}</span>
+    </Tooltip>
+  );
+}
 
 export function SubscriptionPlansPage() {
   const intl = useIntl();
@@ -288,7 +326,8 @@ export function SubscriptionPlansPage() {
   const [deprecateTarget, setDeprecateTarget] = useState<SubscriptionPlan | null>(null);
   // How many APIs have the plan attached: they can no longer publish it once it is deprecated.
   const deprecateUsage = useSubscriptionPlan(deprecateTarget?.id ?? undefined).data?.usage;
-  const deprecateAttachedCount = (deprecateUsage?.restApis ?? 0) + (deprecateUsage?.mcpProxies ?? 0);
+  const deprecateAttachedCount =
+    (deprecateUsage?.restApis ?? 0) + (deprecateUsage?.mcpProxies ?? 0);
 
   const plans = plansQuery.data?.list ?? [];
   const total = plansQuery.data?.pagination.total ?? 0;
@@ -434,8 +473,18 @@ export function SubscriptionPlansPage() {
                     {plans.map((plan) => (
                       <ListingTable.Row key={plan.id ?? plan.displayName}>
                         <ListingTable.Cell>
-                          <Stack alignItems="center" direction="row" spacing={1} sx={{ minWidth: 0 }}>
-                            <Typography noWrap sx={{ fontWeight: 600 }} title={plan.displayName} variant="body2">
+                          <Stack
+                            alignItems="center"
+                            direction="row"
+                            spacing={1}
+                            sx={{ minWidth: 0 }}
+                          >
+                            <Typography
+                              noWrap
+                              sx={{ fontWeight: 600 }}
+                              title={plan.displayName}
+                              variant="body2"
+                            >
                               {plan.displayName}
                             </Typography>
                           </Stack>
@@ -456,7 +505,13 @@ export function SubscriptionPlansPage() {
                         <ListingTable.Cell align="center">
                           {/* Active green, Inactive yellow, Deprecated red. */}
                           <Chip
-                            color={plan.deprecated ? 'error' : plan.status === 'ACTIVE' ? 'success' : 'warning'}
+                            color={
+                              plan.deprecated
+                                ? 'error'
+                                : plan.status === 'ACTIVE'
+                                  ? 'success'
+                                  : 'warning'
+                            }
                             label={
                               <FormattedMessage
                                 {...(plan.deprecated
@@ -474,38 +529,39 @@ export function SubscriptionPlansPage() {
                         <ListingTable.Cell align="center">
                           <Stack alignItems="center" direction="row" justifyContent="center">
                             {/* A deprecated plan can't change, its status included: it can only be viewed. */}
-                            <Box sx={{ display: 'flex', justifyContent: 'center', width: ACTION_SLOT + 8 }}>
+                            <Box
+                              sx={{
+                                display: 'flex',
+                                justifyContent: 'center',
+                                width: ACTION_SLOT + 8,
+                              }}
+                            >
                               {!plan.deprecated && (
+                                // Can disables its direct child when the permission is denied (or the
+                                // organization is read-only), so the switch itself is that child.
                                 <Can do="UpdateSubscriptionPlan" denied="disable">
-                                  <Tooltip
-                                    title={intl.formatMessage(
-                                      plan.status === 'ACTIVE' ? messages.deactivateHint : messages.activateHint,
+                                  <PlanStatusSwitch
+                                    busy={updateMutation.isPending}
+                                    checked={plan.status === 'ACTIVE'}
+                                    hint={intl.formatMessage(
+                                      plan.status === 'ACTIVE'
+                                        ? messages.deactivateHint
+                                        : messages.activateHint,
                                     )}
-                                  >
-                                    {/* A span, so the tooltip still shows while the switch is disabled. */}
-                                    <span>
-                                      <Switch
-                                        checked={plan.status === 'ACTIVE'}
-                                        disabled={updateMutation.isPending}
-                                        onChange={() => toggleStatus(plan)}
-                                        size="small"
-                                        slotProps={{
-                                          input: {
-                                            'aria-label': intl.formatMessage(
-                                              plan.status === 'ACTIVE'
-                                                ? messages.statusActive
-                                                : messages.statusInactive,
-                                              { name: plan.displayName },
-                                            ),
-                                          },
-                                        }}
-                                      />
-                                    </span>
-                                  </Tooltip>
+                                    label={intl.formatMessage(
+                                      plan.status === 'ACTIVE'
+                                        ? messages.statusActive
+                                        : messages.statusInactive,
+                                      { name: plan.displayName },
+                                    )}
+                                    onToggle={() => toggleStatus(plan)}
+                                  />
                                 </Can>
                               )}
                             </Box>
-                            <Box sx={{ display: 'flex', justifyContent: 'center', width: ACTION_SLOT }}>
+                            <Box
+                              sx={{ display: 'flex', justifyContent: 'center', width: ACTION_SLOT }}
+                            >
                               {plan.deprecated ? (
                                 // Read-only, so anyone who can list the plans can open it.
                                 <Tooltip
@@ -543,7 +599,9 @@ export function SubscriptionPlansPage() {
                                 </Can>
                               )}
                             </Box>
-                            <Box sx={{ display: 'flex', justifyContent: 'center', width: ACTION_SLOT }}>
+                            <Box
+                              sx={{ display: 'flex', justifyContent: 'center', width: ACTION_SLOT }}
+                            >
                               {!plan.deprecated && (
                                 <Can do="DeleteSubscriptionPlan" denied="hide">
                                   <Tooltip title={intl.formatMessage(messages.deprecateHint)}>
@@ -610,9 +668,13 @@ export function SubscriptionPlansPage() {
         message={
           deprecateTarget
             ? [
-                intl.formatMessage(messages.deprecateMessage, { name: deprecateTarget.displayName }),
+                intl.formatMessage(messages.deprecateMessage, {
+                  name: deprecateTarget.displayName,
+                }),
                 deprecateAttachedCount > 0
-                  ? intl.formatMessage(messages.deprecateAttached, { count: deprecateAttachedCount })
+                  ? intl.formatMessage(messages.deprecateAttached, {
+                      count: deprecateAttachedCount,
+                    })
                   : '',
               ]
                 .filter(Boolean)

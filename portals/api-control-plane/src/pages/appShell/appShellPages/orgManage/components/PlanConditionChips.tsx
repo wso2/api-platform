@@ -179,9 +179,9 @@ export const tipSlotProps = {
   },
 } as const;
 
-/** Whether a chip shows less than its condition: a custom condition shows only its ID, not its values.
- * A limit chip shows its whole window, so it has no tooltip. */
-const hasMore = (chip: ConditionChip) => chip.custom;
+/** Whether a chip shows less than its condition: a custom condition shows only its ID, not its values,
+ * and a limit chip shows its window but not that requests past it are allowed. */
+const hasMore = (chip: ConditionChip) => chip.custom || chip.details.length > 1;
 
 /** Conditions as a compact two-column list: the condition, then its limits (or values). */
 const ConditionTip = ({ chips }: { chips: ConditionChip[] }) => (

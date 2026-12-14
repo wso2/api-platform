@@ -161,7 +161,9 @@ describe('checkConditions: custom values', () => {
   });
 
   it('sends an untouched saved name as it was, and trims one the admin types', () => {
-    const [tier] = draftsFromConditions([{ id: 'tier', params: { ' region ': 'eu' }, type: 'custom' }]);
+    const [tier] = draftsFromConditions([
+      { id: 'tier', params: { ' region ': 'eu' }, type: 'custom' },
+    ]);
     expect(checkConditions([tier]).body?.[0].params).toEqual({ ' region ': 'eu' });
 
     tier.pairs[0].name = ' zone ';
@@ -227,7 +229,12 @@ describe('parseValue', () => {
     // Zero and ordinary numbers still convert.
     expect(parseValue('0')).toBe(0);
     expect(parseValue('0.0')).toBe(0);
-    expect(parseValue('{"a":0,"b":-2.5,"c":1e3,"d":[0.25]}')).toEqual({ a: 0, b: -2.5, c: 1000, d: [0.25] });
+    expect(parseValue('{"a":0,"b":-2.5,"c":1e3,"d":[0.25]}')).toEqual({
+      a: 0,
+      b: -2.5,
+      c: 1000,
+      d: [0.25],
+    });
   });
 
   it('checks every number in the JSON text itself, whatever the engine gives back', () => {
@@ -262,7 +269,10 @@ describe('draftsFromConditions', () => {
 
 describe('a custom condition’s policy (params.policy)', () => {
   it('is sent under the reserved key, version v1 when left empty, and left out when not given', () => {
-    const withPolicy = { ...custom('region-limit', [['region', 'eu']]), policyName: 'region-guard' };
+    const withPolicy = {
+      ...custom('region-limit', [['region', 'eu']]),
+      policyName: 'region-guard',
+    };
     expect(checkConditions([withPolicy]).body).toEqual([
       {
         id: 'region-limit',
@@ -275,16 +285,33 @@ describe('a custom condition’s policy (params.policy)', () => {
     ]);
   });
 
-  it('refuses `policy` as a key of the key-value pairs, and a bad policy name or version', () => {
-    expect(messageIds([custom('a', [['policy', 'x']])])).toEqual([
+  it('refuses `policy` as a key of the key-value pairs while a policy is set, and a bad policy name or version', () => {
+    expect(
+      messageIds([{ ...custom('a', [['policy', 'x']]), policyName: 'guard', policyVersion: 'v1' }]),
+    ).toEqual([
       'apiControlPlane.pages.appShell.appShellPages.orgManage.components.planConditions.error.pairKeyReserved',
     ]);
+    // Without a policy, "policy" is an ordinary value, kept as saved.
+    expect(messageIds([custom('a', [['policy', 'x']])])).toEqual([]);
     expect(messageIds([{ ...custom('a'), policyName: '', policyVersion: 'v1' }])).toEqual([
       'apiControlPlane.pages.appShell.appShellPages.orgManage.components.planConditions.error.policyNameInvalid',
     ]);
     expect(messageIds([{ ...custom('a'), policyName: 'guard', policyVersion: 'latest' }])).toEqual([
       'apiControlPlane.pages.appShell.appShellPages.orgManage.components.planConditions.error.policyVersionInvalid',
     ]);
+  });
+
+  it('keeps a saved policy value that is not a named policy as one of the pairs', () => {
+    const [draft] = draftsFromConditions([
+      { id: 'tier', params: { policy: 'gold', region: 'eu' }, type: 'custom' },
+    ] as never);
+    expect(draft.policyName).toBe('');
+    expect(draft.pairs.map((pair) => pair.name)).toEqual(['policy', 'region']);
+    expect(checkConditions([draft]).body?.[0]).toEqual({
+      id: 'tier',
+      params: { policy: 'gold', region: 'eu' },
+      type: 'custom',
+    });
   });
 
   it('round-trips on edit: out of the pairs, into its own fields', () => {
