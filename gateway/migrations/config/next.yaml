@@ -105,6 +105,10 @@ spec:
             policies, with analytics and traffic logging off, skips the policy engine and
             the Lua filter.
 
+            Add the key to the [router.policy_engine] table your file already has; a
+            second [router.policy_engine] header is a TOML error and the controller does
+            not start. A file without that table takes the whole block:
+
               [router.policy_engine]
               enable_empty_chain_bypass = false
 
