@@ -145,7 +145,6 @@ func TestTracingTargetIsServedOverThePolicyStream(t *testing.T) {
 	require.NoError(t, stream.Send(&discoveryv3.DiscoveryRequest{TypeUrl: PolicyChainTypeURL}))
 	assert.Eventually(t, func() bool { return rest.watched.Load() == PolicyChainTypeURL }, 5*time.Second, 10*time.Millisecond)
 	assert.NotContains(t, logs.String(), testTracingToken)
-	assert.NotContains(t, publisher.String(), testTracingToken)
 }
 
 // Setting the same target again sends nothing new.

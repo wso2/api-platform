@@ -88,11 +88,6 @@ func (p *TracingTargetPublisher) Set(endpoint, token string) error {
 	return nil
 }
 
-// String never reveals the token.
-func (p *TracingTargetPublisher) String() string {
-	return "policyxds.TracingTargetPublisher{token: [REDACTED]}"
-}
-
 // tracingTargetRouter serves the tracing target type from its own cache and every other type
 // from rest, so a policy engine that asks for the type never has its stream refused.
 type tracingTargetRouter struct {
