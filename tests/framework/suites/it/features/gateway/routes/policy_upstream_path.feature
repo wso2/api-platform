@@ -192,3 +192,34 @@ Feature: The path a request reaches its upstream with after a policy rewrites or
     Then the response status code should be 200
     And the JSON response field "path" should be "/"
     And the JSON response field "query" should be "limit=10"
+
+  @UPATH-007
+  Scenario: A redirected request on an API with a root context reaches the target's base path once
+    # The API has the root context on its own host, so its routes match no other API's requests.
+    Given I generate a unique value from "upath-rootctx-api" and store it as "apiName"
+    And I generate a unique resource name from "upath-rootctx" and store it as "rootLabel"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion               | ${CTX:gatewaySpecVersion} |
+      | name                     | ${CTX:apiName}            |
+      | spec.displayName         | ${CTX:apiName}            |
+      | spec.version             | v1.0                      |
+      | spec.context             | /                         |
+      | spec.vhosts.main         | ${CTX:rootLabel}.example  |
+      | spec.upstreamDefinitions | [{"name":"default","basePath":"/default","upstreams":[{"url":"http://testbench:3000"}]},{"name":"accounts","basePath":"/svc/v1","upstreams":[{"url":"http://testbench:3000"}]}] |
+      | spec.upstream            | {"main":{"ref":"default"}} |
+      | spec.operations          | [{"method":"GET","path":"/accounts/{id}","policies":[{"name":"dynamic-endpoint","version":"v1","params":{"targetUpstream":"accounts"}},{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-Upath-Chain","value":"applied"}]}}}]},{"method":"GET","path":"/plain/{id}"}] |
+    Then the response should be successful
+
+    When I set request host to "${CTX:rootLabel}.example"
+    And I send a "GET" request to "/plain/7" until status 200 and the response body contains "/default/plain/7" with body:
+      """
+      """
+    Then the JSON response field "path" should be "/default/plain/7"
+
+    # A root context leaves nothing to strip, and the route's rewrite for it matches every path:
+    # it must not add the API's own base path to the redirected path (which forwarded
+    # /default/svc/v1/accounts/42).
+    When I send a "GET" request to "/accounts/42" until header "X-Upath-Chain" is "applied"
+    Then the response status code should be 200
+    And the JSON response field "path" should be "/svc/v1/accounts/42"
+    And I reset the request
