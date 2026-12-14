@@ -451,6 +451,9 @@ func TestLoadConfig_BackendDNSCacheRange(t *testing.T) {
 			_, err := load(t, setting)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "router.upstream.backend_dns_cache.")
+			if strings.HasPrefix(setting, "host_ttl_ms") {
+				assert.Contains(t, err.Error(), "must be 0 (the default) or from 1000 to")
+			}
 		})
 	}
 
