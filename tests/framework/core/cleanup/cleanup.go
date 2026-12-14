@@ -78,7 +78,10 @@ var (
 	// KindBackend is a gateway-wide Backend (kind: Backend). The gateway refuses to delete one
 	// while a deployed API names it as a fixed target, so it goes after the API kinds; and a
 	// Backend's tls block can name a certificate, which the gateway refuses to delete while it
-	// is named, so it goes before KindCertificate.
+	// is named, so it goes before KindCertificate. That puts it before KindLLMProxy and
+	// KindLLMProvider too, which can also name a Backend in a policy: a scenario that does so
+	// must delete that proxy or provider itself, or the sweep's delete of the Backend is refused
+	// (409) and reported as a leak.
 	KindBackend     = Kind{Name: "backend", Order: 79}
 	KindCertificate = Kind{Name: "certificate", Order: 80}
 	// A Model targets LLM providers and names the model endpoints that serve it, and the

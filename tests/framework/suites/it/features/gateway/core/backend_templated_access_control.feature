@@ -39,6 +39,7 @@ Feature: Network access control for Backends
       | spec.endpoints       | [{"url":"http://api-{key}.blocked.example"}]  |
     Then the response status code should be 400
     And the response body should contain "spec.endpoints[0].url"
+    And the response body should contain "not permitted by the gateway's network access control"
 
     # testbench resolves only to a private address on the container network: as a fixed
     # endpoint, which the gateway resolves when it is saved, it is refused.
@@ -48,6 +49,7 @@ Feature: Network access control for Backends
       | spec.endpoints       | [{"url":"http://testbench:3000"}]             |
     Then the response status code should be 400
     And the response body should contain "spec.endpoints[0].url"
+    And the response body should contain "not permitted by the gateway's network access control"
 
     # A template outside the denied domain is permitted. Its hosts are known only per request, so
     # they are checked then, by name and by the addresses they resolve to.

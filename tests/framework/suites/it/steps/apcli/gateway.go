@@ -60,6 +60,8 @@ type cliResource struct {
 	group    string
 	artifact bool
 	cleanup  cleanup.Kind
+	// noDelete marks a kind the CLI has no `ap gateway <group> delete` command for.
+	noDelete bool
 }
 
 // cliResources lists the resource kinds the CLI deploy step supports. Artifacts are deployed
@@ -71,7 +73,7 @@ var cliResources = map[string]cliResource{
 	"Budget":       {verb: "apply", group: "budget", artifact: true},
 	// The CLI has no Backend group: a scenario reads and deletes a Backend through the
 	// management API, and the cleanup sweep deletes what it leaves.
-	"Backend": {verb: "apply", group: "backend", artifact: true},
+	"Backend": {verb: "apply", group: "backend", artifact: true, noDelete: true},
 }
 
 // Steps holds one scenario's CLI session. Register builds a fresh instance for every
@@ -336,14 +338,25 @@ func (s *Steps) deployFromTemplate(ctx context.Context, verb, kind, templateName
 	if err := cleanup.Register(ctx, cleanup.Resource{
 		Kind: cleanupKind, ID: id, Actor: "admin", Description: "deployed through the ap CLI",
 	}); err != nil {
-		if _, deleteErr := s.execute(ctx, "gateway", resource.group, "delete", "--id", id); deleteErr != nil {
-			return fmt.Errorf("registering %s %q for cleanup: %w; compensation failed: %v", kind, id, err, deleteErr)
-		}
-		return fmt.Errorf("registering %s %q for cleanup: %w", kind, id, err)
+		return s.registrationFailed(ctx, kind, resource, id, err)
 	}
 	s.deployed[resource.group+"/"+id] = cleanupKind
 	s.last = res
 	return nil
+}
+
+// registrationFailed returns the error for a resource the CLI deployed that could not be
+// registered for cleanup. It first deletes the resource through the CLI, so nothing is left
+// behind, unless the CLI has no command that deletes the kind.
+func (s *Steps) registrationFailed(ctx context.Context, kind string, resource cliResource, id string, cause error) error {
+	if resource.noDelete {
+		return fmt.Errorf("registering %s %q for cleanup: %w; the CLI has no command that deletes it, so it stays on the gateway",
+			kind, id, cause)
+	}
+	if _, deleteErr := s.execute(ctx, "gateway", resource.group, "delete", "--id", id); deleteErr != nil {
+		return fmt.Errorf("registering %s %q for cleanup: %w; compensation failed: %v", kind, id, cause, deleteErr)
+	}
+	return fmt.Errorf("registering %s %q for cleanup: %w", kind, id, cause)
 }
 
 // renderResource renders a resource template and returns the cleanup kind that deletes the

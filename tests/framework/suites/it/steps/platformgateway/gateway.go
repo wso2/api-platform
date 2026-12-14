@@ -3219,9 +3219,7 @@ func (g *Gateway) mutateResourceAt(
 	} else if method == http.MethodDelete {
 		expectDeletedInDump(ctx, collection, resolvedID)
 	} else if expandedBody != "" {
-		if h := handleFromDefinition(expandedBody); h != "" {
-			expectInDump(ctx, h, true)
-		}
+		expectCreatedInDump(ctx, collection, handleFromDefinition(expandedBody))
 	}
 	url, err := g.controllerURLAt(ctx, replica, path)
 	if err != nil {
@@ -3383,6 +3381,19 @@ func expectInDump(ctx context.Context, handle string, present bool) {
 	}
 	expectations[handle] = present
 	_ = tcontext.Set(ctx, keyDumpExpectations, expectations)
+}
+
+// expectCreatedInDump records what the config dump must show after handle is created or updated
+// in collection.
+//
+// The controller's config dump lists APIs, not Backends: a Backend's name is in it only while an
+// API names it. Waiting for the name would time out for a Backend no API uses yet, so creating
+// or updating a Backend sets no expectation.
+func expectCreatedInDump(ctx context.Context, collection, handle string) {
+	if collection == collBackends {
+		return
+	}
+	expectInDump(ctx, handle, true)
 }
 
 // expectDeletedInDump records what the config dump must show after handle is deleted from
