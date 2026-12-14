@@ -192,13 +192,23 @@ func TestBackendValidator_EnvelopeAndLabels(t *testing.T) {
 // A basePath may not carry a query or fragment delimiter, or anything else outside the path
 // characters; the shared rule's error alone answers a basePath it refuses.
 func TestBackendValidator_BasePathHasOnlyPathCharacters(t *testing.T) {
-	for _, bad := range []string{"/a?", "/a#", "/v1/items?", "/a ", "/a\u00e9"} {
+	// The character is named as the reason wherever it is in the path, not only at its end.
+	for _, bad := range []string{"/a?", "/a#", "/v1/items?", "/a ", "/a\u00e9", "/v1?tenant=a", "/a#b", "/a b", "/a?b/c"} {
 		e := validBackend()
 		e.Spec.BasePath = &bad
 		errs := NewBackendValidator(nil).Validate(e)
 		require.Len(t, errs, 1, bad)
 		assert.Equal(t, "spec.basePath", errs[0].Field, bad)
 		assert.Contains(t, errs[0].Message, "'?', '#'", bad)
+	}
+	// A path of the wrong shape keeps the shared rule's reason.
+	for _, bad := range []string{"v1", "/", "/v1?x=1/"} {
+		e := validBackend()
+		e.Spec.BasePath = &bad
+		errs := NewBackendValidator(nil).Validate(e)
+		require.Len(t, errs, 1, bad)
+		assert.Equal(t, "spec.basePath", errs[0].Field, bad)
+		assert.Contains(t, errs[0].Message, "must start with '/' and must not end with '/'", bad)
 	}
 	for _, good := range []string{"/a", "/v1/items", "/a.b~c", "/a%20b", "/a:b@c"} {
 		e := validBackend()

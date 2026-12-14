@@ -187,6 +187,14 @@ func (v *BackendValidator) Validate(backend *api.BackendRequest) []ValidationErr
 		checked = models.WithSampleEndpoint(*backend)
 	}
 
+	// A basePath with the right shape (a leading slash, no trailing one) that still fails the rule
+	// holds a character a path can't: it gets that reason, not the shared rule's about slashes.
+	badBasePathCharacter := false
+	if bp := checked.Spec.BasePath; bp != nil {
+		badBasePathCharacter = len(*bp) > 1 && strings.HasPrefix(*bp, "/") && !strings.HasSuffix(*bp, "/") &&
+			!backendBasePathRegex.MatchString(*bp)
+	}
+
 	def := []api.UpstreamDefinition{models.BackendUpstreamDefinition(checked)}
 	for _, e := range validateUpstreamDefinitionsList("spec.upstreamDefinitions", &def) {
 		if strings.HasPrefix(e.Field, backendDefinitionPrefix+".name") {
@@ -196,10 +204,12 @@ func (v *BackendValidator) Validate(backend *api.BackendRequest) []ValidationErr
 		if templatedURLs[e.Field] {
 			continue // the template error above already names the problem
 		}
+		if badBasePathCharacter && e.Field == "spec.basePath" {
+			continue // reported below with the reason that applies
+		}
 		errs = append(errs, e)
 	}
-	// A basePath the shared rule refused already has its error.
-	if bp := checked.Spec.BasePath; bp != nil && upstreamBasePathRegex.MatchString(*bp) && !backendBasePathRegex.MatchString(*bp) {
+	if badBasePathCharacter {
 		errs = append(errs, ValidationError{Field: "spec.basePath",
 			Message: "Invalid basePath (only path characters are allowed; '?', '#' and spaces are not)"})
 	}
