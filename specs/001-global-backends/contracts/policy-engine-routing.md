@@ -136,6 +136,9 @@ refuse.
   The fix is an ACK-gated cutover, a follow-up. #4649 fixes the case where a dropped policy xDS
   response made this window permanent.
 - **Python executor.** `BackendName` is not bridged to the Python policy executor.
+- **Bare-context path.** On a wildcard route, a request to the API's context with nothing after
+  it reaches a policy-chosen target with base path `/v2` as `/v2/`, where the route's own rewrite
+  forwards `/v2`. The difference predates this feature, and #4592 leaves it for a follow-up.
 - **Version skew.** A controller with this feature and an older policy engine send routes that the
   engine does not understand. An API whose upstream names a Backend then gets 503. Upgrade the
   controller and the runtime together.
