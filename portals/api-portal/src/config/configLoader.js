@@ -24,7 +24,7 @@ const crypto = require('crypto');
 const toml = require('smol-toml');
 const Handlebars = require('handlebars');
 const { DEFAULTS } = require('./configDefaults');
-const { snakeToCamelDeep, mergeOver, parseConfigPaths } = require('./configMerge');
+const { snakeToCamelDeep, mergeOver, resolveConfigPaths } = require('./configMerge');
 // Requires nothing from this module in return, so loading the grant table from the
 // startup validation below cannot cycle.
 const roleScopeMap = require('./roleScopeMap');
@@ -324,8 +324,9 @@ function interpolateTree(value, fieldPath) {
 // Startup config resolution
 // ---------------------------------------------------------------------------
 //
-// Resolved once, at module load, from the repeatable `--config` flag — the JS
-// counterpart to the Go components' `-config`. At least one `--config` is
+// Resolved once, at module load, from APIP_AP_CONFIG_PATH (the base file; the
+// Docker image sets it) followed by the repeatable `--config` flag — the JS
+// counterpart to the Go components' `-config`. At least one of the two is
 // REQUIRED: there is no default path and no silent fallback to built-in
 // DEFAULTS. Because env vars reach config only through explicit {{ env }} tokens
 // in a file (there is no APIP_AP_* env-prefix provider), a missing config file
@@ -343,7 +344,7 @@ function fatalConfig(message) {
 
 let configPaths;
 try {
-    configPaths = parseConfigPaths(process.argv.slice(2));
+    configPaths = resolveConfigPaths(process.argv.slice(2), process.env);
 } catch (err) {
     fatalConfig(err.message);
 }
@@ -352,8 +353,8 @@ if (configPaths.length === 0) {
     fatalConfig(
         'no configuration file provided. Pass at least one --config <path> ' +
         '(repeatable; later files override earlier ones, key by key), e.g. ' +
-        '--config configs/config.toml. There is no default path and no ' +
-        'silent-defaults fallback.'
+        '--config configs/config.toml, or set APIP_AP_CONFIG_PATH to the base ' +
+        'file. There is no default path and no silent-defaults fallback.'
     );
 }
 
@@ -1034,9 +1035,9 @@ function validateArtifactConfig(artifacts) {
 validateArtifactConfig(config.artifacts);
 
 /**
- * Fail-closed startup check: monetization.disabled must be true or false, the billing settings
- * below must be whole numbers of at least 1, and the Moesif keys set in config must come as a pair,
- * for one Moesif application, and only outside multi-organization mode.
+ * Fail-closed startup check: monetization.disabled must be true or false, and the billing settings
+ * below must be whole numbers of at least 1. Moesif keys set in config that can't be used are
+ * ignored with a warning (see moesifKeysProblem); the portal starts without them.
  */
 function validateBillingConfig(cfg) {
     const disabled = cfg.monetization?.disabled;
@@ -1060,49 +1061,51 @@ function validateBillingConfig(cfg) {
     }
 
     const moesif = billing.moesif;
+    const problem = moesifKeysProblem(cfg, moesif);
+    if (problem) {
+        process.stderr.write(`[WARN] ${problem} The portal starts without the Moesif keys set in config.\n`);
+        moesif.collectorApplicationId = '';
+        moesif.managementKey = '';
+    }
+}
+
+/**
+ * Why the Moesif keys set in config can't be used, or '' when they can or none are set. The keys
+ * must be strings, come as a pair, be for one Moesif application, and be set only outside
+ * multi-organization mode. Trims them.
+ */
+function moesifKeysProblem(cfg, moesif) {
     const keys = {
         'billing.moesif.collector_application_id': 'collectorApplicationId',
         'billing.moesif.management_key': 'managementKey',
     };
     for (const [name, field] of Object.entries(keys)) {
         if (typeof moesif[field] !== 'string') {
-            process.stderr.write(`[FATAL] ${name} must be a string.\n`);
-            process.exit(1);
+            return `${name} must be a string.`;
         }
         moesif[field] = moesif[field].trim();
     }
     const set = Object.keys(keys).filter((name) => moesif[keys[name]] !== '');
+    if (set.length === 0) {
+        return '';
+    }
     if (set.length === 1) {
-        process.stderr.write(
-            '[FATAL] billing.moesif.collector_application_id and billing.moesif.management_key ' +
-            'must be set together.\n'
-        );
-        process.exit(1);
+        return 'billing.moesif.collector_application_id and billing.moesif.management_key must be set together.';
     }
-    if (set.length === 2 && cfg.multiOrganization.enabled && cfg.auth?.mode === 'idp') {
-        process.stderr.write(
-            '[FATAL] billing.moesif.collector_application_id and billing.moesif.management_key are not ' +
-            'allowed in multi-organization mode. Each organization enters its own in Settings › Billing.\n'
-        );
-        process.exit(1);
+    if (cfg.multiOrganization.enabled && cfg.auth?.mode === 'idp') {
+        return 'billing.moesif.collector_application_id and billing.moesif.management_key are not allowed in ' +
+            'multi-organization mode. Each organization enters its own in Settings › Billing.';
     }
-    if (set.length === 2) {
-        const { collectorApplication, keyForOtherApplication } = require('../billing/connectors/moesif/application');
-        const application = collectorApplication(moesif.collectorApplicationId);
-        if (!application) {
-            process.stderr.write(
-                '[FATAL] billing.moesif.collector_application_id is not a Moesif Collector Application Id.\n'
-            );
-            process.exit(1);
-        }
-        if (keyForOtherApplication(moesif.managementKey, application)) {
-            process.stderr.write(
-                '[FATAL] billing.moesif.management_key is for a different Moesif application than ' +
-                'billing.moesif.collector_application_id.\n'
-            );
-            process.exit(1);
-        }
+    const { collectorApplication, keyForOtherApplication } = require('../billing/connectors/moesif/application');
+    const application = collectorApplication(moesif.collectorApplicationId);
+    if (!application) {
+        return 'billing.moesif.collector_application_id is not a Moesif Collector Application Id.';
     }
+    if (keyForOtherApplication(moesif.managementKey, application)) {
+        return 'billing.moesif.management_key is for a different Moesif application than ' +
+            'billing.moesif.collector_application_id.';
+    }
+    return '';
 }
 
 validateBillingConfig(config);

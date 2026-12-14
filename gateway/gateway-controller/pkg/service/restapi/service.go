@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -28,6 +28,7 @@ import (
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/clientca"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
@@ -92,6 +93,12 @@ type RestAPIService struct {
 	// binary, that deregisters WebSub hub topics for a deleted WebSubApi config.
 	// It is nil (and skipped) when event-gateway support is not compiled in.
 	webSubTopicDeregistrar func(cfg *models.StoredConfig, log *slog.Logger) error
+	auditService           *audit.AuditService
+}
+
+func (s *RestAPIService) SetAuditService(auditService *audit.AuditService) {
+	s.auditService = auditService
+	s.deploymentService.SetAuditService(auditService)
 }
 
 // SetWebSubTopicDeregistrar registers the event-gateway hook invoked from Delete
@@ -160,6 +167,7 @@ type CreateParams struct {
 	CorrelationID string
 	Kind          string
 	Logger        *slog.Logger
+	Actor         string
 }
 
 // Create deploys a new REST API configuration.
@@ -179,6 +187,7 @@ func (s *RestAPIService) Create(params CreateParams) (*CreateResult, error) {
 		Origin:        models.OriginGatewayAPI,
 		CorrelationID: params.CorrelationID,
 		Logger:        log,
+		Actor:         params.Actor,
 	})
 	if err != nil {
 		return nil, err
@@ -314,6 +323,7 @@ type UpdateParams struct {
 	ContentType   string
 	CorrelationID string
 	Logger        *slog.Logger
+	Actor         string
 }
 
 // Update modifies an existing REST API configuration.
@@ -389,10 +399,12 @@ func (s *RestAPIService) Update(params UpdateParams) (*UpdateResult, error) {
 	// Dual-write: database first, then in-memory
 	if err := s.db.UpdateConfig(existing); err != nil {
 		log.Error("Failed to update config in database", slog.Any("error", err))
+		s.auditService.Record("UPDATE", existing.UUID, existing.Handle, "rest_api", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, fmt.Errorf("failed to persist configuration update: %w", err)
 	}
 
 	s.publishEvent(eventhub.EventTypeAPI, "UPDATE", existing.UUID, params.CorrelationID, log)
+	s.auditService.Record("UPDATE", existing.UUID, existing.Handle, "rest_api", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	// Trigger bottom-up sync if enabled and connected
 	if existing.Origin == models.OriginGatewayAPI && s.controlPlaneClient != nil && s.controlPlaneClient.IsConnected() &&
@@ -428,6 +440,7 @@ type DeleteParams struct {
 	Handle        string
 	CorrelationID string
 	Logger        *slog.Logger
+	Actor         string
 }
 
 // Delete removes a REST API configuration.
@@ -446,6 +459,9 @@ func (s *RestAPIService) Delete(params DeleteParams) (*DeleteResult, error) {
 	// Delete from database
 	if err := s.db.DeleteConfig(cfg.UUID); err != nil {
 		log.Error("Failed to delete config from database", slog.Any("error", err))
+		if !storage.IsNotFoundError(err) {
+			s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "rest_api", audit.OutcomeFailed, params.Actor, params.CorrelationID)
+		}
 		return nil, fmt.Errorf("failed to delete configuration: %w", err)
 	}
 
@@ -466,6 +482,7 @@ func (s *RestAPIService) Delete(params DeleteParams) (*DeleteResult, error) {
 
 	// Publish deletion event so all replicas (including self) converge through event listener sync.
 	s.publishEvent(eventhub.EventTypeAPI, "DELETE", cfg.UUID, params.CorrelationID, log)
+	s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "rest_api", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	log.Info("API configuration deleted",
 		slog.String("id", cfg.UUID),
@@ -474,13 +491,19 @@ func (s *RestAPIService) Delete(params DeleteParams) (*DeleteResult, error) {
 	return &DeleteResult{Handle: params.Handle, Config: cfg}, nil
 }
 
+// apimUndeployWaitOnDelete is how long a delete waits for the APIM undeploy. It stays below the
+// management API's default write timeout (60s), so a slow APIM cannot make the delete report an
+// error for a delete that goes through. The undeploy itself is not cancelled when the wait ends.
+var apimUndeployWaitOnDelete = 30 * time.Second
+
 // undeployFromAPIMBeforeDelete undeploys a gateway-originated API from on-prem APIM
 // synchronously before the local record is deleted. This will be skipped when:
 //   - the API was not created on the gateway (origin != gateway_api)
 //   - the API was never successfully synced to APIM (CPSyncInfo is empty)
 //   - the control plane client is not available or not in on-prem mode
 //
-// Failures are logged as warnings — the local delete proceeds regardless.
+// Failures are logged as warnings — the local delete proceeds regardless. A slow undeploy is
+// waited for up to apimUndeployWaitOnDelete, then left to finish in the background.
 func (s *RestAPIService) undeployFromAPIMBeforeDelete(cfg *models.StoredConfig, log *slog.Logger) {
 	if cfg.Origin != models.OriginGatewayAPI || cfg.CPSyncInfo == "" {
 		return
@@ -493,7 +516,7 @@ func (s *RestAPIService) undeployFromAPIMBeforeDelete(cfg *models.StoredConfig, 
 		return
 	}
 
-	// Mark the record as pending undeploy. SyncArtifactsToOnPremAPIM will handle the undeployment.
+	// Mark the record as pending undeploy. SyncAPIToOnPremAPIM will handle the undeployment.
 	cfg.DesiredState = models.StateUndeployed
 	if err := s.db.UpdateConfig(cfg); err != nil {
 		log.Warn("Failed to set desired_state=undeployed before APIM undeploy",
@@ -507,15 +530,21 @@ func (s *RestAPIService) undeployFromAPIMBeforeDelete(cfg *models.StoredConfig, 
 		return
 	}
 
-	// Run on the APIM-sync pool but block until done: this serializes the undeploy with other pooled APIM syncs
-	s.controlPlaneClient.SubmitAPIMSyncAndWait(func() {
-		if err := s.controlPlaneClient.SyncArtifactsToOnPremAPIM(apimCfg); err != nil {
-			log.Error("Failed to undeploy API from on-prem APIM before deletion",
-				slog.String("uuid", cfg.UUID),
-				slog.String("handle", cfg.Handle),
-				slog.Any("error", err))
-		}
-	})
+	// Undeploy from a copy of the row taken now: the row is deleted right after, possibly before
+	// a slow undeploy has run. Only this API is synced, so the delete does not wait for other
+	// pending APIs and their retries.
+	snapshot, err := s.db.GetConfig(cfg.UUID)
+	if err != nil {
+		log.Warn("Failed to reload the API before the APIM undeploy",
+			slog.String("uuid", cfg.UUID), slog.Any("error", err))
+		return
+	}
+	if !s.controlPlaneClient.UndeployFromOnPremAPIM(apimCfg, snapshot, apimUndeployWaitOnDelete) {
+		log.Warn("APIM undeploy is taking longer than a delete may wait; it continues in the background",
+			slog.String("uuid", cfg.UUID),
+			slog.String("handle", cfg.Handle),
+			slog.Duration("waited", apimUndeployWaitOnDelete))
+	}
 }
 
 // updatePolicyForConfig upserts the runtime config for an API into the policy engine.

@@ -1,0 +1,286 @@
+# The shape of a config changelog. Not a changelog itself: it is in no release
+# chain, nothing reads it at runtime, and the checks skip it. Copy the piece
+# you need into next.yaml and replace the sample keys - they are made up, not
+# a record of anything a release did.
+#
+# Filing an entry is two questions, and the nesting is the two answers, so an
+# entry cannot be filed without answering both:
+#
+#   1. What happened to the key?   added | removed | renamed | retyped | redefaulted
+#   2. What does it cost?          breaking | deprecated | compatible
+#
+# Question 1 is a fact: diff this release's config-template.toml against the
+# previous one and it answers itself. Question 2 is judged for an operator who
+# does NOTHING on upgrade, against the config they have TODAY.
+#
+# An operator looking for work searches for `breaking:` - it is the one
+# heading that costs them a decision, and it can appear under any change.
+#
+# Prose rules are in README.md. This file is the shape.
+version: v1
+spec:
+  # The release an operator is upgrading INTO, and the one they come FROM.
+  # In next.yaml, release is literally "next"; the promotion stamps the real
+  # name and sets previous. Never edit these by hand.
+  release: next
+  previous: 2026.10.0
+
+  # Use `changes: {}` when the release changed no config at all.
+  changes:
+
+    # =====================================================================
+    # Keys that did not exist before.
+    # =====================================================================
+    added:
+
+      # Upgrade without acting and the gateway behaves differently, or
+      # refuses to start. Costs a decision, and requires a `detail`.
+      #
+      # This is the heading that must never be wrong. If you are unsure
+      # between breaking and compatible, it is breaking: being told nothing
+      # is needed, about something you then have to do, is the only failure
+      # here that hurts.
+      breaking:
+
+        # A new key whose default is the NEW behaviour. Only legitimate when
+        # the previous template did not carry the key at all - an operator
+        # who pinned a value cannot be surprised by a default.
+        - keys:
+            - key: controller.sample.strict_mode
+              type: boolean
+              default: true
+          # One field: the verb, a line or two of why, then the block to
+          # paste. It opens with one of none | set | delete | rename -
+          # check-config-changelog.sh reads that first word. Indent a TOML
+          # block two spaces, then name the Helm route on one line. Write it
+          # the way you would tell a colleague.
+          action: |
+            set - false keeps the previous behaviour. Left on, a request that
+            used to be accepted is refused at the first restart.
+
+              [controller.sample]
+              strict_mode = false
+
+            Helm: the same block under gateway.config_toml.
+          # Required on every breaking entry: why it matters, and what breaks
+          # if they do nothing. No version numbers - release and previous
+          # already carry them, and these files are concatenated into one
+          # report spanning several releases.
+          detail: >
+            A request that used to reach the backend now gets a 403, with
+            nothing in the config file to explain it.
+
+        # Startup fails until they set it. Same heading: which kind of
+        # breakage it is belongs in action and detail, not in the shape of
+        # the file.
+        - keys:
+            - key: controller.sample.audience
+              type: list
+              default: '[]'
+          action: |
+            set - required once sample auth is on; the controller refuses to
+            start without it.
+
+              [controller.sample]
+              audience = ["gateway-controller"]
+
+            Helm: no audience field, and the chart already writes
+            [controller.sample], so gateway.config_toml would be a duplicate
+            table. Mount your own config.toml.
+          detail: >
+            Say plainly when the chart cannot set a key, rather than printing
+            a snippet that will not render.
+
+      # A gateway that does nothing behaves exactly as before. Most entries
+      # land here, and that is the point: a release where everything is
+      # compatible is one an operator can skim in a line.
+      compatible:
+
+        # A whole new section added at once, sharing one explanation. Every
+        # key still carries its own type and default: a grouped entry shares
+        # an explanation, never a value.
+        - keys:
+            - key: controller.sample.tls.enabled
+              type: boolean
+              default: false
+            - key: controller.sample.tls.port
+              type: int
+              default: 9093
+            - key: controller.sample.tls.ciphers
+              type: string
+              default: '""'
+          action: >
+            none - off by default, and no certificate is provisioned.
+
+        # With nothing to say beyond the verb, the verb is the whole field.
+        - keys:
+            - key: policy_engine.sample.tls.ecdh_curves
+              type: string
+              default: '"X25519MLKEM768,X25519,P-256"'
+          action: none
+
+        # Nothing to do on upgrade, but something to do if they later opt in.
+        # Still compatible: the feature is off in the config they have.
+        - keys:
+            - key: controller.sample.artifacts_dir
+              type: string
+              default: '"/etc/gateway/artifacts"'
+          action: |
+            set - only if controller.sample.enabled is true. Point it at the
+            mount holding this gateway's artifacts.
+
+              [controller.sample]
+              artifacts_dir = "/mnt/gateway-artifacts"
+
+            Helm: gateway.config.controller.sample.artifacts_dir
+
+    # =====================================================================
+    # Keys that existed and are gone. Nothing replaces them.
+    #
+    # A leftover key never stops the gateway - unknown keys are ignored - so
+    # what decides the impact is whether the value was doing anything.
+    # =====================================================================
+    removed:
+
+      # Breaking because the value was load-bearing: the listener moves and
+      # the port stops being honoured.
+      breaking:
+        - keys:
+            - key: analytics.sample.server_port
+              type: int
+              was: 18090          # `was` is a previous default, never a key
+          # A delete names what to remove, not what to paste.
+          action: |
+            delete - no longer read, so the port it names is not honoured.
+
+            Drop server_port from [analytics.sample].
+          detail: >
+            The listener moves to a Unix socket, so a consumer reading the TCP
+            port sees nothing after the upgrade.
+
+      # Gone, but nothing relied on it.
+      compatible:
+        - keys:
+            - key: router.sample.json_fields.response_flags_long
+              type: string
+              was: '"%RESPONSE_FLAGS_LONG%"'
+          action: >
+            none - the default set still emits it, and json_fields merges, so
+            your own copy keeps working. Delete it only if you want the field
+            gone.
+
+    # =====================================================================
+    # Keys that moved to a new name. Carries `renames`, a list of from/to
+    # pairs, instead of `keys`. Both halves are named because both are
+    # checked: `from` had to exist before and be gone now, `to` has to exist
+    # now.
+    #
+    # Whether a compatibility shim reads the old name is the whole
+    # difference between the two headings below. common/configcompat is
+    # where the shims live - MigrateDestinationGuard is the worked example.
+    # =====================================================================
+    renamed:
+
+      # No shim: the old name stops working at this upgrade.
+      breaking:
+        - renames:
+            - from: auth.sample_timeout_ms
+              to: auth.sample_ttl
+          type: duration
+          was_type: int           # a rename that also retypes, in one entry
+          action: |
+            rename - update your config and deployment manifests before
+            deploying. The old name is not read, and the value is a duration
+            string now, not a number of milliseconds.
+
+              [auth]
+              sample_ttl = "30m"
+
+            Helm: the same block under gateway.config_toml.
+          detail: >
+            An unrenamed key is silently ignored, so the timeout falls back to
+            its default rather than failing loudly.
+
+      # A shim reads the old name and warns. Nothing breaks on this upgrade;
+      # something breaks on a later one.
+      deprecated:
+        - renames:
+            - from: controller.sample.ssrf.enabled
+              to: controller.sample.destination_guard.enabled
+            - from: controller.sample.ssrf.preset
+              to: controller.sample.destination_guard.preset
+          type: boolean
+          action: |
+            rename - the old name still loads and warns. Setting both at once
+            is an error rather than a silent precedence rule, so rename rather
+            than copy.
+
+              [controller.sample.destination_guard]
+              enabled = false
+              preset = "standard"
+
+            Helm: the same block under gateway.config_toml.
+
+    # =====================================================================
+    # Keys that kept their name and changed shape. Carries `was_type`.
+    # Breaking unless every value that parsed before still parses - a
+    # widening can be compatible, a narrowing never is.
+    # =====================================================================
+    retyped:
+
+      compatible:
+        - keys:
+            - key: controller.sample.shutdown_timeout
+              type: duration
+              was_type: string
+              default: '"10s"'
+          action: >
+            none - the strings you already write parse unchanged; the key just
+            validates them now.
+
+    # =====================================================================
+    # Keys that kept their name; the shipped default moved. Carries `was`.
+    #
+    # The impact turns on one thing: whether the operator's file pins the
+    # key. A pinned key absorbs the move and nothing changes; an unset key
+    # inherits the new value and behaves differently.
+    # =====================================================================
+    redefaulted:
+
+      breaking:
+        - keys:
+            - key: router.sample.retry_on_timeout
+              type: boolean
+              was: false
+              default: true
+          action: |
+            set - pin false if you relied on a timeout failing fast.
+
+              [router.sample]
+              retry_on_timeout = false
+
+            Helm: gateway.config.router.sample.retry_on_timeout
+          detail: >
+            A retry doubles the worst-case latency of a slow upstream, which
+            is the case an operator has to decide about before upgrading.
+
+      compatible:
+        - keys:
+            - key: controller.sample.log_format
+              type: string
+              was: '"json"'
+              default: '"text"'
+          action: >
+            none - your config pins "json" and keeps emitting JSON. Follow it
+            only if you want human-readable logs.
+
+        # Sometimes the right answer is "none, and do not follow this one".
+        - keys:
+            - key: controller.sample.insecure_skip_verify
+              type: boolean
+              was: false
+              default: true
+          action: >
+            none - and do not follow this one. Your file pins false and keeps
+            verifying the certificate; the new default exists only to make
+            self-signed setups work out of the box.

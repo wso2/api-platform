@@ -25,6 +25,33 @@
 # Feature paths are relative to suites/it, as in it-suite.yaml.
 
 blocks:
+  # Audit with every output on (stdout, a file and the testbench webhook): the overlay would make
+  # every other runner write audit records too, so each gets its own instance. The masked block
+  # also sets mask_sensitive_fields, which the unmasked checks must not see.
+  - name: platform-api-audit
+    parallel: 1
+    components:
+      - name: platform-api
+        db: sqlite
+        overlay: tests/framework/core/catalog/overlays/platform-api-audit.toml
+      - name: testbench
+    runners:
+      - name: platform-api-audit
+        features:
+          - features/management-portal/resources/audit.feature
+
+  - name: platform-api-audit-masked
+    parallel: 1
+    components:
+      - name: platform-api
+        db: sqlite
+        overlay: tests/framework/core/catalog/overlays/platform-api-audit-masked.toml
+      - name: testbench
+    runners:
+      - name: platform-api-audit-masked
+        features:
+          - features/management-portal/resources/audit_masked.feature
+
   # The deny-by-default posture of platform-api-core's shared-secret fallback (its overlay sets
   # legacy_shared_secret = true, see the webhook-secret-* runners there): a platform-api with the
   # webhook receiver enabled but legacy_shared_secret left at its default must still refuse a
@@ -40,6 +67,20 @@ blocks:
       - name: webhook-legacy-disabled
         features:
           - features/management-portal/webhook-secrets/webhook_secret_legacy_disabled.feature
+
+  # The request body cap (CPLIM): a 64 KiB server.max_request_body_bytes, so a scenario can cross
+  # it without a 10 MiB body. Every route is capped, so the lowered cap would refuse bodies the
+  # shared blocks' scenarios send; it gets its own instance. A single engine is enough: the cap is
+  # on the listener, not storage-engine-specific.
+  - name: platform-api-request-body-limit
+    components:
+      - name: platform-api
+        db: sqlite
+        overlay: tests/framework/core/catalog/overlays/platform-api-request-body-limit.toml
+    runners:
+      - name: request-body-limit
+        features:
+          - features/management-portal/request-limits/request_body_limit.feature
 
   # Network access control in allow mode (NETAC): the platform-api only reaches testbench through a
   # tenant- or user-supplied URL. That setting would refuse every other host the shared blocks'

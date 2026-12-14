@@ -100,7 +100,9 @@ type Logging struct {
 
 // Health holds configuration for platform-api's own health evaluation.
 type Health struct {
-	// CacheTTL is how long an evaluated health result is reused before it is re-evaluated.
+	// CacheTTL is the interval at which the health checks refresh in the background. Probes
+	// are answered from the latest result and never wait on a check; a result older than
+	// 2 x CacheTTL + the longest check timeout is reported as stalled.
 	CacheTTL time.Duration `koanf:"cache_ttl"`
 	// AllowedClients lists the IP addresses and CIDR ranges allowed to call the health
 	// endpoints. Empty, or "*" as the only entry, allows every client.
@@ -199,6 +201,7 @@ type Server struct {
 
 	Database             Database             `koanf:"database"`
 	Auth                 Auth                 `koanf:"auth"`
+	Audit                Audit                `koanf:"audit"`
 	Deployments          Deployments          `koanf:"deployments"`
 	Listeners            ServerListeners      `koanf:"server"`
 	Security             Security             `koanf:"security"`
@@ -623,6 +626,11 @@ type ServerListeners struct {
 	CORS            CORS            `koanf:"cors"`
 	WebSocket       WebSocket       `koanf:"websocket"`
 	NetworkSecurity NetworkSecurity `koanf:"network_security"`
+	// MaxRequestBodyBytes caps every request body on both listeners, so a handler
+	// that decodes without its own limit cannot be made to buffer an unbounded body.
+	// A route's own, lower limit still applies; none may need more than this. 0
+	// disables the cap.
+	MaxRequestBodyBytes int64 `koanf:"max_request_body_bytes"`
 }
 
 // NetworkSecurity groups outbound network controls.
@@ -1086,6 +1094,10 @@ func LoadConfig(configPaths ...string) (*Server, error) {
 	if err := validateTimeoutsConfig(&cfg.Listeners.Timeouts); err != nil {
 		return nil, err
 	}
+	if cfg.Listeners.MaxRequestBodyBytes < 0 {
+		return nil, fmt.Errorf("server.max_request_body_bytes must not be negative (got %d); use 0 to disable the cap",
+			cfg.Listeners.MaxRequestBodyBytes)
+	}
 	// Without listing_request_timeout, the listing push gets the time of any other call.
 	if cfg.APIPortalPublication.ListingRequestTimeout == 0 {
 		cfg.APIPortalPublication.ListingRequestTimeout = cfg.APIPortalPublication.RequestTimeout
@@ -1109,6 +1121,9 @@ func LoadConfig(configPaths ...string) (*Server, error) {
 		return nil, err
 	}
 	if err := validateWebhookConfig(&cfg.Webhook); err != nil {
+		return nil, err
+	}
+	if err := validateAuditConfig(&cfg.Audit); err != nil {
 		return nil, err
 	}
 	if err := validateMCPServerConfig(&cfg.MCPServer, &cfg.Auth); err != nil {

@@ -21,6 +21,13 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - events
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - ""
+  resources:
   - namespaces
   - nodes
   verbs:
@@ -39,6 +46,17 @@ rules:
   - update
   - watch
 - apiGroups:
+  - apiextensions.k8s.io
+  resourceNames:
+  - apigateways.gateway.api-platform.wso2.com
+  resources:
+  - customresourcedefinitions
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
   - apps
   resources:
   - deployments
@@ -50,13 +68,6 @@ rules:
   - patch
   - update
   - watch
-- apiGroups:
-  - events.k8s.io
-  resources:
-  - events
-  verbs:
-  - create
-  - patch
 - apiGroups:
   - gateway.api-platform.wso2.com
   resources:
@@ -125,6 +136,32 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/status
+  verbs:
+  - get
+  - patch
+  - update
 - apiGroups:
   - gateway.networking.k8s.io
   resources:

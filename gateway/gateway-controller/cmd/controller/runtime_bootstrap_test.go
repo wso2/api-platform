@@ -13,8 +13,11 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
+	"github.com/wso2/api-platform/httpkit/netguard"
 )
 
 type fakeSecretResolver struct {
@@ -94,6 +97,26 @@ func TestLoadRuntimeConfigsFromExistingAPIConfigurations_LoadsFromDatabase(t *te
 	assert.True(t, ok)
 	_, ok = runtimeStore.Get(storage.Key("UnknownKind", "ignored"))
 	assert.False(t, ok)
+}
+
+// A model endpoint is compiled at startup like any API, so a restarted controller
+// serves it without waiting for an event; a Model has no runtime config of its own.
+func TestLoadRuntimeConfigsFromExistingAPIConfigurations_LoadsModelEndpoints(t *testing.T) {
+	runtimeStore := storage.NewRuntimeConfigStore()
+	transformer := &fakeRuntimeTransformer{}
+
+	configs := []*models.StoredConfig{
+		{UUID: "endpoint-1", Kind: models.KindModelEndpoint, Handle: "openai", DisplayName: "OpenAI", Version: "v1.0"},
+		{UUID: "model-1", Kind: models.KindModel, Handle: "gpt", DisplayName: "GPT", Version: "v1.0"},
+	}
+	loadedCount, err := loadRuntimeConfigsFromExistingAPIConfigurations(configs, runtimeStore, nil, transformer,
+		newDiscardLogger(), false, nil)
+
+	assert.NoError(t, err)
+	assert.Equal(t, 1, loadedCount)
+	assert.Equal(t, []string{storage.Key(models.KindModelEndpoint, "openai")}, transformer.calls)
+	_, ok := runtimeStore.Get(storage.Key(models.KindModelEndpoint, "openai"))
+	assert.True(t, ok)
 }
 
 func TestLoadRuntimeConfigsFromExistingAPIConfigurations_SkipsWebSubAPI(t *testing.T) {
@@ -308,6 +331,45 @@ func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysEnvRefusedArti
 	}
 }
 
+// A Model is not loaded on its own at startup, so it gets its own check: a deployed
+// Model that reads a refused variable is undeployed and handed to the callback
+// before its endpoints compile. A Model that reads none, or is already undeployed,
+// is left alone, and no Model gets a runtime config of its own.
+func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysEnvRefusedModel(t *testing.T) {
+	restrictTemplateEnv(t, "BACKEND_URL")
+	t.Setenv("STARTUP_REFUSED_SECRET", "s3cr3t")
+
+	model := func(uuid string, state models.DesiredState, spec map[string]any) *models.StoredConfig {
+		return &models.StoredConfig{
+			UUID: uuid, Kind: models.KindModel, Handle: uuid, DisplayName: uuid, Version: "v1.0",
+			DesiredState: state, SourceConfiguration: configWithTemplateSpec{Spec: spec},
+		}
+	}
+	refused := model("model-refused", models.StateDeployed,
+		map[string]any{"targets": []any{map[string]any{"name": `{{ env "STARTUP_REFUSED_SECRET" }}`}}})
+	plain := model("model-plain", models.StateDeployed, map[string]any{"modelName": "gpt"})
+	alreadyUndeployed := model("model-undeployed", models.StateUndeployed,
+		map[string]any{"modelName": `{{ env "STARTUP_REFUSED_SECRET" }}`})
+
+	runtimeStore := storage.NewRuntimeConfigStore()
+	transformer := &fakeRuntimeTransformer{}
+	var undeployed []string
+	_, err := loadRuntimeConfigsFromExistingAPIConfigurations(
+		[]*models.StoredConfig{refused, plain, alreadyUndeployed},
+		runtimeStore, &fakeSecretResolver{}, transformer, newDiscardLogger(), false,
+		func(cfg *models.StoredConfig) error {
+			undeployed = append(undeployed, cfg.UUID)
+			return nil
+		},
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"model-refused"}, undeployed)
+	assert.Equal(t, models.StateUndeployed, refused.DesiredState)
+	assert.Equal(t, models.StateDeployed, plain.DesiredState)
+	assert.Empty(t, transformer.calls, "a Model has no runtime config of its own")
+}
+
 func TestLoadRuntimeConfigsFromExistingAPIConfigurations_AlreadyUndeployedEnvRefusedArtifactIsLeftAlone(t *testing.T) {
 	restrictTemplateEnv(t, "BACKEND_URL")
 	refused := refusedEnvRestAPI("rest-refused", "refused-api", models.StateUndeployed)
@@ -422,4 +484,89 @@ func TestStartup_PersistsUndeployOfEnvRefusedAPI(t *testing.T) {
 	persisted, err = db.GetConfig(refused.UUID)
 	require.NoError(t, err)
 	assert.Equal(t, models.StateUndeployed, persisted.DesiredState)
+}
+
+// A stored artifact whose upstream URL network access control now refuses (the
+// configuration changed and the controller restarted) is undeployed and handed to
+// the persist callback, like an env-refused one; the other artifacts still load.
+func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysAccessControlRefusedArtifact(t *testing.T) {
+	policy, err := netguard.GuardConfig{Enabled: true}.Build()
+	require.NoError(t, err)
+	templateengine.SetPostRenderCheck(upstreamguard.New(policy, nil, newDiscardLogger()).CheckArtifact)
+	t.Cleanup(func() { templateengine.SetPostRenderCheck(nil) })
+
+	upstream := func(u string) configWithTemplateSpec {
+		return configWithTemplateSpec{Spec: map[string]any{"upstream": map[string]any{"main": map[string]any{"url": u}}}}
+	}
+	refused := &models.StoredConfig{UUID: "rest-metadata", Kind: models.KindRestApi, Handle: "metadata-api", DisplayName: "M", Version: "v1",
+		DesiredState: models.StateDeployed, Configuration: upstream("http://169.254.169.254/latest")}
+	valid := &models.StoredConfig{UUID: "rest-private", Kind: models.KindRestApi, Handle: "private-api", DisplayName: "P", Version: "v1",
+		DesiredState: models.StateDeployed, Configuration: upstream("http://10.0.0.5:8080")}
+
+	runtimeStore := storage.NewRuntimeConfigStore()
+	var undeployed []string
+	loadedCount, err := loadRuntimeConfigsFromExistingAPIConfigurations(
+		[]*models.StoredConfig{refused, valid},
+		runtimeStore,
+		&fakeSecretResolver{},
+		&fakeRuntimeTransformer{},
+		newDiscardLogger(),
+		false,
+		func(cfg *models.StoredConfig) error {
+			undeployed = append(undeployed, cfg.UUID)
+			return nil
+		},
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, 1, loadedCount)
+	assert.Equal(t, []string{"rest-metadata"}, undeployed)
+	assert.Equal(t, models.StateUndeployed, refused.DesiredState)
+	assert.Equal(t, models.StateDeployed, valid.DesiredState)
+	_, ok := runtimeStore.Get(storage.Key(models.KindRestApi, "metadata-api"))
+	assert.False(t, ok, "a refused artifact must not get a policy chain")
+}
+
+// A deployed Model whose policy names a URL network access control now refuses is
+// undeployed and handed to the callback before its endpoints compile, like one
+// that reads a refused variable; a Model whose URL is permitted is left alone.
+func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysAccessControlRefusedModel(t *testing.T) {
+	params := map[string]any{"type": "object", "properties": map[string]any{
+		"endpoint": map[string]any{"type": "string", "format": "uri"},
+	}}
+	definitions := map[string]models.PolicyDefinition{
+		"callout|v1.0.0": {Name: "callout", Version: "v1.0.0", Parameters: &params},
+	}
+	policy, err := netguard.GuardConfig{Enabled: true}.Build()
+	require.NoError(t, err)
+	templateengine.SetPostRenderCheck(upstreamguard.New(policy, definitions, newDiscardLogger()).CheckArtifact)
+	t.Cleanup(func() { templateengine.SetPostRenderCheck(nil) })
+
+	model := func(uuid, endpoint string) *models.StoredConfig {
+		return &models.StoredConfig{
+			UUID: uuid, Kind: models.KindModel, Handle: uuid, DisplayName: uuid, Version: "v1.0",
+			DesiredState: models.StateDeployed, SourceConfiguration: configWithTemplateSpec{Spec: map[string]any{
+				"policies": []any{map[string]any{"name": "callout", "version": "v1", "params": map[string]any{"endpoint": endpoint}}},
+			}},
+		}
+	}
+	refused := model("model-metadata", "http://169.254.169.254/latest")
+	permitted := model("model-private", "http://10.0.0.5:8080")
+
+	transformer := &fakeRuntimeTransformer{}
+	var undeployed []string
+	_, err = loadRuntimeConfigsFromExistingAPIConfigurations(
+		[]*models.StoredConfig{refused, permitted},
+		storage.NewRuntimeConfigStore(), &fakeSecretResolver{}, transformer, newDiscardLogger(), false,
+		func(cfg *models.StoredConfig) error {
+			undeployed = append(undeployed, cfg.UUID)
+			return nil
+		},
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"model-metadata"}, undeployed)
+	assert.Equal(t, models.StateUndeployed, refused.DesiredState)
+	assert.Equal(t, models.StateDeployed, permitted.DesiredState, "positive control")
+	assert.Empty(t, transformer.calls, "a Model has no runtime config of its own")
 }

@@ -24,6 +24,21 @@
   var bindFormValidity = window.bindFormValidity || function () { return function () {}; };
 
   var editPlanId = null;
+  // The ID field follows the plan name until the user edits it (as the label and view dialogs' handles do).
+  var planIdTouched = false;
+
+  // The portal holds a new plan's ID to this many characters (it must fit the Platform API).
+  var PLAN_ID_MAX = 40;
+
+  var PLAN_ID_HINT_ADD  = 'Can\'t be changed later. Auto-generated if empty.';
+  var PLAN_ID_HINT_EDIT = 'Can\'t be changed.';
+
+  /* The same slug the label and view dialogs make from a name, cut to PLAN_ID_MAX characters.
+     '' when nothing usable is left (the server then generates a UUID). */
+  function planIdFromName(name) {
+    return String(name || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+      .slice(0, PLAN_ID_MAX).replace(/-$/, '');
+  }
 
   var LIMIT_TYPES = ['REQUEST_COUNT','EVENT_COUNT','BANDWIDTH','TOTAL_TOKEN_COUNT'];
   var TIME_UNITS  = ['MINUTE','HOUR','DAY','MONTH'];
@@ -758,6 +773,12 @@
     document.getElementById('cfg-plan-modal-title').textContent = mode === 'edit' ? 'Edit subscription plan' : 'Add subscription plan';
     document.getElementById('cfg-plan-modal-save').textContent  = mode === 'edit' ? 'Save changes' : 'Add plan';
     document.getElementById('pol-display').value = mode === 'edit' ? (data.displayName||'') : '';
+    var idInput = document.getElementById('pol-id');
+    idInput.value    = mode === 'edit' ? (data.planId||'') : '';
+    idInput.readOnly = mode === 'edit';   // the ID is the plan's handle and is fixed once created (styled by .cfg-form-input[readonly])
+    planIdTouched = false;
+    document.getElementById('pol-id-optional').style.display = mode === 'edit' ? 'none' : '';
+    document.getElementById('pol-id-hint').textContent = mode === 'edit' ? PLAN_ID_HINT_EDIT : PLAN_ID_HINT_ADD;
     document.getElementById('pol-desc').value    = mode === 'edit' ? (data.description||'') : '';
     document.getElementById('pol-refid').value   = mode === 'edit' ? (data.refId||'')       : '';
 
@@ -783,6 +804,13 @@
   }
   function closePlanModal() { document.getElementById('cfg-plan-modal').style.display='none'; editPlanId=null; }
 
+  /* ── auto-slug name → ID (skips once the user edits the ID) ── */
+  document.getElementById('pol-id').addEventListener('input', function() { planIdTouched = true; });
+  document.getElementById('pol-display').addEventListener('input', function() {
+    if (editPlanId || planIdTouched) return;
+    document.getElementById('pol-id').value = planIdFromName(this.value);
+  });
+
   /* Disable save until the plan Name is filled. */
   var syncPlanSave = bindFormValidity(document.getElementById('cfg-plan-modal-save'), ['pol-display'], function() {
     return document.getElementById('pol-display').value.trim() !== '';
@@ -803,15 +831,23 @@
       return;
     }
 
+    var newPlanId = v('pol-id');
+    if (!editPlanId && newPlanId && !/^[A-Za-z0-9_-]+$/.test(newPlanId)) {
+      await showAlert('Handle may only contain letters, numbers, hyphens and underscores.', 'error');
+      return;
+    }
+
     var body = {
       displayName: displayName,
       description: v('pol-desc') || undefined,
       limits:      limits,
       refId:       v('pol-refid') || undefined,
     };
-    // No `id` on create — the server generates a UUID handle. On edit, send the
-    // existing handle so the update targets the right plan (it is not renamed).
+    // On create, send the ID only when the user entered one — otherwise the server
+    // generates a UUID handle. On edit, send the existing handle so the update targets
+    // the right plan (it is not renamed).
     if (editPlanId) body.id = editPlanId;
+    else if (newPlanId) body.id = newPlanId;
     // A paid plan is created in one request with its pricing: both are saved, or neither is.
     if (pricing) body.pricing = pricing;
 

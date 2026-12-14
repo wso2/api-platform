@@ -27,7 +27,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
+	"strings"
 
 	_ "github.com/jackc/pgx/v5/stdlib" // registers the "pgx" driver
 	_ "github.com/mattn/go-sqlite3"    // registers the "sqlite3" driver
@@ -86,6 +88,27 @@ func (t *Topology) OpenComponentDB(ctx context.Context, component, embeddedServi
 	default:
 		return nil, nil, fmt.Errorf("runtime: %s has no direct-access driver", store.Type)
 	}
+}
+
+// DatabaseServer returns the block's running server for a database engine, so a step can take
+// it down and bring it back to exercise how components react to a database outage. Every
+// component in the block that uses the engine shares this one server.
+func (t *Topology) DatabaseServer(engine components.DBType) (*Container, error) {
+	if t == nil || t.Storage == nil {
+		return nil, fmt.Errorf("runtime: block has no provisioned storage")
+	}
+	if server, ok := t.Storage.Servers[engine]; ok && server != nil {
+		return server, nil
+	}
+	running := make([]string, 0, len(t.Storage.Servers))
+	for kind, server := range t.Storage.Servers {
+		if server != nil {
+			running = append(running, string(kind))
+		}
+	}
+	sort.Strings(running)
+	return nil, fmt.Errorf("runtime: no %q database server is running in block %q; it runs %v",
+		engine, blockName(t.Block), running)
 }
 
 // postgresDSN builds a driver DSN against the mapped host port. Host-side coordinates, not
@@ -200,13 +223,13 @@ func pauseContainer(ctx context.Context, stack *ComposeStack, service string) (f
 
 // copyContainerFile copies one file from a service's container to a local path.
 // isNotFound reports whether err means the container path does not exist, as opposed to the
-// copy having failed. The Docker client marks such errors with a NotFound method rather than
-// a comparable sentinel; matching the method keeps this free of a dependency on the errdefs
-// package that defines it. An unrecognised error is treated as a real failure, so a change in
-// that convention surfaces a missing sidecar loudly instead of yielding a stale snapshot.
+// copy having failed. Some client-side failures carry a NotFound method; a missing file on the
+// archive endpoint is a daemon 404 whose only mark is its message. An unrecognised error is
+// treated as a real failure, so a change in either convention surfaces a missing sidecar
+// loudly instead of yielding a stale snapshot.
 func isNotFound(err error) bool {
 	var notFound interface{ NotFound() }
-	return errors.As(err, &notFound)
+	return errors.As(err, &notFound) || (err != nil && strings.Contains(err.Error(), "Could not find the file "))
 }
 
 func copyContainerFile(ctx context.Context, stack *ComposeStack, service, containerPath, localPath string) error {

@@ -1,0 +1,28 @@
+# The gateway's release chain, oldest first.
+#
+# The order of these entries is the order migration steps are applied in.
+# Nothing sorts them: release tags cannot be compared (1.2.0 vs 1.10.0 needs
+# semver, a date tag does not order against semver at all), so the order lives
+# here and nowhere else. Both storage/ and config/ beside this file are keyed
+# by it.
+#
+# A release appears here if it changed either one: listing it only when it
+# changed the schema would leave a config-only release with no name to be filed
+# under. Once listed it has an entry in BOTH - a release that changed no schema
+# still gets a storage/ directory of header-only files, and one that changed no
+# config still gets a changelog of "changes: {}". Stating "nothing changed"
+# beats inferring it from an absence, which reads as a promotion someone forgot,
+# and the chain tests fail the build on a missing one either way. The first
+# entry is the baseline and the one exception: nothing upgrades to it, so it has
+# neither.
+#
+# Appended by scripts/promote-migrations.sh and
+# scripts/promote-config-changelog.sh during a release; whichever runs first
+# adds the entry, the other finds it already there. A merge conflict here means
+# two releases were cut in parallel - resolve it by deciding which applies
+# first, which is the question the conflict is asking.
+release_order:
+  - 1.0.0
+  - 1.1.0
+  - 1.2.0
+  - 2026.10.0

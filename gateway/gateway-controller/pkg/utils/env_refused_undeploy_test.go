@@ -70,6 +70,8 @@ func TestNewEnvRefusedUndeployer_PersistsUndeployAndNotifiesReplicas(t *testing.
 		{models.KindLlmProxy, models.OriginControlPlane, "", eventhub.EventTypeLLMProxy, true},
 		{models.KindMcp, models.OriginControlPlane, "", eventhub.EventTypeMCPProxy, true},
 		{models.KindAgent, models.OriginControlPlane, "", eventhub.EventTypeAgent, true},
+		{models.KindModel, models.OriginGatewayAPI, models.CPSyncStatusPending, eventhub.EventTypeModel, true},
+		{models.KindModelEndpoint, models.OriginGatewayAPI, models.CPSyncStatusPending, eventhub.EventTypeModelEndpoint, true},
 		{"UnknownKind", models.OriginGatewayAPI, models.CPSyncStatusPending, "", false},
 	}
 	for _, tc := range cases {
@@ -132,5 +134,21 @@ func TestUndeployEnvRefusedAtStartup(t *testing.T) {
 	// A nil callback still undeploys in memory.
 	other := &models.StoredConfig{UUID: "id-2", Kind: models.KindRestApi, DesiredState: models.StateDeployed}
 	UndeployEnvRefusedAtStartup(other, nil, nil)
+	assert.Equal(t, models.StateUndeployed, other.DesiredState)
+}
+
+func TestUndeployRefusedAtStartup_PersistFailureKeepsTheInMemoryUndeploy(t *testing.T) {
+	cfg := &models.StoredConfig{UUID: "id-3", Kind: models.KindLlmProxy, DesiredState: models.StateDeployed}
+	calls := 0
+	failing := func(*models.StoredConfig) error { calls++; return errors.New("db down") }
+
+	UndeployRefusedAtStartup(cfg, failing, "controller.server.network_security.access_control", discardLogger())
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, models.StateUndeployed, cfg.DesiredState, "the artifact stays undeployed for this run")
+
+	// Without a logger the failure is still tolerated.
+	other := &models.StoredConfig{UUID: "id-4", Kind: models.KindLlmProxy, DesiredState: models.StateDeployed}
+	UndeployRefusedAtStartup(other, failing, "controller.server.network_security.access_control", nil)
+	assert.Equal(t, 2, calls)
 	assert.Equal(t, models.StateUndeployed, other.DesiredState)
 }

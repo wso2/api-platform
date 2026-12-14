@@ -355,6 +355,10 @@ const calls = {
     out.longHandlePut = await call(plans.putSubscriptionPlans, as({ body: { id: long, displayName: 'Long' } }));
     out.longHandleInBulk = await call(plans.putSubscriptionPlans, as({ body: [{ id: 'fine-handle', displayName: 'Fine' },
         { id: long, displayName: 'Long' }] }));
+    out.dotHandles = [];
+    for (const id of ['.', '..', '...']) out.dotHandles.push(await call(plans.addSubscriptionPlans, as({ body: { id, displayName: 'Dots' } })));
+    out.dotHandlePut = await call(plans.putSubscriptionPlans, as({ body: { id: '..', displayName: 'Dots' } }));
+    out.dottedHandle = await call(plans.addSubscriptionPlans, as({ body: { id: 'v1.0', displayName: 'Dotted' } }));
     out.longHandleRows = count("SELECT COUNT(*) AS n FROM subscription_plans WHERE handle IN (?, 'fine-handle')", long);
     out.handle40 = await call(plans.putSubscriptionPlans, as({ body: { id: 'h'.repeat(40), displayName: 'Forty' } }));
     await settled();
@@ -841,6 +845,15 @@ test('a new plan\'s id is at most 40 characters, the most the Platform API keeps
     assert.equal(r.longHandleRows, 0, 'nothing of a refused request is created, in bulk neither');
     assert.equal(r.handle40.status, 201, JSON.stringify(r.handle40));
     assert.equal(r.oldLongRenamed.status, 200, JSON.stringify(r.oldLongRenamed));
+});
+
+test('a new plan\'s id cannot be only dots, which URL clients drop; a dot inside an id is fine', () => {
+    const r = results();
+    for (const refused of [...r.dotHandles, r.dotHandlePut]) {
+        assert.equal(refused.status, 400, JSON.stringify(refused));
+        assert.equal(refused.body.errors[0].message, 'id must not consist only of dots');
+    }
+    assert.equal(r.dottedHandle.status, 201, JSON.stringify(r.dottedHandle));
 });
 
 test('a plan is not removed from an API while it has subscriptions to it; once they have ended it is', () => {

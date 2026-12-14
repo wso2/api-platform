@@ -32,14 +32,13 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
-	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/auth"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/config"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/valuespolicy"
 )
@@ -70,7 +69,7 @@ func valuesPolicyTestConfig() *config.OperatorConfig {
 	}
 }
 
-func drainEvents(rec *events.FakeRecorder) []string {
+func drainEvents(rec *record.FakeRecorder) []string {
 	var out []string
 	for {
 		select {
@@ -80,6 +79,16 @@ func drainEvents(rec *events.FakeRecorder) []string {
 			return out
 		}
 	}
+}
+
+func policyViolationEvents(evts []string) []string {
+	var out []string
+	for _, e := range evts {
+		if strings.Contains(e, " "+EventReasonValuesPolicyViolation+" ") {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 // A ConfigMap the policy refuses must not reach Helm: the reconcile settles on
@@ -121,7 +130,7 @@ func TestAPIGatewayValuesPolicyViolation(t *testing.T) {
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r := NewGatewayReconciler(c, scheme, valuesPolicyTestConfig(), logger)
-	rec := events.NewFakeRecorder(10)
+	rec := record.NewFakeRecorder(10)
 	r.Recorder = rec
 
 	// First reconcile: refused before Helm. Had Helm been reached it would have
@@ -147,10 +156,15 @@ func TestAPIGatewayValuesPolicyViolation(t *testing.T) {
 	require.Equal(t, metav1.ConditionFalse, accepted.Status)
 	require.Equal(t, apiv1.GatewayAcceptedReasonInvalidConfiguration, accepted.Reason)
 
-	require.Equal(t, auth.CalculateConfigHash(hostPathValues), updated.Status.ConfigHash,
+	// The hash also covers the generated admin credential Secret (see
+	// gatewayConfigHash), so it is checked by the no-op second reconcile below.
+	require.NotEmpty(t, updated.Status.ConfigHash,
 		"the refused config hash is recorded so only a change to it triggers a new attempt")
+	refusedHash := updated.Status.ConfigHash
 
-	evts := drainEvents(rec)
+	// The first reconcile also reports the generated admin credential; only the
+	// policy Event is checked here.
+	evts := policyViolationEvents(drainEvents(rec))
 	require.Len(t, evts, 1)
 	require.True(t, strings.HasPrefix(evts[0], corev1.EventTypeWarning+" "+EventReasonValuesPolicyViolation+" "), evts[0])
 	require.Contains(t, evts[0], wantKey)
@@ -161,6 +175,8 @@ func TestAPIGatewayValuesPolicyViolation(t *testing.T) {
 	require.False(t, result.Requeue)
 	require.Zero(t, result.RequeueAfter)
 	require.Empty(t, drainEvents(rec))
+	require.NoError(t, c.Get(ctx, key, updated))
+	require.Equal(t, refusedHash, updated.Status.ConfigHash)
 
 	// Fixing the ConfigMap triggers a new deployment attempt.
 	latestCM := &corev1.ConfigMap{}
@@ -231,7 +247,7 @@ func TestK8sGatewayValuesPolicyViolation(t *testing.T) {
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r := NewK8sGatewayReconciler(c, scheme, valuesPolicyTestConfig(), logger)
-	rec := events.NewFakeRecorder(10)
+	rec := record.NewFakeRecorder(10)
 	r.Recorder = rec
 
 	require.NoError(t, r.syncGateway(ctx, gw, logger))

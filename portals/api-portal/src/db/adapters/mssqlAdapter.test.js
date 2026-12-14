@@ -141,3 +141,278 @@ test('without a configured connect timeout, the pool waits longer than the drive
     assert.strictEqual(pool.acquireTimeoutMillis, 20000);
     assert.strictEqual(pool.createTimeoutMillis, 20000);
 });
+
+test('require and verify-ca are rejected for SQL Server; disable and verify-full are accepted', () => {
+    const { buildConnectionConfig } = require(ADAPTER_PATH);
+    assert.throws(
+        () => buildConnectionConfig({ database: { sslMode: 'require' } }),
+        /ssl_mode.*not supported for SQL Server/
+    );
+    assert.throws(
+        () => buildConnectionConfig({ database: { sslMode: 'verify-ca' } }),
+        /ssl_mode.*not supported for SQL Server/
+    );
+    assert.doesNotThrow(() => buildConnectionConfig({ database: { sslMode: 'disable' } }));
+    assert.doesNotThrow(() => buildConnectionConfig({ database: { sslMode: 'verify-full' } }));
+});
+
+test('queryOne returns null when the query produces no rows', async () => {
+    const { adapter } = loadAdapter(); // fake pool returns recordset: []
+    assert.strictEqual(await adapter.queryOne('SELECT 1', []), null);
+});
+
+test('queryOne returns the first row when results exist', async () => {
+    const fakeMssql = {
+        MAX: 'MAX',
+        VarChar: (len) => ({ type: 'VarChar', len }),
+        VarBinary: (len) => ({ type: 'VarBinary', len }),
+        ConnectionPool: class {
+            connect() { return Promise.resolve(); }
+            on() {}
+            request() {
+                return {
+                    input: () => {},
+                    query: async () => ({ recordset: [{ id: 1 }, { id: 2 }] }),
+                };
+            }
+        },
+    };
+    require.cache[MSSQL_PATH] = { id: MSSQL_PATH, filename: MSSQL_PATH, loaded: true, exports: fakeMssql };
+    delete require.cache[ADAPTER_PATH];
+    let adapter;
+    try {
+        adapter = require(ADAPTER_PATH).createMssqlAdapter({ database: {} });
+    } finally {
+        delete require.cache[MSSQL_PATH];
+        delete require.cache[ADAPTER_PATH];
+    }
+    assert.deepStrictEqual(await adapter.queryOne('SELECT id FROM t', []), { id: 1 });
+});
+
+function loadAdapterForTransactions() {
+    const events = [];
+    const fakeMssql = {
+        MAX: 'MAX',
+        VarChar: (len) => ({ type: 'VarChar', len }),
+        VarBinary: (len) => ({ type: 'VarBinary', len }),
+        ConnectionPool: class {
+            connect() { return Promise.resolve(); }
+            on() {}
+        },
+        Transaction: class {
+            begin()    { events.push('begin');    return Promise.resolve(); }
+            commit()   { events.push('commit');   return Promise.resolve(); }
+            rollback() { events.push('rollback'); return Promise.resolve(); }
+        },
+        Request: class {
+            input() {}
+            query() { return Promise.resolve({ recordset: [], rowsAffected: [1] }); }
+        },
+    };
+    require.cache[MSSQL_PATH] = { id: MSSQL_PATH, filename: MSSQL_PATH, loaded: true, exports: fakeMssql };
+    delete require.cache[ADAPTER_PATH];
+    try {
+        const { createMssqlAdapter } = require(ADAPTER_PATH);
+        return { adapter: createMssqlAdapter({ database: {} }), events };
+    } finally {
+        delete require.cache[MSSQL_PATH];
+        delete require.cache[ADAPTER_PATH];
+    }
+}
+
+test('withTransaction commits and returns the result on success', async () => {
+    const { adapter, events } = loadAdapterForTransactions();
+    const result = await adapter.withTransaction(async () => 'ok');
+    assert.strictEqual(result, 'ok');
+    assert.deepStrictEqual(events, ['begin', 'commit']);
+});
+
+test('withTransaction rolls back and rethrows on error', async () => {
+    const { adapter, events } = loadAdapterForTransactions();
+    const boom = new Error('DB error');
+    await assert.rejects(() => adapter.withTransaction(async () => { throw boom; }), boom);
+    assert.deepStrictEqual(events, ['begin', 'rollback']);
+});
+
+test('withTransaction logs a rollback error by its code only and still rethrows the original', async () => {
+    const fakeMssql = {
+        MAX: 'MAX',
+        VarChar: (len) => ({ type: 'VarChar', len }),
+        VarBinary: (len) => ({ type: 'VarBinary', len }),
+        ConnectionPool: class {
+            connect() { return Promise.resolve(); }
+            on() {}
+        },
+        Transaction: class {
+            begin()    { return Promise.resolve(); }
+            commit()   { return Promise.resolve(); }
+            rollback() {
+                return Promise.reject(Object.assign(new Error('Transaction has been aborted.'), { code: 'EABORT' }));
+            }
+        },
+        Request: class {
+            input() {}
+            query() { return Promise.resolve({ recordset: [], rowsAffected: [1] }); }
+        },
+    };
+    require.cache[MSSQL_PATH] = { id: MSSQL_PATH, filename: MSSQL_PATH, loaded: true, exports: fakeMssql };
+    delete require.cache[ADAPTER_PATH];
+    let adapter;
+    const warnings = [];
+    try {
+        adapter = require(ADAPTER_PATH).createMssqlAdapter({ database: {} }, {
+            logger: { warn: (message, meta) => warnings.push({ message, meta }) },
+        });
+    } finally {
+        delete require.cache[MSSQL_PATH];
+        delete require.cache[ADAPTER_PATH];
+    }
+    const boom = new Error('original error');
+    await assert.rejects(() => adapter.withTransaction(async () => { throw boom; }), boom);
+    assert.deepStrictEqual(warnings, [{ message: 'SQL Server transaction rollback failed', meta: { code: 'EABORT' } }]);
+});
+
+/*
+ * A transaction's connection must always go back to the pool. The fakes below follow
+ * mssql 12.7's rules: a transaction holds its connection from begin(); a statement on
+ * it occupies it until the statement settles, and commit()/rollback() refuse with
+ * EREQINPROG meanwhile; a successful commit()/rollback() releases the connection to
+ * the pool.
+ */
+function loadAdapterWithRealisticTransactions({ rollbackFails = null } = {}) {
+    const events = [];
+    const released = [];
+    const warnings = [];
+    const statements = [];
+    const connection = {
+        closed: false,
+        listeners: ['abort-listener'],
+        close() { this.closed = true; events.push('close'); },
+        removeListener(event, fn) {
+            events.push(`removeListener:${event}`);
+            this.listeners = this.listeners.filter((l) => l !== fn);
+        },
+    };
+    const busy = (op) => Object.assign(new Error(`Can't ${op} transaction. There is a request in progress.`), { code: 'EREQINPROG' });
+    let pool;
+    const fakeMssql = {
+        MAX: 'MAX',
+        VarChar: (len) => ({ type: 'VarChar', len }),
+        VarBinary: (len) => ({ type: 'VarBinary', len }),
+        ConnectionPool: class {
+            constructor() { pool = this; }
+            connect() { return Promise.resolve(); }
+            on() {}
+            release(conn) { released.push(conn); events.push('release'); }
+        },
+        Transaction: class {
+            constructor(parent) {
+                this.parent = parent;
+                this._abort = 'abort-listener';
+                this._activeRequests = 0;
+            }
+            begin() { this._acquiredConnection = connection; events.push('begin'); return Promise.resolve(); }
+            commit() {
+                if (this._activeRequests) return Promise.reject(busy('commit'));
+                events.push('commit');
+                this.parent.release(this._acquiredConnection);
+                this._acquiredConnection = null;
+                return Promise.resolve();
+            }
+            rollback() {
+                if (this._activeRequests) return Promise.reject(busy('rollback'));
+                if (rollbackFails) return Promise.reject(rollbackFails);
+                events.push('rollback');
+                this.parent.release(this._acquiredConnection);
+                this._acquiredConnection = null;
+                return Promise.resolve();
+            }
+        },
+        Request: class {
+            constructor(transaction) { this.transaction = transaction; }
+            input() {}
+            query(sqlText) {
+                this.transaction._activeRequests += 1;
+                events.push(`query:${sqlText}`);
+                return new Promise((resolve) => {
+                    statements.push(() => {
+                        this.transaction._activeRequests -= 1;
+                        events.push(`settled:${sqlText}`);
+                        resolve({ recordset: [], rowsAffected: [1] });
+                    });
+                });
+            }
+        },
+    };
+    require.cache[MSSQL_PATH] = { id: MSSQL_PATH, filename: MSSQL_PATH, loaded: true, exports: fakeMssql };
+    delete require.cache[ADAPTER_PATH];
+    try {
+        const adapter = require(ADAPTER_PATH).createMssqlAdapter({ database: {} }, {
+            logger: { warn: (message, meta) => warnings.push({ message, meta }) },
+        });
+        return { adapter, events, released, warnings, statements, connection, pool: () => pool };
+    } finally {
+        delete require.cache[MSSQL_PATH];
+        delete require.cache[ADAPTER_PATH];
+    }
+}
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+test('a callback that throws with a statement in flight: rollback waits for it, and the connection is released', async () => {
+    const { adapter, events, released, statements, connection } = loadAdapterWithRealisticTransactions();
+    const boom = new Error('callback failed');
+    const outcome = adapter.withTransaction(async (tx) => {
+        tx.execute('UPDATE a', []); // deliberately not awaited
+        await flush();
+        throw boom;
+    });
+    await flush();
+    await flush();
+    assert.ok(!events.includes('rollback'), 'rollback ran while the statement was in flight');
+
+    statements[0]();
+    await assert.rejects(outcome, boom);
+    assert.deepStrictEqual(events, ['begin', 'query:UPDATE a', 'settled:UPDATE a', 'rollback', 'release']);
+    assert.deepStrictEqual(released, [connection]);
+});
+
+test('a callback that returns with a statement in flight: commit waits for it', async () => {
+    const { adapter, events, released, statements, connection } = loadAdapterWithRealisticTransactions();
+    const outcome = adapter.withTransaction(async (tx) => {
+        tx.execute('UPDATE a', []); // deliberately not awaited
+        await flush();
+        return 'done';
+    });
+    await flush();
+    await flush();
+    assert.ok(!events.includes('commit'));
+
+    statements[0]();
+    assert.strictEqual(await outcome, 'done');
+    assert.deepStrictEqual(events, ['begin', 'query:UPDATE a', 'settled:UPDATE a', 'commit', 'release']);
+    assert.deepStrictEqual(released, [connection]);
+});
+
+test('a statement started after the transaction finished is refused, not run on its connection', async () => {
+    const { adapter, events } = loadAdapterWithRealisticTransactions();
+    let leaked;
+    await adapter.withTransaction(async (tx) => { leaked = tx; });
+    await assert.rejects(() => leaked.execute('UPDATE late', []), { code: 'ETXFINISHED' });
+    assert.ok(!events.includes('query:UPDATE late'));
+});
+
+test('a rollback that fails while still holding the connection closes it and releases it to the pool', async () => {
+    const refused = Object.assign(new Error('Can\'t rollback transaction. There is a request in progress.'), {
+        code: 'EREQINPROG', number: 0, sql: 'SELECT secret FROM t WHERE id = @p1',
+    });
+    const { adapter, events, released, warnings, connection } = loadAdapterWithRealisticTransactions({ rollbackFails: refused });
+    const boom = new Error('callback failed');
+    await assert.rejects(() => adapter.withTransaction(async () => { throw boom; }), boom);
+
+    assert.deepStrictEqual(events, ['begin', 'removeListener:rollbackTransaction', 'close', 'release']);
+    assert.deepStrictEqual(released, [connection]);
+    assert.strictEqual(connection.closed, true);
+    assert.deepStrictEqual(connection.listeners, []);
+    assert.deepStrictEqual(warnings, [{ message: 'SQL Server transaction rollback failed', meta: { code: 'EREQINPROG' } }]);
+});

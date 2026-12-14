@@ -26,7 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/tools/events"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -34,9 +34,6 @@ import (
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/config"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/valuespolicy"
 )
-
-// Events need create/patch in the gateway's namespace to report values policy refusals.
-//+kubebuilder:rbac:groups=events.k8s.io,resources=events,verbs=create;patch
 
 const (
 	// EventReasonValuesPolicyViolation is the Event reason used when per-gateway
@@ -57,7 +54,7 @@ func checkGatewayValuesPolicy(cfg *config.OperatorConfig, valuesYAML string) err
 }
 
 // recordValuesPolicyViolation emits a Warning Event on obj naming the refused keys.
-func recordValuesPolicyViolation(rec events.EventRecorder, obj runtime.Object, violation *valuespolicy.ViolationError) {
+func recordValuesPolicyViolation(rec record.EventRecorder, obj runtime.Object, violation *valuespolicy.ViolationError) {
 	if rec == nil || violation == nil {
 		return
 	}
@@ -65,7 +62,7 @@ func recordValuesPolicyViolation(rec events.EventRecorder, obj runtime.Object, v
 	if len(note) > maxEventNoteLen {
 		note = note[:maxEventNoteLen-3] + "..."
 	}
-	rec.Eventf(obj, nil, corev1.EventTypeWarning, EventReasonValuesPolicyViolation, "Render", "%s", note)
+	rec.Event(obj, corev1.EventTypeWarning, EventReasonValuesPolicyViolation, note)
 }
 
 // handleValuesPolicyViolation records a values policy refusal for an APIGateway.

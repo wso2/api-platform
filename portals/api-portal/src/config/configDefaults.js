@@ -127,10 +127,10 @@ const DEFAULTS = {
         name: 'api_portal',
         user: '',
         password: '',
-        // TLS: disable | verify-full. On SQL Server, verify-full maps to
+        // TLS: disable | require | verify-ca | verify-full (PostgreSQL). On SQL Server, verify-full maps to
         // encrypt + server-certificate verification (see db/adapters/mssqlAdapter.js).
         sslMode: 'disable',
-        sslRootCert: './resources/security/ca.pem',  // CA cert — used by verify-full
+        sslRootCert: './resources/security/ca.pem',  // CA cert — used by verify-ca / verify-full
         // Connection pool — PostgreSQL / MSSQL only. Same defaults both adapters
         // used before this was configurable.
         maxOpenConns: 50,  // matches platform-api's max_open_conns naming
@@ -144,7 +144,10 @@ const DEFAULTS = {
     // loader adds a parsed millisecond twin (cacheTtlMs, checkTimeoutMs, ...) for
     // each one.
     health: {
-        cacheTtl: '3s',           // how long an evaluated result is reused
+        // How often the checks run in the background; a probe is answered from the
+        // latest result, and one older than 2 x cacheTtl + the longest check timeout is
+        // reported as stalled.
+        cacheTtl: '3s',
         // Peer addresses (IP or CIDR) allowed to call the endpoints. Empty, or "*"
         // alone, allows every client. A comma-separated string
         // is accepted too, so one env var can carry the list.

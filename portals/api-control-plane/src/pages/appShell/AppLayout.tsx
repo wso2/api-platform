@@ -22,6 +22,7 @@ import { Fragment, Suspense, useMemo } from 'react';
 
 import { useInvalidateApiPortals } from '../../api/resources/apiPortals';
 import { useInvalidateGateways } from '../../api/resources/gateways';
+import { useInvalidateApiDeployments } from '../../api/resources/restApis';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 
 import { getBillingOrganization } from '../../billing/organization';
@@ -32,6 +33,7 @@ import { PageErrorFallback, SidebarErrorFallback } from '../../components/errors
 import { LoadingState } from '../../components/StateViews';
 import { runtimeConfig } from '../../config/runtime';
 import { useAuth } from '../../contexts/auth/AuthProvider';
+import { useTrackFeatureByName } from '../../featureUsage';
 import { useDocumentTitle } from '../../hooks/useDocumentTitle';
 import { useResourceLimits } from '../../hooks/useResourceLimits';
 import { usePageTitle } from '../../navigation/usePageTitle';
@@ -50,12 +52,16 @@ import { AppHeader } from './AppHeader';
 import { AppSidebar } from './AppSidebar';
 import { FormattedMessage } from 'react-intl';
 
+/** Expanded width of the left navigation, in pixels. Oxygen UI's own default is 250. */
+const SIDEBAR_WIDTH = 280;
+
 export default function AppLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { params } = useConsoleScope();
   const { notify } = useNotifications();
   const { hasScope } = usePermissions();
+  const trackFeature = useTrackFeatureByName();
 
   // Every page inside the shell gets its tab title from here, so a new route
   // is named by its sidebar entry without touching the page itself.
@@ -115,14 +121,16 @@ export default function AppLayout() {
   // and pagination elsewhere too.
   const invalidateGateways = useInvalidateGateways();
   const invalidateApiPortals = useInvalidateApiPortals();
+  const invalidateApiDeployments = useInvalidateApiDeployments();
   const resources = useMemo(
     () => ({
       invalidate: (resource: InvalidatableResource) => {
         if (resource === 'gateways') invalidateGateways();
+        else if (resource === 'apiDeployments') invalidateApiDeployments();
         else invalidateApiPortals();
       },
     }),
-    [invalidateGateways, invalidateApiPortals]
+    [invalidateGateways, invalidateApiPortals, invalidateApiDeployments]
   );
 
   // Built once per render from this portal's own hooks, then handed down as
@@ -148,11 +156,14 @@ export default function AppLayout() {
     // so a cloud control disables under the conditions a built-in one does.
     permissions: { canAny: (scopes) => scopes.some(hasScope) },
     user: auth.user ? { email: auth.user.email, name: auth.user.name } : undefined,
+    // A cloud page that replaces a built-in one (Gateways, Deploy) reports the
+    // same features, so they reach Moesif whichever page the deployment shows.
+    trackFeature,
   };
 
   return (
     <PortProvider value={port}>
-      <AppShell initialCollapsed={false} collapseOnSelectOnMobile>
+      <AppShell initialCollapsed={false} collapseOnSelectOnMobile sidebarWidth={SIDEBAR_WIDTH}>
         <AppShell.Navbar>
           <AppHeader />
         </AppShell.Navbar>
