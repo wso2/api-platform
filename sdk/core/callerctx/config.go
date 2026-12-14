@@ -16,8 +16,8 @@
  */
 
 // Package callerctx builds the caller context (user / agent / application, the act chain and
-// the trust tier) from verified token claims and per-IdP operator rules, and optionally types
-// parties through the IdP's registry. It is shared by jwt-auth, opaque-token-auth and mcp-auth.
+// the trust tier) from verified token claims and per-IdP operator rules. It is shared by
+// jwt-auth, opaque-token-auth and mcp-auth.
 // Design: gateway/spec/impls/4-agent-identity-delegation/spec.md.
 package callerctx
 
@@ -68,7 +68,7 @@ type Rule struct {
 	Match []Condition
 }
 
-// TypeMap types a party from one claim whose value names the type: subjectType and actorType.
+// TypeMap types a party from one claim whose value names the type: subjectTypeMap and actorTypeMap.
 type TypeMap struct {
 	Path   []string                     // from the token root
 	Values map[string]policy.CallerType // claim value -> type
@@ -88,19 +88,18 @@ type ActorFromClaims struct {
 
 // Config is one key manager's compiled caller block. Immutable after Compile.
 type Config struct {
-	KeyManager      string
-	Digest          string
-	SubjectType     *TypeMap // tried before Subject
-	Subject         []Rule
-	ActorType       *TypeMap // tried before Actor
-	Actor           []Rule
-	Tiers           []Tier
-	ActorFromClaims *ActorFromClaims
-	Lookup          *LookupConfig
+	KeyManager       string
+	Digest           string
+	SubjectTypeMap   *TypeMap // tried before SubjectTypeRules
+	SubjectTypeRules []Rule
+	ActorTypeMap     *TypeMap // tried before ActorTypeRules
+	ActorTypeRules   []Rule
+	Tiers            []Tier
+	ActorFromClaims  *ActorFromClaims
 }
 
 // ConfigError reports a refused caller block. Field is a path such as
-// "caller.subject[2].match[0].pattern"; the message never carries a configured value.
+// "caller.subjectTypeRules[2].match[0].pattern"; the message never carries a configured value.
 type ConfigError struct {
 	KeyManager string
 	Field      string
@@ -174,21 +173,21 @@ func Compile(keyManager string, raw any) (*Config, error) {
 	if !ok {
 		return nil, c.fail("caller", "must be a table")
 	}
-	if err := c.onlyKeys("caller", m, "subjectType", "subject", "actorType", "actor", "trustTiers", "actorFromClaims", "lookup"); err != nil {
+	if err := c.onlyKeys("caller", m, "subjectTypeMap", "subjectTypeRules", "actorTypeMap", "actorTypeRules", "trustTiers", "actorFromClaims"); err != nil {
 		return nil, err
 	}
 	cfg := &Config{KeyManager: keyManager, Digest: Digest(raw)}
 	var err error
-	if cfg.SubjectType, err = c.typeMap("caller.subjectType", m["subjectType"]); err != nil {
+	if cfg.SubjectTypeMap, err = c.typeMap("caller.subjectTypeMap", m["subjectTypeMap"]); err != nil {
 		return nil, err
 	}
-	if cfg.Subject, err = c.rules("caller.subject", m["subject"]); err != nil {
+	if cfg.SubjectTypeRules, err = c.rules("caller.subjectTypeRules", m["subjectTypeRules"]); err != nil {
 		return nil, err
 	}
-	if cfg.ActorType, err = c.typeMap("caller.actorType", m["actorType"]); err != nil {
+	if cfg.ActorTypeMap, err = c.typeMap("caller.actorTypeMap", m["actorTypeMap"]); err != nil {
 		return nil, err
 	}
-	if cfg.Actor, err = c.rules("caller.actor", m["actor"]); err != nil {
+	if cfg.ActorTypeRules, err = c.rules("caller.actorTypeRules", m["actorTypeRules"]); err != nil {
 		return nil, err
 	}
 	if cfg.Tiers, err = c.tiers("caller.trustTiers", m["trustTiers"]); err != nil {
@@ -196,11 +195,6 @@ func Compile(keyManager string, raw any) (*Config, error) {
 	}
 	if v, present := m["actorFromClaims"]; present {
 		if cfg.ActorFromClaims, err = c.actorFromClaims(v); err != nil {
-			return nil, err
-		}
-	}
-	if v, present := m["lookup"]; present {
-		if cfg.Lookup, err = c.lookup(v); err != nil {
 			return nil, err
 		}
 	}
@@ -282,7 +276,7 @@ func (c *compiler) rules(field string, raw any) ([]Rule, error) {
 	return out, nil
 }
 
-// typeMap compiles subjectType or actorType: a claim path and, for each type, the claim values
+// typeMap compiles subjectTypeMap or actorTypeMap: a claim path and, for each type, the claim values
 // that mean it. A value may mean only one type, and at least one list is required.
 func (c *compiler) typeMap(field string, raw any) (*TypeMap, error) {
 	if raw == nil {

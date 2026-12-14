@@ -20,15 +20,21 @@ package policyv1alpha2
 import "testing"
 
 func TestCallerContextDelegation(t *testing.T) {
-	for want, c := range map[Delegation]*CallerContext{
-		DelegationDirect:      {},
-		DelegationDelegated:   {Delegated: true, Actor: &ActorInfo{Subject: "a"}},
-		DelegationSynthesised: {Delegated: true, Actor: &ActorInfo{Subject: "a", Synthesised: true}},
-		DelegationTruncated:   {Delegated: true, ChainTruncated: true, Actor: &ActorInfo{Subject: "a", Synthesised: true}},
-		DelegationMalformed:   {Delegated: true, ChainTruncated: true, Actor: &ActorInfo{Malformed: true}},
+	for _, tc := range []struct {
+		want Delegation
+		c    *CallerContext
+	}{
+		{DelegationDirect, &CallerContext{}},
+		{DelegationDelegated, &CallerContext{Delegated: true, Actor: &ActorInfo{Subject: "a"}}},
+		{DelegationSynthesised, &CallerContext{Delegated: true, Actor: &ActorInfo{Subject: "a", Synthesised: true}}},
+		{DelegationMalformed, &CallerContext{Delegated: true, Actor: &ActorInfo{Malformed: true}}},
+		// A cut chain is still delegated; ChainTruncated says it was cut.
+		{DelegationDelegated, &CallerContext{Delegated: true, ChainTruncated: true, DelegationDepth: MaxDelegationDepth, Actor: &ActorInfo{Subject: "a"}}},
+		// A malformed act wins over a synthesised actor.
+		{DelegationMalformed, &CallerContext{Delegated: true, Actor: &ActorInfo{Malformed: true, Synthesised: true}}},
 	} {
-		if got := c.Delegation(); got != want {
-			t.Errorf("Delegation() = %q, want %q (%+v)", got, want, c)
+		if got := tc.c.Delegation(); got != tc.want {
+			t.Errorf("Delegation() = %q, want %q (%+v)", got, tc.want, tc.c)
 		}
 	}
 	var none *CallerContext
@@ -38,7 +44,7 @@ func TestCallerContextDelegation(t *testing.T) {
 }
 
 // The worked-out values, for the running example's requests.
-// Known keeps the closed values and turns anything else, including "", into unknown / none.
+// Known keeps the closed values and turns anything else, including "", into unknown.
 func TestKnown(t *testing.T) {
 	for in, want := range map[CallerType]CallerType{
 		CallerTypeUser: CallerTypeUser, CallerTypeAgent: CallerTypeAgent, CallerTypeApplication: CallerTypeApplication,
@@ -46,14 +52,6 @@ func TestKnown(t *testing.T) {
 	} {
 		if got := in.Known(); got != want {
 			t.Errorf("CallerType(%q).Known() = %q, want %q", in, got, want)
-		}
-	}
-	for in, want := range map[TypeSource]TypeSource{
-		TypeSourceClaim: TypeSourceClaim, TypeSourceLookup: TypeSourceLookup, TypeSourceLookupNotFound: TypeSourceLookupNotFound,
-		TypeSourceNone: TypeSourceNone, "": TypeSourceNone, "guess": TypeSourceNone,
-	} {
-		if got := in.Known(); got != want {
-			t.Errorf("TypeSource(%q).Known() = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -140,16 +138,5 @@ func TestResolveCaller(t *testing.T) {
 	c, ok = ResolveCaller(&AuthContext{Authenticated: true, AuthType: "apikey"})
 	if ok || c.SubjectType != CallerTypeUnknown || c.ActingType() != CallerTypeUnknown {
 		t.Fatalf("no caller: %+v %v", c, ok)
-	}
-}
-
-func TestParamIsolationFirstCallWins(t *testing.T) {
-	old := paramIsolation.Load()
-	defer paramIsolation.Store(old)
-	paramIsolation.Store(paramIsolationUnset)
-	SetParamIsolationActive(true)
-	SetParamIsolationActive(false)
-	if !ParamIsolationActive() {
-		t.Fatal("the first call decides")
 	}
 }

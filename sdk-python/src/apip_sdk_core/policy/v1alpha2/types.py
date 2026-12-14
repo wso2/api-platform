@@ -112,51 +112,13 @@ class CallerType(str, Enum):
         return cls.UNKNOWN
 
 
-class TypeSource(str, Enum):
-    """Where a party's type came from: where, not how far to trust it. Mirrors Go
-    ``policy.TypeSource``. An unknown or empty value reads as ``NONE``."""
-
-    CLAIM = "claim"
-    LOOKUP = "lookup"
-    LOOKUP_NOT_FOUND = "lookup_not_found"
-    NONE = "none"
-
-    def __str__(self) -> str:
-        return self.value
-
-    @classmethod
-    def _missing_(cls, value: object) -> "TypeSource":
-        return cls.NONE
-
-
-class LookupOutcome(str, Enum):
-    """The result of a registry lookup for one party. ``NONE`` (the empty string) means no lookup
-    was attempted. Mirrors Go ``policy.LookupOutcome``."""
-
-    NONE = ""
-    HIT = "hit"
-    FETCHED = "fetched"
-    NOT_FOUND = "not_found"
-    ERROR = "error"
-    TIMEOUT = "timeout"
-    SHED = "shed"
-    BREAKER_OPEN = "breaker_open"
-    SKIPPED_EXTERNAL = "skipped_external"
-    SKIPPED_NO_ISSUER = "skipped_no_issuer"
-    DISABLED = "disabled"
-
-    def __str__(self) -> str:
-        return self.value
-
-
 class Delegation(str, Enum):
-    """How a call was delegated, and so how far its chain can be trusted. Mirrors Go
-    ``policy.Delegation``."""
+    """How a call was delegated. Mirrors Go ``policy.Delegation``. Whether a long chain was
+    cut is a separate fact, ``CallerContext.chain_truncated``: a cut chain is still delegated."""
 
     DIRECT = "direct"
     DELEGATED = "delegated"
     SYNTHESISED = "synthesised"
-    TRUNCATED = "truncated"
     MALFORMED = "malformed"
 
     def __str__(self) -> str:
@@ -171,11 +133,9 @@ class ActorInfo:
     issuer: str = ""
     client_id: str = ""
     type: CallerType = CallerType.UNKNOWN
-    type_source: TypeSource = TypeSource.NONE
     external: bool = False
     malformed: bool = False
     synthesised: bool = False
-    lookup: LookupOutcome = LookupOutcome.NONE
 
 
 @dataclass(slots=True)
@@ -191,7 +151,6 @@ class CallerContext:
     subject: str = ""
     issuer: str = ""
     subject_type: CallerType = CallerType.UNKNOWN
-    subject_type_source: TypeSource = TypeSource.NONE
     actor: ActorInfo | None = None
     actor_chain: list[ActorInfo] = field(default_factory=list)
     delegated: bool = False
@@ -200,7 +159,6 @@ class CallerContext:
     external_in_chain: bool = False
     trust_tier: str = ""
     key_manager: str = ""
-    subject_lookup: LookupOutcome = LookupOutcome.NONE
 
     @property
     def acting_type(self) -> CallerType:
@@ -231,12 +189,9 @@ class CallerContext:
 
     @property
     def delegation(self) -> Delegation:
-        """How the call was delegated. The least trustworthy condition wins: a malformed act,
-        then a truncated chain, then a synthesised actor."""
+        """How the call was delegated. A malformed act wins over a synthesised actor."""
         if self.actor is not None and self.actor.malformed:
             return Delegation.MALFORMED
-        if self.chain_truncated:
-            return Delegation.TRUNCATED
         if self.actor is not None and self.actor.synthesised:
             return Delegation.SYNTHESISED
         if self.delegated:

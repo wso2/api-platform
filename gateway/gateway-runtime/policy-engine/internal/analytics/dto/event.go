@@ -61,10 +61,8 @@ const (
 	// from policy.ResolveCaller. Same 1:1 naming as the auth keys above. Consumed by the
 	// traffic-logging publisher's "$ctx:caller.*" properties.
 	PropKeyCallerSubjectType      = "x-wso2-caller-subject-type"
-	PropKeyCallerSubjectSource    = "x-wso2-caller-subject-source"
 	PropKeyCallerActorID          = "x-wso2-caller-actor-id"
 	PropKeyCallerActorType        = "x-wso2-caller-actor-type"
-	PropKeyCallerActorSource      = "x-wso2-caller-actor-source"
 	PropKeyCallerActorExternal    = "x-wso2-caller-actor-external"
 	PropKeyCallerActorSynthesised = "x-wso2-caller-actor-synthesised"
 	PropKeyCallerActorChain       = "x-wso2-caller-actor-chain"

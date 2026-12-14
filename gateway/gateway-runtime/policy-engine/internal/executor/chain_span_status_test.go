@@ -212,4 +212,3 @@ func assertConditionEvalFailure(t *testing.T, span sdktrace.ReadOnlySpan) {
 	require.Len(t, span.Events(), 1)
 	assert.Equal(t, "exception", span.Events()[0].Name)
 }
-

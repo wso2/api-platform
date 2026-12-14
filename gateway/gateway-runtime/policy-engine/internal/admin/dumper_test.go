@@ -589,10 +589,10 @@ func TestDumpPolicySpecsRedactsCredentialKeys(t *testing.T) {
 		"keyManagers": []interface{}{map[string]interface{}{
 			"name": "auth0",
 			"jwks": map[string]interface{}{"local": map[string]interface{}{"inline": "-----BEGIN CERT-----"}},
-			"caller": map[string]interface{}{"lookup": map[string]interface{}{
-				"url":  "https://registry/agents/{id}",
+			"introspection": map[string]interface{}{
+				"url":  "https://idp/introspect",
 				"auth": map[string]interface{}{"type": "client_credentials", "clientId": "gw", "ClientSecret": "s3cr3t", "token": "t0k"},
-			}},
+			},
 		}},
 		"apiKey": "k-123",
 	}
@@ -600,7 +600,7 @@ func TestDumpPolicySpecsRedactsCredentialKeys(t *testing.T) {
 	dumped := dumpPolicySpecs(specs)[0].Parameters
 
 	km := dumped["keyManagers"].([]interface{})[0].(map[string]interface{})
-	auth := km["caller"].(map[string]interface{})["lookup"].(map[string]interface{})["auth"].(map[string]interface{})
+	auth := km["introspection"].(map[string]interface{})["auth"].(map[string]interface{})
 	assert.Equal(t, redactedValue, auth["ClientSecret"])
 	assert.Equal(t, redactedValue, auth["token"])
 	assert.Equal(t, "gw", auth["clientId"])
@@ -609,7 +609,7 @@ func TestDumpPolicySpecsRedactsCredentialKeys(t *testing.T) {
 	assert.Equal(t, "Authorization", dumped["headerName"])
 
 	// The source snapshot is unchanged.
-	srcAuth := raw["keyManagers"].([]interface{})[0].(map[string]interface{})["caller"].(map[string]interface{})["lookup"].(map[string]interface{})["auth"].(map[string]interface{})
+	srcAuth := raw["keyManagers"].([]interface{})[0].(map[string]interface{})["introspection"].(map[string]interface{})["auth"].(map[string]interface{})
 	assert.Equal(t, "s3cr3t", srcAuth["ClientSecret"])
 }
 

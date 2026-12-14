@@ -57,12 +57,10 @@ Each closed set of values has its own type with constants, so you compare agains
 | Type | Values (constants) |
 |---|---|
 | `policy.CallerType` | `user`, `agent`, `application`, `unknown` (`policy.CallerTypeUser`, `CallerTypeAgent`, `CallerTypeApplication`, `CallerTypeUnknown`) |
-| `policy.TypeSource` | `claim`, `lookup`, `lookup_not_found`, `none` (`policy.TypeSourceClaim`, `TypeSourceLookup`, `TypeSourceLookupNotFound`, `TypeSourceNone`) |
-| `policy.Delegation` | `direct`, `delegated`, `synthesised`, `truncated`, `malformed` (`policy.DelegationDirect`, …) |
-| `policy.LookupOutcome` | the [lookup outcomes](look-up-callers.md#lookup-outcomes), such as `hit` and `not_found` (`policy.LookupHit`, …); `""` (`policy.LookupNone`) when none was attempted |
+| `policy.Delegation` | `direct`, `delegated`, `synthesised`, `malformed` (`policy.DelegationDirect`, …) |
 | `policy.DecisionOutcome` | `allow`, `deny`, `challenge` (`policy.DecisionAllow`, `DecisionDeny`, `DecisionChallenge`) |
 
-All are string types: `string(caller.ActingType())` gives `"agent"`. The fields hold whatever the authentication policy set. `CallerType` and `TypeSource` have a `Known()` method that returns the value when it is one of its constants and otherwise `unknown` (`none` for a source), which is what conditions, metrics and analytics report. `ActingType()` already applies it.
+All are string types: `string(caller.ActingType())` gives `"agent"`. The fields hold whatever the authentication policy set. `CallerType` has a `Known()` method that returns the value when it is one of its constants and otherwise `unknown`, which is what conditions, metrics and analytics report. `ActingType()` already applies it.
 
 ### Fields
 
@@ -75,8 +73,6 @@ The fields are the facts the authentication policy established. "Subject" is the
 | `Subject` | `string` | The subject's id: the same value as the authentication layer's `Subject` (by default the token's `sub`) |
 | `Issuer` | `string` | The token's issuer: the same value as the authentication layer's `Issuer` |
 | `SubjectType` | `CallerType` | The subject's type |
-| `SubjectTypeSource` | `TypeSource` | How the subject's type was learnt |
-| `SubjectLookup` | `LookupOutcome` | The subject's lookup outcome, or `LookupNone` |
 | `Actor` | `*ActorInfo` | The acting party, or `nil` for a direct call |
 | `ActorChain` | `[]ActorInfo` | The inner actors of a nested chain, outermost first, not including `Actor` |
 | `Delegated` | `bool` | The token has an actor, including an unreadable one or one created by `actorFromClaims` |
@@ -94,11 +90,9 @@ The fields are the facts the authentication policy established. "Subject" is the
 | `Issuer` | `string` | `act.iss`, or `""` when the token doesn't name one |
 | `ClientID` | `string` | `act.client_id`, or `""` |
 | `Type` | `CallerType` | The actor's type. Inner actors are always `unknown` |
-| `TypeSource` | `TypeSource` | How the actor's type was learnt. Inner actors are always `none` |
 | `External` | `bool` | Another IdP vouched for this actor: `Issuer` is set and differs from the token's issuer. See [External actors](classify-callers.md#external-actors) for every case |
 | `Malformed` | `bool` | `act` was present but unreadable |
 | `Synthesised` | `bool` | Created by `actorFromClaims` from an IdP without an `act` claim |
-| `Lookup` | `LookupOutcome` | The acting party's lookup outcome, or `LookupNone` |
 
 ### Methods
 
@@ -110,7 +104,7 @@ The methods work values out from the fields, so they always agree with them:
 | `caller.Agent()` | `string` | The id of the agent in the request, or `""`: the actor's id if the actor is an `agent` (an agent acting for a user), otherwise the subject's id if the subject is an `agent` (an agent calling with its own token) |
 | `caller.User()` | `string` | The subject's id if the subject is a `user`, otherwise `""` |
 | `caller.ExternalActor()` | `bool` | The acting party was vouched for by another IdP (`Actor.External`) |
-| `caller.Delegation()` | `Delegation` | How far the chain can be trusted. The least trustworthy condition wins |
+| `caller.Delegation()` | `Delegation` | How the call was delegated: `direct`, `delegated`, `synthesised` (the gateway built the actor) or `malformed` (`act` unreadable). Whether a long chain was cut is `ChainTruncated` |
 | `caller.Clone()` | `*CallerContext` | A deep copy |
 
 They return the same values as the `caller.*` variables in `executionCondition` of the same name: `caller.ActingType`, `caller.Agent`, `caller.User` and `caller.ExternalActor`.
@@ -192,11 +186,10 @@ Step 1 alone could be an `executionCondition` on the built-in `respond` policy (
 
 The caller context describes; it never blocks a request by itself. Your policy decides, so decide what it does when the gateway can't tell:
 
-- **`unknown` is common.** A party is `unknown` when no mapping, rule or lookup typed it, and every inner actor of a nested chain is `unknown`. A policy that **adds protection** should also apply to `unknown` (test `caller.ActingType() != policy.CallerTypeUser`, not `== policy.CallerTypeAgent`). A policy that **grants something** should require a known type.
+- **`unknown` is common.** A party is `unknown` when no mapping or rule typed it, and every inner actor of a nested chain is `unknown`. A policy that **adds protection** should also apply to `unknown` (test `caller.ActingType() != policy.CallerTypeUser`, not `== policy.CallerTypeAgent`). A policy that **grants something** should require a known type.
 - **Check `ok`.** With `ok == false` there is no caller context at all, for example because the API uses `api-key-auth`, or `jwt-auth` older than v1.8.0. Don't treat that as "no agent involved" in a protection.
 - **Decide on the acting party.** For "may this request proceed", look at `caller.Actor` (or `ActingType()`, `Agent()` and `ExternalActor()`): it is the party making this call. To ask "is an agent making the call?", use `ActingType() == policy.CallerTypeAgent`, not `Agent() != ""`: when the subject is an agent and a party of another type acts for it, `Agent()` is the subject's id while the acting party isn't an agent. Inner actors are informational (RFC 8693 §4.1); `ExternalInChain` and `ActorChain` are there to add caution, never to grant.
-- **Know how a type was learnt.** `TypeSource` tells you where the type came from, not how far to trust it: a token claim (`claim`), the IdP's registry (`lookup`), or a 404 the operator chose to read as a type (`lookup_not_found`). Grant only on the sources you trust.
-- **Distrust odd chains.** `Malformed`, `ChainTruncated` and `Synthesised` (or `Delegation()` other than `direct` and `delegated`) mean the chain is less certain. A protection should apply to them too.
+- **Distrust odd chains.** `Malformed`, `ChainTruncated` and `Synthesised` (or `Delegation()` other than `direct` and `delegated`, together with `ChainTruncated`) mean the chain is less certain. A protection should apply to them too.
 - **Never forward identity a client could forge.** Remove a header before you set it, as the example does, and don't copy request headers into it.
 
 ## Report decisions
@@ -222,7 +215,7 @@ Keep these in mind:
 
 The gateway passes your policy only the parameters its policy definition declares under `parameters`. A key an API sets that your definition doesn't declare is dropped, with a warning naming your policy and the key. Add every parameter your policy reads to `policy-definition.yaml`, and bound it in the schema.
 
-A parameter counts as declared when it is listed under `properties`, inside `allOf`, `anyOf` or `oneOf`, or behind a `$ref` to another part of the same `parameters` schema (such as `#/$defs/params`). Keywords written beside a `$ref` don't count, because the gateway ignores them when it validates an API's parameters too. A `$ref` to another file is not followed: the gateway builder logs a warning, and parameters declared only there are dropped.
+A parameter counts as declared when it is listed under `properties`, inside `allOf`, `anyOf` or `oneOf`, or behind a `$ref` to another part of the same `parameters` schema (such as `#/$defs/params`). Keywords written beside a `$ref` don't count, because the gateway ignores them when it validates an API's parameters too. A `$ref` to another file is not followed: the gateway builder logs a warning, and parameters declared only there are dropped. The gateway build fails for a schema whose names it can't all read: one nested through `allOf`, `anyOf`, `oneOf` or `$ref` more than 8 levels deep, one that sets `$id` anywhere but its root, or one that expands to more than 10,000 subschemas. The error names the policy.
 
 For example, suppose `agent-guard` also refuses delegation chains deeper than a limit each API sets:
 
@@ -259,7 +252,7 @@ Don't make an identity header's name a parameter. The example sets or removes `x
 
 ## Read the caller context in Python
 
-Python policies read the same context with `resolve_caller` from `apip_sdk_core`. Fields are in snake case (`subject`, `issuer`, `subject_type`, `actor`, `actor_chain`, `external_in_chain`, `trust_tier`, ...). The worked-out values are properties, read like fields: `acting_type`, `agent`, `user`, `external_actor` and `delegation`. The closed sets are enums (`CallerType`, `TypeSource`, `LookupOutcome`, `Delegation`); they are `str` subclasses, so `caller.acting_type == "agent"` works too.
+Python policies read the same context with `resolve_caller` from `apip_sdk_core`. Fields are in snake case (`subject`, `issuer`, `subject_type`, `actor`, `actor_chain`, `external_in_chain`, `trust_tier`, ...). The worked-out values are properties, read like fields: `acting_type`, `agent`, `user`, `external_actor` and `delegation`. The closed sets are enums (`CallerType`, `Delegation`); they are `str` subclasses, so `caller.acting_type == "agent"` works too.
 
 ```python
 from apip_sdk_core import (

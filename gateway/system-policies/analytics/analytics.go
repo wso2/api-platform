@@ -55,10 +55,8 @@ const (
 	// authenticated layer describes the request. Mirrored by name in the policy engine
 	// (internal/analytics/dto) and exposed as the traffic-log variables $ctx:caller.*.
 	CallerSubjectTypeMetadataKey      = "x-wso2-caller-subject-type"
-	CallerSubjectSourceMetadataKey    = "x-wso2-caller-subject-source"
 	CallerActorIDMetadataKey          = "x-wso2-caller-actor-id"
 	CallerActorTypeMetadataKey        = "x-wso2-caller-actor-type"
-	CallerActorSourceMetadataKey      = "x-wso2-caller-actor-source"
 	CallerActorExternalMetadataKey    = "x-wso2-caller-actor-external"
 	CallerActorSynthesisedMetadataKey = "x-wso2-caller-actor-synthesised"
 	CallerActorChainMetadataKey       = "x-wso2-caller-actor-chain"
@@ -2890,7 +2888,6 @@ func populateCallerAnalyticsMetadata(analyticsMetadata map[string]any, authChain
 		return
 	}
 	analyticsMetadata[CallerSubjectTypeMetadataKey] = string(c.SubjectType.Known())
-	analyticsMetadata[CallerSubjectSourceMetadataKey] = string(c.SubjectTypeSource.Known())
 	analyticsMetadata[CallerDelegationDepthMetadataKey] = strconv.Itoa(c.DelegationDepth)
 	analyticsMetadata[CallerExternalInChainMetadataKey] = strconv.FormatBool(c.ExternalInChain)
 	analyticsMetadata[CallerDelegationMetadataKey] = string(c.Delegation())
@@ -2907,7 +2904,6 @@ func populateCallerAnalyticsMetadata(analyticsMetadata map[string]any, authChain
 		analyticsMetadata[CallerActorIDMetadataKey] = c.Actor.Subject
 	}
 	analyticsMetadata[CallerActorTypeMetadataKey] = string(c.Actor.Type.Known())
-	analyticsMetadata[CallerActorSourceMetadataKey] = string(c.Actor.TypeSource.Known())
 	analyticsMetadata[CallerActorExternalMetadataKey] = strconv.FormatBool(c.Actor.External)
 	analyticsMetadata[CallerActorSynthesisedMetadataKey] = strconv.FormatBool(c.Actor.Synthesised)
 	chain := make([]actorChainEntry, 0, 1+len(c.ActorChain))

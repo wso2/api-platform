@@ -21,10 +21,10 @@ IdPs mark agents in different ways, so the setup depends on your IdP. This table
 
 | IdP | How the subject is marked | How the actor is marked | What to configure |
 |---|---|---|---|
-| WSO2 Identity Server 7.2+ / Asgardeo | `aut`: `AGENT`, `APPLICATION` or `APPLICATION_USER` | Not marked: `act` holds only `sub` | A [type mapping](#type-mappings) for the subject, and a [registry lookup](look-up-callers.md) for the actor |
-| ThunderID | `sub_type`: `agent` or `application`, only on `client_credentials` tokens; nothing on user tokens | Not marked: `act` holds `sub`, and `iss` for an external actor | A [type mapping](#type-mappings) for the subject, and a [registry lookup](look-up-callers.md) for the actor (and for users, with `notFoundMeans = "user"`, only while every application client still issues `sub_type`; see the [warning](look-up-callers.md#configure-it)) |
-| Auth0 (Auth0 for AI Agents) | `sub_profile`, space-separated, for example `"service ai_agent"` | `act.sub_profile`, same values | [Rules](#rules) with patterns, because one value can hold several words |
-| Okta (Okta for AI Agents) | `sub_profile` | `act.sub_profile`, space-separated, for example `"ai_agent web_app"` | An actor [rule](#rules) with a word pattern, because one value can hold several words |
+| WSO2 Identity Server 7.2+ / Asgardeo | `aut`: `AGENT`, `APPLICATION` or `APPLICATION_USER` | Not marked: `act` holds only `sub` | A [type mapping](#type-mappings) for the subject. The actor stays `unknown` |
+| ThunderID | `sub_type`: `agent` or `application`, only on `client_credentials` tokens; nothing on user tokens | Not marked: `act` holds `sub`, and `iss` for an external actor | A [type mapping](#type-mappings) for the subject, and optionally a last [rule](#rules) that types the remaining subjects `user`. The actor stays `unknown` |
+| Auth0 (Auth0 for AI Agents) | `sub_profile`, usually one word (`"user"`, `"ai_agent"`), sometimes several (`"service ai_agent"`) | `act.sub_profile`, same values | A [type mapping](#type-mappings) for the one-word values, or [rules](#rules) with word patterns to also catch combined values |
+| Okta (Okta for AI Agents) | `sub_profile` | `act.sub_profile`, usually `"ai_agent"`, sometimes several words (`"ai_agent web_app"`) | An actor [type mapping](#type-mappings) for `ai_agent`, or an actor [rule](#rules) with a word pattern to also catch combined values |
 | Microsoft Entra Agent ID | `xms_sub_fct`, space-separated numbers: `11` an agent identity (app-only tokens), `13` an agent's user account | No `act`. In a delegated token (`idtyp` is `user`) the agent is the client in `azp` (`appid` in v1 tokens), and `xms_act_fct` contains `11` (agent identity). `11` is also in the agent's own app-only tokens | [`actorFromClaims`](#idps-that-dont-issue-an-act-claim) limited to delegated tokens, and rules on `xms_act_fct` and `xms_sub_fct` |
 
 Sources:
@@ -37,10 +37,10 @@ Sources:
 Things to know about each:
 
 - **WSO2 Identity Server / Asgardeo.** `aut` is only in JWT access tokens. Its introspection response never reports `AGENT` and leaves out the delegation `act`, so use JWT access tokens for agents.
-- **ThunderID.** An administrator can remove `sub_type` from a client's tokens, so check that your agent clients still issue it.
+- **ThunderID.** An administrator can remove `sub_type` from a client's tokens, so check that your agent clients still issue it. User tokens carry no `sub_type`. To type users, add a last subject rule that matches any `sub` (`present = true`): it relies on every agent and application client issuing `sub_type`, because a client whose tokens lack it is typed `user`.
 - **Auth0.** Agent claims are in Early Access, and you turn them on per API (`agent_subject_claims: "auth0-v1"` on the resource server).
 - **Entra.** `xms_sub_fct` and `xms_act_fct` are optional claims: add them to your API's `optionalClaims.accessToken`, or they aren't issued. The delegated-token example below also needs `idtyp` in user tokens. By default Entra emits `idtyp` only in app-only tokens: add the `idtyp` optional claim to `optionalClaims.accessToken` with `additionalProperties: ["include_user_token"]`. Without it, delegated tokens get no actor and read as direct calls.
-- **Okta.** `act.sub_profile` can hold several words (`"ai_agent web_app"`), so match `ai_agent` as a word, not as the whole value.
+- **Auth0 and Okta.** `sub_profile` is usually one word, but can hold several (`"service ai_agent"`, `"ai_agent web_app"`). A mapping matches only the values you list; a rule with a word pattern matches every combination.
 
 **Only classify on claims your administrators control.** A token's signature proves that your IdP issued a claim, not who chose its value. Type and tier rules must read claims that the IdP sets itself or that only administrators can change: the vendor markers above, or a custom claim mapped from an attribute users can't edit. A claim mapped from a user-editable attribute (for example a Keycloak user-profile attribute that users may edit, or self-service profile fields in other IdPs) lets a user give their own token any type. Also check that the key manager accepts tokens only from the issuer, and where it applies the tenant, whose claims you trust. The markers in the table were checked for JWT access tokens from each vendor's own issuer, against the source code for WSO2 Identity Server and ThunderID and against the vendor's documentation for the others.
 
@@ -73,7 +73,7 @@ issuer = "https://idp.example.com"
 uri = "https://idp.example.com/oauth2/jwks"
 
   # The subject's type is in the top-level aut claim.
-  [policy_configurations.jwtauth_v1.keymanagers.caller.subjectType]
+  [policy_configurations.jwtauth_v1.keymanagers.caller.subjectTypeMap]
   claim       = "$.aut"
   agent       = ["AGENT"]
   application = ["APPLICATION"]
@@ -87,7 +87,7 @@ With this configuration:
 | Travel Assistant's own token | `agent-travel-42`, type `agent` | none | 0 |
 | Travel Assistant acting for Alice | `alice`, type `user` | `agent-travel-42`, type `unknown` | 1 |
 
-The actor stays `unknown` because nothing in the token says what `agent-travel-42` is. WSO2 Identity Server keeps its agents in a registry instead: to type the actor, add a [registry lookup](look-up-callers.md).
+The actor stays `unknown` because nothing in the token says what `agent-travel-42` is: WSO2 Identity Server doesn't mark the actor in `act`. A policy that adds protection should cover `unknown` actors too (see [Apply policies by caller](apply-policies-by-caller.md)).
 
 ## Claim paths
 
@@ -109,28 +109,34 @@ For `opaque-token-auth`, `$` is the root of the introspection response.
 When an IdP puts the type of a party in one claim, with one value per type, a **type mapping** says which claim, and which of its values mean which type. WSO2 Identity Server marks the subject with `aut`:
 
 ```toml
-  [policy_configurations.jwtauth_v1.keymanagers.caller.subjectType]
+  [policy_configurations.jwtauth_v1.keymanagers.caller.subjectTypeMap]
   claim       = "$.aut"
   agent       = ["AGENT"]
   application = ["APPLICATION"]
   user        = ["APPLICATION_USER"]
 ```
 
-The actor has a mapping of its own, `caller.actorType`, with the same keys. Its `claim` names the actor's claim by a path through `act`, for example `"$.act.sub_profile"`. Okta's `act.sub_profile` can hold several words, so Okta needs a [rule](#rules) instead.
+The actor has a mapping of its own, `caller.actorTypeMap`, with the same keys. Its `claim` names the actor's claim by a path through `act`. Auth0 and Okta mark an agent acting for a user with `act.sub_profile = "ai_agent"`:
+
+```toml
+  [policy_configurations.jwtauth_v1.keymanagers.caller.actorTypeMap]
+  claim = "$.act.sub_profile"
+  agent = ["ai_agent"]
+```
 
 | Key | Value |
 |---|---|
 | `claim` | The claim that holds the type, as a [path](#claim-paths). Required |
 | `agent`, `application`, `user` | The claim values that mean that type: 1 to 64 non-empty strings each. At least one of the three is required. A value can be listed under only one type |
 
-`caller.subjectType` types the subject and `caller.actorType` types the acting party. Comparison is exact and case-sensitive (`AGENT` is not `agent`); a number is compared in its shortest decimal form (`42`, `1.5`), and a boolean as `true` or `false`. If the claim is a list, the party gets a type only when every listed value it contains means the same type. A value that isn't listed, a missing claim or an object gives no type, and the [rules](#rules) are tried next.
+`caller.subjectTypeMap` types the subject and `caller.actorTypeMap` types the acting party. Comparison is exact and case-sensitive (`AGENT` is not `agent`); a number is compared in its shortest decimal form (`42`, `1.5`), and a boolean as `true` or `false`. If the claim is a list, the party gets a type only when every listed value it contains means the same type. A value that isn't listed, a missing claim or an object gives no type, and the [rules](#rules) are tried next.
 
-A mapping compares whole values. If your IdP can put several words in one value, as Auth0 (`"service ai_agent"`) and Okta (`"ai_agent web_app"`) do, use rules with patterns instead.
+A mapping compares whole values. A value with several words, such as Auth0's `"service ai_agent"` or Okta's `"ai_agent web_app"`, matches only if you list it exactly; a value you didn't list leaves the party `unknown`. To catch every combination, use [rules](#rules) with word patterns instead.
 
 None of the IdPs in the table above sends its type marker as a JSON list. A list appears only when you type callers from a claim you configured yourself, for example a Keycloak user-attribute mapper with **Multivalued** on, which gives `"caller_kind": ["agent", "travel"]`. Make sure users can't edit such an attribute (in Keycloak's user profile, don't give users edit permission on it); see [Only classify on claims your administrators control](#what-your-idp-needs). With a mapping of `agent = ["agent"]` and `user = ["user"]`, that list gives `agent`, because `travel` isn't listed. A list such as `["agent", "user"]` is ambiguous, so the mapping gives no type: the [rules](#rules) decide, and with none matching the party is `unknown`. The gateway doesn't pick one for you. To make `agent` win, add a rule; a rule matches a list when any element matches:
 
 ```toml
-  [[policy_configurations.jwtauth_v1.keymanagers.caller.subject]]
+  [[policy_configurations.jwtauth_v1.keymanagers.caller.subjectTypeRules]]
   type  = "agent"
   match = [ { claim = "$.caller_kind", values = ["agent"] } ]
 ```
@@ -158,22 +164,22 @@ Details:
 
 A **rule** is a `type` (`user`, `agent` or `application`) and a `match` list of 1 to 8 conditions. A rule holds when all its conditions hold. Rules are tested **in order**, and the **first rule that holds wins**.
 
-Auth0 describes both parties with `sub_profile`, and one value can hold several words, for example `"sub_profile": "user"` at the top level and `"sub_profile": "service ai_agent"` inside `act` ([Agent identity in tokens](https://auth0.com/docs/ai-agents-mcp/agent-as-principal/agent-identity-in-tokens)). Rules with patterns handle that:
+Auth0 describes both parties with `sub_profile`. The value is usually one word (`"user"` at the top level, `"ai_agent"` inside `act`), but can hold several, for example `"service ai_agent"` for an MCP server that acts as an agent ([Agent identity in tokens](https://auth0.com/docs/ai-agents-mcp/agent-as-principal/agent-identity-in-tokens), [On-behalf-of token exchange](https://auth0.com/docs/api/authentication/on-behalf-of-token-exchange/get-token)). Rules with word patterns handle every combination:
 
 ```toml
-  [[policy_configurations.jwtauth_v1.keymanagers.caller.subject]]
+  [[policy_configurations.jwtauth_v1.keymanagers.caller.subjectTypeRules]]
   type  = "agent"
   match = [ { claim = "$.sub_profile", pattern = "(^| )ai_agent( |$)" } ]
-  [[policy_configurations.jwtauth_v1.keymanagers.caller.subject]]
+  [[policy_configurations.jwtauth_v1.keymanagers.caller.subjectTypeRules]]
   type  = "user"
   match = [ { claim = "$.sub_profile", pattern = "(^| )user( |$)" } ]
-  [[policy_configurations.jwtauth_v1.keymanagers.caller.subject]]
+  [[policy_configurations.jwtauth_v1.keymanagers.caller.subjectTypeRules]]
   type  = "application"
   match = [ { claim = "$.sub_profile", pattern = "(^| )(service|browser_app|native_app)( |$)" } ]
-  [[policy_configurations.jwtauth_v1.keymanagers.caller.actor]]
+  [[policy_configurations.jwtauth_v1.keymanagers.caller.actorTypeRules]]
   type  = "agent"
   match = [ { claim = "$.act.sub_profile", pattern = "(^| )ai_agent( |$)" } ]
-  [[policy_configurations.jwtauth_v1.keymanagers.caller.actor]]
+  [[policy_configurations.jwtauth_v1.keymanagers.caller.actorTypeRules]]
   type  = "application"
   match = [ { claim = "$.act.sub_profile", pattern = "(^| )(service|browser_app|native_app)( |$)" } ]
 ```
@@ -183,20 +189,20 @@ Auth0 describes both parties with `sub_profile`, and one value can hold several 
 Okta marks the actor the same way, inside `act` ([Secure a Tines AI agent](https://developer.okta.com/docs/guides/ai-agent-secure-tines/main/) shows `"sub_profile": "ai_agent web_app"`). Match `ai_agent` as a word, so both `"ai_agent"` and `"ai_agent web_app"` give `agent`:
 
 ```toml
-  [[policy_configurations.jwtauth_v1.keymanagers.caller.actor]]
+  [[policy_configurations.jwtauth_v1.keymanagers.caller.actorTypeRules]]
   type  = "agent"
   match = [ { claim = "$.act.sub_profile", pattern = "(^| )ai_agent( |$)" } ]
 ```
 
 | Block | Types | Maximum rules |
 |---|---|---|
-| `caller.subject` | The subject | 32 |
-| `caller.actor` | The acting party (the outermost actor) | 32 |
+| `caller.subjectTypeRules` | The subject | 32 |
+| `caller.actorTypeRules` | The acting party (the outermost actor) | 32 |
 | `caller.trustTiers` | Names the caller's tier (see [Trust tiers](#trust-tiers)) | 32 |
 
 Every rule reads the whole token: a condition on the actor's own claims names the `act` object in its path (`$.act.sub_profile`), and a rule can also test top-level claims, as the [Entra example](#idps-that-dont-issue-an-act-claim) does. You can't write a rule for `unknown`; that is what a party is when nothing applies.
 
-If you write both a mapping and rules for the same party, the mapping is tried first, and the rules only when it gives no type. A party typed by a mapping or a rule has the source `claim`.
+If you write both a mapping and rules for the same party, the mapping is tried first, and the rules only when it gives no type.
 
 ### Nested chains
 
@@ -206,9 +212,9 @@ When an agent hands work to another agent, the token nests `act` claims. Thunder
 { "sub": "alice", "act": { "sub": "planner-agent", "act": { "sub": "booking-agent" } } }
 ```
 
-Here the actor is `planner-agent`, `booking-agent` is an inner actor, and the depth is 2. Mappings and rules type the acting party only. Inner actors are never typed or looked up; analytics lists every actor in `actor_chain` with its `sub` and, when the `act` object has one, its `iss`. This follows RFC 8693 §4.1: only the current actor (with the subject and the token's top-level claims) counts for access control, and prior actors are informational. The gateway also reports facts about the whole chain (`caller.ExternalInChain`, the `externalInChain` tier condition and `caller.Depth`) as an extension beyond the RFC; see [Use the chain only as a gateway extension](#use-the-chain-only-as-a-gateway-extension).
+Here the actor is `planner-agent`, `booking-agent` is an inner actor, and the depth is 2. Mappings and rules type the acting party only. Inner actors are never typed; analytics lists every actor in `actor_chain` with its `sub` and, when the `act` object has one, its `iss`. This follows RFC 8693 §4.1: only the current actor (with the subject and the token's top-level claims) counts for access control, and prior actors are informational. The gateway also reports facts about the whole chain (`caller.ExternalInChain`, the `externalInChain` tier condition and `caller.Depth`) as an extension beyond the RFC; see [Use the chain only as a gateway extension](#use-the-chain-only-as-a-gateway-extension).
 
-The gateway reads at most 10 levels. A deeper chain is cut at 10 and reported as **truncated**.
+The gateway reads at most 10 levels. A deeper chain is cut at 10: it is still a delegated call, with `ChainTruncated` (`caller.Truncated` in conditions) set to `true`.
 
 ### Malformed `act` claims
 
@@ -235,8 +241,6 @@ Tiers are labels: the first tier that matches names the caller, and nothing stop
 
 Tier rules are gateway-wide for each key manager. Every API that trusts the key manager sees the same tier names, so two teams that share one IdP on one gateway can't each define their own tiers. Express per-API treatment in each API's [`executionCondition`](apply-policies-by-caller.md) instead.
 
-Tiers are decided before any [registry lookup](look-up-callers.md), so a tier condition can't depend on a type the registry returns. Read the type's source the same way: `lookup_not_found` means the operator chose what a 404 means, not that the IdP asserted the type.
-
 ### Use the chain only as a gateway extension
 
 RFC 8693 §4.1 counts only the subject, the current actor and the token's top-level claims for access control; prior actors are informational. `externalInChain`, `caller.ExternalInChain`, `caller.Depth`, `caller.Truncated` and claim paths into a nested `act` (`$.act.act.sub`) go beyond that profile: they look at the delegation history. The gateway always reports these values. Using them to decide access is your choice, and such a decision is a gateway extension, not RFC 8693 behaviour.
@@ -251,9 +255,9 @@ Tier names use lower-case letters, digits and `-`, up to 64 characters, and are 
 
 ## External actors
 
-An actor is external when its `act` object has an `iss` different from the token's `iss` (a single trailing `/` is ignored when comparing). ThunderID, for example, writes `act.iss` when the actor came from another IdP or from an actor token issued elsewhere. External actors are never looked up in your registry.
+An actor is external when its `act` object has an `iss` different from the token's `iss` (a single trailing `/` is ignored when comparing). ThunderID, for example, writes `act.iss` when the actor came from another IdP or from an actor token issued elsewhere.
 
-An actor without `act.iss` is taken to come from the token's issuer: it isn't external, and it can be looked up. IdPs usually leave out `act.iss` for actors they issued themselves; the Auth0, Okta and WSO2 Identity Server tokens shown in their documentation have none.
+An actor without `act.iss` is taken to come from the token's issuer: it isn't external. IdPs usually leave out `act.iss` for actors they issued themselves; the Auth0, Okta and WSO2 Identity Server tokens shown in their documentation have none.
 
 Every case, for a token issued by `https://thunder.example.com`:
 
@@ -265,7 +269,7 @@ Every case, for a token issued by `https://thunder.example.com`:
 | No `act` | No | A direct call has no actor |
 | An actor built by [`actorFromClaims`](#idps-that-dont-issue-an-act-claim) | No | A built actor has no issuer of its own |
 | `act` is unreadable, for example a plain string | No | The actor is malformed, so there is no issuer to compare |
-| The token has no `iss` | No | There is nothing to compare against. The actor isn't looked up either |
+| The token has no `iss` | No | There is nothing to compare against |
 | `act: { sub: "planner-agent", act: { sub: "booking-bot", iss: "https://idp.acme.com" } }` | No, but `caller.ExternalInChain` is `true` | Only the acting party (`planner-agent`) counts for `ExternalActor`; `ExternalInChain` covers inner actors too |
 
 For `opaque-token-auth`, the token's issuer is the introspection response's `iss`, or the provider's configured `issuer` when the response has none.
@@ -296,18 +300,18 @@ Microsoft calls only the first a delegated call. `11` in `xms_act_fct` alone doe
     { claim = "$.xms_act_fct", pattern = "(^| )11( |$)" },
   ]
 
-  [[policy_configurations.jwtauth_v1.keymanagers.caller.actor]]
+  [[policy_configurations.jwtauth_v1.keymanagers.caller.actorTypeRules]]
   type  = "agent"
   match = [ { claim = "$.xms_act_fct", pattern = "(^| )11( |$)" } ]
 
-  [[policy_configurations.jwtauth_v1.keymanagers.caller.subject]]
+  [[policy_configurations.jwtauth_v1.keymanagers.caller.subjectTypeRules]]
   type  = "agent"
   match = [ { claim = "$.xms_sub_fct", pattern = "(^| )(11|13)( |$)" } ]
 ```
 
 With this configuration:
 
-- **Delegated:** the actor is the agent (typed `agent`), and the call is delegated. The user stays untyped unless you type users, for example with a [registry lookup](look-up-callers.md).
+- **Delegated:** the actor is the agent (typed `agent`), and the call is delegated. The user stays `unknown` unless you add a subject rule for it after the agent rule, for example `type = "user"` with `{ claim = "$.idtyp", values = ["user"] }`.
 - **App-only:** no actor is created (`idtyp` is `app`), and the subject rule types the agent's service principal `agent`: the agent is calling for itself.
 - **Agent user account:** the token is a user token (`idtyp` is `user`) with `11` in `xms_act_fct`, so an actor is created as well: the agent identity acting for its own user account. The subject rule types the account `agent` (`13` in `xms_sub_fct`), so both parties are agents, `caller.ActingType` is `agent` and `caller.User` is empty. Microsoft says `idtyp` alone doesn't tell a person from an agent's user account; `xms_sub_fct` does.
 
@@ -315,7 +319,7 @@ The example is for v2 access tokens (`api.requestedAccessTokenVersion = 2` in yo
 
 When the token has no `act`, all the `match` conditions hold, and the `claim` value is a non-empty string different from `sub`, the gateway creates an actor with that value as its id. The call counts as delegated (depth 1) and the actor is marked **synthesised**, so you can tell it apart from a real `act` chain.
 
-Both `claim` and `match` are required. Choose `match` so it holds only for delegated tokens: without it, every token whose `azp` differs from `sub` (an ordinary application acting for a user, or an agent's app-only token) would become delegated. An actor created by mistake doesn't make the subject a user: the subject's type still comes only from its own mappings, rules or lookup. Entra's facet values come in any order and can include undocumented ones, so match `11` as a word, as above.
+Both `claim` and `match` are required. Choose `match` so it holds only for delegated tokens: without it, every token whose `azp` differs from `sub` (an ordinary application acting for a user, or an agent's app-only token) would become delegated. An actor created by mistake doesn't make the subject a user: the subject's type still comes only from its own mappings or rules. Entra's facet values come in any order and can include undocumented ones, so match `11` as a word, as above.
 
 ## Opaque tokens
 
@@ -328,7 +332,7 @@ An introspection response doesn't always carry what the JWT carries. WSO2 Identi
 name = "example-introspection"
 # ... the provider's existing settings ...
 
-  [policy_configurations.opaquetokenauth_v1.introspectionproviders.caller.subjectType]
+  [policy_configurations.opaquetokenauth_v1.introspectionproviders.caller.subjectTypeMap]
   claim       = "$.aut"
   application = ["APPLICATION"]
   user        = ["APPLICATION_USER"]
@@ -366,8 +370,7 @@ A table is refused when, for example:
 - a tier name is repeated, uses characters other than `a-z`, `0-9` and `-`, or is `none` (reserved for callers that match no tier);
 - `actorFromClaims` lacks `claim` or `match`;
 - a number in the table is not finite;
-- two key managers have the same `name` and either has a `caller` table;
-- a `lookup` setting is invalid (see [Look up callers in an agent registry](look-up-callers.md#settings)).
+- two key managers have the same `name` and either has a `caller` table.
 
 **Roll out `caller` changes carefully.** The gateway compiles the `caller` tables when the authentication policy handles its first token (in `jwt-auth`, the first token whose signature verifies), so until then `policy_engine_caller_config_invalid` reports nothing, and a mistake reaches every replica in a rolling deployment. When you change a `caller` table:
 
@@ -397,6 +400,6 @@ A key manager **without an `issuer`** can verify tokens from any issuer, so it o
    trustTier   = "$ctx:caller.trust_tier"
    ```
 
-4. At debug log level, the gateway logs one line per classification with the types, sources, depth, tier and key manager (no ids and no tokens).
+4. At debug log level, the gateway logs one line per classification with the types, depth, tier and key manager (no ids and no tokens).
 
-If a party you expected to be typed is `unknown` with source `none`, neither a mapping value nor a rule applied: compare the token's claims with your paths and values. Remember that every path starts at the token root, so a claim inside `act` is `$.act.<name>`.
+If a party you expected to be typed is `unknown`, neither a mapping value nor a rule applied: compare the token's claims with your paths and values. Remember that every path starts at the token root, so a claim inside `act` is `$.act.<name>`.

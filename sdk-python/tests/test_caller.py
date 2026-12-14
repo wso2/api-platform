@@ -30,7 +30,6 @@ from apip_sdk_core import (  # noqa: E402
     CallerContext,
     CallerType,
     Delegation,
-    TypeSource,
     caller_layer,
     resolve_caller,
 )
@@ -68,15 +67,17 @@ class CallerPropertiesTest(unittest.TestCase):
         # An empty or unknown value reads as unknown, never as free text.
         self.assertIs(CallerType.UNKNOWN, CallerContext(subject_type="").acting_type)  # type: ignore[arg-type]
         self.assertIs(CallerType.UNKNOWN, CallerType("robot"))
-        self.assertIs(TypeSource.NONE, TypeSource(""))
         self.assertEqual("agent", str(CallerType.AGENT))
 
     def test_delegation(self):
         self.assertIs(Delegation.DIRECT, CallerContext().delegation)
         self.assertIs(Delegation.DELEGATED, CallerContext(delegated=True, actor=agent("a")).delegation)
         self.assertIs(Delegation.SYNTHESISED, CallerContext(delegated=True, actor=agent("a", synthesised=True)).delegation)
-        self.assertIs(Delegation.TRUNCATED, CallerContext(delegated=True, chain_truncated=True, actor=agent("a", synthesised=True)).delegation)
-        self.assertIs(Delegation.MALFORMED, CallerContext(delegated=True, chain_truncated=True, actor=ActorInfo(malformed=True)).delegation)
+        self.assertIs(Delegation.MALFORMED, CallerContext(delegated=True, actor=ActorInfo(malformed=True)).delegation)
+        # A cut chain is still delegated; chain_truncated says it was cut.
+        self.assertIs(Delegation.DELEGATED, CallerContext(delegated=True, chain_truncated=True, actor=agent("a")).delegation)
+        # A malformed act wins over a synthesised actor.
+        self.assertIs(Delegation.MALFORMED, CallerContext(delegated=True, actor=ActorInfo(malformed=True, synthesised=True)).delegation)
 
 
 class CallerLayerTest(unittest.TestCase):

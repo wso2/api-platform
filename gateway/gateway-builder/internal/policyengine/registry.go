@@ -44,10 +44,11 @@ type PolicyImport struct {
 }
 
 // declaredNames lists the property names a policy declares under parameters or
-// systemParameters; empty (never nil) when it declares none.
-func declaredNames(p *types.DiscoveredPolicy, system bool) []string {
+// systemParameters; empty (never nil) when it declares none. It fails for a schema whose
+// names can't all be read: the engine would drop every parameter the list missed.
+func declaredNames(p *types.DiscoveredPolicy, system bool) ([]string, error) {
 	if p.Definition == nil {
-		return []string{}
+		return []string{}, nil
 	}
 	schema, kind := p.Definition.Parameters, "parameters"
 	if system {
@@ -60,7 +61,22 @@ func declaredNames(p *types.DiscoveredPolicy, system bool) []string {
 		slog.Warn("Policy parameter schema refers to another document; parameters declared there are not passed from APIs",
 			"policy", p.Name, "version", p.Version, "schema", kind)
 	}
-	return policy.PropertyNames(schema)
+	names, err := policy.PropertyNames(schema)
+	if err != nil {
+		return nil, fmt.Errorf("policy %s %s: %s: %w", p.Name, p.Version, kind, err)
+	}
+	return names, nil
+}
+
+// declaredParameterNames returns the names declared under parameters and systemParameters.
+func declaredParameterNames(p *types.DiscoveredPolicy) (params, system []string, err error) {
+	if params, err = declaredNames(p, false); err != nil {
+		return nil, nil, err
+	}
+	if system, err = declaredNames(p, true); err != nil {
+		return nil, nil, err
+	}
+	return params, system, nil
 }
 
 // externalRef returns the first $ref in schema that points outside it, or "".
@@ -99,14 +115,18 @@ func GeneratePluginRegistry(policies []*types.DiscoveredPolicy, srcDir string) (
 	var pythonPolicies []PolicyImport
 
 	for _, p := range policies {
+		paramNames, systemNames, err := declaredParameterNames(p)
+		if err != nil {
+			return "", err
+		}
 		if p.Runtime == "python" {
 			pythonPolicies = append(pythonPolicies, PolicyImport{
 				Name:                 p.Name,
 				Version:              p.Version,
 				ImportAlias:          generateImportAlias(p.Name, p.Version),
 				SystemParameters:     p.SystemParameters,
-				ParameterNames:       declaredNames(p, false),
-				SystemParameterNames: declaredNames(p, true),
+				ParameterNames:       paramNames,
+				SystemParameterNames: systemNames,
 				Runtime:              "python",
 			})
 		} else {
@@ -127,8 +147,8 @@ func GeneratePluginRegistry(policies []*types.DiscoveredPolicy, srcDir string) (
 				ImportPath:           importPath,
 				ImportAlias:          importAlias,
 				SystemParameters:     p.SystemParameters,
-				ParameterNames:       declaredNames(p, false),
-				SystemParameterNames: declaredNames(p, true),
+				ParameterNames:       paramNames,
+				SystemParameterNames: systemNames,
 				Runtime:              "go",
 			})
 		}

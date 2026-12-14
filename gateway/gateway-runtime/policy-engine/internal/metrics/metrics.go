@@ -100,14 +100,9 @@ var (
 	CorrelationStoreEvictionsTotal CounterVec
 
 	// Agent identity (caller context).
-	PolicyParamsDroppedTotal    CounterVec
-	CallerClassificationsTotal  CounterVec
-	CallerLookupsTotal          CounterVec
-	CallerLookupDurationSeconds HistogramVec
-	CallerConfigInvalid         GaugeVec
-	CallerLookupBreakerOpen     GaugeVec
-	// CallerLookupCacheEvictionsTotal counts unexpired lookup answers dropped for lack of room.
-	CallerLookupCacheEvictionsTotal CounterVec
+	PolicyParamsDroppedTotal   CounterVec
+	CallerClassificationsTotal CounterVec
+	CallerConfigInvalid        GaugeVec
 
 	// Authorization decisions.
 	AuthzDecisionsTotal CounterVec
@@ -527,24 +522,7 @@ func initMetrics() {
 			Name:      "caller_classifications_total",
 			Help:      "Requests whose auth policy set a caller context, by caller classification",
 		},
-		[]string{"policy_name", "subject_type", "subject_source", "actor_type", "actor_source", "trust_tier", "delegation", "external_in_chain"},
-	)
-	CallerLookupsTotal = newCounterVec(
-		prometheus.CounterOpts{
-			Namespace: namespace,
-			Name:      "caller_lookups_total",
-			Help:      "Agent-registry lookup outcomes per party",
-		},
-		[]string{"policy_name", "key_manager", "party", "outcome"},
-	)
-	CallerLookupDurationSeconds = newHistogramVec(
-		prometheus.HistogramOpts{
-			Namespace: namespace,
-			Name:      "caller_lookup_duration_seconds",
-			Help:      "Duration of remote agent-registry lookups",
-			Buckets:   []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2},
-		},
-		[]string{"key_manager", "outcome"},
+		[]string{"policy_name", "subject_type", "actor_type", "trust_tier", "delegation", "external_in_chain"},
 	)
 	CallerConfigInvalid = newGaugeVec(
 		prometheus.GaugeOpts{
@@ -553,22 +531,6 @@ func initMetrics() {
 			Help:      "1 when a key manager or introspection provider is refused for an invalid caller configuration",
 		},
 		[]string{"policy_name", "key_manager"},
-	)
-	CallerLookupBreakerOpen = newGaugeVec(
-		prometheus.GaugeOpts{
-			Namespace: namespace,
-			Name:      "caller_lookup_breaker_open",
-			Help:      "1 while a key manager's agent-registry lookup breaker is open",
-		},
-		[]string{"key_manager"},
-	)
-	CallerLookupCacheEvictionsTotal = newCounterVec(
-		prometheus.CounterOpts{
-			Namespace: namespace,
-			Name:      "caller_lookup_cache_evictions_total",
-			Help:      "Unexpired agent-registry lookup answers dropped to make room; a steady increase means lookup.maxEntries is too small",
-		},
-		[]string{"key_manager"},
 	)
 	AuthzDecisionsTotal = newCounterVec(
 		prometheus.CounterOpts{
@@ -696,11 +658,7 @@ func initRegistry() {
 	registerCounterVec(CorrelationStoreEvictionsTotal)
 	registerCounterVec(PolicyParamsDroppedTotal)
 	registerCounterVec(CallerClassificationsTotal)
-	registerCounterVec(CallerLookupsTotal)
-	registerHistogramVec(CallerLookupDurationSeconds)
 	registerGaugeVec(CallerConfigInvalid)
-	registerGaugeVec(CallerLookupBreakerOpen)
-	registerCounterVec(CallerLookupCacheEvictionsTotal)
 	registerCounterVec(AuthzDecisionsTotal)
 
 	registerCounterVec(ResolutionFailuresTotal)

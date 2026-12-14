@@ -1643,7 +1643,7 @@ insecure_skip_verify = false
 # decidedBy = "$ctx:authorization.policy + ' ' + authorization.policy_version"
 # decisions = "$ctx:authorization.decisions"          # every decision, with its details (a JSON list)
 # decisionsOmitted = "$ctx:authorization.decisions_omitted"  # decisions missing from that list; 0 when complete
-# delegation = "$ctx:caller.delegation"             # direct | delegated | synthesised | truncated | malformed
+# delegation = "$ctx:caller.delegation"             # direct | delegated | synthesised | malformed
 
 # =============================================================================
 # POLICY CONFIGURATIONS

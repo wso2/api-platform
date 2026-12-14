@@ -2091,12 +2091,10 @@ type ActorInfo struct {
 	Subject       string                 `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
 	Issuer        string                 `protobuf:"bytes,2,opt,name=issuer,proto3" json:"issuer,omitempty"`
 	ClientId      string                 `protobuf:"bytes,3,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
-	Type          string                 `protobuf:"bytes,4,opt,name=type,proto3" json:"type,omitempty"`                               // user | agent | application | unknown
-	TypeSource    string                 `protobuf:"bytes,5,opt,name=type_source,json=typeSource,proto3" json:"type_source,omitempty"` // claim | lookup | lookup_not_found | none
-	External      bool                   `protobuf:"varint,6,opt,name=external,proto3" json:"external,omitempty"`
-	Malformed     bool                   `protobuf:"varint,7,opt,name=malformed,proto3" json:"malformed,omitempty"`
-	Synthesised   bool                   `protobuf:"varint,8,opt,name=synthesised,proto3" json:"synthesised,omitempty"`
-	Lookup        string                 `protobuf:"bytes,9,opt,name=lookup,proto3" json:"lookup,omitempty"` // lookup outcome; outermost actor only
+	Type          string                 `protobuf:"bytes,4,opt,name=type,proto3" json:"type,omitempty"` // user | agent | application | unknown
+	External      bool                   `protobuf:"varint,5,opt,name=external,proto3" json:"external,omitempty"`
+	Malformed     bool                   `protobuf:"varint,6,opt,name=malformed,proto3" json:"malformed,omitempty"`
+	Synthesised   bool                   `protobuf:"varint,7,opt,name=synthesised,proto3" json:"synthesised,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2159,13 +2157,6 @@ func (x *ActorInfo) GetType() string {
 	return ""
 }
 
-func (x *ActorInfo) GetTypeSource() string {
-	if x != nil {
-		return x.TypeSource
-	}
-	return ""
-}
-
 func (x *ActorInfo) GetExternal() bool {
 	if x != nil {
 		return x.External
@@ -2187,29 +2178,20 @@ func (x *ActorInfo) GetSynthesised() bool {
 	return false
 }
 
-func (x *ActorInfo) GetLookup() string {
-	if x != nil {
-		return x.Lookup
-	}
-	return ""
-}
-
 // CallerContext mirrors the SDK's policy.CallerContext.
 type CallerContext struct {
-	state             protoimpl.MessageState `protogen:"open.v1"`
-	SubjectType       string                 `protobuf:"bytes,1,opt,name=subject_type,json=subjectType,proto3" json:"subject_type,omitempty"`
-	SubjectTypeSource string                 `protobuf:"bytes,2,opt,name=subject_type_source,json=subjectTypeSource,proto3" json:"subject_type_source,omitempty"`
-	Actor             *ActorInfo             `protobuf:"bytes,3,opt,name=actor,proto3" json:"actor,omitempty"`
-	ActorChain        []*ActorInfo           `protobuf:"bytes,4,rep,name=actor_chain,json=actorChain,proto3" json:"actor_chain,omitempty"`
-	Delegated         bool                   `protobuf:"varint,5,opt,name=delegated,proto3" json:"delegated,omitempty"`
-	DelegationDepth   int32                  `protobuf:"varint,6,opt,name=delegation_depth,json=delegationDepth,proto3" json:"delegation_depth,omitempty"`
-	ChainTruncated    bool                   `protobuf:"varint,7,opt,name=chain_truncated,json=chainTruncated,proto3" json:"chain_truncated,omitempty"`
-	ExternalInChain   bool                   `protobuf:"varint,8,opt,name=external_in_chain,json=externalInChain,proto3" json:"external_in_chain,omitempty"`
-	TrustTier         string                 `protobuf:"bytes,9,opt,name=trust_tier,json=trustTier,proto3" json:"trust_tier,omitempty"`
-	KeyManager        string                 `protobuf:"bytes,10,opt,name=key_manager,json=keyManager,proto3" json:"key_manager,omitempty"`
-	SubjectLookup     string                 `protobuf:"bytes,11,opt,name=subject_lookup,json=subjectLookup,proto3" json:"subject_lookup,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	SubjectType     string                 `protobuf:"bytes,1,opt,name=subject_type,json=subjectType,proto3" json:"subject_type,omitempty"`
+	Actor           *ActorInfo             `protobuf:"bytes,2,opt,name=actor,proto3" json:"actor,omitempty"`
+	ActorChain      []*ActorInfo           `protobuf:"bytes,3,rep,name=actor_chain,json=actorChain,proto3" json:"actor_chain,omitempty"`
+	Delegated       bool                   `protobuf:"varint,4,opt,name=delegated,proto3" json:"delegated,omitempty"`
+	DelegationDepth int32                  `protobuf:"varint,5,opt,name=delegation_depth,json=delegationDepth,proto3" json:"delegation_depth,omitempty"`
+	ChainTruncated  bool                   `protobuf:"varint,6,opt,name=chain_truncated,json=chainTruncated,proto3" json:"chain_truncated,omitempty"`
+	ExternalInChain bool                   `protobuf:"varint,7,opt,name=external_in_chain,json=externalInChain,proto3" json:"external_in_chain,omitempty"`
+	TrustTier       string                 `protobuf:"bytes,8,opt,name=trust_tier,json=trustTier,proto3" json:"trust_tier,omitempty"`
+	KeyManager      string                 `protobuf:"bytes,9,opt,name=key_manager,json=keyManager,proto3" json:"key_manager,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *CallerContext) Reset() {
@@ -2245,13 +2227,6 @@ func (*CallerContext) Descriptor() ([]byte, []int) {
 func (x *CallerContext) GetSubjectType() string {
 	if x != nil {
 		return x.SubjectType
-	}
-	return ""
-}
-
-func (x *CallerContext) GetSubjectTypeSource() string {
-	if x != nil {
-		return x.SubjectTypeSource
 	}
 	return ""
 }
@@ -2308,13 +2283,6 @@ func (x *CallerContext) GetTrustTier() string {
 func (x *CallerContext) GetKeyManager() string {
 	if x != nil {
 		return x.KeyManager
-	}
-	return ""
-}
-
-func (x *CallerContext) GetSubjectLookup() string {
-	if x != nil {
-		return x.SubjectLookup
 	}
 	return ""
 }
@@ -5726,34 +5694,28 @@ const file_proto_python_executor_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\bR\x05value:\x028\x01\x1a=\n" +
 	"\x0fPropertiesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x83\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xca\x01\n" +
 	"\tActorInfo\x12\x18\n" +
 	"\asubject\x18\x01 \x01(\tR\asubject\x12\x16\n" +
 	"\x06issuer\x18\x02 \x01(\tR\x06issuer\x12\x1b\n" +
 	"\tclient_id\x18\x03 \x01(\tR\bclientId\x12\x12\n" +
-	"\x04type\x18\x04 \x01(\tR\x04type\x12\x1f\n" +
-	"\vtype_source\x18\x05 \x01(\tR\n" +
-	"typeSource\x12\x1a\n" +
-	"\bexternal\x18\x06 \x01(\bR\bexternal\x12\x1c\n" +
-	"\tmalformed\x18\a \x01(\bR\tmalformed\x12 \n" +
-	"\vsynthesised\x18\b \x01(\bR\vsynthesised\x12\x16\n" +
-	"\x06lookup\x18\t \x01(\tR\x06lookup\"\xf0\x03\n" +
+	"\x04type\x18\x04 \x01(\tR\x04type\x12\x1a\n" +
+	"\bexternal\x18\x05 \x01(\bR\bexternal\x12\x1c\n" +
+	"\tmalformed\x18\x06 \x01(\bR\tmalformed\x12 \n" +
+	"\vsynthesised\x18\a \x01(\bR\vsynthesised\"\x99\x03\n" +
 	"\rCallerContext\x12!\n" +
-	"\fsubject_type\x18\x01 \x01(\tR\vsubjectType\x12.\n" +
-	"\x13subject_type_source\x18\x02 \x01(\tR\x11subjectTypeSource\x12=\n" +
-	"\x05actor\x18\x03 \x01(\v2'.wso2.gateway.python.v1alpha2.ActorInfoR\x05actor\x12H\n" +
-	"\vactor_chain\x18\x04 \x03(\v2'.wso2.gateway.python.v1alpha2.ActorInfoR\n" +
+	"\fsubject_type\x18\x01 \x01(\tR\vsubjectType\x12=\n" +
+	"\x05actor\x18\x02 \x01(\v2'.wso2.gateway.python.v1alpha2.ActorInfoR\x05actor\x12H\n" +
+	"\vactor_chain\x18\x03 \x03(\v2'.wso2.gateway.python.v1alpha2.ActorInfoR\n" +
 	"actorChain\x12\x1c\n" +
-	"\tdelegated\x18\x05 \x01(\bR\tdelegated\x12)\n" +
-	"\x10delegation_depth\x18\x06 \x01(\x05R\x0fdelegationDepth\x12'\n" +
-	"\x0fchain_truncated\x18\a \x01(\bR\x0echainTruncated\x12*\n" +
-	"\x11external_in_chain\x18\b \x01(\bR\x0fexternalInChain\x12\x1d\n" +
+	"\tdelegated\x18\x04 \x01(\bR\tdelegated\x12)\n" +
+	"\x10delegation_depth\x18\x05 \x01(\x05R\x0fdelegationDepth\x12'\n" +
+	"\x0fchain_truncated\x18\x06 \x01(\bR\x0echainTruncated\x12*\n" +
+	"\x11external_in_chain\x18\a \x01(\bR\x0fexternalInChain\x12\x1d\n" +
 	"\n" +
-	"trust_tier\x18\t \x01(\tR\ttrustTier\x12\x1f\n" +
-	"\vkey_manager\x18\n" +
-	" \x01(\tR\n" +
-	"keyManager\x12%\n" +
-	"\x0esubject_lookup\x18\v \x01(\tR\rsubjectLookup\"\xf2\x02\n" +
+	"trust_tier\x18\b \x01(\tR\ttrustTier\x12\x1f\n" +
+	"\vkey_manager\x18\t \x01(\tR\n" +
+	"keyManager\"\xf2\x02\n" +
 	"\x14RequestHeaderContext\x12?\n" +
 	"\aheaders\x18\x01 \x01(\v2%.wso2.gateway.python.v1alpha2.HeadersR\aheaders\x12\x12\n" +
 	"\x04path\x18\x02 \x01(\tR\x04path\x12\x16\n" +

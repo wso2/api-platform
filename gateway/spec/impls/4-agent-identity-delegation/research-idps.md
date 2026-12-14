@@ -14,6 +14,8 @@ Research date: 2026-12-10. Every external claim carries a URL plus a short quote
 - `DOCS` = `https://github.com/wso2/docs-is/blob/37c8411eade641ac2ef7766e6397f9f727087435/en/includes/guides/agentic-ai/ai-agents/`
 - The is.docs.wso2.com and Asgardeo doc URLs 301-redirect today, so the docs-is GitHub source is quoted instead.
 
+WSO2 IS / Asgardeo and ThunderID put no type in `act` today; both teams have said they will add the actor's type to `act`, as Auth0 does. Column (d) records each IdP's agent API for reference; the gateway types callers from token claims only (`spec.md` D9).
+
 ---
 
 ## 0. Summary matrix
@@ -184,7 +186,7 @@ Raw MCP source: https://github.com/modelcontextprotocol/modelcontextprotocol/tre
 | 2 | ThunderID PR #6734 `act.sub_valid_until` "open, not merged" (05-thunder). | **Merged 2026-12-07** on main (not in 2.0.0-m2). | `act` now has a non-identity member; parsers must tolerate it. Issue #7258 (`act.sub_type`) is still open. |
 | 3 | WSO2 IS: introspection is implicitly equivalent to the JWT; "opaque goes to opaque-token-auth". | Introspection `aut` comes from the token type (**never `AGENT`**). The agent `act` is **not returned**; only impersonation `act` comes back, as a string. | For IS opaque tokens the gateway **cannot** detect agents or delegation. Require JWT for agent apps. |
 | 4 | Entra #3882 "open"; facets "may need turning on". | Closed; facets are **optional claims**, configured under the API's `optionalClaims.accessToken`. Only 11 and 13 are documented. | Make it a hard admin step. Ignore unknown facet values. |
-| 5 | Entra lookup `/beta/…` or `/agentIdentities`. | v1.0 `GET /servicePrincipals/{id}/microsoft.graph.agentIdentity`, `AgentIdentity.Read.All`. | Update the lookup config. |
+| 5 | Entra lookup `/beta/…` or `/agentIdentities`. | v1.0 `GET /servicePrincipals/{id}/microsoft.graph.agentIdentity`, `AgentIdentity.Read.All`. | Reference only (column (d)). |
 | 6 | Keycloak `typ` always `JWT`. | `at+jwt` is available per client since 26.2. Impersonation also emits `act`. Introspection lacked `act` before 26.8.1. | Minimum version 26.8.1. `act` does not mean agent in Keycloak. |
 | 7 | Auth0 `act` contains `iss`. | Examples show only `sub`, `sub_profile`, `client_id`. `external_agent_id` can replace `agt_`. | Don't key on `act.iss` or the `agt_` prefix. |
 | 8 | draft-oauth-ai-agents-on-behalf-of-user attributed to Microsoft (task brief). | Authored by WSO2; expired. | Citation fix. |
@@ -195,9 +197,8 @@ Confirmed unchanged: ThunderID `sub_type` (client_credentials only, removable), 
 
 ---
 
-**Correction, 2026-12-10 (verified on ThunderID 2.0.0-m2).** The lookup permission named above as
+**Correction, 2026-12-10 (verified on ThunderID 2.0.0-m2).** The agent-read permission named above as
 `system:agent:view` is issued as `org:agent:view` on ThunderID's built-in System resource server,
 and only when the token request names `resource=<issuer>/mcp`. It covers agents in the client's own
 organization unit only: `GET /agents/{id}` for an agent in another OU answers 403, even from a
-parent OU. The lookup token must also carry the `ouId` claim. See `spec.md` §3.3.3
-(`auth.resource`).
+parent OU. The calling token must also carry the `ouId` claim.

@@ -40,9 +40,9 @@ func goldenCaller() *policy.AuthContext {
 		Authenticated: true,
 		Subject:       "u-alice",
 		Caller: &policy.CallerContext{
-			SubjectType: "user", SubjectTypeSource: "claim", Delegated: true, DelegationDepth: 2,
+			SubjectType: "user", Delegated: true, DelegationDepth: 2,
 			TrustTier: "trusted", KeyManager: "auth0",
-			Actor:      &policy.ActorInfo{Subject: "ag-travel", Issuer: "https://as", Type: "agent", TypeSource: "lookup"},
+			Actor:      &policy.ActorInfo{Subject: "ag-travel", Issuer: "https://as", Type: "agent"},
 			ActorChain: []policy.ActorInfo{{Subject: "ag-inner"}},
 		},
 	}}
@@ -50,10 +50,8 @@ func goldenCaller() *policy.AuthContext {
 
 var goldenCallerFields = map[string]any{
 	dto.PropKeyCallerSubjectType:      "user",
-	dto.PropKeyCallerSubjectSource:    "claim",
 	dto.PropKeyCallerActorID:          "ag-travel",
 	dto.PropKeyCallerActorType:        "agent",
-	dto.PropKeyCallerActorSource:      "lookup",
 	dto.PropKeyCallerActorExternal:    "false",
 	dto.PropKeyCallerActorSynthesised: "false",
 	dto.PropKeyCallerActorChain:       `[{"sub":"ag-travel","iss":"https://as"},{"sub":"ag-inner"}]`,
@@ -68,16 +66,14 @@ var goldenCallerFields = map[string]any{
 // type and a malformed mark. Shared with the system-policy test, like goldenCaller.
 func malformedCaller() *policy.AuthContext {
 	return &policy.AuthContext{Authenticated: true, Subject: "u-alice", Caller: &policy.CallerContext{
-		Subject: "u-alice", SubjectType: "unknown", SubjectTypeSource: "none", Delegated: true, DelegationDepth: 1,
-		Actor: &policy.ActorInfo{Type: "unknown", TypeSource: "none", Malformed: true},
+		Subject: "u-alice", SubjectType: "unknown", Delegated: true, DelegationDepth: 1,
+		Actor: &policy.ActorInfo{Type: "unknown", Malformed: true},
 	}}
 }
 
 var malformedCallerFields = map[string]any{
 	dto.PropKeyCallerSubjectType:      "unknown",
-	dto.PropKeyCallerSubjectSource:    "none",
 	dto.PropKeyCallerActorType:        "unknown",
-	dto.PropKeyCallerActorSource:      "none",
 	dto.PropKeyCallerActorExternal:    "false",
 	dto.PropKeyCallerActorSynthesised: "false",
 	dto.PropKeyCallerActorChain:       `[{"sub":""}]`,
@@ -90,7 +86,7 @@ func TestCallerAnalyticsFields(t *testing.T) {
 	assert.Equal(t, goldenCallerFields, callerAnalyticsFields(goldenCaller()))
 
 	direct := callerAnalyticsFields(&policy.AuthContext{Authenticated: true, Subject: "alice",
-		Caller: &policy.CallerContext{Subject: "alice", SubjectType: "user", SubjectTypeSource: "claim"}})
+		Caller: &policy.CallerContext{Subject: "alice", SubjectType: "user"}})
 	assert.Equal(t, "direct", direct[dto.PropKeyCallerDelegation])
 	assert.NotContains(t, direct, dto.PropKeyCallerActorID, "a direct call has no actor fields")
 	assert.NotContains(t, direct, dto.PropKeyCallerActorChain)
@@ -100,7 +96,6 @@ func TestCallerAnalyticsFields(t *testing.T) {
 	// drop a key unnoticed. The same fixtures are in TestPopulateAuthAnalyticsMetadata_CallerKeys.
 	assert.Equal(t, map[string]any{
 		dto.PropKeyCallerSubjectType:     "user",
-		dto.PropKeyCallerSubjectSource:   "claim",
 		dto.PropKeyCallerDelegationDepth: "0",
 		dto.PropKeyCallerExternalInChain: "false",
 		dto.PropKeyCallerDelegation:      "direct",

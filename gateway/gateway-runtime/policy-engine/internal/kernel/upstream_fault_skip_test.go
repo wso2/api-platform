@@ -31,14 +31,14 @@ import (
 func TestUpstreamFault_SkipsEveryResponsePolicy(t *testing.T) {
 	chainOf := func() ([]policy.Policy, []policy.PolicySpec) {
 		return []policy.Policy{
-				&faultRecorderPolicy{name: "transformer", order: new([]string)},
-				&faultRecorderPolicy{name: "analytics", order: new([]string)},
-				&faultRecorderPolicy{name: "guardrail", order: new([]string)},
-			}, []policy.PolicySpec{
-				{Name: "json-xml-mediator", Version: "v1", Enabled: true},
-				{Name: "wso2_apip_sys_analytics", Version: "v1", Enabled: true},
-				{Name: "word-count-guardrail", Version: "v1", Enabled: true},
-			}
+			&faultRecorderPolicy{name: "transformer", order: new([]string)},
+			&faultRecorderPolicy{name: "analytics", order: new([]string)},
+			&faultRecorderPolicy{name: "guardrail", order: new([]string)},
+		}, []policy.PolicySpec{
+			{Name: "json-xml-mediator", Version: "v1", Enabled: true},
+			{Name: "wso2_apip_sys_analytics", Version: "v1", Enabled: true},
+			{Name: "word-count-guardrail", Version: "v1", Enabled: true},
+		}
 	}
 
 	t.Run("a healthy response runs every policy", func(t *testing.T) {

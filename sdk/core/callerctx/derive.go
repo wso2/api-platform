@@ -25,23 +25,16 @@ import (
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
-// Derived is the claim-only result of steps 1–6, stored with a cached verdict or introspection
-// entry. It is shared across requests: never modify it; Finish clones.
-type Derived struct {
-	Caller *policy.CallerContext
-	// Ids for the lookup (step 7), read from each party's idClaim. Empty when not resolvable.
-	subjectID string
-	actorID   string
-}
-
-// Derive runs steps 1–6 on verified claims. cfg may be nil (no caller block): the chain is still
-// filled structurally and every type stays unknown. tokenIssuer is the token's iss, or for an
-// opaque token raw["iss"] else the provider's issuer.
-func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) *Derived {
+// Derive builds the caller from verified claims. cfg may be nil (no caller block): the chain is
+// still filled structurally and every type stays unknown. tokenIssuer is the token's iss, or for
+// an opaque token raw["iss"] else the provider's issuer.
+//
+// The result depends only on the claims and cfg, so it is stored with a cached verdict or
+// introspection entry and shared across requests: never modify it. Attach copies it.
+func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) *policy.CallerContext {
 	c := &policy.CallerContext{
-		SubjectType:       policy.CallerTypeUnknown,
-		SubjectTypeSource: policy.TypeSourceNone,
-		KeyManager:        keyManager,
+		SubjectType: policy.CallerTypeUnknown,
+		KeyManager:  keyManager,
 	}
 	tokIss := normaliseIssuer(tokenIssuer)
 
@@ -56,19 +49,13 @@ func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) 
 	}
 
 	// Step 2: external.
-	noIssuer := false
 	for i := range actors {
 		a := &actors[i]
 		if a.Malformed && a.Subject == "" {
 			continue
 		}
 		// An actor without act.iss is taken to come from the token's issuer.
-		switch {
-		case tokIss == "":
-			if i == 0 {
-				noIssuer = true
-			}
-		case a.Issuer != "":
+		if tokIss != "" && a.Issuer != "" {
 			a.External = normaliseIssuer(a.Issuer) != tokIss
 		}
 		if a.External {
@@ -76,10 +63,10 @@ func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) 
 		}
 	}
 
-	// Step 3: subject type: the subjectType mapping, then the subject rules.
+	// Step 3: subject type: subjectTypeMap, then subjectTypeRules.
 	if cfg != nil {
-		if t, ok := typeFrom(cfg.SubjectType, cfg.Subject, claims, c); ok {
-			c.SubjectType, c.SubjectTypeSource = t, policy.TypeSourceClaim
+		if t, ok := typeFrom(cfg.SubjectTypeMap, cfg.SubjectTypeRules, claims, c); ok {
+			c.SubjectType = t
 		}
 	}
 
@@ -87,11 +74,11 @@ func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) 
 	// describe the acting party (actors[0]) only. Inner actors stay unknown: they are reported,
 	// and no decision is made on them.
 	for i := range actors {
-		actors[i].Type, actors[i].TypeSource = policy.CallerTypeUnknown, policy.TypeSourceNone
+		actors[i].Type = policy.CallerTypeUnknown
 	}
 	if cfg != nil && len(actors) > 0 && !actors[0].Malformed {
-		if t, ok := typeFrom(cfg.ActorType, cfg.Actor, claims, c); ok {
-			actors[0].Type, actors[0].TypeSource = t, policy.TypeSourceClaim
+		if t, ok := typeFrom(cfg.ActorTypeMap, cfg.ActorTypeRules, claims, c); ok {
+			actors[0].Type = t
 		}
 	}
 
@@ -114,27 +101,7 @@ func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) 
 		}
 	}
 
-	d := &Derived{Caller: c}
-	// Ids for step 7. A disabled lookup records nothing: no ids, and the outcome stays
-	// LookupNone ("no lookup attempted"), as Finish leaves it.
-	if cfg != nil && cfg.Lookup != nil && cfg.Lookup.Enabled {
-		if cfg.Lookup.Subject != nil {
-			d.subjectID, _ = resolve(claims, cfg.Lookup.Subject.IDClaim).(string)
-		}
-		if c.Actor != nil && cfg.Lookup.Actor != nil && !c.Actor.Malformed {
-			switch {
-			case c.Actor.External:
-				c.Actor.Lookup = policy.LookupSkippedExternal
-			case noIssuer:
-				c.Actor.Lookup = policy.LookupSkippedNoIssuer
-			case c.Actor.Synthesised:
-				d.actorID = c.Actor.Subject
-			default:
-				d.actorID, _ = resolve(claims, cfg.Lookup.Actor.IDClaim).(string)
-			}
-		}
-	}
-	return d
+	return c
 }
 
 // walkAct reads act, act.act, ... and returns the actors. A level that is
@@ -323,17 +290,20 @@ func scalarString(v any) (string, bool) {
 	return "", false
 }
 
-// Attach puts the caller on the auth layer the policy authenticated, copying the layer's Subject
-// and Issuer into it, so the caller's ids always match what the layer (and analytics) report.
-// Call it once the caller is final (after Finish). A nil layer or caller does nothing.
-//
-// Attach writes to c, so c must belong to this request alone: pass the copy Finish returns, never
-// a caller held in a cache or shared between requests. Set the layer's Subject and Issuer before
-// calling Attach, and don't change them afterwards, or the caller's copies go stale.
+// Attach puts a copy of the caller on the auth layer the policy authenticated, with the layer's
+// Subject and Issuer, so the caller's ids always match what the layer (and analytics) report.
+// c is never modified, so it may be the caller Derive returned and a cache holds; a nil c
+// attaches the all-unknown caller. A nil layer does nothing. Set the layer's Subject and Issuer
+// before calling Attach, and don't change them afterwards, or the caller's copies go stale.
 func Attach(layer *policy.AuthContext, c *policy.CallerContext) {
-	if layer == nil || c == nil {
+	if layer == nil {
 		return
 	}
-	c.Subject, c.Issuer = layer.Subject, layer.Issuer
-	layer.Caller = c
+	out := c.Clone()
+	if out == nil {
+		u := policy.UnknownCaller()
+		out = &u
+	}
+	out.Subject, out.Issuer = layer.Subject, layer.Issuer
+	layer.Caller = out
 }

@@ -222,7 +222,7 @@ func dumpLazyResources() LazyResourcesDump {
 const redactedValue = "[REDACTED]"
 
 // sensitiveParamKeys are parameter names whose values the config dump never shows, at any
-// depth (S9): key-manager and lookup credentials, inline keys and certificates. This is in
+// depth (S9): client secrets, tokens, inline keys and certificates. This is in
 // addition to the value-based redaction of resolved secrets. Over-redacting a dump is harmless;
 // missing a credential is not.
 var sensitiveParamKeys = map[string]struct{}{"token": {}, "inline": {}}

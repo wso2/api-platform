@@ -595,12 +595,12 @@ func TestTranslator_CarriesTheGuardrailBlock(t *testing.T) {
 // S14: the caller context crosses the bridge completely, on every node of the chain. The field
 // counts guard against a CallerContext or ActorInfo field added in the SDK but not mapped here.
 func TestTranslatorToProtoAuthContextCarriesCaller(t *testing.T) {
-	actor := policy.ActorInfo{Subject: "ag-travel", Issuer: "https://as", ClientID: "c1", Type: "agent", TypeSource: "lookup",
-		External: true, Malformed: true, Synthesised: true, Lookup: policy.LookupFetched}
-	inner := policy.ActorInfo{Subject: "ag-inner", Type: "unknown", TypeSource: "none"}
-	caller := &policy.CallerContext{SubjectType: "user", SubjectTypeSource: "claim", Actor: &actor,
+	actor := policy.ActorInfo{Subject: "ag-travel", Issuer: "https://as", ClientID: "c1", Type: "agent",
+		External: true, Malformed: true, Synthesised: true}
+	inner := policy.ActorInfo{Subject: "ag-inner", Type: "unknown"}
+	caller := &policy.CallerContext{SubjectType: "user", Actor: &actor,
 		ActorChain: []policy.ActorInfo{inner}, Delegated: true, DelegationDepth: 2, ChainTruncated: true,
-		ExternalInChain: true, TrustTier: "trusted", KeyManager: "auth0", SubjectLookup: policy.LookupHit}
+		ExternalInChain: true, TrustTier: "trusted", KeyManager: "auth0"}
 	shared := &policy.SharedContext{AuthContext: &policy.AuthContext{
 		Authenticated: true, Caller: caller,
 		Previous: &policy.AuthContext{Authenticated: true, Caller: &policy.CallerContext{SubjectType: "agent"}},
@@ -611,26 +611,24 @@ func TestTranslatorToProtoAuthContextCarriesCaller(t *testing.T) {
 	c := result.GetAuthContext().GetCaller()
 	require.NotNil(t, c)
 	assert.Equal(t, "user", c.GetSubjectType())
-	assert.Equal(t, "claim", c.GetSubjectTypeSource())
 	assert.True(t, c.GetDelegated())
 	assert.Equal(t, int32(2), c.GetDelegationDepth())
 	assert.True(t, c.GetChainTruncated())
 	assert.True(t, c.GetExternalInChain())
 	assert.Equal(t, "trusted", c.GetTrustTier())
 	assert.Equal(t, "auth0", c.GetKeyManager())
-	assert.Equal(t, "hit", c.GetSubjectLookup())
 	a := c.GetActor()
-	assert.Equal(t, []any{"ag-travel", "https://as", "c1", "agent", "lookup", true, true, true, "fetched"},
-		[]any{a.GetSubject(), a.GetIssuer(), a.GetClientId(), a.GetType(), a.GetTypeSource(), a.GetExternal(), a.GetMalformed(), a.GetSynthesised(), a.GetLookup()})
+	assert.Equal(t, []any{"ag-travel", "https://as", "c1", "agent", true, true, true},
+		[]any{a.GetSubject(), a.GetIssuer(), a.GetClientId(), a.GetType(), a.GetExternal(), a.GetMalformed(), a.GetSynthesised()})
 	require.Len(t, c.GetActorChain(), 1)
 	assert.Equal(t, "ag-inner", c.GetActorChain()[0].GetSubject())
 	assert.Equal(t, "agent", result.GetAuthContext().GetPrevious().GetCaller().GetSubjectType())
 
-	// 13 fields, of which Subject and Issuer are not sent: callerctx.Attach copies them from the
+	// 11 fields, of which Subject and Issuer are not sent: callerctx.Attach copies them from the
 	// layer, and the layer's subject and issuer already cross the bridge, so the Python side
 	// copies them from the same layer (executor/translator.py).
-	assert.Equal(t, 13, reflect.TypeOf(policy.CallerContext{}).NumField(), "map the new CallerContext field in toProtoCallerContext")
-	assert.Equal(t, 9, reflect.TypeOf(policy.ActorInfo{}).NumField(), "map the new ActorInfo field in toProtoActorInfo")
+	assert.Equal(t, 11, reflect.TypeOf(policy.CallerContext{}).NumField(), "map the new CallerContext field in toProtoCallerContext")
+	assert.Equal(t, 7, reflect.TypeOf(policy.ActorInfo{}).NumField(), "map the new ActorInfo field in toProtoActorInfo")
 
 	// No caller: the field stays absent.
 	result, err = NewTranslator().ToProtoSharedContext(&policy.SharedContext{AuthContext: &policy.AuthContext{Authenticated: true}})

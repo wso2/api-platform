@@ -34,14 +34,11 @@ import (
 // attributes (S12).
 const (
 	attrCallerSubjectType     = "gateway.caller.subject_type"
-	attrCallerSubjectSource   = "gateway.caller.subject_source"
 	attrCallerActorType       = "gateway.caller.actor_type"
 	attrCallerDelegationDepth = "gateway.caller.delegation_depth"
 	attrCallerExternalInChain = "gateway.caller.external_in_chain"
 	attrCallerTrustTier       = "gateway.caller.trust_tier"
-	attrCallerLookupOutcome   = "gateway.caller.lookup.outcome"
 	attrCallerDelegation      = "gateway.caller.delegation"
-	attrCallerActorSource     = "gateway.caller.actor_source"
 	attrCallerKeyManager      = "gateway.caller.key_manager"
 	// Opt-in ([tracing] enable_caller_ids): the subject when it is a user, and the acting agent.
 	attrUserID        = "user.id"
@@ -97,38 +94,26 @@ func countCallerIfSet(policyName string, span trace.Span, shared *policy.SharedC
 			actor = closedType(c.Actor.Type)
 		}
 		slog.Debug("caller classified", "policy", policyName, "subject_type", c.SubjectType,
-			"subject_source", c.SubjectTypeSource, "actor_type", actor, "delegation", c.Delegation(),
+			"actor_type", actor, "delegation", c.Delegation(),
 			"depth", c.DelegationDepth, "trust_tier", c.TrustTier, "key_manager", c.KeyManager)
 	}
 	if metrics.CallerClassificationsTotal == nil {
 		return
 	}
-	actorType, actorSource := "none", "n/a"
+	actorType := "none"
 	if c.Actor != nil {
-		actorType, actorSource = closedType(c.Actor.Type), closedSource(c.Actor.TypeSource)
+		actorType = closedType(c.Actor.Type)
 	}
 	tier := c.TrustTier
 	if tier == "" {
 		tier = "none"
 	}
 	metrics.CallerClassificationsTotal.WithLabelValues(policyName, closedType(c.SubjectType),
-		closedSource(c.SubjectTypeSource), actorType, actorSource, tier, string(c.Delegation()),
-		strconv.FormatBool(c.ExternalInChain)).Inc()
-
-	keyManager := c.KeyManager
-	if c.SubjectLookup != policy.LookupNone {
-		metrics.CallerLookupsTotal.WithLabelValues(policyName, keyManager, "subject", string(c.SubjectLookup)).Inc()
-	}
-	if c.Actor != nil && c.Actor.Lookup != policy.LookupNone {
-		metrics.CallerLookupsTotal.WithLabelValues(policyName, keyManager, "actor", string(c.Actor.Lookup)).Inc()
-	}
+		actorType, tier, string(c.Delegation()), strconv.FormatBool(c.ExternalInChain)).Inc()
 }
 
 // closedType is the metric and span label for a type: one of the four values, never free text.
 func closedType(t policy.CallerType) string { return string(t.Known()) }
-
-// closedSource is the metric and span label for a type source.
-func closedSource(s policy.TypeSource) string { return string(s.Known()) }
 
 func annotateCallerSpan(span trace.Span, c policy.CallerContext) {
 	if span == nil || !span.IsRecording() {
@@ -136,27 +121,18 @@ func annotateCallerSpan(span trace.Span, c policy.CallerContext) {
 	}
 	attrs := []attribute.KeyValue{
 		attribute.String(attrCallerSubjectType, closedType(c.SubjectType)),
-		attribute.String(attrCallerSubjectSource, closedSource(c.SubjectTypeSource)),
 		attribute.Int(attrCallerDelegationDepth, c.DelegationDepth),
 		attribute.Bool(attrCallerExternalInChain, c.ExternalInChain),
 		attribute.String(attrCallerDelegation, string(c.Delegation())),
 	}
 	if c.Actor != nil {
-		attrs = append(attrs, attribute.String(attrCallerActorType, closedType(c.Actor.Type)),
-			attribute.String(attrCallerActorSource, closedSource(c.Actor.TypeSource)))
+		attrs = append(attrs, attribute.String(attrCallerActorType, closedType(c.Actor.Type)))
 	}
 	if c.KeyManager != "" {
 		attrs = append(attrs, attribute.String(attrCallerKeyManager, c.KeyManager))
 	}
 	if c.TrustTier != "" {
 		attrs = append(attrs, attribute.String(attrCallerTrustTier, c.TrustTier))
-	}
-	outcome := c.SubjectLookup
-	if c.Actor != nil && c.Actor.Lookup != policy.LookupNone {
-		outcome = c.Actor.Lookup
-	}
-	if outcome != policy.LookupNone {
-		attrs = append(attrs, attribute.String(attrCallerLookupOutcome, string(outcome)))
 	}
 	span.SetAttributes(attrs...)
 }

@@ -96,9 +96,7 @@ const callerPrefix = CallerRoot + "."
 // callerVars lists the caller.* variables (spec §5.4).
 var callerVars = []Var{
 	{Name: "caller.SubjectType", Kind: String},
-	{Name: "caller.SubjectSource", Kind: String},
 	{Name: "caller.ActorType", Kind: String},
-	{Name: "caller.ActorSource", Kind: String},
 	{Name: "caller.Agent", Kind: String},
 	{Name: "caller.User", Kind: String},
 	{Name: "caller.Delegated", Kind: Bool},
@@ -115,18 +113,15 @@ var callerVars = []Var{
 // Without a caller every value is the unknown/zero value. Types are plain strings for CEL.
 func CallerActivation(ac *policy.AuthContext) map[string]any {
 	c, _ := policy.ResolveCaller(ac)
-	// Types and sources are always one of their closed values ("" only for a direct call's
-	// actor), the same values Python, metrics, spans and analytics report.
+	// Types are always one of their closed values ("" only for a direct call's actor), the same
+	// values Python, metrics, spans and analytics report.
 	var actorType policy.CallerType
-	var actorSource policy.TypeSource
 	if c.Actor != nil {
-		actorType, actorSource = c.Actor.Type.Known(), c.Actor.TypeSource.Known()
+		actorType = c.Actor.Type.Known()
 	}
 	return map[string]any{
 		callerPrefix + "SubjectType":     string(c.SubjectType.Known()),
-		callerPrefix + "SubjectSource":   string(c.SubjectTypeSource.Known()),
 		callerPrefix + "ActorType":       string(actorType),
-		callerPrefix + "ActorSource":     string(actorSource),
 		callerPrefix + "Agent":           c.Agent(),
 		callerPrefix + "User":            c.User(),
 		callerPrefix + "Delegated":       c.Delegated,

@@ -50,7 +50,7 @@ A token says *who* the subject and actor are, but not *what kind of party* each 
 | `application` | A non-agent client application or service |
 | `unknown` | The gateway could not tell |
 
-IdPs mark agents differently (WSO2 Identity Server's `aut` claim, Auth0's and Okta's `sub_profile`, ThunderID's agent registry), so you tell the gateway how to recognise them for each IdP. You do this with **type mappings and rules on the key manager** (the IdP definition the gateway already uses to verify tokens), and optionally with a **lookup** in the IdP's agent registry.
+IdPs mark agents differently (WSO2 Identity Server's `aut` claim, ThunderID's `sub_type`, Auth0's and Okta's `sub_profile`), so you tell the gateway how to recognise them for each IdP. You do this with **type mappings and rules on the key manager** (the IdP definition the gateway already uses to verify tokens).
 
 ### Trust tier
 
@@ -58,7 +58,7 @@ A **trust tier** is a name you give to a class of callers, such as `first-party`
 
 ### External actor
 
-An actor is **external** when its `act` object carries its own issuer (`act.iss`) that differs from the token's issuer: another organisation's IdP vouched for it. The gateway never looks up an external actor in your registry.
+An actor is **external** when its `act` object carries its own issuer (`act.iss`) that differs from the token's issuer: another organisation's IdP vouched for it.
 
 ### The caller context
 
@@ -75,16 +75,14 @@ Each fact in the caller context appears under a name that suits each place you r
 | Type of the party making the call | `ActingType` | `ActingType()` | `acting_type` | — | — | — |
 | Subject's id | — | `Subject` | `subject` | — | user id (`auth.*`) | — |
 | Subject's type | `SubjectType` | `SubjectType` | `subject_type` | `subject_type` | `subject_type` | `caller.subject_type` |
-| How the subject's type was learnt | `SubjectSource` | `SubjectTypeSource` | `subject_type_source` | `subject_source` | `subject_source` | `caller.subject_source` |
 | Actor's id | — | `Actor.Subject` | `actor.subject` | — | `actor_id` | `caller.actor_id` |
 | Actor's type | `ActorType` | `Actor.Type` | `actor.type` | `actor_type` | `actor_type` | `caller.actor_type` |
-| How the actor's type was learnt | `ActorSource` | `Actor.TypeSource` | `actor.type_source` | `actor_source` | `actor_source` | `caller.actor_source` |
 | Agent's id | `Agent` | `Agent()` | `agent` | — | — | — |
 | User's id | `User` | `User()` | `user` | — | — | — |
 | Delegated | `Delegated` | `Delegated` | `delegated` | — | — | — |
 | Kind of delegation | — | `Delegation()` | `delegation` | `delegation` | `delegation` | `caller.delegation` |
 | Delegation depth | `Depth` | `DelegationDepth` | `delegation_depth` | — | `delegation_depth` | `caller.delegation_depth` |
-| Chain was cut | `Truncated` | `ChainTruncated` | `chain_truncated` | `delegation` = `truncated` | `delegation` = `truncated` | `caller.delegation` = `truncated` |
+| Chain was cut | `Truncated` | `ChainTruncated` | `chain_truncated` | — | — | — |
 | Acting party is external | `ExternalActor` | `ExternalActor()` | `external_actor` | — | `actor_external` | — |
 | An actor in the chain is external | `ExternalInChain` | `ExternalInChain` | `external_in_chain` | `external_in_chain` | `external_in_chain` | `caller.external_in_chain` |
 | Trust tier | `Tier` | `TrustTier` | `trust_tier` | `trust_tier` | `trust_tier` | `caller.trust_tier` |
@@ -94,9 +92,9 @@ Some cases have no value, and each surface shows that its own way:
 
 | Case | Conditions, Go and Python | Metric labels | Analytics | Traffic log |
 |---|---|---|---|---|
-| No caller context (not authenticated, or only by a policy that doesn't build one) | `ResolveCaller` returns `ok == false`. Types are `unknown`, sources `none`, other strings `""`, booleans `false`, depth 0 | Not counted as a classification; a decision on the request is labelled `subject_type` `unknown`, `actor_type` `none`, `trust_tier` `none` | No caller fields | Empty values |
-| Direct call (no actor) | Conditions: `ActorType` and `ActorSource` are `""`. Go and Python: `Actor` is `nil` (`None`) | `actor_type` `none`, `actor_source` `n/a` | No actor fields | Empty actor values |
-| Actor the gateway couldn't type | Type `unknown`, source `none` | `unknown`, `none` | `unknown`, `none` | `unknown`, `none` |
+| No caller context (not authenticated, or only by a policy that doesn't build one) | `ResolveCaller` returns `ok == false`. Types are `unknown`, other strings `""`, booleans `false`, depth 0 | Not counted as a classification; a decision on the request is labelled `subject_type` `unknown`, `actor_type` `none`, `trust_tier` `none` | No caller fields | Empty values |
+| Direct call (no actor) | Conditions: `ActorType` is `""`. Go and Python: `Actor` is `nil` (`None`) | `actor_type` `none` | No actor fields | Empty actor values |
+| Actor the gateway couldn't type | `unknown` | `unknown` | `unknown` | `unknown` |
 | No trust tier matched | `""` | `none` | No `trust_tier` field | Empty |
 
 ## What the gateway does with it
@@ -106,17 +104,15 @@ Some cases have no value, and each surface shows that its own way:
   (token: alice,        │
    act: agent-travel-42)│ 1. jwt-auth verifies the token (as before)
                         │ 2. caller config classifies alice and agent-travel-42
-                        │ 3. optional registry lookup for a party still "unknown"
-                        │ 4. policies run, and can be switched on by caller.*
-                        │ 5. metrics, traces, analytics, traffic log
+                        │ 3. policies run, and can be switched on by caller.*
+                        │ 4. metrics, traces, analytics, traffic log
 ```
 
 1. **Classify** subjects and actors with rules per key manager. See [Classify callers](classify-callers.md).
-2. **Look up** a party in an agent registry when the token does not say what it is. See [Look up callers in an agent registry](look-up-callers.md).
-3. **Apply policies by caller**, for example mask personal data only when an agent is involved, or refuse external agents on one operation. See [Apply policies by caller](apply-policies-by-caller.md).
-4. **Observe and audit** agent traffic and authorization decisions in metrics, traces, analytics and the traffic log. See [Monitor agent traffic](monitor-agent-traffic.md).
+2. **Apply policies by caller**, for example mask personal data only when an agent is involved, or refuse external agents on one operation. See [Apply policies by caller](apply-policies-by-caller.md).
+3. **Observe and audit** agent traffic and authorization decisions in metrics, traces, analytics and the traffic log. See [Monitor agent traffic](monitor-agent-traffic.md).
 
-Classification never changes a response by itself. A rule that does not match, a lookup that fails, or a malformed `act` claim leaves the party `unknown`, and the request continues as it would have before. Only the policies you attach decide what happens to agent traffic. The one exception is a `caller` table with a mistake, which the gateway refuses: that key manager's tokens are rejected until you fix it (see [When the rules are invalid](classify-callers.md#when-the-rules-are-invalid)). The gateway has no built-in setting that blocks agents; you do it with the policies you attach.
+Classification never changes a response by itself. A rule that does not match or a malformed `act` claim leaves the party `unknown`, and the request continues as it would have before. Only the policies you attach decide what happens to agent traffic. The one exception is a `caller` table with a mistake, which the gateway refuses: that key manager's tokens are rejected until you fix it (see [When the rules are invalid](classify-callers.md#when-the-rules-are-invalid)). The gateway has no built-in setting that blocks agents; you do it with the policies you attach.
 
 ## Which policies classify callers
 
@@ -149,7 +145,6 @@ Read these before you move an existing gateway to this release.
 | Page | What it covers |
 |---|---|
 | [Classify callers](classify-callers.md) | Claim paths, type mappings and rules that type subjects and actors, trust tiers, IdPs without an `act` claim, and what happens when a rule block is invalid |
-| [Look up callers in an agent registry](look-up-callers.md) | Asking the IdP's registry what a party is, credentials, caching and failure handling |
 | [Apply policies by caller](apply-policies-by-caller.md) | The `caller.*` variables in `executionCondition`, with examples, and reading the caller context from a custom policy |
 | [Build policies that use the caller context](build-caller-aware-policies.md) | For policy developers: reading the caller context in Go and Python, a worked example, failing safe, reporting decisions, testing |
 | [Monitor agent traffic](monitor-agent-traffic.md) | Metrics, trace attributes, analytics fields and traffic-log variables, including every authorization decision on each request, and keeping an audit trail |

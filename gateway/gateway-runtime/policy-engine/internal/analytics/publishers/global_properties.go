@@ -224,10 +224,8 @@ var globalPropertyVariables = []globalPropertyVariable{
 	// values when the request carried no caller. actor_chain is the JSON list of {sub, iss},
 	// outermost actor first. None is in a default format.
 	{"caller.subject_type", cel.StringType, ""},
-	{"caller.subject_source", cel.StringType, ""},
 	{"caller.actor_id", cel.StringType, ""},
 	{"caller.actor_type", cel.StringType, ""},
-	{"caller.actor_source", cel.StringType, ""},
 	{"caller.external_in_chain", cel.BoolType, false},
 	{"caller.delegation_depth", cel.IntType, 0},
 	{"caller.trust_tier", cel.StringType, ""},
@@ -531,17 +529,15 @@ func globalPropertyCELToGoValue(val ref.Val) (interface{}, error) {
 // callerStringProperties maps each string-valued caller.* and authorization.* variable to its
 // analytics key.
 var callerStringProperties = map[string]string{
-	"caller.subject_type":   dto.PropKeyCallerSubjectType,
-	"caller.subject_source": dto.PropKeyCallerSubjectSource,
-	"caller.actor_id":       dto.PropKeyCallerActorID,
-	"caller.actor_type":     dto.PropKeyCallerActorType,
-	"caller.actor_source":   dto.PropKeyCallerActorSource,
-	"caller.trust_tier":     dto.PropKeyCallerTrustTier,
-	"caller.key_manager":    dto.PropKeyCallerKeyManager,
-	"caller.actor_chain":    dto.PropKeyCallerActorChain,
-	"caller.delegation":     dto.PropKeyCallerDelegation,
-	"trace.id":              dto.PropKeyTraceID,
-	"trace.span_id":         dto.PropKeySpanID,
+	"caller.subject_type": dto.PropKeyCallerSubjectType,
+	"caller.actor_id":     dto.PropKeyCallerActorID,
+	"caller.actor_type":   dto.PropKeyCallerActorType,
+	"caller.trust_tier":   dto.PropKeyCallerTrustTier,
+	"caller.key_manager":  dto.PropKeyCallerKeyManager,
+	"caller.actor_chain":  dto.PropKeyCallerActorChain,
+	"caller.delegation":   dto.PropKeyCallerDelegation,
+	"trace.id":            dto.PropKeyTraceID,
+	"trace.span_id":       dto.PropKeySpanID,
 
 	"authorization.decision":       dto.PropKeyAuthorizationDecision,
 	"authorization.reason":         dto.PropKeyAuthorizationReason,

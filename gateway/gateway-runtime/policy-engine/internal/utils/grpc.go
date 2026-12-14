@@ -90,7 +90,7 @@ func CreateGRPCServer(publicKeyPath, privateKeyPath string, plainText bool, opts
 
 		creds := credentials.NewTLS(&tls.Config{
 			Certificates: []tls.Certificate{cert},
-			MinVersion: tls.VersionTLS13,
+			MinVersion:   tls.VersionTLS13,
 		})
 
 		// Append TLS credentials to the options

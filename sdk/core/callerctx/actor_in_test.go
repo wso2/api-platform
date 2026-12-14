@@ -23,7 +23,7 @@ import "testing"
 // itself ($.act.sub_type). A config that still sets `in` is refused, never silently reinterpreted.
 func TestActorRuleInRemoved(t *testing.T) {
 	for _, in := range []string{"act", "token"} {
-		if _, err := Compile("km", parse(t, `{"actor":[{"type":"agent","in":"`+in+`","match":[{"claim":"$.act.x","present":true}]}]}`)); err == nil {
+		if _, err := Compile("km", parse(t, `{"actorTypeRules":[{"type":"agent","in":"`+in+`","match":[{"claim":"$.act.x","present":true}]}]}`)); err == nil {
 			t.Fatalf("in=%s must be refused", in)
 		}
 	}

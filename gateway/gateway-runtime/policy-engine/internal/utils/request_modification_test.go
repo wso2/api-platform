@@ -97,7 +97,7 @@ func TestAddQueryParametersToPath_SpecialCharacters(t *testing.T) {
 	result := AddQueryParametersToPath(path, params)
 
 	// Values should be URL encoded
-	assert.Contains(t, result, "query=hello+world") // space encoded as +
+	assert.Contains(t, result, "query=hello+world")        // space encoded as +
 	assert.Contains(t, result, "email=user%40example.com") // @ encoded
 }
 
@@ -139,9 +139,9 @@ func TestAddQueryParametersToPath_RootPath(t *testing.T) {
 func TestAddQueryParametersToPath_ComplexPath(t *testing.T) {
 	path := "/api/v1/users/123/orders"
 	params := map[string][]string{
-		"status":  {"pending"},
-		"limit":   {"10"},
-		"offset":  {"0"},
+		"status": {"pending"},
+		"limit":  {"10"},
+		"offset": {"0"},
 	}
 
 	result := AddQueryParametersToPath(path, params)
@@ -360,7 +360,7 @@ func TestAddQueryParametersToPath_InvalidURLFallback_SpecialCharsEncoded(t *test
 	// Use control character to trigger fallback
 	path := "/api\x00/users"
 	params := map[string][]string{
-		"name": {"John Doe"},
+		"name":  {"John Doe"},
 		"email": {"test@example.com"},
 	}
 
@@ -396,4 +396,3 @@ func TestRemoveQueryParametersFromPath_InvalidURLEscapeReturnsOriginal(t *testin
 	// Should return the original path when parsing fails
 	assert.Equal(t, path, result)
 }
-

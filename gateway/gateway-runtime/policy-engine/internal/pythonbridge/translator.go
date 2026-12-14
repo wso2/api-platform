@@ -415,16 +415,14 @@ func toProtoCallerContext(c *policy.CallerContext) *proto.CallerContext {
 		return nil
 	}
 	out := &proto.CallerContext{
-		SubjectType:       string(c.SubjectType),
-		SubjectTypeSource: string(c.SubjectTypeSource),
-		Actor:             toProtoActorInfo(c.Actor),
-		Delegated:         c.Delegated,
-		DelegationDepth:   int32(c.DelegationDepth),
-		ChainTruncated:    c.ChainTruncated,
-		ExternalInChain:   c.ExternalInChain,
-		TrustTier:         c.TrustTier,
-		KeyManager:        c.KeyManager,
-		SubjectLookup:     string(c.SubjectLookup),
+		SubjectType:     string(c.SubjectType),
+		Actor:           toProtoActorInfo(c.Actor),
+		Delegated:       c.Delegated,
+		DelegationDepth: int32(c.DelegationDepth),
+		ChainTruncated:  c.ChainTruncated,
+		ExternalInChain: c.ExternalInChain,
+		TrustTier:       c.TrustTier,
+		KeyManager:      c.KeyManager,
 	}
 	if len(c.ActorChain) > 0 {
 		out.ActorChain = make([]*proto.ActorInfo, 0, len(c.ActorChain))
@@ -444,11 +442,9 @@ func toProtoActorInfo(a *policy.ActorInfo) *proto.ActorInfo {
 		Issuer:      a.Issuer,
 		ClientId:    a.ClientID,
 		Type:        string(a.Type),
-		TypeSource:  string(a.TypeSource),
 		External:    a.External,
 		Malformed:   a.Malformed,
 		Synthesised: a.Synthesised,
-		Lookup:      string(a.Lookup),
 	}
 }
 

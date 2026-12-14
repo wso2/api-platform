@@ -409,20 +409,16 @@ func TestGlobalPropertyEvaluator_ResolvesCallerContext(t *testing.T) {
 	e := newGlobalPropertyEvaluator(map[string]string{
 		"subjectType": "$ctx:caller.subject_type",
 		"agent":       "$ctx:caller.actor_type == 'agent' ? caller.actor_id : ''",
-		"source":      "$ctx:caller.actor_source",
 		"depth":       "$ctx:caller.delegation_depth",
 		"external":    "$ctx:caller.external_in_chain",
 		"tier":        "$ctx:caller.trust_tier",
 		"km":          "$ctx:caller.key_manager",
 		"chain":       "$ctx:caller.actor_chain",
-		"subjSource":  "$ctx:caller.subject_source",
 	}, nil)
 	event := createBaseEvent()
 	event.Properties[dto.PropKeyCallerSubjectType] = "user"
-	event.Properties[dto.PropKeyCallerSubjectSource] = "claim"
 	event.Properties[dto.PropKeyCallerActorID] = "ag-travel"
 	event.Properties[dto.PropKeyCallerActorType] = "agent"
-	event.Properties[dto.PropKeyCallerActorSource] = "lookup"
 	event.Properties[dto.PropKeyCallerDelegationDepth] = "1"
 	event.Properties[dto.PropKeyCallerExternalInChain] = "false"
 	event.Properties[dto.PropKeyCallerTrustTier] = "trusted"
@@ -431,9 +427,7 @@ func TestGlobalPropertyEvaluator_ResolvesCallerContext(t *testing.T) {
 
 	resolved := e.resolve(event)
 	assert.Equal(t, "user", resolved["subjectType"])
-	assert.Equal(t, "claim", resolved["subjSource"])
 	assert.Equal(t, "ag-travel", resolved["agent"])
-	assert.Equal(t, "lookup", resolved["source"])
 	assert.EqualValues(t, 1, resolved["depth"])
 	assert.Equal(t, false, resolved["external"])
 	assert.Equal(t, "trusted", resolved["tier"])

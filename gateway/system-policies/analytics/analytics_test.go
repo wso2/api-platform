@@ -1582,9 +1582,9 @@ func TestPopulateAuthAnalyticsMetadata_CallerKeys(t *testing.T) {
 		Authenticated: true,
 		Subject:       "u-alice",
 		Caller: &policy.CallerContext{
-			SubjectType: "user", SubjectTypeSource: "claim", Delegated: true, DelegationDepth: 2,
+			SubjectType: "user", Delegated: true, DelegationDepth: 2,
 			TrustTier: "trusted", KeyManager: "auth0",
-			Actor:      &policy.ActorInfo{Subject: "ag-travel", Issuer: "https://as", Type: "agent", TypeSource: "lookup"},
+			Actor:      &policy.ActorInfo{Subject: "ag-travel", Issuer: "https://as", Type: "agent"},
 			ActorChain: []policy.ActorInfo{{Subject: "ag-inner"}},
 		},
 	}
@@ -1593,10 +1593,8 @@ func TestPopulateAuthAnalyticsMetadata_CallerKeys(t *testing.T) {
 
 	want := map[string]string{
 		CallerSubjectTypeMetadataKey:      "user",
-		CallerSubjectSourceMetadataKey:    "claim",
 		CallerActorIDMetadataKey:          "ag-travel",
 		CallerActorTypeMetadataKey:        "agent",
-		CallerActorSourceMetadataKey:      "lookup",
 		CallerActorExternalMetadataKey:    "false",
 		CallerActorSynthesisedMetadataKey: "false",
 		CallerActorChainMetadataKey:       `[{"sub":"ag-travel","iss":"https://as"},{"sub":"ag-inner"}]`,
@@ -1635,22 +1633,19 @@ func TestPopulateAuthAnalyticsMetadata_CallerKeys(t *testing.T) {
 			return m
 		}()},
 		"direct": {&policy.AuthContext{Authenticated: true, Subject: "alice",
-			Caller: &policy.CallerContext{Subject: "alice", SubjectType: "user", SubjectTypeSource: "claim"}},
+			Caller: &policy.CallerContext{Subject: "alice", SubjectType: "user"}},
 			map[string]any{
 				CallerSubjectTypeMetadataKey:     "user",
-				CallerSubjectSourceMetadataKey:   "claim",
 				CallerDelegationDepthMetadataKey: "0",
 				CallerExternalInChainMetadataKey: "false",
 				CallerDelegationMetadataKey:      "direct",
 			}},
 		"malformed actor": {&policy.AuthContext{Authenticated: true, Subject: "u-alice", Caller: &policy.CallerContext{
-			Subject: "u-alice", SubjectType: "unknown", SubjectTypeSource: "none", Delegated: true, DelegationDepth: 1,
-			Actor: &policy.ActorInfo{Type: "unknown", TypeSource: "none", Malformed: true},
+			Subject: "u-alice", SubjectType: "unknown", Delegated: true, DelegationDepth: 1,
+			Actor: &policy.ActorInfo{Type: "unknown", Malformed: true},
 		}}, map[string]any{
 			CallerSubjectTypeMetadataKey:      "unknown",
-			CallerSubjectSourceMetadataKey:    "none",
 			CallerActorTypeMetadataKey:        "unknown",
-			CallerActorSourceMetadataKey:      "none",
 			CallerActorExternalMetadataKey:    "false",
 			CallerActorSynthesisedMetadataKey: "false",
 			CallerActorChainMetadataKey:       `[{"sub":""}]`,
@@ -1673,7 +1668,7 @@ func TestPopulateAuthAnalyticsMetadata_PrincipalFromCallerLayer(t *testing.T) {
 	earlier := &policy.AuthContext{Authenticated: true, Subject: "earlier-user", AuthType: "jwt", Issuer: "https://earlier"}
 	latest := &policy.AuthContext{
 		Authenticated: true, AuthType: "opaque", Issuer: "https://latest", Previous: earlier,
-		Caller: &policy.CallerContext{SubjectType: "agent", SubjectTypeSource: "claim", KeyManager: "current-manager"},
+		Caller: &policy.CallerContext{SubjectType: "agent", KeyManager: "current-manager"},
 	}
 	metadata := make(map[string]any)
 	populateAuthAnalyticsMetadata(metadata, latest)
@@ -1702,7 +1697,7 @@ func TestPopulateAuthAnalyticsMetadata_PrincipalFromCallerLayer(t *testing.T) {
 func TestPopulateAuthAnalyticsMetadata_LaterLayerWithoutCallerKeepsCaller(t *testing.T) {
 	earlier := &policy.AuthContext{
 		Authenticated: true, Subject: "alice", AuthType: "jwt",
-		Caller: &policy.CallerContext{Subject: "alice", SubjectType: policy.CallerTypeUser, SubjectTypeSource: policy.TypeSourceClaim},
+		Caller: &policy.CallerContext{Subject: "alice", SubjectType: policy.CallerTypeUser},
 	}
 	for _, latestType := range []string{"apikey", "aws"} {
 		latest := &policy.AuthContext{Authenticated: true, AuthType: latestType, Subject: "app-1", Previous: earlier}
@@ -1739,13 +1734,13 @@ func TestPopulateAuthAnalyticsMetadata_UnrecognisedTypesReadAsUnknown(t *testing
 	populateAuthAnalyticsMetadata(metadata, &policy.AuthContext{
 		Authenticated: true, Subject: "r2", AuthType: "jwt",
 		Caller: &policy.CallerContext{
-			Subject: "r2", SubjectType: "robot", SubjectTypeSource: "guess",
-			Actor: &policy.ActorInfo{Subject: "r3", Type: "robot", TypeSource: "guess"},
+			Subject: "r2", SubjectType: "robot",
+			Actor: &policy.ActorInfo{Subject: "r3", Type: "robot"},
 		},
 	})
 	for key, want := range map[string]string{
-		CallerSubjectTypeMetadataKey: "unknown", CallerSubjectSourceMetadataKey: "none",
-		CallerActorTypeMetadataKey: "unknown", CallerActorSourceMetadataKey: "none",
+		CallerSubjectTypeMetadataKey: "unknown",
+		CallerActorTypeMetadataKey:   "unknown",
 	} {
 		if got, ok := metadata[key].(string); !ok || got != want {
 			t.Errorf("%s = %#v, want %q", key, metadata[key], want)

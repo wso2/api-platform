@@ -19,10 +19,15 @@
 package registry
 
 import (
+	"bytes"
+	"log/slog"
+	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/testutils"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
@@ -654,4 +659,65 @@ func TestImplementationVersion(t *testing.T) {
 	assert.Equal(t, "v1", reg.ImplementationVersion("unknown", "v1"))
 	var none *PolicyRegistry
 	assert.Equal(t, "v1", none.ImplementationVersion("x", "v1"))
+}
+
+// paramsDroppedRecorder keeps the label values of every policy_params_dropped_total increment.
+// It records on Inc, so a lookup of the labels without an increment is not counted.
+type paramsDroppedRecorder struct{ got [][]string }
+
+func (r *paramsDroppedRecorder) WithLabelValues(labels ...string) metrics.Counter {
+	return &droppedCount{rec: r, labels: labels}
+}
+func (r *paramsDroppedRecorder) With(prometheus.Labels) metrics.Counter { return &droppedCount{rec: r} }
+
+type droppedCount struct {
+	rec    *paramsDroppedRecorder
+	labels []string
+}
+
+func (c *droppedCount) Inc()          { c.rec.got = append(c.rec.got, c.labels) }
+func (c *droppedCount) Add(v float64) { c.Inc() }
+
+// D3: a dropped parameter is counted and logged once per route, policy and name (not again on
+// every rebuild), and neither the metric labels nor the log line carry its value.
+func TestParamIsolationCountsEachDropOnce(t *testing.T) {
+	rec := &paramsDroppedRecorder{}
+	prev := metrics.PolicyParamsDroppedTotal
+	metrics.PolicyParamsDroppedTotal = rec
+	t.Cleanup(func() { metrics.PolicyParamsDroppedTotal = prev })
+	// Start from an empty record of drops, and put the process's record back afterwards, so the
+	// test holds however often it runs in one process.
+	droppedParams.Lock()
+	prevSeen := droppedParams.seen
+	droppedParams.seen = map[string]struct{}{}
+	droppedParams.Unlock()
+	t.Cleanup(func() {
+		droppedParams.Lock()
+		droppedParams.seen = prevSeen
+		droppedParams.Unlock()
+	})
+	var logs bytes.Buffer
+	prevLog := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prevLog) })
+
+	reg := newTestRegistry()
+	require.NoError(t, reg.SetConfig(map[string]interface{}{}))
+	def := &policy.PolicyDefinition{Name: "booking-rules", Version: "v1.2.0", ParameterNames: []string{"limit"}}
+	require.NoError(t, reg.Register(def, testutils.NewMockPolicyFactory("booking-rules", "v1.2.0")))
+	params := map[string]interface{}{"limit": 5, "keyManagers": "s3cr3t-value", "extra": "s3cr3t-value"}
+
+	for i := 0; i < 3; i++ { // rebuilds of the same route
+		_, _, err := reg.GetInstance("booking-rules", "v1", policy.PolicyMetadata{RouteName: "drop-once-r1"}, params)
+		require.NoError(t, err)
+	}
+	assert.Len(t, rec.got, 2, "two undeclared names on one route: two counts, however often it is rebuilt")
+	_, _, err := reg.GetInstance("booking-rules", "v1", policy.PolicyMetadata{RouteName: "drop-once-r2"}, params)
+	require.NoError(t, err)
+	assert.Len(t, rec.got, 4, "another route counts its own drops")
+	for _, labels := range rec.got {
+		assert.Equal(t, []string{"booking-rules", "v1.2.0"}, labels)
+	}
+	assert.Equal(t, 4, strings.Count(logs.String(), "Dropped an API parameter"))
+	assert.NotContains(t, logs.String(), "s3cr3t-value", "a dropped value is never logged")
 }

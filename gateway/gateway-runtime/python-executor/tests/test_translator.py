@@ -97,15 +97,12 @@ class TranslatorTest(unittest.TestCase):
     def test_caller_context_crosses_the_bridge(self):
         caller = proto.CallerContext(
             subject_type="user",
-            subject_type_source="claim",
-            actor=proto.ActorInfo(subject="ag-travel", type="agent", type_source="lookup",
-                                  external=True, lookup="fetched", client_id="c1"),
-            actor_chain=[proto.ActorInfo(subject="ag-inner", type="unknown", type_source="none")],
+            actor=proto.ActorInfo(subject="ag-travel", type="agent", external=True, client_id="c1"),
+            actor_chain=[proto.ActorInfo(subject="ag-inner", type="unknown")],
             delegated=True,
             delegation_depth=2,
             trust_tier="trusted",
             key_manager="auth0",
-            subject_lookup="hit",
         )
         # jwt-auth's layer, then an api-key-auth layer, then a failed check: neither later layer
         # carries a caller, so neither hides it.
@@ -126,11 +123,9 @@ class TranslatorTest(unittest.TestCase):
         self.assertEqual("ag-travel", got.actor.subject)
         self.assertEqual("agent", got.actor.type)
         self.assertTrue(got.actor.external)
-        self.assertEqual("fetched", got.actor.lookup)
         self.assertEqual(["ag-inner"], [a.subject for a in got.actor_chain])
         self.assertEqual(2, got.delegation_depth)
         self.assertEqual("trusted", got.trust_tier)
-        self.assertEqual("hit", got.subject_lookup)
         # The caller's ids come from its own layer.
         self.assertEqual("alice", got.subject)
         self.assertEqual("https://idp.example", got.issuer)

@@ -42,20 +42,20 @@ func TestCallerVars(t *testing.T) {
 	require.NoError(t, err)
 
 	onBehalf := &policy.AuthContext{Authenticated: true, Subject: "u-alice", Caller: &policy.CallerContext{
-		Subject: "u-alice", SubjectType: "user", SubjectTypeSource: "lookup_not_found",
-		Actor:     &policy.ActorInfo{Subject: "ag-travel", Type: "agent", TypeSource: "lookup"},
+		Subject: "u-alice", SubjectType: "user",
+		Actor:     &policy.ActorInfo{Subject: "ag-travel", Type: "agent"},
 		Delegated: true, DelegationDepth: 1, TrustTier: "first-party",
 	}}
-	agentDirect := &policy.AuthContext{Authenticated: true, Subject: "ag-travel", Caller: &policy.CallerContext{Subject: "ag-travel", SubjectType: "agent", SubjectTypeSource: "claim"}}
-	user := &policy.AuthContext{Authenticated: true, Subject: "u-alice", Caller: &policy.CallerContext{Subject: "u-alice", SubjectType: "user", SubjectTypeSource: "claim"}}
+	agentDirect := &policy.AuthContext{Authenticated: true, Subject: "ag-travel", Caller: &policy.CallerContext{Subject: "ag-travel", SubjectType: "agent"}}
+	user := &policy.AuthContext{Authenticated: true, Subject: "u-alice", Caller: &policy.CallerContext{Subject: "u-alice", SubjectType: "user"}}
 	apiKey := &policy.AuthContext{Authenticated: true, Subject: "app", AuthType: "apikey"}
 	// jwt-auth, then api-key-auth: the API-key layer carries no caller, so it does not hide one.
 	jwtThenAPIKey := &policy.AuthContext{Authenticated: true, Subject: "app", AuthType: "apikey", Previous: onBehalf}
 	// Values outside the closed sets, from a hand-built caller: conditions see unknown / none,
 	// as Python, metrics and analytics do. A direct call's actor variables stay "".
 	odd := &policy.AuthContext{Authenticated: true, Subject: "r2", Caller: &policy.CallerContext{
-		Subject: "r2", SubjectType: "robot", SubjectTypeSource: "guess",
-		Actor: &policy.ActorInfo{Subject: "r3", Type: "robot", TypeSource: "guess"}, Delegated: true, DelegationDepth: 1,
+		Subject: "r2", SubjectType: "robot",
+		Actor: &policy.ActorInfo{Subject: "r3", Type: "robot"}, Delegated: true, DelegationDepth: 1,
 	}}
 	oddDirect := &policy.AuthContext{Authenticated: true, Subject: "r2", Caller: &policy.CallerContext{Subject: "r2", SubjectType: "robot"}}
 
@@ -68,9 +68,8 @@ func TestCallerVars(t *testing.T) {
 		{"agent on behalf", onBehalf, "caller.Agent == 'ag-travel'", true},
 		{"agent non-empty", onBehalf, "caller.Agent != ''", true},
 		{"user of delegated", onBehalf, "caller.User == 'u-alice' && caller.Delegated && caller.Depth == 1", true},
-		{"actor type", onBehalf, "caller.ActorType == 'agent' && caller.ActorSource == 'lookup'", true},
+		{"actor type", onBehalf, "caller.ActorType == 'agent'", true},
 		{"tier", onBehalf, "caller.Tier == 'first-party'", true},
-		{"subject source", onBehalf, "caller.SubjectSource == 'lookup_not_found'", true},
 		{"agent direct", agentDirect, "caller.Agent == 'ag-travel' && !caller.Delegated", true},
 		{"plain user is not an agent", user, "caller.Agent != ''", false},
 		{"acting type user", user, "caller.ActingType == 'user'", true},
@@ -79,8 +78,8 @@ func TestCallerVars(t *testing.T) {
 		{"api key layer acting type is unknown", apiKey, "caller.ActingType == 'unknown'", true},
 		{"api key layer is unknown", apiKey, "caller.SubjectType == 'unknown' && caller.Agent == ''", true},
 		{"no auth at all", nil, "caller.ActingType == 'unknown' && caller.Depth == 0", true},
-		{"unrecognised types read as unknown", odd, "caller.SubjectType == 'unknown' && caller.SubjectSource == 'none' && caller.ActorType == 'unknown' && caller.ActorSource == 'none' && caller.ActingType == 'unknown' && caller.Agent == ''", true},
-		{"unrecognised type on a direct call", oddDirect, "caller.SubjectType == 'unknown' && caller.ActorType == '' && caller.ActorSource == '' && caller.ActingType == 'unknown'", true},
+		{"unrecognised types read as unknown", odd, "caller.SubjectType == 'unknown' && caller.ActorType == 'unknown' && caller.ActingType == 'unknown' && caller.Agent == ''", true},
+		{"unrecognised type on a direct call", oddDirect, "caller.SubjectType == 'unknown' && caller.ActorType == '' && caller.ActingType == 'unknown'", true},
 		{"a later api-key layer keeps the caller", jwtThenAPIKey, "caller.Agent == 'ag-travel' && caller.User == 'u-alice' && caller.ActingType == 'agent'", true},
 	}
 	for _, tc := range cases {
@@ -153,7 +152,7 @@ func TestWithCallerVarsOnlyWhenReferenced(t *testing.T) {
 		t.Fatalf("caller vars bound for an expression without caller: %v", plain)
 	}
 	bound := withCallerVars(map[string]interface{}{}, nil, `caller.Agent != ''`)
-	if len(bound) != 13 || bound["caller.Agent"] != "" {
+	if len(bound) != 11 || bound["caller.Agent"] != "" {
 		t.Fatalf("caller vars: %v", bound)
 	}
 }

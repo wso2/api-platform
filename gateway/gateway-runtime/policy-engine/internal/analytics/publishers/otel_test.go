@@ -2254,10 +2254,8 @@ func callerEventProps(event *dto.Event) {
 		event.Properties = map[string]interface{}{}
 	}
 	event.Properties[dto.PropKeyCallerSubjectType] = "user"
-	event.Properties[dto.PropKeyCallerSubjectSource] = "lookup_not_found"
 	event.Properties[dto.PropKeyCallerActorID] = "agent-7"
 	event.Properties[dto.PropKeyCallerActorType] = "agent"
-	event.Properties[dto.PropKeyCallerActorSource] = "lookup"
 	event.Properties[dto.PropKeyCallerActorExternal] = "false"
 	event.Properties[dto.PropKeyCallerDelegationDepth] = "1"
 	event.Properties[dto.PropKeyCallerExternalInChain] = "false"
@@ -2275,10 +2273,8 @@ func TestBuildRecordCallerContext(t *testing.T) {
 	got := attrMap(t, o.buildRecord(event))
 	want := map[string]interface{}{
 		"wso2.caller.subject_type":      "user",
-		"wso2.caller.subject_source":    "lookup_not_found",
 		"wso2.caller.actor_id":          "agent-7",
 		"wso2.caller.actor_type":        "agent",
-		"wso2.caller.actor_source":      "lookup",
 		"wso2.caller.actor_external":    false,
 		"wso2.caller.delegation_depth":  "1",
 		"wso2.caller.external_in_chain": false,

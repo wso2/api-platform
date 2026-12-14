@@ -17,8 +17,6 @@
 
 package policyv1alpha2
 
-import "sync/atomic"
-
 // CallerType is the kind of party behind a request: a person, an AI agent or an application.
 type CallerType string
 
@@ -40,81 +38,41 @@ func (t CallerType) Known() CallerType {
 	return CallerTypeUnknown
 }
 
-// TypeSource says where a party's CallerType came from. It says where, not how far to trust it.
-type TypeSource string
-
-// Type sources.
-const (
-	TypeSourceClaim          TypeSource = "claim"            // a type mapping or rule matched a token claim
-	TypeSourceLookup         TypeSource = "lookup"           // the registry answered 200
-	TypeSourceLookupNotFound TypeSource = "lookup_not_found" // the registry answered 404; notFoundMeans was applied
-	TypeSourceNone           TypeSource = "none"             // nothing typed the party
-)
-
-// Known returns s when it is one of the four type sources, otherwise TypeSourceNone.
-func (s TypeSource) Known() TypeSource {
-	switch s {
-	case TypeSourceClaim, TypeSourceLookup, TypeSourceLookupNotFound:
-		return s
-	}
-	return TypeSourceNone
-}
-
 // MaxDelegationDepth caps the act chain walk. Deeper chains are truncated.
 const MaxDelegationDepth = 10
-
-// LookupOutcome is the result of a registry lookup for one party.
-type LookupOutcome string
-
-// Lookup outcomes. The empty value means no lookup was attempted.
-const (
-	LookupNone            LookupOutcome = ""
-	LookupHit             LookupOutcome = "hit"
-	LookupFetched         LookupOutcome = "fetched"
-	LookupNotFound        LookupOutcome = "not_found"
-	LookupError           LookupOutcome = "error"
-	LookupTimeout         LookupOutcome = "timeout"
-	LookupShed            LookupOutcome = "shed"
-	LookupBreakerOpen     LookupOutcome = "breaker_open"
-	LookupSkippedExternal LookupOutcome = "skipped_external"
-	LookupSkippedNoIssuer LookupOutcome = "skipped_no_issuer"
-	LookupDisabled        LookupOutcome = "disabled"
-)
 
 // CallerContext describes the caller: the parties behind the request. That is the subject (whom
 // the token is about) and, when someone acts for the subject, the actor and any earlier actors.
 // It describes and never denies. Fields are the facts the authentication policy established;
 // methods work values out from them.
 type CallerContext struct {
-	Subject           string        // the subject's id: the same value as the auth layer's Subject
-	Issuer            string        // the token's issuer: the same value as the auth layer's Issuer
-	SubjectType       CallerType    // the subject's type
-	SubjectTypeSource TypeSource    // where SubjectType came from
-	Actor             *ActorInfo    // the acting party; nil for a direct call
-	ActorChain        []ActorInfo   // inner actors, outermost first, excluding Actor; audit only
-	Delegated         bool          // the token carries a non-null act, or an actor was synthesised
-	DelegationDepth   int           // 0 direct; 1 + len(ActorChain) when Actor != nil (capped)
-	ChainTruncated    bool          // act nesting exceeded MaxDelegationDepth
-	ExternalInChain   bool          // any actor (outer or inner) has External=true
-	TrustTier         string        // the matched tier's name; "" when no tier matched
-	KeyManager        string        // key manager / introspection provider that verified the token
-	SubjectLookup     LookupOutcome // LookupNone when no lookup was attempted
+	Subject         string      // the subject's id: the same value as the auth layer's Subject
+	Issuer          string      // the token's issuer: the same value as the auth layer's Issuer
+	SubjectType     CallerType  // the subject's type
+	Actor           *ActorInfo  // the acting party; nil for a direct call
+	ActorChain      []ActorInfo // inner actors, outermost first, excluding Actor; audit only
+	Delegated       bool        // the token carries a non-null act, or an actor was synthesised
+	DelegationDepth int         // 0 direct; 1 + len(ActorChain) when Actor != nil (capped)
+	ChainTruncated  bool        // act nesting exceeded MaxDelegationDepth
+	ExternalInChain bool        // any actor (outer or inner) has External=true
+	TrustTier       string      // the matched tier's name; "" when no tier matched
+	KeyManager      string      // key manager / introspection provider that verified the token
 }
 
 // ActorInfo is one party in the delegation chain.
 type ActorInfo struct {
-	Subject     string        // act.sub (or the synthesised claim value)
-	Issuer      string        // act.iss, "" if absent
-	ClientID    string        // act.client_id, "" if absent
-	Type        CallerType    // the actor's type
-	TypeSource  TypeSource    // where Type came from
-	External    bool          // issued by another issuer than the token
-	Malformed   bool          // act was not an object with a non-empty string sub
-	Synthesised bool          // built by caller.actorFromClaims
-	Lookup      LookupOutcome // outermost actor only
+	Subject     string     // act.sub (or the synthesised claim value)
+	Issuer      string     // act.iss, "" if absent
+	ClientID    string     // act.client_id, "" if absent
+	Type        CallerType // the actor's type
+	External    bool       // issued by another issuer than the token
+	Malformed   bool       // act was not an object with a non-empty string sub
+	Synthesised bool       // built by caller.actorFromClaims
 }
 
-// Delegation says how a call was delegated, and so how far its chain can be trusted.
+// Delegation says how a call was delegated: by no one, through a readable act chain, through an
+// actor the gateway built from other claims, or through an act it could not read. How much of a
+// long chain the gateway read is a separate fact, ChainTruncated: a cut chain is still delegated.
 type Delegation string
 
 // Delegation values. Every signal that reports the caller (analytics, metrics) uses these.
@@ -122,20 +80,18 @@ const (
 	DelegationDirect      Delegation = "direct"      // no actor: the subject called itself
 	DelegationDelegated   Delegation = "delegated"   // a readable act chain names the actor
 	DelegationSynthesised Delegation = "synthesised" // the actor was taken from a claim (actorFromClaims), not act
-	DelegationTruncated   Delegation = "truncated"   // act nesting exceeded MaxDelegationDepth
 	DelegationMalformed   Delegation = "malformed"   // act is present but unreadable
 )
 
-// Delegation classifies the call. The least trustworthy condition wins: a malformed act, then a
-// truncated chain, then a synthesised actor. A nil caller is a direct call.
+// Delegation classifies the call. A malformed act wins over a synthesised actor (the gateway
+// builds one only when act is absent, so they meet only in a hand-built caller). A nil caller
+// is a direct call.
 func (c *CallerContext) Delegation() Delegation {
 	switch {
 	case c == nil:
 		return DelegationDirect
 	case c.Actor != nil && c.Actor.Malformed:
 		return DelegationMalformed
-	case c.ChainTruncated:
-		return DelegationTruncated
 	case c.Actor != nil && c.Actor.Synthesised:
 		return DelegationSynthesised
 	case c.Delegated:
@@ -206,7 +162,7 @@ func (c *CallerContext) Clone() *CallerContext {
 
 // UnknownCaller returns the all-unknown caller: no subject, no actor, depth 0, no tier.
 func UnknownCaller() CallerContext {
-	return CallerContext{SubjectType: CallerTypeUnknown, SubjectTypeSource: TypeSourceNone}
+	return CallerContext{SubjectType: CallerTypeUnknown}
 }
 
 // maxAuthLayers bounds the walk through AuthContext.Previous.
@@ -235,29 +191,4 @@ func ResolveCaller(ac *AuthContext) (CallerContext, bool) {
 		return UnknownCaller(), false
 	}
 	return *n.Caller.Clone(), true
-}
-
-// Parameter isolation states, set once by the policy engine.
-const (
-	paramIsolationUnset int32 = iota
-	paramIsolationInactive
-	paramIsolationActive
-)
-
-var paramIsolation atomic.Int32
-
-// SetParamIsolationActive is called once by the policy engine at start-up to say whether
-// API parameters are restricted to each policy's declared names. Later calls are ignored.
-func SetParamIsolationActive(active bool) {
-	v := paramIsolationInactive
-	if active {
-		v = paramIsolationActive
-	}
-	paramIsolation.CompareAndSwap(paramIsolationUnset, v)
-}
-
-// ParamIsolationActive reports whether the engine drops undeclared API parameters, so a
-// system parameter can no longer be overridden from an API. False on older engines.
-func ParamIsolationActive() bool {
-	return paramIsolation.Load() == paramIsolationActive
 }

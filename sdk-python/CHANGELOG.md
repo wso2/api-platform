@@ -13,10 +13,10 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Caller context for agent identity: `CallerContext` and `ActorInfo` on
   `AuthContext.caller`. The caller holds the subject's id and issuer, the subject and actor
-  types with their sources, the delegation chain, `delegation_depth`, `external_in_chain`,
+  types, the delegation chain, `delegation_depth`, `external_in_chain`,
   `trust_tier` and `key_manager`, and works out `acting_type`, `agent`, `user`,
   `external_actor` and `delegation` as properties. The closed value sets are enums
-  (`CallerType`, `TypeSource`, `LookupOutcome`, `Delegation`; `str` subclasses, so comparing
+  (`CallerType`, `Delegation`; `str` subclasses, so comparing
   with `"agent"` still works). `resolve_caller` returns a copy of the caller of the newest
   authenticated layer that carries one (`caller_layer`): a later layer without a caller, such
   as api-key-auth, does not hide it. Filled by `jwt-auth`, `mcp-auth` and

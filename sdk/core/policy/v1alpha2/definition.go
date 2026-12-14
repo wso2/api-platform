@@ -18,7 +18,9 @@
 package policyv1alpha2
 
 import (
+	"fmt"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,49 +69,102 @@ type PolicyDefinition struct {
 // are read as the controller's validator (gojsonschema) reads them when it checks an API's
 // params: a $ref is resolved against schema itself, its percent-encoded fragment decoded,
 // and the keywords beside it are ignored. A reference to another document is not followed.
-func PropertyNames(schema map[string]interface{}) []string {
-	seen := map[string]bool{}
-	collectPropertyNames(schema, schema, seen, map[string]bool{}, 0)
-	names := make([]string, 0, len(seen))
-	for k := range seen {
+//
+// It returns an error instead of a list that could be incomplete: parameter isolation drops
+// every name the list misses, so a short list would silently take declared parameters away
+// from the policy. That is the case for a schema nested deeper than
+// maxSchemaCombinatorDepth, one that walks more than maxSchemaSteps subschemas, and one
+// with an $id below the root, which changes what a local $ref resolves against.
+func PropertyNames(schema map[string]interface{}) ([]string, error) {
+	w := &propertyWalk{root: schema, seen: map[string]bool{}, following: map[string]bool{}, expanded: map[string]int{}}
+	if err := w.collect(schema, 0); err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(w.seen))
+	for k := range w.seen {
 		names = append(names, k)
 	}
 	sort.Strings(names)
-	return names
+	return names, nil
 }
 
 // maxSchemaCombinatorDepth bounds the walk through nested combinators and references.
 const maxSchemaCombinatorDepth = 8
 
-// collectPropertyNames adds the names schema declares to seen. root is the document local
-// references resolve against; following tracks the references on the current path, so a
-// reference cycle ends instead of looping.
-func collectPropertyNames(root, schema map[string]interface{}, seen, following map[string]bool, depth int) {
-	if schema == nil || depth > maxSchemaCombinatorDepth {
-		return
+// maxSchemaSteps bounds the total number of subschemas one walk visits, so a schema whose
+// branches share references cannot make the walk exponential.
+const maxSchemaSteps = 10000
+
+// propertyWalk collects the names a schema declares. root is the document local references
+// resolve against. following holds the references on the current path, so a reference
+// cycle ends instead of looping (the outer expansion already collects that target's names).
+// expanded records, per reference, the most depth budget it has been fully expanded with:
+// reaching it again with no more budget cannot find new names, so it is not walked again.
+type propertyWalk struct {
+	root      map[string]interface{}
+	seen      map[string]bool
+	following map[string]bool
+	expanded  map[string]int
+	steps     int
+}
+
+func (w *propertyWalk) collect(schema map[string]interface{}, depth int) error {
+	if schema == nil {
+		return nil
+	}
+	if depth > maxSchemaCombinatorDepth {
+		return fmt.Errorf("parameter schema nests allOf, anyOf, oneOf or $ref deeper than %d levels", maxSchemaCombinatorDepth)
+	}
+	if w.steps++; w.steps > maxSchemaSteps {
+		return fmt.Errorf("parameter schema expands to more than %d subschemas", maxSchemaSteps)
+	}
+	// An $id on the root names the document local references already resolve against; an $id
+	// anywhere else starts a new scope, which resolveLocalRef does not model.
+	if _, ok := schema["$id"]; ok && !sameMap(schema, w.root) {
+		return fmt.Errorf("parameter schema sets $id below its root, which is not supported")
 	}
 	// The validator follows a $ref and ignores every keyword beside it, so names written
 	// there are never checked and are not declared parameters either.
 	if ref, ok := schema["$ref"].(string); ok {
-		if target, ok := resolveLocalRef(root, ref); ok && !following[ref] {
-			following[ref] = true
-			collectPropertyNames(root, target, seen, following, depth+1)
-			delete(following, ref)
+		target, ok := resolveLocalRef(w.root, ref)
+		if !ok || w.following[ref] {
+			return nil
 		}
-		return
+		budget := maxSchemaCombinatorDepth - depth
+		if done, ok := w.expanded[ref]; ok && done >= budget {
+			return nil
+		}
+		w.following[ref] = true
+		err := w.collect(target, depth+1)
+		delete(w.following, ref)
+		if err != nil {
+			return err
+		}
+		if done, ok := w.expanded[ref]; !ok || budget > done {
+			w.expanded[ref] = budget
+		}
+		return nil
 	}
 	props, _ := schema["properties"].(map[string]interface{})
 	for k := range props {
-		seen[k] = true
+		w.seen[k] = true
 	}
 	for _, key := range []string{"allOf", "anyOf", "oneOf"} {
 		branches, _ := schema[key].([]interface{})
 		for _, b := range branches {
 			if m, ok := b.(map[string]interface{}); ok {
-				collectPropertyNames(root, m, seen, following, depth+1)
+				if err := w.collect(m, depth+1); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	return nil
+}
+
+// sameMap reports whether a and b are the same map, not just equal ones.
+func sameMap(a, b map[string]interface{}) bool {
+	return a != nil && b != nil && reflect.ValueOf(a).UnsafePointer() == reflect.ValueOf(b).UnsafePointer()
 }
 
 // resolveLocalRef resolves a same-document reference ("#" or "#/a/b") as a JSON pointer

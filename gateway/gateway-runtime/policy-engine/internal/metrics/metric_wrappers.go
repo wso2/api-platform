@@ -122,9 +122,9 @@ func safeNoopGaugeFunc() GaugeFunc {
 
 // Safe singleton instances - these are ALWAYS safe to return from factory functions
 var (
-	safeNoopCounter   Counter    = noopCounter{}
-	safeNoopHistogram Histogram  = noopHistogram{}
-	safeNoopGauge    Gauge      = noopGauge{}
+	safeNoopCounter   Counter   = noopCounter{}
+	safeNoopHistogram Histogram = noopHistogram{}
+	safeNoopGauge     Gauge     = noopGauge{}
 )
 
 // Wrapper types to adapt prometheus types to our interfaces

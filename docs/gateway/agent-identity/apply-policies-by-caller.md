@@ -50,9 +50,7 @@ To also refuse a booking where another organisation's agent appears earlier in t
 |---|---|---|
 | `caller.ActingType` | string | The type of the party making the call: the actor's type when someone acts for the subject, otherwise the subject's type. `user`, `agent`, `application` or `unknown`. See the examples below the table |
 | `caller.SubjectType` | string | The subject's type: `user`, `agent`, `application` or `unknown` |
-| `caller.SubjectSource` | string | How the subject's type was learnt: `claim` (a type mapping or rule matched), `lookup` (the registry answered 200), `lookup_not_found` (the registry answered 404 and `notFoundMeans` was applied) or `none` |
 | `caller.ActorType` | string | The acting party's type, or `""` for a direct call |
-| `caller.ActorSource` | string | How the acting party's type was learnt, as for `SubjectSource`, or `""` for a direct call |
 | `caller.Agent` | string | The id of the agent in the request, or `""` if there is none. When an agent acts for a user, it is the agent (the actor). When an agent calls with its own token, it is the agent (the subject). An actor or subject whose type is `unknown` doesn't count. See the examples below the table |
 | `caller.User` | string | The subject's id if the subject is a `user`, otherwise `""` |
 | `caller.Delegated` | bool | `true` for a delegated call: the token has an actor, including an unreadable one or one created by `actorFromClaims` |
@@ -72,9 +70,9 @@ Examples:
 | The billing service calls with its own token (`sub: billing-svc`, typed `application`) | `application` | `application` | `""` |
 | An actor the gateway couldn't type (`sub: alice`, `act.sub: mystery-bot`, type `unknown`) | `unknown` | `user` | `""` |
 
-For a direct call, `caller.ActorType` and `caller.ActorSource` are `""`; the metrics label the same case `none` (see [Metrics](monitor-agent-traffic.md#caller-metrics)). To ask whether a call is delegated, use `caller.Delegated`.
+For a direct call, `caller.ActorType` is `""`; the metrics label the same case `none` (see [Metrics](monitor-agent-traffic.md#caller-metrics)). To ask whether a call is delegated, use `caller.Delegated`.
 
-When a request has no caller context (it wasn't authenticated, or only by policies that don't build one, such as `api-key-auth`), `caller.ActingType` and `caller.SubjectType` are `unknown`, `caller.SubjectSource` is `none`, every other string variable is `""`, every boolean is `false` and `caller.Depth` is 0. Because `caller.ActingType` is `unknown`, a protection written with `caller.ActingType != 'user'` also applies to such requests.
+When a request has no caller context (it wasn't authenticated, or only by policies that don't build one, such as `api-key-auth`), `caller.ActingType` and `caller.SubjectType` are `unknown`, every other string variable is `""`, every boolean is `false` and `caller.Depth` is 0. Because `caller.ActingType` is `unknown`, a protection written with `caller.ActingType != 'user'` also applies to such requests.
 
 ## Examples
 
@@ -104,12 +102,6 @@ When the chain is deeper than one hop, or was cut:
 executionCondition: "caller.Depth > 1 || caller.Truncated"
 ```
 
-Only for an agent whose type the registry confirmed (not one typed from token claims):
-
-```yaml
-executionCondition: "caller.ActorType == 'agent' && caller.ActorSource == 'lookup'"
-```
-
 ## Write protections so they fail safe
 
 A condition decides when a policy runs. Think about what happens when the gateway can't tell what a caller is, because then the type is `unknown`:
@@ -135,11 +127,7 @@ policies:
 
 `jsonPath: "$"` masks the whole JSON body; without it, `pii-masking-regex` looks only at the last message of an LLM chat request. The masking runs for agents, applications, callers the gateway couldn't type (`unknown`) and requests with no caller context. Compare `caller.ActingType == 'agent'`, which would skip masking for an agent the gateway didn't recognise.
 
-If a key manager's registry lookup sets `notFoundMeans = "user"`, a party the registry doesn't know is typed `user`, so an agent that isn't registered yet would skip this protection too (see [the warning](look-up-callers.md#configure-it)). To protect those callers as well, treat a type learnt from a 404 as not known:
-
-```yaml
-executionCondition: "caller.ActingType != 'user' || caller.SubjectSource == 'lookup_not_found' || caller.ActorSource == 'lookup_not_found'"
-```
+A rule that types every remaining subject `user` (such as the last rule suggested for [ThunderID](classify-callers.md#what-your-idp-needs)) also types `user` a client whose tokens lost their type marker, and that client then skips this protection. Use such a rule only where every agent and application client is sure to carry the marker.
 
 More conditions in the same style:
 

@@ -36,10 +36,8 @@ type callerField struct {
 // callerFields lists every caller key the analytics policy writes, in export order.
 var callerFields = []callerField{
 	{dto.PropKeyCallerSubjectType, "subject_type", 's'},
-	{dto.PropKeyCallerSubjectSource, "subject_source", 's'},
 	{dto.PropKeyCallerActorID, "actor_id", 's'},
 	{dto.PropKeyCallerActorType, "actor_type", 's'},
-	{dto.PropKeyCallerActorSource, "actor_source", 's'},
 	{dto.PropKeyCallerActorExternal, "actor_external", 'b'},
 	{dto.PropKeyCallerActorSynthesised, "actor_synthesised", 'b'},
 	{dto.PropKeyCallerActorChain, "actor_chain", 's'},

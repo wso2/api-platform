@@ -36,11 +36,7 @@ Metrics are served in Prometheus format at `http://<gateway-runtime>:9003/metric
 
 | Metric | Type | Labels | What it tells you |
 |---|---|---|---|
-| `policy_engine_caller_classifications_total` | counter | `policy_name`, `subject_type`, `subject_source`, `actor_type`, `actor_source`, `trust_tier`, `delegation`, `external_in_chain` | One count per request per authentication policy that built a caller context. The mix of user, agent and application traffic, direct and delegated, by tier |
-| `policy_engine_caller_lookups_total` | counter | `policy_name`, `key_manager`, `party` (`subject`, `actor`), `outcome` | Registry lookups by [outcome](look-up-callers.md#lookup-outcomes) |
-| `policy_engine_caller_lookup_duration_seconds` | histogram | `key_manager`, `outcome` (`fetched`, `not_found`, `error`, `timeout`) | Registry latency, one sample per registry call |
-| `policy_engine_caller_lookup_breaker_open` | gauge | `key_manager` | 1 while the registry circuit breaker is open |
-| `policy_engine_caller_lookup_cache_evictions_total` | counter | `key_manager` | Valid answers dropped to make room: if it keeps growing, raise `lookup.maxEntries` |
+| `policy_engine_caller_classifications_total` | counter | `policy_name`, `subject_type`, `actor_type`, `trust_tier`, `delegation`, `external_in_chain` | One count per request per authentication policy that built a caller context. The mix of user, agent and application traffic, direct and delegated, by tier |
 | `policy_engine_caller_config_invalid` | gauge | `policy_name`, `key_manager` | 1 when a key manager's `caller` table is [refused](classify-callers.md#when-the-rules-are-invalid); its tokens are being rejected |
 | `policy_engine_policy_params_dropped_total` | counter | `policy_name`, `policy_version` | API parameters ignored because the policy doesn't declare them, counted once per route, policy and key (see [Before you upgrade](index.md#before-you-upgrade)) |
 
@@ -49,12 +45,11 @@ Label values:
 | Label | Values |
 |---|---|
 | `subject_type`, `actor_type` | `user`, `agent`, `application`, `unknown`; `actor_type` is `none` for a direct call |
-| `subject_source`, `actor_source` | `claim`, `lookup`, `lookup_not_found`, `none`; `actor_source` is `n/a` for a direct call |
 | `trust_tier` | Your tier names, or `none` when no tier matched (no tier can be named `none`) |
-| `delegation` | `direct`, `delegated`, `synthesised` (actor from `actorFromClaims`), `truncated` (chain longer than 10), `malformed` (unreadable `act`) |
+| `delegation` | `direct`, `delegated`, `synthesised` (actor from `actorFromClaims`), `malformed` (unreadable `act`). A chain cut at 10 levels is `delegated` |
 | `external_in_chain` | `true` when an actor in the chain was issued by another IdP |
 
-A direct call has no actor: metrics label it `none` (source `n/a`), `executionCondition` and the traffic log use `""`, and analytics and traces leave the field out. A request with no trust tier is likewise `none` in metrics and `""` elsewhere.
+A direct call has no actor: metrics label it `none`, `executionCondition` and the traffic log use `""`, and analytics and traces leave the field out. A request with no trust tier is likewise `none` in metrics and `""` elsewhere.
 
 ### Decision metrics
 
@@ -72,14 +67,6 @@ sum by (policy_name) (rate(policy_engine_caller_classifications_total{actor_type
 sum by (policy_name) (rate(policy_engine_caller_classifications_total[5m]))
 ```
 
-Registry problems over 5% of lookups:
-
-```promql
-sum by (key_manager) (rate(policy_engine_caller_lookups_total{outcome=~"error|timeout|shed|breaker_open"}[10m]))
-/
-sum by (key_manager) (rate(policy_engine_caller_lookups_total[10m])) > 0.05
-```
-
 Refusals by external agents:
 
 ```promql
@@ -92,13 +79,12 @@ With `[tracing] enabled = true`, the span of the authentication policy that buil
 
 | Attribute | Value |
 |---|---|
-| `gateway.caller.subject_type`, `gateway.caller.subject_source` | As the metric labels |
-| `gateway.caller.actor_type`, `gateway.caller.actor_source` | When there is an actor |
+| `gateway.caller.subject_type` | As the metric label |
+| `gateway.caller.actor_type` | When there is an actor |
 | `gateway.caller.delegation`, `gateway.caller.delegation_depth` | |
 | `gateway.caller.external_in_chain` | |
 | `gateway.caller.trust_tier` | |
 | `gateway.caller.key_manager` | |
-| `gateway.caller.lookup.outcome` | When a lookup ran. If both the subject and the actor were looked up, the actor's outcome |
 
 The span of a policy that made a decision carries `gateway.authorization.decision` and `gateway.authorization.reason` (a policy that reports several decisions in one call has its last one there; the [decision list](#decision-fields) has them all), together with the caller's type attributes, so a trace search for denied requests also shows who they were about.
 
@@ -119,13 +105,13 @@ When analytics is enabled (`[analytics] enabled = true`), every API call's analy
 
 | Field | Value |
 |---|---|
-| `subject_type`, `subject_source` | The subject's type and how it was learnt |
-| `actor_id`, `actor_type`, `actor_source` | The acting party |
+| `subject_type` | The subject's type |
+| `actor_id`, `actor_type` | The acting party |
 | `actor_external` | The acting party is external |
 | `actor_synthesised` | The actor was created by `actorFromClaims` |
 | `actor_chain` | Every actor in the chain, the acting party first, as a JSON list of `{"sub": ..., "iss": ...}` (`iss` is left out when the `act` object has none) |
 | `delegation_depth` | 0 for a direct call |
-| `delegation` | `direct`, `delegated`, `synthesised`, `truncated` or `malformed` |
+| `delegation` | `direct`, `delegated`, `synthesised` or `malformed` |
 | `external_in_chain` | Any actor is external |
 | `trust_tier` | The tier's name |
 | `key_manager` | The key manager or introspection provider that verified the token |
@@ -192,11 +178,11 @@ traceId     = "$ctx:trace.id"
 
 | Variable | Type | Value |
 |---|---|---|
-| `caller.subject_type`, `caller.subject_source` | string | As in analytics |
-| `caller.actor_id`, `caller.actor_type`, `caller.actor_source` | string | The acting party, or `""` |
+| `caller.subject_type` | string | As in analytics |
+| `caller.actor_id`, `caller.actor_type` | string | The acting party, or `""` |
 | `caller.external_in_chain` | bool | |
 | `caller.delegation_depth` | int | |
-| `caller.delegation` | string | `direct`, `delegated`, `synthesised`, `truncated`, `malformed` |
+| `caller.delegation` | string | `direct`, `delegated`, `synthesised`, `malformed` |
 | `caller.trust_tier` | string | |
 | `caller.key_manager` | string | |
 | `caller.actor_chain` | string | Every actor in the chain as JSON, as in analytics |
@@ -235,6 +221,6 @@ The gateway runtime also logs:
 
 | Level | When |
 |---|---|
-| debug | One line per classification: types, sources, depth, tier and key manager. No ids, no tokens |
-| warn | Registry lookup errors and timeouts (at most once per key manager every 30 seconds), the circuit breaker opening, a failed credential token; an API parameter ignored because the policy doesn't declare it (once per route, policy and key); a policy that reported more than 8 decisions in one run, or a decision left out of a full decision list (once per policy) |
+| debug | One line per classification: types, depth, tier and key manager. No ids, no tokens |
+| warn | An API parameter ignored because the policy doesn't declare it (once per route, policy and key); a policy that reported more than 8 decisions in one run, or a decision left out of a full decision list (once per policy) |
 | error | A key manager's `caller` table was refused, once per configuration, with the key manager and the field path |

@@ -43,7 +43,6 @@ func callerAnalyticsFields(auth *policy.AuthContext) map[string]any {
 	}
 	out := map[string]any{
 		dto.PropKeyCallerSubjectType:     string(c.SubjectType.Known()),
-		dto.PropKeyCallerSubjectSource:   string(c.SubjectTypeSource.Known()),
 		dto.PropKeyCallerDelegationDepth: strconv.Itoa(c.DelegationDepth),
 		dto.PropKeyCallerExternalInChain: strconv.FormatBool(c.ExternalInChain),
 		dto.PropKeyCallerDelegation:      string(c.Delegation()),
@@ -61,7 +60,6 @@ func callerAnalyticsFields(auth *policy.AuthContext) map[string]any {
 		out[dto.PropKeyCallerActorID] = c.Actor.Subject
 	}
 	out[dto.PropKeyCallerActorType] = string(c.Actor.Type.Known())
-	out[dto.PropKeyCallerActorSource] = string(c.Actor.TypeSource.Known())
 	out[dto.PropKeyCallerActorExternal] = strconv.FormatBool(c.Actor.External)
 	out[dto.PropKeyCallerActorSynthesised] = strconv.FormatBool(c.Actor.Synthesised)
 	type chainEntry struct {
