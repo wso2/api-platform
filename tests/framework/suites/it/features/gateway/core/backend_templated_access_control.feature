@@ -14,7 +14,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
-@backend-management @GWBE
+@backend-access-control @GWBE
 Feature: Network access control for Backends
   As a platform administrator who restricts where the gateway may connect
   I want a Backend held to the same rules as any upstream when it is saved

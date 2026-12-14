@@ -82,7 +82,7 @@ Feature: Global backend management
       | spec.endpoints       | [{"url":"http://testbench:3000"}]         |
     Then the response status code should be 400
     And the response body should contain "apiVersion"
-    And the response body should contain "gateway.choreolabs.com/v1"
+    And the response body should contain "${CTX:backendSpecVersion}"
 
     When I create Backend from "resources/templates/backend.yaml" with values:
       | apiVersion           | ${CTX:backendSpecVersion}                 |
@@ -121,6 +121,8 @@ Feature: Global backend management
       | spec.basePath        | /v1                                       |
       | spec.endpoints       | [{"url":"http://testbench:3000"}]         |
     Then the response status code should be 201
+    When I get the Backend "${CTX:backendName}"
+    Then the response status code should be 200
 
   @GWBE-003 @type:negative
   Scenario: A duplicate name is refused, and a Backend cannot be renamed
@@ -278,7 +280,7 @@ Feature: Global backend management
     Then the response status code should be 200
     And the JSON response field "path" should be "/own/items"
 
-  @GWBE-008
+  @GWBE-008 @type:negative
   Scenario: A templated Backend is checked when saved, and an API that names it without a key gets 503
     Given I generate a unique resource name from "ep-env" and store it as "backendName"
     And I generate a unique value from "backend-templated-api" and store it as "apiName"
@@ -346,7 +348,7 @@ Feature: Global backend management
     When I delete the Backend "${CTX:backendName}"
     Then the response status code should be 200
 
-  @GWBE-010
+  @GWBE-010 @type:negative
   Scenario: An API whose own upstream refers to a Backend is refused until the Backend exists, then routes to it and holds it
     Given I generate a unique resource name from "ep-main" and store it as "backendName"
     And I generate a unique value from "backend-main-api" and store it as "apiName"
@@ -385,6 +387,8 @@ Feature: Global backend management
     Then the response should be successful
     And I send a "GET" request to "${CTX:apiContext}/v1.0/items" until status 200
     And the JSON response field "path" should be "/items"
+    When I get the API "${CTX:apiName}"
+    Then the response status code should be 200
 
     When I delete the Backend "${CTX:backendName}"
     Then the response status code should be 409
