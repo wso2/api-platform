@@ -58,8 +58,9 @@ var _ externalDepsDrifter = (*backendAdapter)(nil)
 // gateway-controller management API at /backends.
 //
 // Deleting a Backend that a deployed API names as its fixed target is refused by the gateway
-// with 409. The finalizer then stays and the delete is retried with backoff, so the CR remains
-// terminating until no API pins the Backend, as the gateway's own guard requires.
+// with 409. The finalizer then stays, the refusal is reported on the CR's Programmed condition,
+// and the delete is retried every 30 seconds, so the CR remains terminating until no API pins
+// the Backend, as the gateway's own guard requires.
 type BackendReconciler struct {
 	GenericReconciler
 }

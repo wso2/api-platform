@@ -9,6 +9,15 @@
 # dynamic-endpoint policy (targetUpstream: orders-eu). A RestApi whose upstream names it is refused
 # until the Backend is on the gateway, and is deployed again once it is Programmed. The labels
 # select the gateway; routing doesn't read them.
+#
+# Limits to know:
+# - A Backend's name is gateway-wide. Backend CRs of the same name in different namespaces that
+#   reach the same gateway are one Backend there: each apply overwrites it, and deleting either
+#   CR deletes it. Keep one CR per name per gateway.
+# - Changing the labels so that another gateway selects the Backend deploys it to that gateway.
+#   The copy on the previous gateway is not removed; delete it with that gateway's management
+#   API (DELETE /api/management/v1/backends/<name>).
+# - A label change on a Backend whose last deploy failed is not acted on until its spec changes.
 apiVersion: gateway.choreolabs.com/v1
 kind: Backend
 metadata:

@@ -536,7 +536,7 @@ Delete the `Backend` resources you no longer need before rolling back, while the
 kubectl patch backend <name> -n <namespace> --type=merge -p '{"metadata":{"finalizers":[]}}'
 ```
 
-This deletes the resource only. The Backend stays on its gateway until it is deleted through the gateway's management API, which refuses with `409` while an API still routes to it. A `RestApi` whose `upstream.main.ref` or `sandbox.ref` names a Backend that is missing on its gateway stays `Invalid` after the rollback until it is changed.
+This deletes the resource only. The Backend stays on its gateway until it is deleted through the gateway's management API, which refuses with `409` while an API still routes to it. A `RestApi` whose `upstream.main.ref` or `sandbox.ref` names a Backend that is missing on its gateway is not retried after the rollback: it stays not `Programmed` until it is changed.
 
 ## Uninstallation
 
