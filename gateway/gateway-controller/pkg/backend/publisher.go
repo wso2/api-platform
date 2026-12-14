@@ -113,10 +113,7 @@ func (p *Publisher) Publish(correlationID string) error {
 	published := p.resources.GetResourcesByType(LazyResourceType)
 	current := map[string]struct{}{}
 	for _, backend := range p.backends.ListBackends() {
-		resource := Resource(backend)
-		if _, templated := resource.Resource["urlTemplate"]; templated && p.hostRule != nil {
-			resource.Resource["hostRule"] = p.hostRule
-		}
+		resource := publishedResource(backend, p.hostRule)
 		current[resource.ID] = struct{}{}
 		if existing, ok := published[resource.ID]; ok && reflect.DeepEqual(existing.Resource, resource.Resource) {
 			continue
@@ -146,6 +143,27 @@ func (p *Publisher) Stale() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.stale
+}
+
+// HostRule returns the rule SetHostRule set, or nil when records carry none. The map is replaced,
+// never changed, so callers may read it but must not modify it.
+func (p *Publisher) HostRule() map[string]interface{} {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.hostRule
+}
+
+// publishedResource is a Backend's record as Publish publishes it: Resource, plus hostRule on a
+// templated Backend's record when hostRule is not nil.
+func publishedResource(backend *models.StoredBackend, hostRule map[string]interface{}) *storage.LazyResource {
+	resource := Resource(backend)
+	if _, templated := resource.Resource["urlTemplate"]; templated && hostRule != nil {
+		resource.Resource["hostRule"] = hostRule
+	}
+	return resource
 }
 
 // Resource builds the lazy resource published for one Backend. The keys match the SDK's
