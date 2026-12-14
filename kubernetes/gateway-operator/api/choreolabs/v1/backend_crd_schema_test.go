@@ -58,9 +58,10 @@ spec:
     verifyHostName: true
 `
 
-// The generated Backend CRD accepts the gateway's Backend shape and rejects what the gateway
-// would reject: a name outside the Backend name rule, no endpoints, a non-HTTP URL, a weight
-// over 100, a malformed base path.
+// The generated Backend CRD accepts the gateway's Backend shape and rejects the mistakes a schema
+// can catch before the gateway does: a name outside the Backend name rule, no endpoints, a
+// non-HTTP URL, a weight over 100, a malformed base path. The gateway checks the rest when the
+// operator deploys the Backend (endpoints of mixed schemes, certificate names, access control).
 func TestBackendCRD_Validation(t *testing.T) {
 	schemaValidator, celValidator := backendValidators(t)
 	validate := func(obj map[string]interface{}) field.ErrorList {
@@ -102,7 +103,21 @@ func TestBackendCRD_Validation(t *testing.T) {
 			spec(o)["endpoints"] = []interface{}{map[string]interface{}{"url": "http://orders:80", "weight": int64(101)}}
 		}, "spec.endpoints[0].weight"},
 		{"base path with a trailing slash", func(o map[string]interface{}) { spec(o)["basePath"] = "/v1/" }, "spec.basePath"},
+		{"base path of a slash alone", func(o map[string]interface{}) { spec(o)["basePath"] = "/" }, "spec.basePath"},
+		{"base path without a leading slash", func(o map[string]interface{}) { spec(o)["basePath"] = "v1" }, "spec.basePath"},
+		{"base path with a query", func(o map[string]interface{}) { spec(o)["basePath"] = "/v1?tenant=a" }, "spec.basePath"},
+		{"base path with a fragment", func(o map[string]interface{}) { spec(o)["basePath"] = "/v1#top" }, "spec.basePath"},
+		{"base path with a space", func(o map[string]interface{}) { spec(o)["basePath"] = "/v 1" }, "spec.basePath"},
 	}
+	// The base path rule is the gateway's: any path characters, several segments, percent-encoding.
+	for _, basePath := range []string{"/v1", "/api/v2.1", "/orders/eu-west_1", "/a%20b", "/users/@me", "/v1;rev=2"} {
+		obj := example()
+		spec(obj)["basePath"] = basePath
+		if errs := validate(obj); len(errs) != 0 {
+			t.Errorf("base path %q was rejected: %v", basePath, errs.ToAggregate())
+		}
+	}
+
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := example()
