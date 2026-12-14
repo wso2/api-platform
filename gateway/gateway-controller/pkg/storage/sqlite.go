@@ -213,7 +213,7 @@ func migrateSchemaV6ToV7(tx *sql.Tx) error {
 	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS backends (
     uuid VARCHAR(40) NOT NULL,
     gateway_id VARCHAR(64) NOT NULL,
-    handle VARCHAR(255) NOT NULL,
+    handle VARCHAR(40) NOT NULL,
     configuration BLOB NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

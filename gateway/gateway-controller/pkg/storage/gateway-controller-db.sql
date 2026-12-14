@@ -229,7 +229,7 @@ CREATE TABLE IF NOT EXISTS backends (
     gateway_id VARCHAR(64) NOT NULL,
 
     -- Backend name (metadata.name), unique within a gateway
-    handle VARCHAR(255) NOT NULL,
+    handle VARCHAR(40) NOT NULL,
 
     -- Full Backend configuration as JSON
     configuration BLOB NOT NULL,
