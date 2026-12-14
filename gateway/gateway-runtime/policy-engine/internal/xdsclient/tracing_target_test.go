@@ -21,6 +21,7 @@ package xdsclient
 import (
 	"context"
 	"crypto/rand"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -36,7 +37,9 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -103,9 +106,7 @@ func TestClient_HandleTracingTarget(t *testing.T) {
 	sink := &targetSink{}
 	client := newTargetClient(t, sink)
 
-	require.NoError(t, client.handleDiscoveryResponse(&discoveryv3.DiscoveryResponse{
-		TypeUrl: TracingTargetTypeURL, Resources: []*anypb.Any{targetResource(t, "http://otel-collector:4319", key)},
-	}))
+	require.NoError(t, client.handleTracingTarget([]*anypb.Any{targetResource(t, "http://otel-collector:4319", key)}))
 	require.NoError(t, client.handleTracingTarget([]*anypb.Any{targetResource(t, "", "")}))
 	require.NoError(t, client.handleTracingTarget(nil))
 
@@ -129,39 +130,133 @@ func TestClient_HandleTracingTarget_RejectsBadResourcesWithoutEchoingThem(t *tes
 		assert.NotContains(t, err.Error(), key, name)
 	}
 	assert.Empty(t, sink.got)
-
-	err := newTargetClient(t, nil).handleDiscoveryResponse(&discoveryv3.DiscoveryResponse{
-		TypeUrl: TracingTargetTypeURL, Resources: []*anypb.Any{good},
-	})
-	require.Error(t, err, "a client that didn't ask for it")
-	assert.NotContains(t, err.Error(), key)
 }
 
-func TestClient_SendDiscoveryRequest_AsksForTracingTargetOnlyWithSink(t *testing.T) {
-	for _, withSink := range []bool{false, true} {
-		var sink TracingTargetSink
-		if withSink {
-			sink = &targetSink{}
-		}
-		client := newTargetClient(t, sink)
-		client.tracingTargetVersion = "7"
-		stream := &mockADSStream{}
-		client.stream = stream
+// The tracing target stream asks with no version, ACKs a target with its version and NACKs a
+// bad one with the last good version; the policy stream never asks for it.
+func TestClient_TracingTargetStream_AsksAfreshAndAcks(t *testing.T) {
+	key := testKey()
+	sink := &targetSink{}
+	client := newTargetClient(t, sink)
+	good := targetResource(t, "http://otel-collector:4319", key)
+	stream := &mockADSStream{recvResponses: []*discoveryv3.DiscoveryResponse{
+		{TypeUrl: TracingTargetTypeURL, VersionInfo: "1", Nonce: "a", Resources: []*anypb.Any{good}},
+		{TypeUrl: TracingTargetTypeURL, VersionInfo: "2", Nonce: "b", Resources: []*anypb.Any{good, good}},
+	}}
 
-		require.NoError(t, client.sendDiscoveryRequest("", ""))
+	require.ErrorIs(t, client.processTracingTargetStream(stream), io.EOF)
 
-		var asked []*discoveryv3.DiscoveryRequest
-		for _, req := range stream.sentRequests {
-			if req.GetTypeUrl() == TracingTargetTypeURL {
-				asked = append(asked, req)
+	var sent [][3]string
+	for _, req := range stream.sentRequests {
+		sent = append(sent, [3]string{req.GetTypeUrl(), req.GetVersionInfo(), req.GetResponseNonce()})
+	}
+	assert.Equal(t, [][3]string{
+		{TracingTargetTypeURL, "", ""}, {TracingTargetTypeURL, "1", "a"}, {TracingTargetTypeURL, "1", "b"},
+	}, sent)
+	assert.Equal(t, [][2]string{{"http://otel-collector:4319", key}}, sink.got)
+
+	policy := &mockADSStream{}
+	client.stream = policy
+	require.NoError(t, client.sendDiscoveryRequest("", ""))
+	for _, req := range policy.sentRequests {
+		assert.NotEqual(t, TracingTargetTypeURL, req.GetTypeUrl())
+	}
+}
+
+// refusingADSServer serves policy chains, and ends any stream that asks for the tracing target
+// as a controller that doesn't serve it does. Each send on again pushes a new policy chain
+// version on the policy stream.
+type refusingADSServer struct {
+	discoveryv3.UnimplementedAggregatedDiscoveryServiceServer
+	again         chan struct{}
+	policyStreams atomic.Int32
+	refused       atomic.Int32
+}
+
+func (s *refusingADSServer) StreamAggregatedResources(stream discoveryv3.AggregatedDiscoveryService_StreamAggregatedResourcesServer) error {
+	reqs := make(chan *discoveryv3.DiscoveryRequest)
+	go func() {
+		for {
+			req, err := stream.Recv()
+			if err != nil {
+				return
+			}
+			select {
+			case reqs <- req:
+			case <-stream.Context().Done():
+				return
 			}
 		}
-		if !withSink {
-			assert.Empty(t, asked)
-			continue
+	}()
+	var again chan struct{}
+	version := 0
+	push := func() error {
+		version++
+		v := strconv.Itoa(version)
+		return stream.Send(&discoveryv3.DiscoveryResponse{TypeUrl: PolicyChainTypeURL, VersionInfo: v, Nonce: v})
+	}
+	for {
+		select {
+		case req := <-reqs:
+			switch {
+			case req.GetTypeUrl() == TracingTargetTypeURL:
+				s.refused.Add(1)
+				return status.Error(codes.Unknown, "unsupported combined cache type")
+			case req.GetTypeUrl() == PolicyChainTypeURL && req.GetResponseNonce() == "":
+				s.policyStreams.Add(1)
+				again = s.again
+				if err := push(); err != nil {
+					return err
+				}
+			}
+		case <-again:
+			if err := push(); err != nil {
+				return err
+			}
+		case <-stream.Context().Done():
+			return nil
 		}
-		require.Len(t, asked, 1)
-		assert.Empty(t, asked[0].GetVersionInfo(), "asks afresh on every connect")
+	}
+}
+
+// A controller that doesn't serve the tracing target ends only the stream that asks for it:
+// the policy stream stays open and keeps taking updates, and the target isn't asked for
+// again on that connection.
+func TestTracingTarget_ARefusingControllerLeavesTheOtherTypesWorking(t *testing.T) {
+	for _, withSink := range []bool{false, true} {
+		ads := &refusingADSServer{again: make(chan struct{})}
+		addr := serveGRPC(t, func(s *grpc.Server) { discoveryv3.RegisterAggregatedDiscoveryServiceServer(s, ads) })
+		sink := &targetSink{}
+		k, reg := createTestKernelAndRegistry(t)
+		cfg := createValidTestConfig()
+		cfg.ServerAddress = addr
+		if withSink {
+			cfg.TracingTarget = sink
+		}
+		client, err := NewClient(cfg, k, reg, resolver.DefaultRegistry())
+		require.NoError(t, err)
+		require.NoError(t, client.Start())
+		atVersion := func(v string) func() bool { return func() bool { return client.GetPolicyChainVersion() == v } }
+
+		require.Eventually(t, atVersion("1"), 5*time.Second, 10*time.Millisecond)
+		if withSink {
+			require.Eventually(t, func() bool { return ads.refused.Load() == 1 }, 5*time.Second, 10*time.Millisecond)
+		}
+		select {
+		case ads.again <- struct{}{}:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the policy stream is gone")
+		}
+		require.Eventually(t, atVersion("2"), 5*time.Second, 10*time.Millisecond)
+		assert.True(t, client.ConnectionStatus().Connected)
+		assert.Equal(t, int32(1), ads.policyStreams.Load(), "the policy stream was never ended")
+		wantRefused := int32(0)
+		if withSink {
+			wantRefused = 1
+		}
+		assert.Equal(t, wantRefused, ads.refused.Load())
+		assert.Zero(t, sink.calls.Load())
+		client.Stop()
 	}
 }
 

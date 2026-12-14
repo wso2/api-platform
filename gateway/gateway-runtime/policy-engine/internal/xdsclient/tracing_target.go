@@ -19,8 +19,12 @@
 package xdsclient
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 
+	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -35,13 +39,63 @@ type TracingTargetSink interface {
 	Clear()
 }
 
+// startTracingTarget asks for the tracing target on its own stream over conn until the
+// returned func is called. A controller that doesn't serve it ends only that stream, and
+// the target is asked for again on the next connection.
+func (c *Client) startTracingTarget(conn grpc.ClientConnInterface) (stop func()) {
+	ctx, cancel := context.WithCancel(c.ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		stream, err := discoveryv3.NewAggregatedDiscoveryServiceClient(conn).StreamAggregatedResources(ctx)
+		if err == nil {
+			err = c.processTracingTargetStream(stream)
+		}
+		if ctx.Err() == nil {
+			slog.InfoContext(c.ctx, "Tracing target stream ended; asking again on the next connection", "error", err)
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+// processTracingTargetStream asks for the tracing target with no version, so the controller
+// sends it on every connect, then hands each response to the sink and ACKs or NACKs it.
+func (c *Client) processTracingTargetStream(stream discoveryv3.AggregatedDiscoveryService_StreamAggregatedResourcesClient) error {
+	version := ""
+	ask := func(nonce string) error {
+		return stream.Send(&discoveryv3.DiscoveryRequest{
+			TypeUrl:       TracingTargetTypeURL,
+			VersionInfo:   version,
+			ResponseNonce: nonce,
+			Node:          c.discoveryNode(),
+		})
+	}
+	if err := ask(""); err != nil {
+		return err
+	}
+	for {
+		resp, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		if err := c.handleTracingTarget(resp.GetResources()); err != nil {
+			slog.ErrorContext(c.ctx, "Rejected the tracing target", "version", resp.GetVersionInfo(), "error", err)
+		} else {
+			version = resp.GetVersionInfo()
+		}
+		if err := ask(resp.GetNonce()); err != nil {
+			return err
+		}
+	}
+}
+
 // handleTracingTarget hands the controller's tracing target to the sink; no resource clears
 // it. Errors never carry the token.
 func (c *Client) handleTracingTarget(resources []*anypb.Any) error {
 	sink := c.config.TracingTarget
-	if sink == nil {
-		return fmt.Errorf("unexpected type URL: %s", TracingTargetTypeURL)
-	}
 	switch len(resources) {
 	case 0:
 		sink.Clear()
