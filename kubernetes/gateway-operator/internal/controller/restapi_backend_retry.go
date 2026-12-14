@@ -86,6 +86,22 @@ func isBackendNotFound(api *apiv1.RestApi, err *gatewayclient.NonRetryableError)
 	return strings.Contains(msg, "no Backend named")
 }
 
+// retryBackendLookupFailure makes the gateway's refusal of a RestApi retryable when the gateway
+// could not check whether the Backend its upstream names exists (its database was briefly
+// unavailable). The gateway answers that with a 400 like any other validation error, which would
+// otherwise leave the RestApi Invalid until it is edited. The text matched is the gateway's
+// (pkg/config/api_validator.go).
+func retryBackendLookupFailure(err error) error {
+	refused, ok := err.(*gatewayclient.NonRetryableError)
+	if !ok || refused.StatusCode != http.StatusBadRequest || refused.Err == nil {
+		return err
+	}
+	if strings.Contains(refused.Err.Error(), "could not check for a Backend named") {
+		return &gatewayclient.RetryableError{Err: refused.Err, StatusCode: refused.StatusCode}
+	}
+	return err
+}
+
 // backendsObservation is the Programmed state of the Backends a RestApi's upstream names, seen
 // when a deployment attempt called the gateway. It is kept in the in-memory tracker entry of the
 // attempt, like gatewayObservation.
@@ -98,7 +114,7 @@ type backendsObservation struct {
 	State string
 }
 
-// backendsProgrammedState returns the Programmed state of the named Backends, and whether each
+// backendsProgrammedState returns the Programmed state of the named Backends, and whether any
 // of them has a Programmed Backend CR. A Backend's name is gateway-wide, so a CR of that name in
 // any namespace counts.
 //
@@ -118,7 +134,6 @@ func backendsProgrammedState(ctx context.Context, c client.Client, names []strin
 	for _, name := range names {
 		wanted[name] = true
 	}
-	programmed := map[string]bool{}
 	var entries []string
 	for i := range list.Items {
 		b := &list.Items[i]
@@ -129,7 +144,6 @@ func backendsProgrammedState(ctx context.Context, c client.Client, names []strin
 		if cond == nil || cond.Status != metav1.ConditionTrue || cond.ObservedGeneration != b.Generation {
 			continue
 		}
-		programmed[b.Name] = true
 		entry := b.Namespace + "/" + b.Name + "@" + cond.LastTransitionTime.UTC().Format(time.RFC3339Nano)
 		if fp := b.Annotations[annBackendLabelsFingerprint]; fp != "" {
 			entry += "#" + fp
@@ -137,7 +151,7 @@ func backendsProgrammedState(ctx context.Context, c client.Client, names []strin
 		entries = append(entries, entry)
 	}
 	sort.Strings(entries)
-	return strings.Join(entries, ","), len(programmed) == len(wanted)
+	return strings.Join(entries, ","), len(entries) > 0
 }
 
 // observeBackends records the Programmed state of the Backends a RestApi's upstream names, right
@@ -148,14 +162,19 @@ func observeBackends(ctx context.Context, c client.Client, api *apiv1.RestApi) b
 }
 
 // backendsProgrammedSinceFailure reports whether a RestApi refused as BackendNotFound should be
-// deployed again: every Backend its upstream names is now Programmed, and that is news to the
-// attempt that failed. observed is what that attempt saw when it called the gateway, so a Backend
+// deployed again: a Backend its upstream names is Programmed, and that is news to the attempt
+// that failed. observed is what that attempt saw when it called the gateway, so a Backend
 // programmed after the attempt but before the failure status was written still triggers a retry.
 // The retried attempt records what it saw, so the same state triggers at most one retry. Without
 // an observation (the tracker was cleared) the RestApi is retried once.
+//
+// One Programmed Backend is enough, not all of them: the other name may belong to a Backend that
+// has no CR (created through the gateway's management API), which the operator cannot see. If
+// the gateway still refuses the RestApi, the attempt costs one call and the next Backend to
+// become Programmed triggers another.
 func backendsProgrammedSinceFailure(ctx context.Context, c client.Client, api *apiv1.RestApi, observed backendsObservation) bool {
-	state, all := backendsProgrammedState(ctx, c, restApiBackendRefs(api))
-	if !all {
+	state, found := backendsProgrammedState(ctx, c, restApiBackendRefs(api))
+	if !found {
 		return false
 	}
 	return !observed.Recorded || state != observed.State

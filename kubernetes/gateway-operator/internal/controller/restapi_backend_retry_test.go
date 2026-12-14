@@ -298,3 +298,47 @@ func TestBackendProgrammedPredicate(t *testing.T) {
 	assert.True(t, p.Update(event.UpdateEvent{ObjectOld: relabelled, ObjectNew: redeployed}), "the relabel was deployed")
 	assert.False(t, p.Delete(event.DeleteEvent{Object: programmed}))
 }
+
+// One of the names is a Backend that has no CR, created through the gateway's management API. The
+// operator cannot see it, so it must not wait for it: the RestApi is retried when the Backend
+// that does have a CR is Programmed.
+func TestRestApiRetriesWhenOnlyOneNamedBackendHasACR(t *testing.T) {
+	failedAt := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
+	gw := programmedGateway("gw-mixed", failedAt.Add(-time.Hour))
+	registerRetryGateway(t, gw)
+	programmedAt := failedAt.Add(30 * time.Second)
+	api := refusedForBackend("gw-mixed", failedAt)
+	api.Spec.Upstream.Sandbox = &apiv1.Upstream{Ref: ptrTo("made-with-the-rest-api")}
+	r := newRetryRestApiReconciler(backendRetryClient(t, gw, api, namedBackendCR(retryTestNS, "orders-eu", &programmedAt)))
+	trackingKey := types.NamespacedName{Namespace: retryTestNS, Name: "api-backend"}.String()
+	r.apiTracker.Set(trackingKey, &APITrackingEntry{
+		Generation: 2, Status: TrackingStatusDeployed, BackendsObserved: backendsObservation{Recorded: true},
+	})
+
+	after := decideRestApi(t, r, "api-backend")
+
+	assert.Equal(t, apiv1.APIProgrammedReasonRetrying, programmedCondition(after).Reason)
+
+	// The retried attempt saw the same Backends, so it is not retried again until that changes.
+	entry, _ := r.apiTracker.Get(trackingKey)
+	assert.False(t, backendsProgrammedSinceFailure(context.Background(), r.Client, after, entry.BackendsObserved))
+}
+
+// The gateway could not check whether the Backend exists (its database was briefly unavailable).
+// It answers 400 like a validation error, but nothing is wrong with the RestApi, so the operator
+// retries instead of leaving it Invalid.
+func TestRetryBackendLookupFailure(t *testing.T) {
+	lookupFailed := &gatewayclient.NonRetryableError{StatusCode: http.StatusBadRequest, Err: errors.New(
+		`gateway returned status 400: {"errors":[{"field":"spec.upstream.main.ref","message":"Referenced upstream definition 'orders-eu' ` +
+			`not found in upstreamDefinitions, and the gateway could not check for a Backend named 'orders-eu'; try again"}]}`)}
+	var retryable *gatewayclient.RetryableError
+	require.True(t, errors.As(retryBackendLookupFailure(lookupFailed), &retryable))
+	assert.Equal(t, http.StatusBadRequest, retryable.StatusCode)
+
+	notFound := &gatewayclient.NonRetryableError{StatusCode: http.StatusBadRequest, Err: errors.New(backendNotFoundBody)}
+	assert.Same(t, error(notFound), retryBackendLookupFailure(notFound), "a missing Backend stays BackendNotFound")
+	otherStatus := &gatewayclient.NonRetryableError{StatusCode: http.StatusConflict, Err: lookupFailed.Err}
+	assert.Same(t, error(otherStatus), retryBackendLookupFailure(otherStatus))
+	plain := errors.New("connection refused")
+	assert.Same(t, plain, retryBackendLookupFailure(plain))
+}

@@ -57,8 +57,8 @@ spec:
                 description: |-
                   BasePath replaces the API's base path for requests routed to this Backend: the gateway
                   strips the API context and prefixes this path. Must start with "/" and must not end with
-                  "/"; omit for root.
-                pattern: ^/[a-zA-Z0-9\-._~!$&'()*+,;=:@%/]*[^/]$
+                  "/"; only path characters are allowed (no "?", "#" or spaces); omit for root.
+                pattern: ^/[a-zA-Z0-9\-._~!$&'()*+,;=:@%/]*[a-zA-Z0-9\-._~!$&'()*+,;=:@%]$
                 type: string
               description:
                 description: Description describes the Backend.

@@ -115,6 +115,8 @@ func newObjectListSameType(template client.ObjectList) client.ObjectList {
 		return &apiv1.SubscriptionList{}
 	case *choreolabsv1.BudgetList:
 		return &choreolabsv1.BudgetList{}
+	case *choreolabsv1.BackendList:
+		return &choreolabsv1.BackendList{}
 	default:
 		return nil
 	}
@@ -188,6 +190,12 @@ func extractItems(list client.ObjectList) []client.Object {
 		}
 		return out
 	case *choreolabsv1.BudgetList:
+		out := make([]client.Object, 0, len(v.Items))
+		for i := range v.Items {
+			out = append(out, &v.Items[i])
+		}
+		return out
+	case *choreolabsv1.BackendList:
 		out := make([]client.Object, 0, len(v.Items))
 		for i := range v.Items {
 			out = append(out, &v.Items[i])

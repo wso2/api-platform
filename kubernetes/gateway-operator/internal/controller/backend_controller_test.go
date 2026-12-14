@@ -20,21 +20,30 @@ package controller
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
 
 	choreolabsv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/choreolabs/v1"
 	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
+	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/config"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/gatewayclient"
 )
 
@@ -237,4 +246,175 @@ func TestBackendLabelsFingerprint(t *testing.T) {
 		backendLabelsFingerprint(map[string]string{"a1": "b"}))
 	require.NotEmpty(t, backendLabelsFingerprint(nil), "a Backend without labels still records its deploy")
 	require.Equal(t, backendLabelsFingerprint(nil), backendLabelsFingerprint(map[string]string{}))
+}
+
+// The Backend controller watches APIGateways, so a Backend whose deployment failed is tried again
+// when its gateway is programmed. The watch maps a gateway event to every Backend.
+func TestBackendsAreEnqueuedOnAGatewayEvent(t *testing.T) {
+	now := time.Now()
+	c := backendRetryClient(t, namedBackendCR(retryTestNS, "orders-eu", &now), namedBackendCR("other-ns", "payments", nil))
+
+	requests := enqueueAllOfKind(c, &choreolabsv1.BackendList{})(context.Background(), programmedGateway("gw-any", now))
+
+	require.ElementsMatch(t, []reconcile.Request{
+		{NamespacedName: types.NamespacedName{Namespace: retryTestNS, Name: "orders-eu"}},
+		{NamespacedName: types.NamespacedName{Namespace: "other-ns", Name: "payments"}},
+	}, requests)
+}
+
+// deployedBackendCR is a Backend CR as the controller leaves it after a successful deploy to the
+// gateway its "target" label selects.
+func deployedBackendCR(gateway string, programmedAt time.Time) *choreolabsv1.Backend {
+	b := namedBackendCR(retryTestNS, "orders-eu", &programmedAt)
+	b.Labels = map[string]string{"target": gateway}
+	b.Finalizers = []string{backendFinalizer}
+	b.Annotations = map[string]string{annBackendLabelsFingerprint: backendLabelsFingerprint(b.Labels)}
+	b.Status.Conditions = append(b.Status.Conditions, metav1.Condition{
+		Type: apiv1.ConditionAccepted, Status: metav1.ConditionTrue, Reason: apiv1.ReasonAccepted,
+		ObservedGeneration: 1, LastTransitionTime: metav1.NewTime(programmedAt),
+	})
+	return b
+}
+
+func newTestBackendReconciler(c client.Client) *BackendReconciler {
+	return NewBackendReconciler(c, &config.OperatorConfig{}, slog.New(slog.NewTextHandler(io.Discard, nil)), NewResourceTracker())
+}
+
+// A relabel that leaves a deployed Backend selected by no gateway reports that, and keeps
+// reporting it. The status must not go back to Programmed=True on the next reconcile, which
+// would make it alternate on every reconcile and wake the RestApis that name the Backend each
+// time.
+func TestBackendRelabelledAwayFromEveryGatewayStaysNotProgrammed(t *testing.T) {
+	ctx := context.Background()
+	programmedAt := time.Now().Add(-time.Hour).Truncate(time.Second)
+	gw := programmedGateway("gw-relabel", programmedAt.Add(-time.Hour))
+	registerRetryGateway(t, gw)
+	c := backendRetryClient(t, gw, deployedBackendCR("gw-relabel", programmedAt))
+	r := newTestBackendReconciler(c)
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: retryTestNS, Name: "orders-eu"}}
+	programmed := func() *metav1.Condition {
+		var got choreolabsv1.Backend
+		require.NoError(t, c.Get(ctx, req.NamespacedName, &got))
+		return meta.FindStatusCondition(got.Status.Conditions, apiv1.ConditionProgrammed)
+	}
+
+	_, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, metav1.ConditionTrue, programmed().Status, "deployed and unchanged")
+
+	var relabelled choreolabsv1.Backend
+	require.NoError(t, c.Get(ctx, req.NamespacedName, &relabelled))
+	relabelled.Labels = map[string]string{"target": "no-such-gateway"}
+	require.NoError(t, c.Update(ctx, &relabelled))
+
+	var transition metav1.Time
+	for attempt := 1; attempt <= 5; attempt++ {
+		result, err := r.Reconcile(ctx, req)
+		require.NoError(t, err)
+		cond := programmed()
+		require.Equal(t, metav1.ConditionFalse, cond.Status, "reconcile %d", attempt)
+		require.Equal(t, apiv1.ReasonGatewayNotReady, cond.Reason, "reconcile %d", attempt)
+		require.NotZero(t, result.RequeueAfter, "keeps looking for a gateway")
+		if attempt == 1 {
+			transition = cond.LastTransitionTime
+		}
+		require.True(t, transition.Equal(&cond.LastTransitionTime), "the status is written once, not on every reconcile")
+	}
+}
+
+// refusingDeleteAdapter is the Backend adapter in front of a gateway that refuses the delete.
+type refusingDeleteAdapter struct {
+	backendAdapter
+	err     error
+	deletes int
+}
+
+func (a *refusingDeleteAdapter) Delete(context.Context, string, client.Object, gatewayclient.AuthHeaderFunc) error {
+	a.deletes++
+	return a.err
+}
+
+// The gateway refuses to delete a Backend that an API's upstream or a policy still names (409).
+// The CR then stays, with its finalizer, and says why; the delete is tried again at a steady
+// pace and goes through once the gateway accepts it.
+func TestBackendDeletionRefusedByTheGatewayIsReportedAndRetried(t *testing.T) {
+	ctx := context.Background()
+	programmedAt := time.Now().Add(-time.Hour).Truncate(time.Second)
+	gw := programmedGateway("gw-delete", programmedAt.Add(-time.Hour))
+	registerRetryGateway(t, gw)
+	deleting := deployedBackendCR("gw-delete", programmedAt)
+	deletedAt := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
+	deleting.DeletionTimestamp = &deletedAt
+	c := backendRetryClient(t, gw, deleting)
+	r := newTestBackendReconciler(c)
+	adapter := &refusingDeleteAdapter{err: &gatewayclient.NonRetryableError{
+		StatusCode: http.StatusConflict,
+		Err:        errors.New(`gateway returned status 409: {"status":"error","message":"Backend 'orders-eu' is the fixed target of deployed APIs: orders-api"}`),
+	}}
+	r.Adapter = adapter
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: retryTestNS, Name: "orders-eu"}}
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		result, err := r.Reconcile(ctx, req)
+		require.NoError(t, err, "a refusal is not an error to back off from")
+		require.Equal(t, deletionRefusedRequeue, result.RequeueAfter)
+		var got choreolabsv1.Backend
+		require.NoError(t, c.Get(ctx, req.NamespacedName, &got), "the CR stays while the gateway refuses")
+		require.Contains(t, got.Finalizers, backendFinalizer)
+		cond := meta.FindStatusCondition(got.Status.Conditions, apiv1.ConditionProgrammed)
+		require.Equal(t, metav1.ConditionTrue, cond.Status, "the Backend is still on the gateway")
+		require.Contains(t, cond.Message, "Deletion refused by the gateway")
+		require.Contains(t, cond.Message, "orders-api")
+	}
+	require.Equal(t, 2, adapter.deletes)
+
+	adapter.err = nil
+	result, err := r.Reconcile(ctx, req)
+	require.NoError(t, err)
+	require.Zero(t, result.RequeueAfter)
+	var gone choreolabsv1.Backend
+	require.True(t, client.IgnoreNotFound(c.Get(ctx, req.NamespacedName, &gone)) == nil && gone.Name == "",
+		"the CR goes once the gateway accepts the delete")
+}
+
+// Any other delete failure keeps the default error backoff.
+func TestBackendDeletionFailureOtherThanARefusalIsAnError(t *testing.T) {
+	ctx := context.Background()
+	programmedAt := time.Now().Add(-time.Hour).Truncate(time.Second)
+	gw := programmedGateway("gw-delete-err", programmedAt.Add(-time.Hour))
+	registerRetryGateway(t, gw)
+	deleting := deployedBackendCR("gw-delete-err", programmedAt)
+	deletedAt := metav1.NewTime(time.Now().Add(-time.Minute).Truncate(time.Second))
+	deleting.DeletionTimestamp = &deletedAt
+	c := backendRetryClient(t, gw, deleting)
+	r := newTestBackendReconciler(c)
+	r.Adapter = &refusingDeleteAdapter{err: &gatewayclient.RetryableError{StatusCode: http.StatusServiceUnavailable, Err: errors.New("gateway returned status 503")}}
+
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Namespace: retryTestNS, Name: "orders-eu"}})
+	require.Error(t, err)
+}
+
+// A Backend whose tls names a certificate that is not on the gateway yet is refused with 400.
+// The certificate's own CR may simply not have been deployed yet, so that refusal is retried;
+// every other 400 stays final.
+func TestRetryBackendDependencyErrors(t *testing.T) {
+	refusal := func(status int, message string) error {
+		return &gatewayclient.NonRetryableError{StatusCode: status, Err: fmt.Errorf(
+			`gateway returned status %d: {"status":"error","message":"Backend configuration validation failed","errors":[{"field":"spec.tls","message":"%s"}]}`,
+			status, message)}
+	}
+	isRetryable := func(err error) bool {
+		var retryable *gatewayclient.RetryableError
+		return errors.As(retryBackendDependencyErrors(err), &retryable)
+	}
+
+	require.True(t, isRetryable(refusal(http.StatusBadRequest, "no certificate named orders-ca exists on this gateway")))
+	require.True(t, isRetryable(refusal(http.StatusBadRequest, "no gateway identity named gateway-orders exists on this gateway")))
+
+	require.False(t, isRetryable(refusal(http.StatusBadRequest, "orders-ca is not a gateway identity (usage: identity)")))
+	require.False(t, isRetryable(refusal(http.StatusBadRequest, "Endpoint URL must use http or https")))
+	require.False(t, isRetryable(refusal(http.StatusConflict, "no certificate named orders-ca exists on this gateway")))
+	plain := errors.New("connection refused")
+	require.Same(t, plain, retryBackendDependencyErrors(plain))
+	require.NoError(t, retryBackendDependencyErrors(nil))
 }
