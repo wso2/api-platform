@@ -181,6 +181,13 @@ Feature: Global backend management
       | spec.endpoints       | [{"url":"http://testbench:3000"}]         |
     Then the response status code should be 403
 
+    When I update Backend "${CTX:backendName}" from "resources/templates/backend.yaml" with values:
+      | apiVersion           | ${CTX:backendSpecVersion}                 |
+      | name                 | ${CTX:backendName}                       |
+      | spec.basePath        | /v2                                       |
+      | spec.endpoints       | [{"url":"http://testbench:3000"}]         |
+    Then the response status code should be 403
+
     When I delete the Backend "${CTX:backendName}"
     Then the response status code should be 403
 
@@ -190,6 +197,13 @@ Feature: Global backend management
       | name                 | ${CTX:developerBackend}                  |
       | spec.endpoints       | [{"url":"http://testbench:3000"}]         |
     Then the response status code should be 201
+
+    When I update Backend "${CTX:backendName}" from "resources/templates/backend.yaml" with values:
+      | apiVersion           | ${CTX:backendSpecVersion}                 |
+      | name                 | ${CTX:backendName}                       |
+      | spec.basePath        | /v2                                       |
+      | spec.endpoints       | [{"url":"http://testbench:3000"}]         |
+    Then the response status code should be 200
 
     When I delete the Backend "${CTX:backendName}"
     Then the response status code should be 200
