@@ -100,6 +100,9 @@ const charCount = (value: string) => Array.from(value).length;
 /** The longest plan handle the Platform API keeps. */
 const MAX_HANDLE_CHARS = 40;
 
+/** The longest display name the Platform API accepts (`displayName` maxLength). */
+const MAX_NAME_CHARS = 128;
+
 /** URL-friendly handle the Platform API requires on create; the user never sees it. */
 const slugify = (value: string): string =>
   value
@@ -256,6 +259,10 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.name.placeholder',
     defaultMessage: 'e.g. Gold',
   },
+  nameTooLong: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.name.error.tooLong',
+    defaultMessage: 'Use at most {max, number} characters ({count, number} now).',
+  },
   nameRequired: {
     id: 'apiControlPlane.pages.appShell.appShellPages.settings.components.SubscriptionPlanFormDialog.name.error.required',
     defaultMessage: 'Enter a display name',
@@ -363,6 +370,7 @@ export function SubscriptionPlanFormDialog({
   const trimmedName = form.displayName.trim();
   const trimmedDescription = form.description.trim();
   const slug = slugify(trimmedName);
+  const nameLength = charCount(trimmedName);
   // Locked conditions are kept as they are: they are neither checked nor sent.
   const conditionsCheck = checkConditions(conditions);
   const hasConditionsError = !conditionsLocked && conditionsCheck.body === null;
@@ -372,14 +380,18 @@ export function SubscriptionPlanFormDialog({
   const nameErrorMessage: MessageDescriptor | null =
     trimmedName.length === 0
       ? messages.nameRequired
-      : !isEdit && slug.length === 0
+      : nameLength > MAX_NAME_CHARS
+        ? messages.nameTooLong
+        : !isEdit && slug.length === 0
         ? messages.nameInvalidChars
         : conflict
           ? messages.nameConflict
           : null;
   const hasNameError = nameErrorMessage !== null;
 
-  const showNameError = (submitted || settled(nameVisit)) && hasNameError;
+  // Too long shows as soon as it happens, like the description; the rest wait for a visit.
+  const showNameError =
+    (submitted || settled(nameVisit) || nameErrorMessage === messages.nameTooLong) && hasNameError;
   const descriptionLength = charCount(trimmedDescription);
   const hasDescriptionError = descriptionLength > MAX_DESCRIPTION_CHARS;
   const hasExpiryError =
@@ -572,7 +584,7 @@ export function SubscriptionPlanFormDialog({
               />
               <FormHelperText id={`${NAME_FIELD}-helper-text`}>
                 {showNameError && nameErrorMessage ? (
-                  <FormattedMessage {...nameErrorMessage} />
+                  <FormattedMessage {...nameErrorMessage} values={{ count: nameLength, max: MAX_NAME_CHARS }} />
                 ) : nameLocked && !deprecated ? (
                   <FormattedMessage {...messages.nameLockedReason} />
                 ) : null}

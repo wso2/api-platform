@@ -137,7 +137,8 @@ describe('SubscriptionPlansPage', () => {
     // The description is for the plan's page, not the list.
     expect(within(bronze).queryByText('For partners')).not.toBeInTheDocument();
     // One chip per window: the request condition's two windows read as two Requests chips.
-    const chips = Array.from(bronze.querySelectorAll('.MuiChip-root')).map(
+    // The Conditions cell's chips; the Status cell has its own.
+    const chips = Array.from(bronze.querySelectorAll('td')[1].querySelectorAll('.MuiChip-root')).map(
       (chip) => chip.textContent,
     );
     expect(chips).toEqual([
@@ -149,6 +150,24 @@ describe('SubscriptionPlansPage', () => {
     // Gold has no conditions — Unlimited, not an empty cell.
     const gold = screen.getByText('Gold').closest('tr')!;
     expect(within(gold).getByText('Unlimited')).toBeInTheDocument();
+    // The Status column is text; the switch is an action.
+    expect(within(bronze.querySelectorAll('td')[3]).getByText('Active')).toBeInTheDocument();
+    expect(within(gold.querySelectorAll('td')[3]).getByText('Inactive')).toBeInTheDocument();
+    expect(within(bronze.querySelectorAll('td')[4]).getByRole('checkbox', { name: 'Bronze, active' })).toBeInTheDocument();
+  });
+
+  it('says what the status switch and the deprecate action do', async () => {
+    server.use(collection(PLANS, plans));
+    const { user } = renderPage();
+
+    await screen.findByText('Bronze');
+    await user.hover(screen.getByRole('checkbox', { name: 'Bronze, active' }));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(/temporarily stops this plan from being attached/);
+    await user.unhover(screen.getByRole('checkbox', { name: 'Bronze, active' }));
+    await user.hover(screen.getByRole('button', { name: 'Deprecate Bronze' }));
+    await waitFor(() =>
+      expect(screen.getByRole('tooltip')).toHaveTextContent(/permanently stops this plan from being attached/),
+    );
   });
 
   it('has no tooltip on a chip itself: the chip already shows its limit', async () => {

@@ -25,11 +25,13 @@ import {
   Chip,
   ListingTable,
   PageTitle,
+  SearchBar,
   Stack,
+  TablePagination,
   Tooltip,
   Typography,
 } from '@wso2/oxygen-ui';
-import { Shield } from '@wso2/oxygen-ui-icons-react';
+import { SearchX, Shield } from '@wso2/oxygen-ui-icons-react';
 import { type ReactNode, useMemo, useState } from 'react';
 import { defineMessages, FormattedMessage, useIntl } from 'react-intl';
 import { useParams } from 'react-router-dom';
@@ -46,6 +48,7 @@ import { usePolicyHubVersionsByName } from '@/api/resources/policyHub';
 import { useRestApi, useUpdateRestApi, type Policy, type RestApi } from '@/api/resources/restApis';
 import { useAllSubscriptionPlans, type SubscriptionPlan } from '@/api/resources/subscriptionPlans';
 import { AppPage } from '@/components/AppPage';
+import { EmptyResults } from '@/components/common/EmptyResults';
 import { SecondaryText } from '@/components/common/SecondaryText';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useNotifications } from '@/components/Notifications';
@@ -96,12 +99,12 @@ const messages = defineMessages({
   title: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.title',
     defaultMessage: 'Usage Plans',
-    description: 'Heading of the page where the subscription plans an API offers are attached. Noun.',
+    description:
+      'Heading of the page where the subscription plans an API offers are attached. Noun.',
   },
   subtitle: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.subtitle',
-    defaultMessage:
-      'Choose the subscription plans this API offers.',
+    defaultMessage: 'Choose the subscription plans this API offers.',
   },
   loading: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.loading',
@@ -119,6 +122,22 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.scopePrompt',
     defaultMessage: 'Usage plans are attached to a single API.',
     description: 'Explains why an API must be picked before this page can render.',
+  },
+  searchPlaceholder: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.searchPlaceholder',
+    defaultMessage: 'Search plans',
+  },
+  clearSearch: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.clearSearch',
+    defaultMessage: 'Clear search',
+  },
+  noMatchesTitle: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.noMatches.title',
+    defaultMessage: 'No matching plans',
+  },
+  noMatchesDescription: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.noMatches.description',
+    defaultMessage: 'Try a different search term.',
   },
   plansLoading: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.plansLoading',
@@ -139,7 +158,8 @@ const messages = defineMessages({
   selectedSummary: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.selectedSummary',
     defaultMessage: '{count} of {total} plans attached',
-    description: '{count} is a styled number rendered as a React element, not plain text; {total} is a plain number.',
+    description:
+      '{count} is a styled number rendered as a React element, not plain text; {total} is a plain number.',
   },
   attachedSummary: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.attachedSummary',
@@ -155,7 +175,8 @@ const messages = defineMessages({
   missingPolicies: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.missingPolicies',
     defaultMessage: 'You have not yet attached the following required policies:',
-    description: 'Followed by a bullet list of the policies the attached plans need that the API lacks.',
+    description:
+      'Followed by a bullet list of the policies the attached plans need that the API lacks.',
   },
   columnName: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.columnName',
@@ -224,11 +245,13 @@ const messages = defineMessages({
   selectedPlans: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.selectedPlans',
     defaultMessage: 'The selected plans',
-    description: 'Stands for a plan name in the attach dialog when several plans were attached at once.',
+    description:
+      'Stands for a plan name in the attach dialog when several plans were attached at once.',
   },
   sdlError: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.sdlError',
-    defaultMessage: 'Unable to load the API’s schema, so the plans and policies can’t be saved yet.',
+    defaultMessage:
+      'Unable to load the API’s schema, so the plans and policies can’t be saved yet.',
     description: 'GraphQL Usage Plans: the schema is resupplied on save and failed to load.',
   },
   sdlRetry: {
@@ -261,7 +284,8 @@ const messages = defineMessages({
   attachMoved: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.attachMoved',
     defaultMessage: 'Moved from the API’s resources to the API',
-    description: 'Under subscription-validation in the attach dialog: it moves rather than being added.',
+    description:
+      'Under subscription-validation in the attach dialog: it moves rather than being added.',
   },
   blockedTitle: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.blockedTitle',
@@ -325,8 +349,105 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.saved',
     defaultMessage: 'Usage plans saved. Deploy the API to apply them on the gateway.',
   },
+  detachClosedTitle: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachClosedTitle',
+    defaultMessage: '{count, plural, one {Remove this plan?} other {Remove these plans?}}',
+  },
+  detachDeprecated: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachDeprecated',
+    defaultMessage:
+      '“{plan}” is deprecated. If you remove it and save, you can’t attach it to this API again.',
+  },
+  detachInactive: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachInactive',
+    defaultMessage:
+      '“{plan}” is inactive. If you remove it and save, you can’t attach it to this API again unless the plan is activated.',
+  },
+  detachExpired: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachExpired',
+    defaultMessage:
+      '“{plan}” has expired. If you remove it and save, you can’t attach it to this API again.',
+  },
+  detachSeveral: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachSeveral',
+    defaultMessage:
+      'These plans are inactive, expired or deprecated. If you remove them and save, you can’t attach them to this API again.',
+    description: 'Followed by the list of plan names.',
+  },
+  detachUndo: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachUndo',
+    defaultMessage: 'Until you save, Discard brings it back.',
+  },
+  detachConfirm: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachConfirm',
+    defaultMessage: 'Remove',
+  },
+  detachCancel: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachCancel',
+    defaultMessage: 'Cancel',
+  },
+  pageRange: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.pageRange',
+    defaultMessage: '{from}–{to} of {count, number}',
+    description: 'Pager summary: the plan rows shown on this page out of the total.',
+  },
+  rowsPerPage: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.rowsPerPage',
+    defaultMessage: 'Plans per page',
+  },
+  nextPage: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.nextPage',
+    defaultMessage: 'Next page',
+  },
+  previousPage: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.previousPage',
+    defaultMessage: 'Previous page',
+  },
 });
 
+/** The gap the struck line leaves before the checkbox and after the price, in px. */
+const STRIKE_GAP = 8;
+/** Where the checkbox's box starts in its cell (measured: the cell's padding, the checkbox's own
+ * padding, and the space inside its icon). */
+const CHECKBOX_BOX_START = 28;
+
+/** The line itself: one 1px rule at the middle of the row, drawn the same way in every cell so the
+ * pieces meet as one line. */
+const strikeLine = {
+  // Width, style and colour apart: a `borderTop` shorthand would reset the colour to the text's.
+  borderTopColor: 'text.primary',
+  borderTopStyle: 'solid',
+  borderTopWidth: 1,
+  content: '""',
+  pointerEvents: 'none',
+  position: 'absolute',
+  top: '50%',
+} as const;
+
+/** A plan to be removed on save: its cells faded, and one line struck through the row, from just
+ * before the checkbox to just after the price, the same gap at both ends. */
+const detachingRowSx = {
+  '& td': { position: 'relative' },
+  '& td::after': { ...strikeLine, left: 0, right: 0 },
+  '& td > *': { opacity: 0.6 },
+  '& td:first-of-type::after': { left: CHECKBOX_BOX_START - STRIKE_GAP },
+  // The price cell: the line runs over the cell's 16px left padding and the price, then the gap. It is
+  // drawn on the price, whose width it follows; the price is faded by colour so the line stays solid.
+  '& td:last-of-type::after': { content: 'none' },
+  '& td:last-of-type > *': {
+    color: 'text.disabled',
+    display: 'inline-block',
+    maxWidth: '100%',
+    opacity: 1,
+    overflow: 'visible',
+    position: 'relative',
+    verticalAlign: 'middle',
+    '&::after': { ...strikeLine, left: -16, right: -STRIKE_GAP },
+  },
+} as const;
+
+// The same page sizes as Manage › Subscription Plans.
+const PAGE_SIZE_OPTIONS = [5, 10, 15, 20];
 
 /** A plan this page can render — `id` is optional on the generated type but always present. */
 type DisplayablePlan = SubscriptionPlan & { id: string };
@@ -348,6 +469,8 @@ type PolicyPrompt = {
 /** One row of the plan list. */
 type PlanRow = {
   conditions: SubscriptionPlan['conditions'];
+  /** Saved as attached and unticked since: struck through, and gone once saved. */
+  detaching: boolean;
   deprecated: boolean;
   description?: string;
   id: string;
@@ -383,7 +506,9 @@ const MAX_ROW_CONDITIONS = 2;
 /** A policy key's name and version, as `labelOf` reads it ("subscription-validation v2"). */
 const policyParts = (label: string) => {
   const at = label.lastIndexOf(' ');
-  return at > 0 ? { name: label.slice(0, at), version: label.slice(at + 1) } : { name: label, version: '' };
+  return at > 0
+    ? { name: label.slice(0, at), version: label.slice(at + 1) }
+    : { name: label, version: '' };
 };
 
 /** Policies as the Policies page lists them: icon, display name from the Policy Hub, version. */
@@ -391,38 +516,53 @@ function PolicyRows({ labels, moved }: { labels: string[]; moved?: string }) {
   return (
     <Stack
       component="ul"
-      sx={{ border: 1, borderColor: 'divider', borderRadius: 1, listStyle: 'none', m: 0, overflow: 'hidden', p: 0 }}
+      sx={{
+        border: 1,
+        borderColor: 'divider',
+        borderRadius: 1,
+        listStyle: 'none',
+        m: 0,
+        overflow: 'hidden',
+        p: 0,
+      }}
       divider={<Box aria-hidden sx={{ borderTop: 1, borderColor: 'divider' }} />}
     >
-      {labels.map((label) => ({ label, ...policyParts(label) })).map(({ label, name, version }) => (
-        <Stack
-          alignItems="center"
-          aria-label={[name, version].filter(Boolean).join(' ')}
-          component="li"
-          direction="row"
-          key={label}
-          spacing={1.25}
-          sx={{ px: 1.5, py: 1 }}
-        >
-          <Avatar sx={{ borderRadius: 0.75, height: 28, width: 28 }} variant="rounded">
-            <Shield size={14} />
-          </Avatar>
-          <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Typography noWrap sx={{ fontWeight: 600 }} variant="body2">
-              <PolicyName name={name} />
-            </Typography>
-            <Typography color="text.secondary" noWrap sx={{ fontFamily: 'monospace' }} variant="caption">
-              {name}
-            </Typography>
-            {label === moved && (
-              <Typography color="text.secondary" display="block" variant="caption">
-                <FormattedMessage {...messages.attachMoved} />
+      {labels
+        .map((label) => ({ label, ...policyParts(label) }))
+        .map(({ label, name, version }) => (
+          <Stack
+            alignItems="center"
+            aria-label={[name, version].filter(Boolean).join(' ')}
+            component="li"
+            direction="row"
+            key={label}
+            spacing={1.25}
+            sx={{ px: 1.5, py: 1 }}
+          >
+            <Avatar sx={{ borderRadius: 0.75, height: 28, width: 28 }} variant="rounded">
+              <Shield size={14} />
+            </Avatar>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Typography noWrap sx={{ fontWeight: 600 }} variant="body2">
+                <PolicyName name={name} />
               </Typography>
-            )}
-          </Box>
-          {version && <Chip label={version} size="small" variant="outlined" />}
-        </Stack>
-      ))}
+              <Typography
+                color="text.secondary"
+                noWrap
+                sx={{ fontFamily: 'monospace' }}
+                variant="caption"
+              >
+                {name}
+              </Typography>
+              {label === moved && (
+                <Typography color="text.secondary" display="block" variant="caption">
+                  <FormattedMessage {...messages.attachMoved} />
+                </Typography>
+              )}
+            </Box>
+            {version && <Chip label={version} size="small" variant="outlined" />}
+          </Stack>
+        ))}
     </Stack>
   );
 }
@@ -484,7 +624,12 @@ type PlanAttachmentProps = {
   /** Shown under the title, e.g. why Save is blocked. */
   notice?: ReactNode;
   /** Stores the plans, API-level policies and operations; calls `onSaved` once they are stored. */
-  onSave: (planIds: string[], policies: Policy[], operations: EditableOperation[], onSaved: () => void) => void;
+  onSave: (
+    planIds: string[],
+    policies: Policy[],
+    operations: EditableOperation[],
+    onSaved: () => void,
+  ) => void;
 };
 
 /**
@@ -515,6 +660,16 @@ function PlanAttachmentPanel({
   const [policies, setPolicies] = useState<Policy[]>(apiPolicies);
   const [ops, setOps] = useState<EditableOperation[]>(operations);
   const [prompt, setPrompt] = useState<PolicyPrompt>(null);
+  /** A selection that detaches inactive, expired or deprecated plans, held until the warning is answered. */
+  const [pendingDetach, setPendingDetach] = useState<{
+    plans: DisplayablePlan[];
+    tickedIds: ReadonlySet<string>;
+  } | null>(null);
+  // Bumped on each save, so the rows re-sort (and those detached since leave) at once.
+  const [, setSaveCount] = useState(0);
+  const [page, setPage] = useState(0);
+  const [search, setSearch] = useState('');
+  const [rowsPerPage, setRowsPerPage] = useState(PAGE_SIZE_OPTIONS[0]);
 
   const { dirty, markSaved, saved } = useDirtyTracking({ planIds, policies });
   const changeCount = dirty ? Math.max(1, countChanges(saved, { planIds, policies })) : 0;
@@ -525,12 +680,26 @@ function PlanAttachmentPanel({
   const plansById = new Map(allPlans.map((plan) => [plan.id, plan]));
   const isDeprecated = (plan: DisplayablePlan) =>
     plan.deprecated === true || deprecatedPlanIds.includes(plan.id);
+  /** Can't be attached anew: inactive, expired or deprecated. */
+  const isClosed = (plan: DisplayablePlan) =>
+    plan.status !== 'ACTIVE' || isDeprecated(plan) || isExpired(plan);
+  // The plans as saved: the order of the list follows them, so a row moves only once saved.
+  const savedIds = saved.planIds;
   // The active current plans, and any attached plan made inactive, expired or deprecated since, so it can be
-  // detached. Such a plan, once detached, is not listed again: it can't be attached.
-  const shownPlans = allPlans.filter(
-    (plan) =>
-      (plan.status === 'ACTIVE' && !isDeprecated(plan) && !isExpired(plan)) || planIds.includes(plan.id),
-  );
+  // detached. Such a plan stays listed, struck through, until the detach is saved; then it is not listed
+  // again: it can't be attached.
+  const rank = (plan: DisplayablePlan) => {
+    if (!savedIds.includes(plan.id)) return 3;
+    if (isDeprecated(plan)) return 2;
+    return isClosed(plan) ? 1 : 0;
+  };
+  // Attached first (active, then inactive or expired, then deprecated), then the rest in the order of
+  // Manage › Subscription Plans. The sort is stable, so each group keeps that order.
+  const shownPlans = allPlans
+    .filter((plan) => !isClosed(plan) || planIds.includes(plan.id) || savedIds.includes(plan.id))
+    .map((plan) => ({ plan, rank: rank(plan) }))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ plan }) => plan);
   // The unit a per-unit price counts (call or token) comes from its meter, as on the plans page.
   const { meters } = useMetersById(shownPlans.flatMap((plan) => summaryMeterIds(plan.pricing)));
   const attachment = policyAttachment({ operations: ops, policies });
@@ -579,12 +748,16 @@ function PlanAttachmentPanel({
   const attachPrompt = (needed: string[], count: number, plan: string): PolicyPrompt => {
     const move = validationMove(policies, ops, needed);
     if (move && move.kind !== 'move') {
-      const dependents = needed.filter((key) => parsePolicyKey(key).name !== SUBSCRIPTION_VALIDATION);
+      const dependents = needed.filter(
+        (key) => parsePolicyKey(key).name !== SUBSCRIPTION_VALIDATION,
+      );
       return { action: 'blocked', count, names: dependents, plan, reason: move.kind };
     }
     // subscription-validation that moves from the resources to API level is listed, marked moved.
     const names =
-      move && !needed.includes(SUBSCRIPTION_VALIDATION) ? [SUBSCRIPTION_VALIDATION, ...needed] : needed;
+      move && !needed.includes(SUBSCRIPTION_VALIDATION)
+        ? [SUBSCRIPTION_VALIDATION, ...needed]
+        : needed;
     if (names.length === 0) return null;
     return {
       action: 'attach',
@@ -602,7 +775,9 @@ function PlanAttachmentPanel({
       attachPrompt(
         attachable(policiesToAttach(attached, kind, attachment, policies, attached)),
         attached.length,
-        attached.length === 1 ? attached[0].displayName : intl.formatMessage(messages.selectedPlans),
+        attached.length === 1
+          ? attached[0].displayName
+          : intl.formatMessage(messages.selectedPlans),
       ),
     );
   };
@@ -612,8 +787,16 @@ function PlanAttachmentPanel({
    * policies they need; an untick (or clearing all) detaches them and offers to remove the policies
    * no remaining plan needs. The grid reports a select-all as "every row but these".
    */
-  const handleSelection = (tickedIds: ReadonlySet<string>) => {
+  const handleSelection = (tickedIds: ReadonlySet<string>, confirmed = false) => {
     if (readOnly || saving) return;
+    // Detaching a plan that can't be attached anew asks first: once saved, it can't come back.
+    const closing = shownPlans.filter(
+      (plan) => isClosed(plan) && planIds.includes(plan.id) && !tickedIds.has(plan.id),
+    );
+    if (!confirmed && closing.length > 0) {
+      setPendingDetach({ plans: closing, tickedIds });
+      return;
+    }
     // Any plan can be detached, whether or not an API Portal offers it: detaching it takes it out of
     // the API's publication drafts, and the live listings drop it at their next publish.
     const ticked = (id: string) => tickedIds.has(id);
@@ -663,7 +846,12 @@ function PlanAttachmentPanel({
       const base = moved ? [moved, ...policies] : policies;
       if (moved) setOps(withoutOperationValidation(ops));
       setPolicies(
-        withPoliciesAdded(base, prompt.names, requiredPolicies(ticked, kind), customPolicyConditions(ticked, kind)),
+        withPoliciesAdded(
+          base,
+          prompt.names,
+          requiredPolicies(ticked, kind),
+          customPolicyConditions(ticked, kind),
+        ),
       );
       notify(intl.formatMessage(messages.policiesAttached), 'success');
     } else {
@@ -686,7 +874,8 @@ function PlanAttachmentPanel({
         ? {
             cancel: messages.blockedCancel,
             confirm: messages.blockedConfirm,
-            message: prompt.reason === 'differs' ? messages.blockedDiffers : messages.blockedPartial,
+            message:
+              prompt.reason === 'differs' ? messages.blockedDiffers : messages.blockedPartial,
             question: messages.blockedQuestion,
             title: messages.blockedTitle,
           }
@@ -699,6 +888,7 @@ function PlanAttachmentPanel({
           };
 
   const cancel = () => {
+    setPendingDetach(null);
     setPlanIds(attachedPlanIds);
     setPolicies(apiPolicies);
     setOps(operations);
@@ -708,11 +898,13 @@ function PlanAttachmentPanel({
   const save = () =>
     onSave(planIds, policies, ops, () => {
       markSaved();
+      setSaveCount((count) => count + 1);
       notify(intl.formatMessage(messages.saved), 'success');
     });
 
   const rows: PlanRow[] = shownPlans.map((plan) => ({
     conditions: plan.conditions,
+    detaching: isClosed(plan) && savedIds.includes(plan.id) && !planIds.includes(plan.id),
     deprecated: isDeprecated(plan),
     description: plan.description,
     id: plan.id,
@@ -721,6 +913,27 @@ function PlanAttachmentPanel({
     name: plan.displayName,
     pricing: plan.pricing,
   }));
+  // The search narrows the rows by name, description or id; the order and the selection are kept.
+  const term = search.trim().toLowerCase();
+  const matchedRows = term
+    ? rows.filter((row) =>
+        [row.name, row.description ?? '', row.id].some((text) => text.toLowerCase().includes(term)),
+      )
+    : rows;
+  const lastPage = Math.max(0, Math.ceil(matchedRows.length / rowsPerPage) - 1);
+  const currentPage = Math.min(page, lastPage);
+  const pageRows = matchedRows.slice(currentPage * rowsPerPage, (currentPage + 1) * rowsPerPage);
+  const searchBar = (
+    <SearchBar
+      fullWidth
+      onChange={(event) => {
+        setSearch(event.target.value);
+        setPage(0);
+      }}
+      placeholder={intl.formatMessage(messages.searchPlaceholder)}
+      value={search}
+    />
+  );
   let plansBody;
   if (plansQuery.isPending) {
     plansBody = <LoadingState label={intl.formatMessage(messages.plansLoading)} />;
@@ -733,10 +946,26 @@ function PlanAttachmentPanel({
         title={intl.formatMessage(messages.emptyTitle)}
       />
     );
+  } else if (matchedRows.length === 0) {
+    plansBody = (
+      <Stack spacing={2.5}>
+        {searchBar}
+        <EmptyResults
+          actionLabel={intl.formatMessage(messages.clearSearch)}
+          description={intl.formatMessage(messages.noMatchesDescription)}
+          illustration={<SearchX size={34} strokeWidth={1.5} />}
+          onAction={() => setSearch('')}
+          title={intl.formatMessage(messages.noMatchesTitle)}
+        />
+      </Stack>
+    );
   } else {
     const shownIds = shownPlans.map((plan) => plan.id);
     const tickedShown = new Set(planIds.filter((id) => shownIds.includes(id)));
-    const allTicked = tickedShown.size === shownIds.length;
+    // Select all acts on the plans the search shows, keeping the selection of the others.
+    const matchedIds = matchedRows.map((row) => row.id);
+    const allTicked = matchedIds.every((id) => tickedShown.has(id));
+    const someTicked = matchedIds.some((id) => tickedShown.has(id));
     const toggle = (id: string) => {
       const next = new Set(tickedShown);
       if (next.has(id)) next.delete(id);
@@ -744,105 +973,166 @@ function PlanAttachmentPanel({
       handleSelection(next);
     };
     plansBody = (
-      <ListingTable.Provider>
-        <ListingTable.Container>
-          <ListingTable>
-            <ListingTable.Head>
-              <ListingTable.Row>
-                <ListingTable.Cell padding="checkbox">
-                  <Checkbox
-                    checked={allTicked}
-                    disabled={readOnly || saving}
-                    indeterminate={tickedShown.size > 0 && !allTicked}
-                    inputProps={{
-                      'aria-label': intl.formatMessage(allTicked ? messages.clearAll : messages.selectAll),
-                    }}
-                    onChange={() => handleSelection(new Set(allTicked ? [] : shownIds))}
-                  />
-                </ListingTable.Cell>
-                <ListingTable.Cell>
-                  <FormattedMessage {...messages.columnName} />
-                </ListingTable.Cell>
-                <ListingTable.Cell>
-                  <FormattedMessage {...messages.columnDescription} />
-                </ListingTable.Cell>
-                <ListingTable.Cell>
-                  <FormattedMessage {...messages.columnConditions} />
-                </ListingTable.Cell>
-                <ListingTable.Cell>
-                  <FormattedMessage {...messages.columnPricing} />
-                </ListingTable.Cell>
-              </ListingTable.Row>
-            </ListingTable.Head>
-            <ListingTable.Body>
-              {rows.map((row) => {
-                const checked = tickedShown.has(row.id);
-                const label = intl.formatMessage(checked ? messages.unselectRow : messages.selectRow);
-                return (
-                  <ListingTable.Row key={row.id}>
-                    <ListingTable.Cell padding="checkbox">
-                      <Checkbox
-                        checked={checked}
-                        disabled={readOnly || saving}
-                        inputProps={{ 'aria-label': `${label} ${row.name}` }}
-                        onChange={() => toggle(row.id)}
-                      />
-                    </ListingTable.Cell>
-                    <ListingTable.Cell sx={{ maxWidth: 240 }}>
-                      <Box sx={{ minWidth: 0 }}>
-                        <TruncatedText primary text={row.name} />
-                      </Box>
-                      {/* An attached plan since deprecated or made inactive: a status chip under the name. */}
-                      {(row.deprecated || row.inactive || row.expired) && (
-                        <Tooltip
-                          disableHoverListener={!row.deprecated && (row.inactive || !row.expired)}
-                          slotProps={tipSlotProps}
-                          title={
-                            row.deprecated
-                              ? intl.formatMessage(messages.deprecatedHint)
-                              : !row.inactive && row.expired
-                                ? intl.formatMessage(messages.expiredHint)
-                                : ''
-                          }
-                        >
-                          <Chip
-                            color="warning"
-                            label={
-                              <FormattedMessage
-                                {...(row.deprecated
-                                  ? messages.deprecated
-                                  : row.inactive
-                                    ? messages.inactive
-                                    : messages.expired)}
-                              />
+      <Stack spacing={2.5}>
+        {searchBar}
+        <ListingTable.Provider>
+          <ListingTable.Container>
+            {/* Fixed column widths: the table fits its container on any screen, and long text is cut short. */}
+            <ListingTable sx={{ tableLayout: 'fixed', width: '100%' }}>
+              <ListingTable.Head>
+                <ListingTable.Row>
+                  <ListingTable.Cell padding="checkbox" sx={{ width: 56 }}>
+                    <Checkbox
+                      checked={allTicked}
+                      disabled={readOnly || saving}
+                      indeterminate={someTicked && !allTicked}
+                      inputProps={{
+                        'aria-label': intl.formatMessage(
+                          allTicked ? messages.clearAll : messages.selectAll,
+                        ),
+                      }}
+                      onChange={() =>
+                        handleSelection(
+                          new Set(
+                            allTicked
+                              ? [...tickedShown].filter((id) => !matchedIds.includes(id))
+                              : [...tickedShown, ...matchedIds],
+                          ),
+                        )
+                      }
+                    />
+                  </ListingTable.Cell>
+                  <ListingTable.Cell sx={{ width: '22%' }}>
+                    <FormattedMessage {...messages.columnName} />
+                  </ListingTable.Cell>
+                  <ListingTable.Cell sx={{ width: '28%' }}>
+                    <FormattedMessage {...messages.columnDescription} />
+                  </ListingTable.Cell>
+                  <ListingTable.Cell>
+                    <FormattedMessage {...messages.columnConditions} />
+                  </ListingTable.Cell>
+                  <ListingTable.Cell sx={{ width: '14%' }}>
+                    <FormattedMessage {...messages.columnPricing} />
+                  </ListingTable.Cell>
+                </ListingTable.Row>
+              </ListingTable.Head>
+              <ListingTable.Body>
+                {pageRows.map((row) => {
+                  const checked = tickedShown.has(row.id);
+                  const label = intl.formatMessage(
+                    checked ? messages.unselectRow : messages.selectRow,
+                  );
+                  return (
+                    <ListingTable.Row
+                      data-detaching={row.detaching || undefined}
+                      key={row.id}
+                      sx={row.detaching ? detachingRowSx : undefined}
+                    >
+                      <ListingTable.Cell padding="checkbox">
+                        <Checkbox
+                          checked={checked}
+                          disabled={readOnly || saving}
+                          inputProps={{ 'aria-label': `${label} ${row.name}` }}
+                          onChange={() => toggle(row.id)}
+                        />
+                      </ListingTable.Cell>
+                      <ListingTable.Cell sx={{ overflow: 'hidden' }}>
+                        <Box sx={{ minWidth: 0 }}>
+                          <TruncatedText primary text={row.name} />
+                        </Box>
+                        {/* An attached plan since deprecated or made inactive: a status chip under the name. */}
+                        {(row.deprecated || row.inactive || row.expired) && (
+                          <Tooltip
+                            disableHoverListener={!row.deprecated && (row.inactive || !row.expired)}
+                            slotProps={tipSlotProps}
+                            title={
+                              row.deprecated
+                                ? intl.formatMessage(messages.deprecatedHint)
+                                : !row.inactive && row.expired
+                                  ? intl.formatMessage(messages.expiredHint)
+                                  : ''
                             }
-                            size="small"
-                            sx={{ mt: 0.5 }}
-                            variant="outlined"
-                          />
-                        </Tooltip>
-                      )}
-                    </ListingTable.Cell>
-                    <ListingTable.Cell sx={{ maxWidth: 320 }}>
-                      <TruncatedText text={row.description} />
-                    </ListingTable.Cell>
-                    <ListingTable.Cell>
-                      <PlanConditionChips conditions={row.conditions} max={MAX_ROW_CONDITIONS} singleLine />
-                    </ListingTable.Cell>
-                    <ListingTable.Cell>
-                      <Typography color={row.pricing ? 'text.primary' : 'text.secondary'} noWrap variant="body2">
-                        {pricingSummary(intl, row.pricing, meters)}
-                      </Typography>
-                    </ListingTable.Cell>
-                  </ListingTable.Row>
-                );
-              })}
-            </ListingTable.Body>
-          </ListingTable>
-        </ListingTable.Container>
-      </ListingTable.Provider>
+                          >
+                            <Chip
+                              color={row.deprecated ? 'error' : 'warning'}
+                              label={
+                                <FormattedMessage
+                                  {...(row.deprecated
+                                    ? messages.deprecated
+                                    : row.inactive
+                                      ? messages.inactive
+                                      : messages.expired)}
+                                />
+                              }
+                              size="small"
+                              sx={{ mt: 0.5 }}
+                              variant="outlined"
+                            />
+                          </Tooltip>
+                        )}
+                      </ListingTable.Cell>
+                      <ListingTable.Cell sx={{ overflow: 'hidden' }}>
+                        <TruncatedText text={row.description} />
+                      </ListingTable.Cell>
+                      <ListingTable.Cell sx={{ overflow: 'hidden' }}>
+                        <PlanConditionChips
+                          conditions={row.conditions}
+                          max={MAX_ROW_CONDITIONS}
+                          singleLine
+                        />
+                      </ListingTable.Cell>
+                      <ListingTable.Cell sx={{ overflow: 'hidden' }}>
+                        <Typography
+                          color={row.pricing ? 'text.primary' : 'text.secondary'}
+                          noWrap
+                          variant="body2"
+                        >
+                          {pricingSummary(intl, row.pricing, meters)}
+                        </Typography>
+                      </ListingTable.Cell>
+                    </ListingTable.Row>
+                  );
+                })}
+              </ListingTable.Body>
+            </ListingTable>
+          </ListingTable.Container>
+          {matchedRows.length > PAGE_SIZE_OPTIONS[0] && (
+            <TablePagination
+              component="div"
+              count={matchedRows.length}
+              getItemAriaLabel={(type) =>
+                intl.formatMessage(type === 'next' ? messages.nextPage : messages.previousPage)
+              }
+              labelDisplayedRows={({ count, from, to }) =>
+                intl.formatMessage(messages.pageRange, { count, from, to })
+              }
+              labelRowsPerPage={intl.formatMessage(messages.rowsPerPage)}
+              onPageChange={(_, nextPage) => setPage(nextPage)}
+              onRowsPerPageChange={(event) => {
+                setRowsPerPage(parseInt(event.target.value, 10));
+                setPage(0);
+              }}
+              page={currentPage}
+              rowsPerPage={rowsPerPage}
+              rowsPerPageOptions={PAGE_SIZE_OPTIONS}
+            />
+          )}
+        </ListingTable.Provider>
+      </Stack>
     );
   }
+
+  const detachMessage = (() => {
+    if (!pendingDetach) return '';
+    const [plan] = pendingDetach.plans;
+    if (pendingDetach.plans.length > 1) return intl.formatMessage(messages.detachSeveral);
+    const message = isDeprecated(plan)
+      ? messages.detachDeprecated
+      : plan.status !== 'ACTIVE'
+        ? messages.detachInactive
+        : messages.detachExpired;
+    return intl.formatMessage(message, { plan: plan.displayName });
+  })();
 
   return (
     <Stack spacing={2}>
@@ -875,7 +1165,12 @@ function PlanAttachmentPanel({
         <Alert
           action={
             readOnly ? undefined : (
-              <Button color="inherit" disabled={saving} onClick={attachMissingPolicies} size="small">
+              <Button
+                color="inherit"
+                disabled={saving}
+                onClick={attachMissingPolicies}
+                size="small"
+              >
                 <FormattedMessage {...messages.attachMissing} />
               </Button>
             )
@@ -911,7 +1206,9 @@ function PlanAttachmentPanel({
         confirmLabel={intl.formatMessage(dialogText.confirm)}
         maxWidth="sm"
         message={
-          prompt ? intl.formatMessage(dialogText.message, { count: prompt.count, plan: prompt.plan }) : ''
+          prompt
+            ? intl.formatMessage(dialogText.message, { count: prompt.count, plan: prompt.plan })
+            : ''
         }
         onCancel={() => setPrompt(null)}
         onConfirm={confirmPrompt}
@@ -926,6 +1223,39 @@ function PlanAttachmentPanel({
             </Typography>
           </>
         )}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        cancelLabel={intl.formatMessage(messages.detachCancel)}
+        confirmColor="warning"
+        confirmLabel={intl.formatMessage(messages.detachConfirm)}
+        maxWidth="sm"
+        message={detachMessage}
+        // Cancel keeps the plans attached, as they were.
+        onCancel={() => setPendingDetach(null)}
+        onConfirm={() => {
+          if (!pendingDetach) return;
+          const { tickedIds } = pendingDetach;
+          setPendingDetach(null);
+          handleSelection(tickedIds, true);
+        }}
+        open={pendingDetach !== null}
+        title={intl.formatMessage(messages.detachClosedTitle, {
+          count: pendingDetach?.plans.length ?? 1,
+        })}
+      >
+        {pendingDetach && pendingDetach.plans.length > 1 && (
+          <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
+            {pendingDetach.plans.map((plan) => (
+              <Typography component="li" key={plan.id} variant="body2">
+                {plan.displayName}
+              </Typography>
+            ))}
+          </Box>
+        )}
+        <Typography color="text.secondary" variant="caption">
+          <FormattedMessage {...messages.detachUndo} />
+        </Typography>
       </ConfirmDialog>
     </Stack>
   );
@@ -950,7 +1280,10 @@ export function UsagePlansPanel({ api }: { api: RestApi }) {
         update.mutate(
           {
             restApiId: api.id,
-            body: withAttachedPlans(withPolicyEdits(api, { operations: editedOperations, policies }), planIds),
+            body: withAttachedPlans(
+              withPolicyEdits(api, { operations: editedOperations, policies }),
+              planIds,
+            ),
           },
           // No `onError`: the query client's `onMutationError` already notifies.
           { onSuccess: onSaved },

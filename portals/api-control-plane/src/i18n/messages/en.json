@@ -3090,6 +3090,9 @@
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.clearAll": {
     "defaultMessage": "Detach all plans"
   },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.clearSearch": {
+    "defaultMessage": "Clear search"
+  },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.columnConditions": {
     "defaultMessage": "Conditions"
   },
@@ -3109,6 +3112,31 @@
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.deprecatedHint": {
     "defaultMessage": "This plan is deprecated. It keeps serving the API’s subscribers, but once detached it can’t be attached again.",
     "description": "Tooltip on the Deprecated chip of an attached plan."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachCancel": {
+    "defaultMessage": "Cancel"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachClosedTitle": {
+    "defaultMessage": "{count, plural, one {Remove this plan?} other {Remove these plans?}}"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachConfirm": {
+    "defaultMessage": "Remove"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachDeprecated": {
+    "defaultMessage": "“{plan}” is deprecated. If you remove it and save, you can’t attach it to this API again."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachExpired": {
+    "defaultMessage": "“{plan}” has expired. If you remove it and save, you can’t attach it to this API again."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachInactive": {
+    "defaultMessage": "“{plan}” is inactive. If you remove it and save, you can’t attach it to this API again unless the plan is activated."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachSeveral": {
+    "defaultMessage": "These plans are inactive, expired or deprecated. If you remove them and save, you can’t attach them to this API again.",
+    "description": "Followed by the list of plan names."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.detachUndo": {
+    "defaultMessage": "Until you save, Discard brings it back."
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.emptyDescription": {
     "defaultMessage": "Create subscription plans in Manage › Subscription Plans to attach them here."
@@ -3138,8 +3166,21 @@
     "defaultMessage": "You have not yet attached the following required policies:",
     "description": "Followed by a bullet list of the policies the attached plans need that the API lacks."
   },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.nextPage": {
+    "defaultMessage": "Next page"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.noMatches.description": {
+    "defaultMessage": "Try a different search term."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.noMatches.title": {
+    "defaultMessage": "No matching plans"
+  },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.notFound": {
     "defaultMessage": "API not found"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.pageRange": {
+    "defaultMessage": "{from}–{to} of {count, number}",
+    "description": "Pager summary: the plan rows shown on this page out of the total."
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.plansError": {
     "defaultMessage": "Unable to load subscription plans."
@@ -3152,6 +3193,9 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.policiesRemoved": {
     "defaultMessage": "Policies removed. Save and deploy the API to apply the change."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.previousPage": {
+    "defaultMessage": "Previous page"
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.removeCancel": {
     "defaultMessage": "Keep"
@@ -3169,6 +3213,9 @@
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.removeTitle": {
     "defaultMessage": "Remove unused policies?"
   },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.rowsPerPage": {
+    "defaultMessage": "Plans per page"
+  },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.saved": {
     "defaultMessage": "Usage plans saved. Deploy the API to apply them on the gateway."
   },
@@ -3182,6 +3229,9 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.sdlRetry": {
     "defaultMessage": "Retry"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.searchPlaceholder": {
+    "defaultMessage": "Search plans"
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.selectAll": {
     "defaultMessage": "Attach all plans"
@@ -3308,13 +3358,29 @@
   "apiControlPlane.pages.appShell.appShellPages.orgManage.MetersPage.clearSearch": {
     "defaultMessage": "Clear search"
   },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.activateHint": {
+    "defaultMessage": "Activate: lets this plan be attached to APIs again.",
+    "description": "Tooltip on the per-row status switch of an inactive plan."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.deactivateHint": {
+    "defaultMessage": "Deactivate: temporarily stops this plan from being attached to APIs. Current attachments and subscriptions keep working, and you can activate it again.",
+    "description": "Tooltip on the per-row status switch of an active plan."
+  },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.deprecate": {
     "defaultMessage": "Deprecate {name}",
     "description": "Accessible name of the per-row deprecate icon button; {name} is the plan."
   },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.deprecateHint": {
+    "defaultMessage": "Deprecate: permanently stops this plan from being attached to APIs or subscribed to. Current subscriptions keep working. This can’t be undone.",
+    "description": "Tooltip on the per-row deprecate icon button."
+  },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.view": {
     "defaultMessage": "View {name}",
     "description": "Accessible name of the per-row view icon button of a deprecated plan, which opens it read-only; {name} is the plan."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.activeChip": {
+    "defaultMessage": "Active",
+    "description": "Status chip, in the Status column, of an active plan."
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.clearSearch": {
     "defaultMessage": "Clear search"
@@ -3348,6 +3414,10 @@
     "defaultMessage": "Deprecated",
     "description": "Status chip, in the Status column, of a deprecated plan."
   },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.inactiveChip": {
+    "defaultMessage": "Inactive",
+    "description": "Status chip, in the Status column, of an inactive plan."
+  },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.PlanConditionChips.allowed": {
     "defaultMessage": "Allowed past the limit",
     "description": "Tooltip line of a condition that lets requests through once a limit is used up."
@@ -3372,6 +3442,10 @@
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.PlanConditionChips.pair": {
     "defaultMessage": "{name} = {value}",
     "description": "One key-value pair of a custom condition."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.components.PlanConditionChips.policy": {
+    "defaultMessage": "policy = {name} {version}",
+    "description": "Tooltip line naming the policy that enforces a custom condition, e.g. \"policy = region-guard v1\"."
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.PlanConditionChips.unlimited": {
     "defaultMessage": "Unlimited",
@@ -3542,6 +3616,9 @@
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.expiry.locked": {
     "defaultMessage": "Published to a portal or has subscriptions, so the expiry date can’t change.",
     "description": "Under the read-only expiry date of a plan whose conditions and expiry can no longer change."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.name.error.tooLong": {
+    "defaultMessage": "Use at most {max, number} characters ({count, number} now)."
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.components.SubscriptionPlanFormDialog.name.locked": {
     "defaultMessage": "Offered in a portal draft or publication, or has subscriptions, so the name can’t change.",

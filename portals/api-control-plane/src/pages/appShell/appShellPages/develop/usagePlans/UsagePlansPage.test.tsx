@@ -34,7 +34,11 @@ import {
 import { policyHubHandlers, stubHubFetch } from '@/test/policyHub';
 import { server } from '@/test/server';
 import { renderWithProviders, screen, waitFor, within } from '@/test/utils';
-import { GraphqlUsagePlansPanel, graphqlUsagePlansMetadata, UsagePlansPanel } from './UsagePlansPage';
+import {
+  GraphqlUsagePlansPanel,
+  graphqlUsagePlansMetadata,
+  UsagePlansPanel,
+} from './UsagePlansPage';
 
 const ORG = 'api-platform-demo';
 
@@ -72,7 +76,9 @@ beforeEach(() => {
     // region-guard, which the custom conditions below name, is not in the Policy Hub but is synced
     // from a gateway.
     ...policyHubHandlers([]),
-    collection('/gateway-custom-policies', [aCustomPolicy({ name: 'region-guard', version: 'v1' })]),
+    collection('/gateway-custom-policies', [
+      aCustomPolicy({ name: 'region-guard', version: 'v1' }),
+    ]),
   );
   stubHubFetch();
 });
@@ -82,6 +88,13 @@ afterEach(() => {
 });
 
 const rowOf = (name: string) => screen.getByText(name).closest('tr') as HTMLElement;
+/** Waits for the detach warning to close (its fade-out keeps the page hidden from queries). */
+const warningClosed = () =>
+  waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: /Remove (this plan|these plans)\?/ }),
+    ).not.toBeInTheDocument(),
+  );
 const boxOf = async (name: string) => {
   await screen.findByText(name);
   return within(rowOf(name)).getByRole('checkbox');
@@ -129,8 +142,16 @@ describe('UsagePlansPanel', () => {
       expect(within(rowOf('Gold')).queryByText('Deprecated')).not.toBeInTheDocument();
 
       await user.click(await boxOf('Bronze'));
-      // It leaves the list at once; Bronze needs no policy Gold doesn't, so no removal is offered.
-      expect(screen.queryByText('Bronze')).not.toBeInTheDocument();
+      // Unticking it warns first: once saved, it can't be attached again.
+      const warning = await screen.findByRole('dialog');
+      expect(warning).toHaveTextContent(
+        '“Bronze” is deprecated. If you remove it and save, you can’t attach it to this API again.',
+      );
+      await user.click(within(warning).getByRole('button', { name: 'Remove' }));
+      await warningClosed();
+      // Struck through until saved; Bronze needs no policy Gold doesn't, so no removal is offered.
+      expect(await boxOf('Bronze')).not.toBeChecked();
+      expect(rowOf('Bronze')).toHaveAttribute('data-detaching', 'true');
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
       await user.click(await screen.findByRole('button', { name: 'Save changes' }));
@@ -138,11 +159,15 @@ describe('UsagePlansPanel', () => {
       expect(JSON.parse(updates.last()?.body ?? '{}')).toMatchObject({
         subscriptionPlans: [{ id: 'gold' }],
       });
+      // Saved, it leaves the list.
+      await waitFor(() => expect(screen.queryByText('Bronze')).not.toBeInTheDocument());
     });
 
     it('is recognized from the API’s reference alone', async () => {
       // The plan list may not say so yet: the API's reference does.
-      server.use(collection('/subscription-plans', [gold, silver, { ...bronze, deprecated: undefined }]));
+      server.use(
+        collection('/subscription-plans', [gold, silver, { ...bronze, deprecated: undefined }]),
+      );
       renderPanel({
         subscriptionPlans: [{ displayName: 'Bronze', id: 'bronze', sourceStatus: 'DEPRECATED' }],
       });
@@ -153,7 +178,11 @@ describe('UsagePlansPanel', () => {
   });
 
   it('detaches any plan, also one an API Portal’s listing or draft offers', async () => {
-    const portal = { apiPortalId: 'default', apiPortalName: 'Default API Portal', status: 'PUBLISHED' };
+    const portal = {
+      apiPortalId: 'default',
+      apiPortalName: 'Default API Portal',
+      status: 'PUBLISHED',
+    };
     server.use(
       collection('/api-publications', [portal]),
       resource('/api-portals/:apiPortalId/apis/:apiType/:apiId/draft', {
@@ -184,12 +213,83 @@ describe('UsagePlansPanel', () => {
     expect(chipOf('Paused', 'Inactive')).toBeInTheDocument();
     expect(within(rowOf('Gold')).queryByText(/Deprecated|Inactive/)).not.toBeInTheDocument();
 
-    // Unticked, a deprecated or inactive plan leaves the list: it can't be attached again.
+    // Unticking an inactive plan warns first; Cancel keeps it attached.
+    await user.click(await boxOf('Paused'));
+    let warning = await screen.findByRole('dialog');
+    expect(warning).toHaveTextContent(
+      '“Paused” is inactive. If you remove it and save, you can’t attach it to this API again unless the plan is activated.',
+    );
+    await user.click(within(warning).getByRole('button', { name: 'Cancel' }));
+    await warningClosed();
+    expect(await boxOf('Paused')).toBeChecked();
+
+    // Remove strikes it through; Discard brings it back.
     await user.click(await boxOf('Retired'));
-    const dialog = screen.queryByRole('dialog');
-    if (dialog) await user.click(within(dialog).getByRole('button', { name: /Keep|Skip|Cancel/ }));
-    await waitFor(() => expect(screen.queryByText('Retired')).not.toBeInTheDocument());
-    expect(screen.getByText('Paused')).toBeInTheDocument();
+    warning = await screen.findByRole('dialog');
+    await user.click(within(warning).getByRole('button', { name: 'Remove' }));
+    await warningClosed();
+    const policyPrompt = screen.queryByRole('dialog');
+    if (policyPrompt) await user.click(within(policyPrompt).getByRole('button', { name: 'Keep' }));
+    expect(await boxOf('Retired')).not.toBeChecked();
+    expect(rowOf('Retired')).toHaveAttribute('data-detaching', 'true');
+    await user.click(screen.getByRole('button', { name: 'Discard' }));
+    expect(await boxOf('Retired')).toBeChecked();
+    expect(rowOf('Retired')).not.toHaveAttribute('data-detaching');
+  });
+
+  it('searches the plans by name, description or id; select all acts on the matches only', async () => {
+    const { user } = renderPanel({ subscriptionPlans: [{ id: 'silver' }] });
+    await screen.findByText('Gold');
+    const search = screen.getByPlaceholderText('Search plans');
+
+    await user.type(search, 'production');
+    expect(screen.getByText('Gold')).toBeInTheDocument();
+    expect(screen.queryByText('Silver')).not.toBeInTheDocument();
+
+    // Select all ticks Gold, the only match, and keeps Silver ticked.
+    await user.click(screen.getByRole('checkbox', { name: 'Attach all plans' }));
+    const prompt = screen.queryByRole('dialog');
+    if (prompt) await user.click(within(prompt).getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.clear(search);
+    expect(await boxOf('Gold')).toBeChecked();
+    expect(await boxOf('Silver')).toBeChecked();
+
+    await user.type(search, 'nothing like this');
+    expect(screen.getByText('No matching plans')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Clear search' }));
+    expect(await boxOf('Silver')).toBeChecked();
+  });
+
+  it('lists the attached plans first (active, then inactive, then deprecated), then the rest in plan order, paginated', async () => {
+    const retired = aSubscriptionPlan({ deprecated: true, displayName: 'Retired', id: 'retired' });
+    const paused = aSubscriptionPlan({ displayName: 'Paused', id: 'paused', status: 'INACTIVE' });
+    const extra = Array.from({ length: 8 }, (_, index) =>
+      aSubscriptionPlan({ displayName: `Extra ${index + 1}`, id: `extra-${index + 1}` }),
+    );
+    server.use(collection('/subscription-plans', [gold, retired, ...extra, paused, silver]));
+    const { user } = renderPanel({
+      subscriptionPlans: [{ id: 'retired' }, { id: 'paused' }, { id: 'silver' }],
+    });
+
+    await screen.findByText('Silver');
+    const names = () =>
+      screen
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => row.querySelectorAll('td')[1].querySelector('p')?.textContent);
+    expect(names()).toEqual(['Silver', 'Paused', 'Retired', 'Gold', 'Extra 1']);
+    expect(screen.getByText('1–5 of 12')).toBeInTheDocument();
+
+    // A plan ticked stays where it is until saved.
+    await user.click(await boxOf('Gold'));
+    const prompt = screen.queryByRole('dialog');
+    if (prompt) await user.click(within(prompt).getByRole('button', { name: 'Skip' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(names()[3]).toBe('Gold');
+
+    await user.click(screen.getByRole('button', { name: 'Next page' }));
+    expect(names()).toEqual(['Extra 2', 'Extra 3', 'Extra 4', 'Extra 5', 'Extra 6']);
   });
 
   it('treats an expired plan as inactive: not offered anew, chipped while attached, gone once unticked', async () => {
@@ -197,7 +297,8 @@ describe('UsagePlansPanel', () => {
     const lapsed = aSubscriptionPlan({ displayName: 'Lapsed', expiryTime: past, id: 'lapsed' });
     const ended = aSubscriptionPlan({ displayName: 'Ended', expiryTime: past, id: 'ended' });
     server.use(collection('/subscription-plans', [gold, lapsed, ended]));
-    const { user } = renderPanel({ subscriptionPlans: [{ id: 'lapsed' }] });
+    const { api, user } = renderPanel({ subscriptionPlans: [{ id: 'lapsed' }] });
+    server.use(accepts('put', '/rest-apis/:restApiId', api));
 
     await screen.findByText('Lapsed');
     expect(within(rowOf('Lapsed')).getByText('Expired')).toBeInTheDocument();
@@ -205,21 +306,30 @@ describe('UsagePlansPanel', () => {
     expect(screen.queryByText('Ended')).not.toBeInTheDocument();
 
     await user.click(await boxOf('Lapsed'));
-    const dialog = screen.queryByRole('dialog');
-    if (dialog) await user.click(within(dialog).getByRole('button', { name: /Keep|Skip|Cancel/ }));
+    const warning = await screen.findByRole('dialog');
+    expect(warning).toHaveTextContent(
+      '“Lapsed” has expired. If you remove it and save, you can’t attach it to this API again.',
+    );
+    await user.click(within(warning).getByRole('button', { name: 'Remove' }));
+    await warningClosed();
+    const policyPrompt = screen.queryByRole('dialog');
+    if (policyPrompt) await user.click(within(policyPrompt).getByRole('button', { name: 'Keep' }));
+    expect(await boxOf('Lapsed')).not.toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Save changes' }));
     await waitFor(() => expect(screen.queryByText('Lapsed')).not.toBeInTheDocument());
   });
 
   it('lists only the required policies the API has not attached yet', async () => {
     renderPanel({ subscriptionPlans: [{ id: 'silver' }] });
 
-    const note = (await screen.findByText('You have not yet attached the following required policies:')).closest(
-      '[role="alert"]',
-    ) as HTMLElement;
-    expect(within(note).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-      'subscription-validation v2',
-      'subscription-request-ratelimit v1',
-    ]);
+    const note = (
+      await screen.findByText('You have not yet attached the following required policies:')
+    ).closest('[role="alert"]') as HTMLElement;
+    expect(
+      within(note)
+        .getAllByRole('listitem')
+        .map((item) => item.getAttribute('aria-label')),
+    ).toEqual(['subscription-validation v2', 'subscription-request-ratelimit v1']);
   });
 
   it('shows no missing-policy note once the policies are attached', async () => {
@@ -229,7 +339,9 @@ describe('UsagePlansPanel', () => {
     });
 
     await screen.findByText('Silver');
-    expect(screen.queryByText('You have not yet attached the following required policies:')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('You have not yet attached the following required policies:'),
+    ).not.toBeInTheDocument();
   });
 
   it('offers to attach the policies a ticked plan needs, as a list, and attaches them on confirm', async () => {
@@ -238,29 +350,42 @@ describe('UsagePlansPanel', () => {
     await user.click(await boxOf('Gold'));
 
     const dialog = await screen.findByRole('dialog');
-    expect(dialog).toHaveTextContent('Gold needs these policies, which this API does not have yet.');
-    expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-      'subscription-validation v2',
-      'subscription-request-ratelimit v1',
-    ]);
-    expect(dialog).toHaveTextContent('They are added to the API’s global policies. Save and deploy the API for them to take effect.');
+    expect(dialog).toHaveTextContent(
+      'Gold needs these policies, which this API does not have yet.',
+    );
+    expect(
+      within(dialog)
+        .getAllByRole('listitem')
+        .map((item) => item.getAttribute('aria-label')),
+    ).toEqual(['subscription-validation v2', 'subscription-request-ratelimit v1']);
+    expect(dialog).toHaveTextContent(
+      'They are added to the API’s global policies. Save and deploy the API for them to take effect.',
+    );
     await user.click(within(dialog).getByRole('button', { name: 'Attach policies' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(screen.queryByText('You have not yet attached the following required policies:')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('You have not yet attached the following required policies:'),
+    ).not.toBeInTheDocument();
   });
 
   it('does not offer a custom condition’s policy that is neither in the Policy Hub nor synced from a gateway', async () => {
     const regional = aSubscriptionPlan({
       conditions: [
-        { id: 'region-limit', params: { policy: { name: 'region-guard', version: 'v1' } }, type: 'custom' },
+        {
+          id: 'region-limit',
+          params: { policy: { name: 'region-guard', version: 'v1' } },
+          type: 'custom',
+        },
       ],
       displayName: 'Regional',
       id: 'regional',
     });
     server.use(
       collection('/subscription-plans', [regional, gold]),
-      collection('/gateway-custom-policies', [aCustomPolicy({ name: 'region-guard', version: 'v2' })]),
+      collection('/gateway-custom-policies', [
+        aCustomPolicy({ name: 'region-guard', version: 'v2' }),
+      ]),
     );
     renderPanel({ policies: [], subscriptionPlans: [{ id: 'regional' }] });
 
@@ -268,12 +393,16 @@ describe('UsagePlansPanel', () => {
       await screen.findByText(/aren’t in the Policy Hub or synced from any gateway/),
     ).toBeInTheDocument();
     const [missing, unavailable] = screen.getAllByRole('alert');
-    expect(within(missing).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-      'subscription-validation v2',
-    ]);
-    expect(within(unavailable).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-      'region-guard v1',
-    ]);
+    expect(
+      within(missing)
+        .getAllByRole('listitem')
+        .map((item) => item.getAttribute('aria-label')),
+    ).toEqual(['subscription-validation v2']);
+    expect(
+      within(unavailable)
+        .getAllByRole('listitem')
+        .map((item) => item.getAttribute('aria-label')),
+    ).toEqual(['region-guard v1']);
     expect(within(unavailable).queryByRole('button')).not.toBeInTheDocument();
   });
 
@@ -281,7 +410,11 @@ describe('UsagePlansPanel', () => {
     const open = aSubscriptionPlan({ conditions: [], displayName: 'Open', id: 'open' });
     const regional = aSubscriptionPlan({
       conditions: [
-        { id: 'region-limit', params: { policy: { name: 'region-guard', version: 'v1' } }, type: 'custom' },
+        {
+          id: 'region-limit',
+          params: { policy: { name: 'region-guard', version: 'v1' } },
+          type: 'custom',
+        },
       ],
       displayName: 'Regional',
       id: 'regional',
@@ -289,7 +422,9 @@ describe('UsagePlansPanel', () => {
     server.use(collection('/subscription-plans', [open, regional, gold]));
     const { user } = renderPanel();
     const labels = (dialog: HTMLElement) =>
-      within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'));
+      within(dialog)
+        .getAllByRole('listitem')
+        .map((item) => item.getAttribute('aria-label'));
 
     await user.click(await boxOf('Regional'));
     let dialog = await screen.findByRole('dialog');
@@ -300,7 +435,9 @@ describe('UsagePlansPanel', () => {
     // Not v1: the ticked Regional plan needs v2, and Open needs nothing more.
     await user.click(await boxOf('Open'));
     dialog = await screen.findByRole('dialog');
-    expect(dialog).toHaveTextContent('Open needs these policies, which this API does not have yet.');
+    expect(dialog).toHaveTextContent(
+      'Open needs these policies, which this API does not have yet.',
+    );
     expect(labels(dialog)).toEqual(['subscription-validation v2']);
     await user.click(within(dialog).getByRole('button', { name: 'Skip' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -309,44 +446,60 @@ describe('UsagePlansPanel', () => {
     // and with v2 the rate-limit policy for those limits.
     await user.click(await boxOf('Gold'));
     dialog = await screen.findByRole('dialog');
-    expect(labels(dialog)).toEqual(['subscription-validation v2', 'subscription-request-ratelimit v1']);
+    expect(labels(dialog)).toEqual([
+      'subscription-validation v2',
+      'subscription-request-ratelimit v1',
+    ]);
   });
 
   it('keeps the plan ticked but adds no policy when the offer is declined', async () => {
     const { user } = renderPanel();
 
     await user.click(await boxOf('Gold'));
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Skip' }));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Skip' }),
+    );
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
     expect(await boxOf('Gold')).toBeChecked();
-    expect(await screen.findByText('You have not yet attached the following required policies:')).toBeInTheDocument();
+    expect(
+      await screen.findByText('You have not yet attached the following required policies:'),
+    ).toBeInTheDocument();
   });
 
   it('offers the skipped policies again from the warning’s Attach, and attaches them on confirm', async () => {
     const { user } = renderPanel();
 
     await user.click(await boxOf('Gold'));
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Skip' }));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Skip' }),
+    );
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
 
-    const note = (await screen.findByText('You have not yet attached the following required policies:')).closest(
-      '[role="alert"]',
-    ) as HTMLElement;
+    const note = (
+      await screen.findByText('You have not yet attached the following required policies:')
+    ).closest('[role="alert"]') as HTMLElement;
     await user.click(within(note).getByRole('button', { name: 'Attach' }));
 
     const dialog = await screen.findByRole('dialog');
-    expect(dialog).toHaveTextContent('Gold needs these policies, which this API does not have yet.');
-    expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-      'subscription-validation v2',
-      'subscription-request-ratelimit v1',
-    ]);
+    expect(dialog).toHaveTextContent(
+      'Gold needs these policies, which this API does not have yet.',
+    );
+    expect(
+      within(dialog)
+        .getAllByRole('listitem')
+        .map((item) => item.getAttribute('aria-label')),
+    ).toEqual(['subscription-validation v2', 'subscription-request-ratelimit v1']);
     // Hidden while the dialog is open.
-    expect(screen.queryByText('You have not yet attached the following required policies:')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('You have not yet attached the following required policies:'),
+    ).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Attach policies' }));
 
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-    expect(screen.queryByText('You have not yet attached the following required policies:')).not.toBeInTheDocument();
+    expect(
+      screen.queryByText('You have not yet attached the following required policies:'),
+    ).not.toBeInTheDocument();
   });
 
   it('offers removal, as a list, only once no ticked plan needs the policy', async () => {
@@ -362,10 +515,14 @@ describe('UsagePlansPanel', () => {
     await user.click(await boxOf('Silver'));
     const dialog = await screen.findByRole('dialog');
     expect(dialog).toHaveTextContent('No plan attached to this API uses these policies any more.');
-    expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-      'subscription-validation v1',
-    ]);
-    expect(dialog).toHaveTextContent('They are removed from the API’s global policies when you save.');
+    expect(
+      within(dialog)
+        .getAllByRole('listitem')
+        .map((item) => item.getAttribute('aria-label')),
+    ).toEqual(['subscription-validation v1']);
+    expect(dialog).toHaveTextContent(
+      'They are removed from the API’s global policies when you save.',
+    );
     await user.click(within(dialog).getByRole('button', { name: 'Remove policies' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
@@ -377,7 +534,9 @@ describe('UsagePlansPanel', () => {
     await user.click(await screen.findByRole('checkbox', { name: 'Attach all plans' }));
 
     const dialog = await screen.findByRole('dialog');
-    expect(dialog).toHaveTextContent('The selected plans need these policies, which this API does not have yet.');
+    expect(dialog).toHaveTextContent(
+      'The selected plans need these policies, which this API does not have yet.',
+    );
     await user.click(within(dialog).getByRole('button', { name: 'Skip' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(await boxOf('Gold')).toBeChecked();
@@ -390,7 +549,9 @@ describe('UsagePlansPanel', () => {
     server.use(accepts('put', '/rest-apis/:restApiId', api, { record: updates }));
 
     await user.click(await boxOf('Gold'));
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Attach policies' }));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Attach policies' }),
+    );
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await user.click(await screen.findByRole('button', { name: 'Save changes' }));
 
@@ -398,7 +559,11 @@ describe('UsagePlansPanel', () => {
     expect(JSON.parse(updates.last()?.body ?? '{}')).toMatchObject({
       policies: [
         { name: 'cors', version: 'v1' },
-        { name: 'subscription-validation', params: { subscriptionKeyHeader: 'Subscription-Key' }, version: 'v2' },
+        {
+          name: 'subscription-validation',
+          params: { subscriptionKeyHeader: 'Subscription-Key' },
+          version: 'v2',
+        },
         { name: 'subscription-request-ratelimit', version: 'v1' },
       ],
       subscriptionPlans: [{ id: 'gold' }],
@@ -407,7 +572,13 @@ describe('UsagePlansPanel', () => {
 
   describe('subscription-validation on the resources', () => {
     const regional = aSubscriptionPlan({
-      conditions: [{ id: 'region', params: { policy: { name: 'region-guard', version: 'v1' } }, type: 'custom' }],
+      conditions: [
+        {
+          id: 'region',
+          params: { policy: { name: 'region-guard', version: 'v1' } },
+          type: 'custom',
+        },
+      ],
       displayName: 'Regional',
       id: 'regional',
     });
@@ -416,7 +587,10 @@ describe('UsagePlansPanel', () => {
       params: { subscriptionKeyHeader: header },
       version: 'v1',
     });
-    const op = (path: string, policies: { name: string; params: Record<string, unknown>; version: string }[]) => ({
+    const op = (
+      path: string,
+      policies: { name: string; params: Record<string, unknown>; version: string }[],
+    ) => ({
       name: path,
       request: { method: 'GET' as const, path, policies },
     });
@@ -425,17 +599,23 @@ describe('UsagePlansPanel', () => {
     it('moves it to the API, listed as moved, and saves it once with its key header', async () => {
       const updates = recorder();
       const { api, user } = renderPanel({
-        operations: [op('/a', [sv('X-Key')]), op('/b', [{ name: 'cors', params: {}, version: 'v1' }, sv('X-Key')])],
+        operations: [
+          op('/a', [sv('X-Key')]),
+          op('/b', [{ name: 'cors', params: {}, version: 'v1' }, sv('X-Key')]),
+        ],
       });
       server.use(accepts('put', '/rest-apis/:restApiId', api, { record: updates }));
 
       await user.click(await boxOf('Regional'));
       const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-        'subscription-validation v1',
-        'region-guard v1',
-      ]);
-      expect(within(dialog).getAllByRole('listitem')[0]).toHaveTextContent('Moved from the API’s resources to the API');
+      expect(
+        within(dialog)
+          .getAllByRole('listitem')
+          .map((item) => item.getAttribute('aria-label')),
+      ).toEqual(['subscription-validation v1', 'region-guard v1']);
+      expect(within(dialog).getAllByRole('listitem')[0]).toHaveTextContent(
+        'Moved from the API’s resources to the API',
+      );
       expect(within(dialog).getAllByRole('listitem')[1]).not.toHaveTextContent('Moved');
       await user.click(within(dialog).getByRole('button', { name: 'Attach policies' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -447,11 +627,17 @@ describe('UsagePlansPanel', () => {
         policies: { name: string; params?: unknown }[];
       };
       // Validation first, before the policy that reads it; the header the resources used is kept.
-      expect(body.policies.map((policy) => policy.name)).toEqual(['subscription-validation', 'cors', 'region-guard']);
+      expect(body.policies.map((policy) => policy.name)).toEqual([
+        'subscription-validation',
+        'cors',
+        'region-guard',
+      ]);
       expect(body.policies[0].params).toEqual({ subscriptionKeyHeader: 'X-Key' });
       // The custom policy is told which condition it enforces.
       expect(body.policies[2].params).toEqual({ conditionName: 'region' });
-      expect(body.operations.map((o) => (o.request.policies ?? []).map((policy) => policy.name))).toEqual([[], ['cors']]);
+      expect(
+        body.operations.map((o) => (o.request.policies ?? []).map((policy) => policy.name)),
+      ).toEqual([[], ['cors']]);
     });
 
     it('attaches nothing when only some resources have it, and points to the Policies page', async () => {
@@ -460,24 +646,32 @@ describe('UsagePlansPanel', () => {
       await user.click(await boxOf('Regional'));
       const dialog = await screen.findByRole('dialog');
       expect(dialog).toHaveTextContent('Attach the policies on the Policies page');
-      expect(dialog).toHaveTextContent('Only some of this API’s resources have Subscription Validation');
-      expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-        'region-guard v1',
-      ]);
+      expect(dialog).toHaveTextContent(
+        'Only some of this API’s resources have Subscription Validation',
+      );
+      expect(
+        within(dialog)
+          .getAllByRole('listitem')
+          .map((item) => item.getAttribute('aria-label')),
+      ).toEqual(['region-guard v1']);
       await user.click(within(dialog).getByRole('button', { name: 'OK' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       expect(await boxOf('Regional')).toBeChecked();
-      const note = (await screen.findByText('You have not yet attached the following required policies:')).closest(
-        '[role="alert"]',
-      ) as HTMLElement;
+      const note = (
+        await screen.findByText('You have not yet attached the following required policies:')
+      ).closest('[role="alert"]') as HTMLElement;
       // The warning's Attach points to the Policies page too.
       await user.click(within(note).getByRole('button', { name: 'Attach' }));
-      expect(await screen.findByRole('dialog')).toHaveTextContent('Attach the policies on the Policies page');
+      expect(await screen.findByRole('dialog')).toHaveTextContent(
+        'Attach the policies on the Policies page',
+      );
     });
 
     it('attaches nothing when the resources configure it differently', async () => {
       const updates = recorder();
-      const { api, user } = renderPanel({ operations: [op('/a', [sv('X-Key')]), op('/b', [sv('Y-Key')])] });
+      const { api, user } = renderPanel({
+        operations: [op('/a', [sv('X-Key')]), op('/b', [sv('Y-Key')])],
+      });
       server.use(accepts('put', '/rest-apis/:restApiId', api, { record: updates }));
 
       await user.click(await boxOf('Regional'));
@@ -507,25 +701,33 @@ describe('UsagePlansPanel', () => {
 
       await user.click(await boxOf('Regional'));
       const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-        'region-guard v1',
-      ]);
+      expect(
+        within(dialog)
+          .getAllByRole('listitem')
+          .map((item) => item.getAttribute('aria-label')),
+      ).toEqual(['region-guard v1']);
       expect(dialog).not.toHaveTextContent('Moved');
     });
   });
 
   describe('subscription-validation v2 on the API', () => {
-    const v2 = { name: 'subscription-validation', params: { subscriptionKeyHeader: 'Subscription-Key' }, version: 'v2' };
+    const v2 = {
+      name: 'subscription-validation',
+      params: { subscriptionKeyHeader: 'Subscription-Key' },
+      version: 'v2',
+    };
 
     it('warns that request limits need subscription-request-ratelimit, since v2 enforces none', async () => {
       renderPanel({ policies: [v2], subscriptionPlans: [{ id: 'silver' }] });
 
-      const note = (await screen.findByText('You have not yet attached the following required policies:')).closest(
-        '[role="alert"]',
-      ) as HTMLElement;
-      expect(within(note).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-        'subscription-request-ratelimit v1',
-      ]);
+      const note = (
+        await screen.findByText('You have not yet attached the following required policies:')
+      ).closest('[role="alert"]') as HTMLElement;
+      expect(
+        within(note)
+          .getAllByRole('listitem')
+          .map((item) => item.getAttribute('aria-label')),
+      ).toEqual(['subscription-request-ratelimit v1']);
     });
 
     it('offers subscription-request-ratelimit when a plan with request limits is ticked, and attaches it after v2', async () => {
@@ -535,15 +737,19 @@ describe('UsagePlansPanel', () => {
 
       await user.click(await boxOf('Gold'));
       const dialog = await screen.findByRole('dialog');
-      expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-        'subscription-request-ratelimit v1',
-      ]);
+      expect(
+        within(dialog)
+          .getAllByRole('listitem')
+          .map((item) => item.getAttribute('aria-label')),
+      ).toEqual(['subscription-request-ratelimit v1']);
       await user.click(within(dialog).getByRole('button', { name: 'Attach policies' }));
       await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
       await user.click(await screen.findByRole('button', { name: 'Save changes' }));
 
       await waitFor(() => expect(updates.count()).toBe(1));
-      const body = JSON.parse(updates.last()?.body ?? '{}') as { policies: { name: string; version: string }[] };
+      const body = JSON.parse(updates.last()?.body ?? '{}') as {
+        policies: { name: string; version: string }[];
+      };
       expect(body.policies.map((policy) => `${policy.name} ${policy.version}`)).toEqual([
         'subscription-validation v2',
         'subscription-request-ratelimit v1',
@@ -586,10 +792,11 @@ describe('GraphqlUsagePlansPanel', () => {
 
     await user.click(await boxOf('Gold'));
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual([
-      'subscription-validation v2',
-      'subscription-request-ratelimit v1',
-    ]);
+    expect(
+      within(dialog)
+        .getAllByRole('listitem')
+        .map((item) => item.getAttribute('aria-label')),
+    ).toEqual(['subscription-validation v2', 'subscription-request-ratelimit v1']);
   });
 
   it('saves through the GraphQL update endpoint', async () => {
@@ -597,7 +804,9 @@ describe('GraphqlUsagePlansPanel', () => {
     const { api, user } = renderGraphql();
     server.use(accepts('put', '/graphql-apis/:graphqlApiId', api, { record: updates }));
     await user.click(await boxOf('Gold'));
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Attach policies' }));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Attach policies' }),
+    );
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     await user.click(await screen.findByRole('button', { name: 'Save changes' }));
 
@@ -631,11 +840,15 @@ describe('GraphqlUsagePlansPanel', () => {
       failure('get', '/graphql-apis/:graphqlApiId/sdl', 500, 'INTERNAL_ERROR'),
     );
     expect(
-      await screen.findByText('Unable to load the API’s schema, so the plans and policies can’t be saved yet.'),
+      await screen.findByText(
+        'Unable to load the API’s schema, so the plans and policies can’t be saved yet.',
+      ),
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
     await user.click(await boxOf('Gold'));
-    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Skip' }));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Skip' }),
+    );
     expect(await screen.findByRole('button', { name: 'Save changes' })).toBeDisabled();
   });
 

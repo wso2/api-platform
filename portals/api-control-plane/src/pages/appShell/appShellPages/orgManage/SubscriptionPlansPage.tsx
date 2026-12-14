@@ -18,8 +18,10 @@
 
 import { useEffect, useState } from 'react';
 import {
+  Box,
   Button,
   Chip,
+  chipClasses,
   IconButton,
   ListingTable,
   PageTitle,
@@ -54,6 +56,18 @@ import { SubscriptionPlanFormDialog } from './components/SubscriptionPlanFormDia
 import { pricingSummary, summaryMeterIds } from './components/pricingFormat';
 
 const PAGE_SIZE_OPTIONS = [5, 10, 15, 20];
+
+/** Fixed column widths, so the columns stay put whatever the page shows. Conditions takes the rest. */
+const COLUMN_WIDTHS = { actions: 140, name: '24%', pricing: '16%', status: 144 } as const;
+
+/** One action's slot, so the actions line up from row to row whichever of them a row has. */
+const ACTION_SLOT = 40;
+
+/** A status chip as the publication cards show one, without the dot. */
+const statusChipSx = {
+  typography: 'caption',
+  [`& .${chipClasses.label}`]: { px: 1.25 },
+} as const;
 const SEARCH_DEBOUNCE_MS = 300;
 
 const messages = defineMessages({
@@ -93,6 +107,33 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.deprecate',
     defaultMessage: 'Deprecate {name}',
     description: 'Accessible name of the per-row deprecate icon button; {name} is the plan.',
+  },
+  deprecateHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.deprecateHint',
+    defaultMessage:
+      'Deprecate: permanently stops this plan from being attached to APIs or subscribed to. Current subscriptions keep working. This can’t be undone.',
+    description: 'Tooltip on the per-row deprecate icon button.',
+  },
+  activeChip: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.activeChip',
+    defaultMessage: 'Active',
+    description: 'Status chip, in the Status column, of an active plan.',
+  },
+  inactiveChip: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.inactiveChip',
+    defaultMessage: 'Inactive',
+    description: 'Status chip, in the Status column, of an inactive plan.',
+  },
+  deactivateHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.deactivateHint',
+    defaultMessage:
+      'Deactivate: temporarily stops this plan from being attached to APIs. Current attachments and subscriptions keep working, and you can activate it again.',
+    description: 'Tooltip on the per-row status switch of an active plan.',
+  },
+  activateHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.action.activateHint',
+    defaultMessage: 'Activate: lets this plan be attached to APIs again.',
+    description: 'Tooltip on the per-row status switch of an inactive plan.',
   },
   deprecateConfirmAction: {
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.confirmAction',
@@ -369,22 +410,22 @@ export function SubscriptionPlansPage() {
           ) : (
             <ListingTable.Provider>
               <ListingTable.Container>
-                <ListingTable>
+                <ListingTable sx={{ tableLayout: 'fixed', width: '100%' }}>
                   <ListingTable.Head>
                     <ListingTable.Row>
-                      <ListingTable.Cell>
+                      <ListingTable.Cell sx={{ width: COLUMN_WIDTHS.name }}>
                         <FormattedMessage {...messages.columnName} />
                       </ListingTable.Cell>
                       <ListingTable.Cell>
                         <FormattedMessage {...messages.columnConditions} />
                       </ListingTable.Cell>
-                      <ListingTable.Cell>
+                      <ListingTable.Cell sx={{ width: COLUMN_WIDTHS.pricing }}>
                         <FormattedMessage {...messages.columnPricing} />
                       </ListingTable.Cell>
-                      <ListingTable.Cell align="center" sx={{ width: 128 }}>
+                      <ListingTable.Cell align="center" sx={{ width: COLUMN_WIDTHS.status }}>
                         <FormattedMessage {...messages.columnStatus} />
                       </ListingTable.Cell>
-                      <ListingTable.Cell align="center" sx={{ width: 112 }}>
+                      <ListingTable.Cell align="center" sx={{ width: COLUMN_WIDTHS.actions }}>
                         <FormattedMessage {...messages.columnActions} />
                       </ListingTable.Cell>
                     </ListingTable.Row>
@@ -392,14 +433,14 @@ export function SubscriptionPlansPage() {
                   <ListingTable.Body>
                     {plans.map((plan) => (
                       <ListingTable.Row key={plan.id ?? plan.displayName}>
-                        <ListingTable.Cell sx={{ maxWidth: 240 }}>
+                        <ListingTable.Cell>
                           <Stack alignItems="center" direction="row" spacing={1} sx={{ minWidth: 0 }}>
                             <Typography noWrap sx={{ fontWeight: 600 }} title={plan.displayName} variant="body2">
                               {plan.displayName}
                             </Typography>
                           </Stack>
                         </ListingTable.Cell>
-                        <ListingTable.Cell>
+                        <ListingTable.Cell sx={{ overflow: 'hidden' }}>
                           {/* One line in every row: three chips at most, the rest in "+N". */}
                           <PlanConditionChips conditions={plan.conditions} singleLine />
                         </ListingTable.Cell>
@@ -413,56 +454,76 @@ export function SubscriptionPlansPage() {
                           </Typography>
                         </ListingTable.Cell>
                         <ListingTable.Cell align="center">
-                          {/* A deprecated plan can't change, its status included: its status is the chip. */}
-                          {plan.deprecated ? (
-                            <Chip
-                              color="warning"
-                              label={<FormattedMessage {...messages.deprecatedChip} />}
-                              size="small"
-                              variant="outlined"
-                            />
-                          ) : (
-                            <Can do="UpdateSubscriptionPlan" denied="disable">
-                              <Switch
-                                checked={plan.status === 'ACTIVE'}
-                                disabled={updateMutation.isPending}
-                                onChange={() => toggleStatus(plan)}
-                                size="small"
-                                slotProps={{
-                                  input: {
-                                    'aria-label': intl.formatMessage(
-                                      plan.status === 'ACTIVE'
-                                        ? messages.statusActive
-                                        : messages.statusInactive,
-                                      { name: plan.displayName },
-                                    ),
-                                  },
-                                }}
+                          {/* Active green, Inactive yellow, Deprecated red. */}
+                          <Chip
+                            color={plan.deprecated ? 'error' : plan.status === 'ACTIVE' ? 'success' : 'warning'}
+                            label={
+                              <FormattedMessage
+                                {...(plan.deprecated
+                                  ? messages.deprecatedChip
+                                  : plan.status === 'ACTIVE'
+                                    ? messages.activeChip
+                                    : messages.inactiveChip)}
                               />
-                            </Can>
-                          )}
+                            }
+                            size="small"
+                            sx={statusChipSx}
+                            variant="outlined"
+                          />
                         </ListingTable.Cell>
                         <ListingTable.Cell align="center">
-                          <Stack direction="row" justifyContent="center" spacing={0.5}>
-                            {plan.deprecated ? (
-                              // Read-only, so anyone who can list the plans can open it.
-                              <Tooltip
-                                title={intl.formatMessage(messages.viewAction, {
-                                  name: plan.displayName,
-                                })}
-                              >
-                                <IconButton
-                                  aria-label={intl.formatMessage(messages.viewAction, {
+                          <Stack alignItems="center" direction="row" justifyContent="center">
+                            {/* A deprecated plan can't change, its status included: it can only be viewed. */}
+                            <Box sx={{ display: 'flex', justifyContent: 'center', width: ACTION_SLOT + 8 }}>
+                              {!plan.deprecated && (
+                                <Can do="UpdateSubscriptionPlan" denied="disable">
+                                  <Tooltip
+                                    title={intl.formatMessage(
+                                      plan.status === 'ACTIVE' ? messages.deactivateHint : messages.activateHint,
+                                    )}
+                                  >
+                                    {/* A span, so the tooltip still shows while the switch is disabled. */}
+                                    <span>
+                                      <Switch
+                                        checked={plan.status === 'ACTIVE'}
+                                        disabled={updateMutation.isPending}
+                                        onChange={() => toggleStatus(plan)}
+                                        size="small"
+                                        slotProps={{
+                                          input: {
+                                            'aria-label': intl.formatMessage(
+                                              plan.status === 'ACTIVE'
+                                                ? messages.statusActive
+                                                : messages.statusInactive,
+                                              { name: plan.displayName },
+                                            ),
+                                          },
+                                        }}
+                                      />
+                                    </span>
+                                  </Tooltip>
+                                </Can>
+                              )}
+                            </Box>
+                            <Box sx={{ display: 'flex', justifyContent: 'center', width: ACTION_SLOT }}>
+                              {plan.deprecated ? (
+                                // Read-only, so anyone who can list the plans can open it.
+                                <Tooltip
+                                  title={intl.formatMessage(messages.viewAction, {
                                     name: plan.displayName,
                                   })}
-                                  onClick={() => setDialogTarget(plan)}
-                                  size="small"
                                 >
-                                  <Eye size={16} />
-                                </IconButton>
-                              </Tooltip>
-                            ) : (
-                              <>
+                                  <IconButton
+                                    aria-label={intl.formatMessage(messages.viewAction, {
+                                      name: plan.displayName,
+                                    })}
+                                    onClick={() => setDialogTarget(plan)}
+                                    size="small"
+                                  >
+                                    <Eye size={16} />
+                                  </IconButton>
+                                </Tooltip>
+                              ) : (
                                 <Can do="UpdateSubscriptionPlan" denied="hide">
                                   <Tooltip
                                     title={intl.formatMessage(messages.editAction, {
@@ -480,12 +541,12 @@ export function SubscriptionPlansPage() {
                                     </IconButton>
                                   </Tooltip>
                                 </Can>
+                              )}
+                            </Box>
+                            <Box sx={{ display: 'flex', justifyContent: 'center', width: ACTION_SLOT }}>
+                              {!plan.deprecated && (
                                 <Can do="DeleteSubscriptionPlan" denied="hide">
-                                  <Tooltip
-                                    title={intl.formatMessage(messages.deprecateAction, {
-                                      name: plan.displayName,
-                                    })}
-                                  >
+                                  <Tooltip title={intl.formatMessage(messages.deprecateHint)}>
                                     <IconButton
                                       aria-label={intl.formatMessage(messages.deprecateAction, {
                                         name: plan.displayName,
@@ -498,8 +559,8 @@ export function SubscriptionPlansPage() {
                                     </IconButton>
                                   </Tooltip>
                                 </Can>
-                              </>
-                            )}
+                              )}
+                            </Box>
                           </Stack>
                         </ListingTable.Cell>
                       </ListingTable.Row>
