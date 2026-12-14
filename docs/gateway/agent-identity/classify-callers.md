@@ -37,7 +37,7 @@ Sources:
 Things to know about each:
 
 - **WSO2 Identity Server / Asgardeo.** `aut` is only in JWT access tokens. Its introspection response never reports `AGENT` and leaves out the delegation `act`, so use JWT access tokens for agents.
-- **ThunderID.** An administrator can remove `sub_type` from a client's tokens, so check that your agent clients still issue it. User tokens carry no `sub_type`. To type users, add a last subject rule that matches any `sub` (`present = true`): it relies on every agent and application client issuing `sub_type`, because a client whose tokens lack it is typed `user`.
+- **ThunderID.** An administrator can remove `sub_type` from a client's tokens, so check that your agent clients still issue it. User tokens carry no `sub_type`. To type users, add a last subject rule `match = [{ claim = "$.sub_type", present = false }, { claim = "$.sub", present = true }]`. It relies on every agent and application client issuing `sub_type`: a client whose tokens have a `sub` and lack `sub_type` is typed `user`. A token with no `sub`, or whose `sub_type` is present but is not one of the mapped values, stays `unknown`.
 - **Auth0.** Agent claims are in Early Access, and you turn them on per API (`agent_subject_claims: "auth0-v1"` on the resource server).
 - **Entra.** `xms_sub_fct` and `xms_act_fct` are optional claims: add them to your API's `optionalClaims.accessToken`, or they aren't issued. The delegated-token example below also needs `idtyp` in user tokens. By default Entra emits `idtyp` only in app-only tokens: add the `idtyp` optional claim to `optionalClaims.accessToken` with `additionalProperties: ["include_user_token"]`. Without it, delegated tokens get no actor and read as direct calls.
 - **Auth0 and Okta.** `sub_profile` is usually one word, but can hold several (`"service ai_agent"`, `"ai_agent web_app"`). A mapping matches only the values you list; a rule with a word pattern matches every combination.
@@ -150,9 +150,9 @@ When a whole-value mapping isn't enough, write [rules](#rules) made of condition
 | `claim` | A [path](#claim-paths) such as `$.sub_profile` | (always required, except for `externalActor` and `externalInChain`) |
 | `values` | An array of 1 to 64 non-empty strings | The claim equals one of the values. Comparison is case-sensitive. If the claim is a list, any element may match. |
 | `pattern` | A regular expression, 1 to 256 characters, RE2 syntax | The expression matches anywhere in the claim. It isn't anchored: add `^` and `$` to match the whole value. If the claim is a list, any element may match. |
-| `present` | `true` | The claim exists and is not `null`, whatever its value (including `""`, `[]`, `false` and `{}`). |
-| `externalActor` | `true` | Trust tiers only, without `claim`: the actor is external. |
-| `externalInChain` | `true` | Trust tiers only, without `claim`: any actor in the chain, including inner ones, is external. |
+| `present` | `true` or `false` | `true`: the path resolves to a non-null value, including `""`, `false`, `0`, `[]` and `{}`. `false`: the claim is missing or `null`, or a step meets something other than an object. |
+| `externalActor` | `true` or `false` | Trust tiers only, without `claim`. `true`: the current actor is external. `false`: a direct call, or a current actor that is not external, including one built from claims. A malformed current actor matches neither, and so does an unknown issuer comparison (`act.iss` present but empty or not a string, or the token has no issuer). Inner actors do not affect this test. |
+| `externalInChain` | `true` or `false` | Trust tiers only, without `claim`. `true`: some actor is external. `false`: no actor is external and the whole chain was seen (not cut, no malformed entry, and no unknown issuer comparison). A direct call matches `false`. |
 
 Details:
 
@@ -232,12 +232,15 @@ A **trust tier** names a class of callers. Each tier has a `name` and a `match` 
   match = [ { externalInChain = true } ]
   [[policy_configurations.jwtauth_v1.keymanagers.caller.trustTiers]]
   name  = "first-party"
-  match = [ { claim = "$.iss", values = ["https://idp.example.com"] } ]
+  match = [
+    { claim = "$.iss", values = ["https://idp.example.com"] },
+    { externalInChain = false },
+  ]
 ```
 
-Put `external` first: a token from your own IdP that carries an external actor should land in `external`, not `first-party`.
+`first-party` holds only for a token from that issuer whose chain was fully seen and contains no external actor. A cut chain, a malformed actor, or an actor whose issuer cannot be compared matches `external` if an external actor is visible, and otherwise neither tier. Because `first-party` already excludes an external chain, this pair does not depend on which tier is listed first.
 
-Tiers are labels: the first tier that matches names the caller, and nothing stops a later tier from being more trusted than an earlier one. Order them so that the more cautious tiers come first.
+Tiers are still first-match labels: the first tier whose conditions all hold names the caller. When two tiers can both hold, put the more cautious one first. Nothing stops a later tier from being more trusted than an earlier one.
 
 Tier rules are gateway-wide for each key manager. Every API that trusts the key manager sees the same tier names, so two teams that share one IdP on one gateway can't each define their own tiers. Express per-API treatment in each API's [`executionCondition`](apply-policies-by-caller.md) instead.
 
@@ -248,7 +251,7 @@ RFC 8693 §4.1 counts only the subject, the current actor and the token's top-le
 The reason to use them is laundering: an agent from another organisation exchanges its token once at your IdP, and the new token's current actor is your own exchange client, so it looks first-party. Only the earlier actor shows where the agent came from. Keep these points in mind:
 
 - **Your IdP's token-exchange policy is the primary control.** Configure it so that it doesn't exchange tokens for actors from IdPs you don't trust. The gateway check is defence in depth.
-- **Use history to add caution, never to grant.** A tier such as `external` above moves a caller out of `first-party`; don't give a tier that uses `externalInChain` anything extra, such as a higher limit. Because tiers are first-match labels, this is a rule for you to follow, not something the gateway enforces.
+- **Use history to add caution, never to grant.** A tier that uses `externalInChain = false`, such as `first-party` above, excludes an external chain by itself. Don't give a tier that uses `externalInChain` anything extra, such as a higher limit. Because tiers are first-match labels, this is a rule for you to follow, not something the gateway enforces.
 - **History can only show what the IdP kept.** If your IdP drops the earlier `act` chain when it exchanges a token, neither `externalInChain` nor a nested claim path can see the external actor.
 
 Tier names use lower-case letters, digits and `-`, up to 64 characters, and are unique within a key manager. They appear as metric labels, so keep the set small.
@@ -271,6 +274,11 @@ Every case, for a token issued by `https://thunder.example.com`:
 | `act` is unreadable, for example a plain string | No | The actor is malformed, so there is no issuer to compare |
 | The token has no `iss` | No | There is nothing to compare against |
 | `act: { sub: "planner-agent", act: { sub: "booking-bot", iss: "https://idp.acme.com" } }` | No, but `caller.ExternalInChain` is `true` | Only the acting party (`planner-agent`) counts for `ExternalActor`; `ExternalInChain` covers inner actors too |
+
+A trust-tier test can ask for the negative, and `false` means the gateway checked and the fact is absent. It does not hold when the gateway could not check.
+
+- **`externalActor = false`** holds for a direct call and for a current actor that is not external, including one built by [`actorFromClaims`](#idps-that-dont-issue-an-act-claim). A malformed current actor matches neither `true` nor `false`. Neither value matches when the comparison cannot be made: `act.iss` is present but empty or not a string, or the token has no `iss`. Inner actors do not affect this test.
+- **`externalInChain = false`** holds for a direct call and for a chain that was fully read, has no external actor, no malformed entry and no unknown issuer comparison. A cut chain, a malformed entry or an unknown comparison makes it fail. **`externalInChain = true`** still holds when any actor that was read is external, including when a later part of the chain was cut.
 
 For `opaque-token-auth`, the token's issuer is the introspection response's `iss`, or the provider's configured `issuer` when the response has none.
 

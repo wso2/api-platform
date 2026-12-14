@@ -69,11 +69,11 @@ The operator describes, per IdP, which claims mark an agent, a user or an applic
 | D4 | Shape of the context in the SDK | **One new pointer field `AuthContext.Caller *CallerContext`** | Flat fields on `AuthContext`; strings in `Properties` |
 | D5 | Which actor counts for access | **Only the acting party** (the outermost `act`, or the synthesised actor of D19) fills `Caller.Actor`. Inner actors fill `ActorChain` and are informational (RFC 8693 section 4.1): they are never typed (D23) and never become the actor. The RFC 8693 profile ends there. Actor-history facts (`ExternalInChain`, the `externalInChain` tier condition of D7 and D8, `DelegationDepth`, `ChainTruncated`, and claim paths into a nested `act`) are a gateway extension: always reported, used for access only by the operator's choice, and never described as RFC 8693 behaviour. Tiers are first-match labels, so using history only to add caution (threat A5) is guidance, not an invariant the gateway enforces | Every hop; the innermost hop |
 | D6 | Type when nothing says | **`unknown`**, never inferred from token shape. Order: the type mapping (D24), then claim rules, then `unknown`. | "No marker = user"; "has `act` = agent"; "unmatched actor = agent" |
-| D7 | Rule and claim-path syntax | **One condition grammar** for subject rules, actor rules and tiers: `claim` is a claim path (a JSONPath subset from the token root, D22), with exactly one test (`values` / `pattern` / `present`; tiers also accept `externalActor` / `externalInChain`) | Dotted strings; full JSONPath; CEL over claims |
-| D8 | What a trust tier may read | **Only verified token claims** and the structural facts `externalActor` / `externalInChain` | Request headers; answers from a remote service |
+| D7 | Rule and claim-path syntax | **One condition grammar** for subject rules, actor rules and tiers: `claim` is a claim path (a JSONPath subset from the token root, D22), with exactly one test (`values` / `pattern` / `present`; tiers also accept `externalActor` / `externalInChain`). Each of `present`, `externalActor` and `externalInChain` is a boolean. `false` holds only when the gateway checked and the fact is absent; it does not hold when the check could not be made | Dotted strings; full JSONPath; CEL over claims |
+| D8 | What a trust tier may read | **Only verified token claims** and the structural facts `externalActor` / `externalInChain`. `externalInChain = false` holds only for a chain the gateway fully checked. `externalActor = false` holds for a direct call or a known non-external current actor even when inner history is incomplete | Request headers; answers from a remote service |
 | D9 | Source of caller types | **Callers are typed from token claims only.** A party the token does not mark stays `unknown`. | A per-key-manager lookup of the IdP's agent registry over HTTPS; vendor-specific code; introspection as a lookup |
 | D11 | Malformed or over-deep `act` | **Never hidden, never denied.** Malformed: `Delegated=true`, actor `Malformed`, type `unknown`. Deeper than 10 levels: truncated, with `ChainTruncated=true` | 401; ignore the bad `act` |
-| D12 | External actor | **`External=true` when the actor's normalised `iss` differs from the token's.** When `act.iss` is absent, the actor is taken to come from the token's issuer (D26). | Always assume same issuer |
+| D12 | External actor | **`External=true` when the actor's normalised `iss` differs from the token's.** When `act.iss` is absent, the actor is taken to come from the token's issuer (D26). An explicit invalid `act.iss` (empty or not a string), or a real actor compared with an empty token issuer, leaves `External=false` and the comparison unknown, so a negative tier test does not match (D7). | Always assume same issuer |
 | D13 | Caching | **The caller is derived once per verdict / introspection cache miss and stored with the entry.** The entry is shared across requests, so the policy attaches a copy (`callerctx.Attach`), after every token check has passed. | Recompute on every hit |
 | D14 | Invalid `caller` config | **The key manager is *refused*. It stays selectable, and any token that selects it fails** (jwt-auth: 401, fault 900900; opaque-token-auth: that provider fails with its existing configuration fault 960000). Tokens never fall through to another key manager. The refusal is logged and exposed as a gauge. | Refuse engine start; drop the key manager (fall-through); ignore the bad rule |
 | D15 | Consumer surfaces | **Go + Python `AuthContext.Caller`; CEL `caller.*`; analytics keys; traffic-log `$ctx:caller.*`; span attributes; engine metrics** | `Properties` strings only; backend headers (N4) |
@@ -194,10 +194,12 @@ Steps 1–6 run once per verdict / introspection cache miss and are stored with 
    - Issuers are normalised by removing one trailing `/`; otherwise the comparison is exact.
    - Let `tokIss` be the token's `iss`. For opaque tokens, use `raw["iss"]`, else the provider's `issuer`; opaque-token-auth also puts this value on the auth context's `Issuer`, so the caller's `Issuer` is the issuer actors were compared with.
    - For each actor:
-     - `act.iss` present and differs from `tokIss` → `External=true`.
+     - `act.iss` present, a non-empty string, and differs from `tokIss` → `External=true`.
      - `act.iss` absent → `External=false`: the actor is taken to come from the token's issuer (D26).
-     - `tokIss` empty → `External=false`.
+     - `act.iss` present but empty or not a string, or `tokIss` empty for a real actor → `External=false`, and the comparison is unknown. A negative tier test does not match (D7).
    - `ExternalInChain` is true if any actor is external.
+   - Tier test `externalActor = false` holds for a direct call and for a current actor that is not external, including a synthesised actor. It does not hold for a malformed current actor or an unknown comparison. Inner actors do not affect it.
+   - Tier test `externalInChain = false` holds when no actor is external and the chain was fully seen: not truncated, no malformed entry, no unknown comparison. A direct call holds. `externalInChain = true` holds when any actor that was read is external, including when a later part of the chain was cut.
 3. **Subject type.** The `caller.subjectTypeMap` mapping is tried first (D24). If it gives no type, the rules in `caller.subjectTypeRules` are evaluated in order, and the first match gives the type. If neither gives a type, the type is `unknown`. Every path is read from the token root (D22).
 4. **Actor types (D23).**
    - The acting party (`Actor`) is typed by the `caller.actorTypeMap` mapping, then by the rules in `caller.actorTypeRules` in order, exactly as in step 3. Their paths are read from the token root, so a condition on the actor's own claims names `act` (`$.act.sub_type`); for a synthesised actor (D19), which has no `act` object, they test top-level claims.
@@ -213,7 +215,7 @@ The rules are those in §3.3.5. Tokens are shown decoded, with only the relevant
 
 | # | Token claims | Result |
 |---|---|---|
-| E1 | ThunderID user, no `act`: `{sub: "u-alice"}` | No `sub_type`, so the mapping gives nothing; the last subject rule (`$.sub` present) gives `user`. Depth 0. |
+| E1 | ThunderID user, no `act`: `{sub: "u-alice"}` | No `sub_type`, so the mapping gives nothing; the last subject rule (`$.sub_type` with `present = false`, and `$.sub` with `present = true`) gives `user`. Depth 0. A present `sub_type` that the mapping does not list stays `unknown`. A token with no `sub` stays `unknown`. |
 | E2 | ThunderID agent's own token: `{sub: "ag-travel", sub_type: "agent"}` | `agent`, depth 0 |
 | E3 | ThunderID on behalf of a user: `{sub: "u-alice", act: {sub: "ag-travel"}}` | Actor `ag-travel`, type `unknown`: ThunderID puts no type in `act` today (Q-A). Subject `user` (last rule). Depth 1. |
 | E4 | Auth0: `{sub: "auth0\|alice", sub_profile: "user", act: {sub: "agt_7Hq…", sub_profile: "ai_agent", client_id: "c1"}}` | Subject `user`; actor `agent`; depth 1 |
@@ -258,9 +260,9 @@ A **condition** has `claim` plus exactly one test:
 | `claim` | string, a claim path (D22) | A JSONPath subset from the token root: `$` followed by 1–8 names, each `.name` (`[A-Za-z0-9_-]+`) or `['name']` / `["name"]`. Examples: `"$.sub_type"`, `"$.act.iss"`, `"$['https://example.com/roles']"`. A name that contains dots, slashes or other characters is written in brackets. Wildcards, filters, array indexes and `..` are refused. A path that meets anything but an object before its last name does not resolve. For opaque-token-auth, `$` is the introspection response. |
 | `values` | array of 1–64 non-empty strings | Holds when the value equals one of them, case-sensitive. A list value holds when any element equals any value. Numbers are compared as `strconv.FormatFloat(v,'f',-1,64)` (so `42`, `1.5`); integers above 2^53 lose precision and MUST NOT be matched as numbers. Booleans compare as `true` / `false`. |
 | `pattern` | string, 1–256 chars, RE2 | Holds when the regex matches anywhere in the value; it is not anchored. A list value holds when any element matches. For space-separated values, use `(^| )word( |$)`. |
-| `present` | `true` | Holds when the path resolves to any non-null value, including `""`, `[]`, `false` and `{}`. |
-| `externalActor` | `true` (**tiers only**, no `claim`) | Holds when the acting party has `External=true`. |
-| `externalInChain` | `true` (**tiers only**, no `claim`) | Holds when `ExternalInChain=true`. |
+| `present` | boolean | `true` holds when the path resolves to any non-null value, including `""`, `0`, `[]`, `false` and `{}`. `false` holds when the claim is missing or `null`, or a step meets something other than an object. |
+| `externalActor` | boolean (**tiers only**, no `claim`) | `true` holds when the acting party has `External=true`. `false` holds for a direct call or a current actor that is not external, including a synthesised actor. A malformed current actor matches neither. `false` also fails when the issuer comparison is unknown (D12). Inner actors do not affect it. |
+| `externalInChain` | boolean (**tiers only**, no `claim`) | `true` holds when any actor that was read is external. `false` holds when no actor is external and the chain was fully seen: not truncated, no malformed entry, no unknown comparison. A direct call holds. |
 
 A path that does not resolve, or that resolves to an object, never satisfies `values` or `pattern`.
 
@@ -324,10 +326,14 @@ uri = "https://thunder.example.com/oauth2/jwks"
   agent       = ["agent"]
   application = ["application"]
 
-  # sub_type is on client_credentials tokens only; every other subject is a user.
+  # sub_type is on client_credentials tokens only. A subject with sub and no
+  # sub_type is a user. No sub, or an unmapped sub_type, stays unknown.
   [[policy_configurations.jwtauth_v1.keymanagers.caller.subjectTypeRules]]
   type  = "user"
-  match = [ { claim = "$.sub", present = true } ]
+  match = [
+    { claim = "$.sub_type", present = false },
+    { claim = "$.sub", present = true },
+  ]
 
   [[policy_configurations.jwtauth_v1.keymanagers.caller.trustTiers]]
   name  = "external"
@@ -363,7 +369,7 @@ uri = "https://tenant.auth0.com/.well-known/jwks.json"
 ```
 
 Notes:
-- **The ThunderID example types the subject only.** `sub_type` is on `client_credentials` tokens; the last rule types every other subject as `user`, which relies on every agent and application client issuing `sub_type` (it can be removed per client, E10). An application client whose token has no `sub_type` is treated as a user (`ActingType` is `user`), and a protection written as `caller.ActingType != 'user'` (§5.4) skips it. Operators who cannot guarantee `sub_type` on every non-user client should drop that rule and leave those subjects `unknown`. ThunderID puts no type in `act` today, so its actors stay `unknown` (Q-A).
+- **The ThunderID example types the subject only.** `sub_type` is on `client_credentials` tokens; the last rule types a subject that has `sub` and no `sub_type` as `user`, which relies on every agent and application client issuing `sub_type` (it can be removed per client, E10). A token with no `sub`, or whose `sub_type` is present but is not one of the mapped values, stays `unknown`. An application client whose token has `sub` and no `sub_type` is treated as a user (`ActingType` is `user`), and a protection written as `caller.ActingType != 'user'` (§5.4) skips it. Operators who cannot guarantee `sub_type` on every non-user client should drop that rule and leave those subjects `unknown`. ThunderID puts no type in `act` today, so its actors stay `unknown` (Q-A).
 - **Coverage of other IdPs.** WSO2 IS `aut` is covered by a `subjectTypeMap` mapping or subject rules; WSO2 IS puts no type in `act` today, so its actors stay `unknown` (Q-A). Okta `act.sub_profile` can hold several words (`"ai_agent web_app"`), so it is covered by an actor rule with the word pattern `(^| )ai_agent( |$)` on `$.act.sub_profile`, not by a whole-value mapping. Entra Agent ID is covered by `actorFromClaims` on `$.azp` (`$.appid` for v1 tokens), limited to delegated tokens by `idtyp = user` (which needs the `idtyp` optional claim with `include_user_token`) because `xms_act_fct` holds `11` in app-only tokens too, plus actor rules on the optional top-level `$.xms_act_fct` claim and subject rules on `$.xms_sub_fct` (E11). Type and tier claims must come from sources the IdP's administrators control; a signature does not prove who chose a value. Keycloak is covered by claim rules where its tokens carry a marker. The facts are in [`research-idps.md`](./research-idps.md) sections 1–6.
 
 #### 3.3.6 Load-time validation and refusals
@@ -377,7 +383,7 @@ In both cases the policy logs at error once per digest, with the key manager and
 | Condition | Why it is refused |
 |---|---|
 | Unknown key anywhere under `caller` | A misspelt key would silently disable a rule. |
-| A condition with zero tests or several; a `claim` (or `actorFromClaims.claim`, mapping `claim`) that is not a string, lacks the leading `$`, has no name or more than 8, has an empty name, or uses a wildcard, filter, array index or `..` (D22) | Ambiguous or unresolvable; a path always names exactly one value. |
+| A condition with zero tests or several; a `claim` (or `actorFromClaims.claim`, mapping `claim`) that is not a string, lacks the leading `$`, has no name or more than 8, has an empty name, or uses a wildcard, filter, array index or `..` (D22); `present`, `externalActor` or `externalInChain` not a boolean | Ambiguous or unresolvable; a path always names exactly one value. A boolean test is `true` or `false` (D7). |
 | A type mapping (D24) without `claim`, with none of `agent` / `application` / `user`, with a list that is empty, longer than 64 or holds a non-string or empty string, or with a value listed twice or under two types | Ambiguous or does nothing. |
 | `externalActor` / `externalInChain` outside `trustTiers`, or combined with `claim` | They are structural facts. |
 | `pattern` invalid in RE2, or longer than 256 characters | Bounded and predictable. |
@@ -800,7 +806,8 @@ The policies need the SDK. Parameter isolation ships with the engine; a new poli
 
 - **Compiler.** One test per row of §3.3.6, asserting the field path. Also the overlap check (D18). Explicitly: a mapping value listed twice or under two types is refused.
 - **Evaluator.**
-  - Lists, numbers (`42`, `1.5`, 2^53+1), booleans, `present` on `""`, `[]`, `false`, `{}` and `null`.
+  - Lists, numbers (`42`, `1.5`, 2^53+1), booleans, `present = true` on `""`, `0`, `[]`, `false` and `{}`, and `present = false` on a missing claim, `null` and a path through a non-object.
+  - `externalActor` and `externalInChain` at `true` and `false`. `false` holds only when the gateway checked and the fact is absent: a direct call, a complete local chain, and a synthesised actor. A malformed current actor, a cut chain, an empty or non-string `act.iss`, and a token with no issuer match neither value, except that a visible external actor still makes `externalInChain = true`.
   - Arrays mid-path, objects at the path.
   - Space-separated patterns, first match wins.
   - Path parser (D22). Accepted: `$.sub`, `$.act.sub_type`, `$.a-b_c.D9`, `$['https://example.com/roles']`, `$["a.b"]`, mixed `$.act['x/y']`, 8 names. Refused: `""`, `sub`, `$`, `$.`, `$..sub`, `$.*`, `$[0]`, `$[*]`, `$[?(@.a)]`, `$.a b`, `$['a'`, `$['']`, `$['a']x`, 9 names, a non-string (including the old array form `["sub"]`). The refusal message never quotes the value.

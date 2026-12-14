@@ -39,7 +39,8 @@ func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) 
 	tokIss := normaliseIssuer(tokenIssuer)
 
 	// Step 1: chain.
-	actors := walkAct(claims, c)
+	facts := tierFacts{caller: c}
+	actors := walkAct(claims, &facts)
 	if len(actors) == 0 && cfg != nil && cfg.ActorFromClaims != nil && !c.Delegated {
 		afc := cfg.ActorFromClaims
 		if v, ok := resolve(claims, afc.Claim).(string); ok && v != "" && v != stringClaim(claims, "sub") && allHold(afc.Match, claims, nil) {
@@ -51,6 +52,9 @@ func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) 
 	// Step 2: external.
 	for i := range actors {
 		a := &actors[i]
+		if a.Malformed || (tokIss == "" && !a.Synthesised) {
+			facts.markUnknown(i)
+		}
 		if a.Malformed && a.Subject == "" {
 			continue
 		}
@@ -65,7 +69,7 @@ func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) 
 
 	// Step 3: subject type: subjectTypeMap, then subjectTypeRules.
 	if cfg != nil {
-		if t, ok := typeFrom(cfg.SubjectTypeMap, cfg.SubjectTypeRules, claims, c); ok {
+		if t, ok := typeFrom(cfg.SubjectTypeMap, cfg.SubjectTypeRules, claims); ok {
 			c.SubjectType = t
 		}
 	}
@@ -77,7 +81,7 @@ func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) 
 		actors[i].Type = policy.CallerTypeUnknown
 	}
 	if cfg != nil && len(actors) > 0 && !actors[0].Malformed {
-		if t, ok := typeFrom(cfg.ActorTypeMap, cfg.ActorTypeRules, claims, c); ok {
+		if t, ok := typeFrom(cfg.ActorTypeMap, cfg.ActorTypeRules, claims); ok {
 			actors[0].Type = t
 		}
 	}
@@ -94,7 +98,7 @@ func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) 
 	// Step 5: tier (external facts are known now).
 	if cfg != nil {
 		for _, t := range cfg.Tiers {
-			if allHold(t.Match, claims, c) {
+			if allHold(t.Match, claims, &facts) {
 				c.TrustTier = t.Name
 				break
 			}
@@ -104,11 +108,26 @@ func Derive(claims map[string]any, cfg *Config, tokenIssuer, keyManager string) 
 	return c
 }
 
+// tierFacts keeps uncertainty local to tier matching. An unknown origin cannot
+// satisfy a negative test, but does not hide evidence of an external actor.
+type tierFacts struct {
+	caller                     *policy.CallerContext
+	actorUnknown, chainUnknown bool
+}
+
+func (f *tierFacts) markUnknown(level int) {
+	f.chainUnknown = true
+	if level == 0 {
+		f.actorUnknown = true
+	}
+}
+
 // walkAct reads act, act.act, ... and returns the actors. A level that is
 // not an object with a non-empty string sub (a string, a number, an array, an object without
 // sub) is kept as a Malformed entry, counted in the depth, and ends the walk. ChainTruncated
 // means only that the chain went past MaxDelegationDepth.
-func walkAct(claims map[string]any, c *policy.CallerContext) []policy.ActorInfo {
+func walkAct(claims map[string]any, facts *tierFacts) []policy.ActorInfo {
+	c := facts.caller
 	raw, present := claims["act"]
 	if !present || raw == nil {
 		return nil
@@ -130,6 +149,10 @@ func walkAct(claims map[string]any, c *policy.CallerContext) []policy.ActorInfo 
 				return actors
 			}
 			iss, _ := v["iss"].(string)
+			// Omission means the token issuer. An explicitly invalid issuer does not.
+			if _, supplied := v["iss"]; supplied && strings.TrimSpace(iss) == "" {
+				facts.markUnknown(level)
+			}
 			cid, _ := v["client_id"].(string)
 			actors = append(actors, policy.ActorInfo{Subject: sub, Issuer: iss, ClientID: cid})
 			cur = v["act"]
@@ -176,12 +199,12 @@ func resolve(base map[string]any, path []string) any {
 
 // typeFrom returns the type the mapping gives, else the type of the first rule whose conditions
 // all hold, else ok=false.
-func typeFrom(tm *TypeMap, rules []Rule, claims map[string]any, c *policy.CallerContext) (policy.CallerType, bool) {
+func typeFrom(tm *TypeMap, rules []Rule, claims map[string]any) (policy.CallerType, bool) {
 	if t, ok := mapType(tm, claims); ok {
 		return t, true
 	}
 	for i := range rules {
-		if allHold(rules[i].Match, claims, c) {
+		if allHold(rules[i].Match, claims, nil) {
 			return rules[i].Type, true
 		}
 	}
@@ -222,25 +245,36 @@ func mapType(tm *TypeMap, claims map[string]any) (policy.CallerType, bool) {
 	return t, ok
 }
 
-func allHold(conds []Condition, base map[string]any, c *policy.CallerContext) bool {
+func allHold(conds []Condition, base map[string]any, facts *tierFacts) bool {
 	for i := range conds {
-		if !holds(&conds[i], base, c) {
+		if !holds(&conds[i], base, facts) {
 			return false
 		}
 	}
 	return true
 }
 
-func holds(cond *Condition, base map[string]any, c *policy.CallerContext) bool {
-	switch {
-	case cond.ExternalActor:
-		return c != nil && c.Actor != nil && c.Actor.External
-	case cond.ExternalInChain:
-		return c != nil && c.ExternalInChain
+func holds(cond *Condition, base map[string]any, facts *tierFacts) bool {
+	if cond.ExternalActor || cond.ExternalInChain {
+		if facts == nil || facts.caller == nil {
+			return false
+		}
+		c := facts.caller
+		if cond.ExternalActor {
+			external := c.Actor != nil && c.Actor.External
+			if cond.Negate {
+				return !external && !facts.actorUnknown
+			}
+			return external
+		}
+		if cond.Negate {
+			return !c.ExternalInChain && !c.ChainTruncated && !facts.chainUnknown
+		}
+		return c.ExternalInChain
 	}
 	v := resolve(base, cond.Path)
 	if cond.Present {
-		return v != nil
+		return (v != nil) != cond.Negate
 	}
 	if list, ok := v.([]any); ok {
 		for _, item := range list {

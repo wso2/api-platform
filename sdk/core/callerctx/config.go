@@ -60,6 +60,7 @@ type Condition struct {
 	Present         bool
 	ExternalActor   bool
 	ExternalInChain bool
+	Negate          bool // An explicitly false boolean test. Omission selects no test.
 }
 
 // Rule types a party when all its conditions hold. Paths are read from the token root.
@@ -407,17 +408,17 @@ func (c *compiler) conditions(field string, raw any, tier bool) ([]Condition, er
 			if _, p := m["claim"]; p {
 				return nil, c.fail(f+".claim", "not allowed with externalActor or externalInChain")
 			}
-			if v, p := m["externalActor"]; p {
-				if b, ok := v.(bool); !ok || !b {
-					return nil, c.fail(f+".externalActor", "must be true")
-				}
-				cond.ExternalActor = true
-			} else {
-				if b, ok := m["externalInChain"].(bool); !ok || !b {
-					return nil, c.fail(f+".externalInChain", "must be true")
-				}
-				cond.ExternalInChain = true
+			key := "externalActor"
+			if _, ok := m[key]; !ok {
+				key = "externalInChain"
 			}
+			want, ok := m[key].(bool)
+			if !ok {
+				return nil, c.fail(f+"."+key, "must be a boolean")
+			}
+			cond.ExternalActor = key == "externalActor"
+			cond.ExternalInChain = key == "externalInChain"
+			cond.Negate = !want
 			out = append(out, cond)
 			continue
 		}
@@ -450,10 +451,12 @@ func (c *compiler) conditions(field string, raw any, tier bool) ([]Condition, er
 			}
 			cond.Pattern = re
 		default:
-			if b, ok := m["present"].(bool); !ok || !b {
-				return nil, c.fail(f+".present", "must be true")
+			want, ok := m["present"].(bool)
+			if !ok {
+				return nil, c.fail(f+".present", "must be a boolean")
 			}
 			cond.Present = true
+			cond.Negate = !want
 		}
 		out = append(out, cond)
 	}
