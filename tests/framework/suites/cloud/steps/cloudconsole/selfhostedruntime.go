@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -152,7 +154,7 @@ func (r *localGatewayRegistry) stop(ctx context.Context, suffix string) error {
 // registerLocalGatewaySteps binds the steps that run a self-hosted gateway on this machine.
 func (s *Steps) registerLocalGatewaySteps(sc stepRegistrar) {
 	sc.Step(`^I select the active APIP gateway's environment for a self-hosted gateway$`, s.selectActiveGatewayEnvironment)
-	sc.Step(`^I start a local APIP gateway connected to the cloud control plane with a new registration token$`, s.startLocalGateway)
+	sc.Step(`^I start a local APIP gateway connected to the cloud control plane with a new registration token( and its sync with the control plane turned off)?$`, s.startLocalGateway)
 	sc.Step(`^the self-hosted APIP gateway should become (active|inactive)$`, s.awaitSelfHostedGatewayState)
 	sc.Step(`^I use the local self-hosted APIP gateway as the active gateway$`, s.useLocalGatewayAsActive)
 	sc.Step(`^I stop the local self-hosted APIP gateway$`, s.stopLocalGateway)
@@ -172,7 +174,7 @@ func (s *Steps) selectActiveGatewayEnvironment(ctx context.Context) error {
 // startLocalGateway mints a registration token for the scenario's self-hosted gateway and starts a
 // gateway on this machine with it, configured as the console tells a customer to configure theirs.
 // The token goes only into the gateway's environment file, which is removed when the gateway stops.
-func (s *Steps) startLocalGateway(ctx context.Context) error {
+func (s *Steps) startLocalGateway(ctx context.Context, syncOff string) error {
 	if s.topo == nil {
 		return fmt.Errorf("starting a local gateway: the block's topology is required")
 	}
@@ -203,7 +205,11 @@ func (s *Steps) startLocalGateway(ctx context.Context) error {
 		return err
 	}
 	suffix := "-" + strings.ToLower(strings.ReplaceAll(name, "_", "-"))
-	stack, err := s.topo.LaunchComposeInstance(ctx, localGatewayComponent, suffix, localGatewayEnv(host, token))
+	var overlays []string
+	if syncOff != "" {
+		overlays = append(overlays, syncDisabledOverlay)
+	}
+	stack, err := s.topo.LaunchComposeInstance(ctx, localGatewayComponent, suffix, localGatewayEnv(host, token), overlays...)
 	if err != nil {
 		return fmt.Errorf("starting a local gateway for self-hosted gateway %q: %w", id, err)
 	}
@@ -231,6 +237,14 @@ func (s *Steps) startLocalGateway(ctx context.Context) error {
 		return errors.Join(err, registry.stop(ctx, suffix))
 	}
 	registry.approve(suffix, origin)
+	management, err := stack.Instance.URL("rest")
+	if err != nil {
+		err = fmt.Errorf("reading the local gateway's management address: %w", err)
+		return errors.Join(err, registry.stop(ctx, suffix))
+	}
+	if err := setLocalGatewayManagement(ctx, management); err != nil {
+		return errors.Join(err, registry.stop(ctx, suffix))
+	}
 	return tcontext.Set(ctx, keyLocalGatewayEndpoint, endpoint)
 }
 

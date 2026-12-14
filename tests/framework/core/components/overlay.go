@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -106,7 +106,7 @@ func MergeWithVars(vars Vars, base string, overlays ...string) ([]byte, error) {
 }
 
 // Assemble merges a component's base, shared, and block overlays.
-func Assemble(inj *ConfigInjection, repoRoot string, blockOverlay string, vars Vars) ([]byte, error) {
+func Assemble(inj *ConfigInjection, repoRoot string, blockOverlay string, vars Vars, extra ...string) ([]byte, error) {
 	if inj == nil {
 		return nil, errors.New("config assembly: component declares no config injection")
 	}
@@ -119,6 +119,9 @@ func Assemble(inj *ConfigInjection, repoRoot string, blockOverlay string, vars V
 		overlays = append(overlays, resolve(repoRoot, extra))
 	}
 	overlays = append(overlays, resolve(repoRoot, blockOverlay))
+	for _, path := range extra {
+		overlays = append(overlays, resolve(repoRoot, path))
+	}
 	return MergeWithVars(vars, resolve(repoRoot, inj.BaseConfigPath), overlays...)
 }
 

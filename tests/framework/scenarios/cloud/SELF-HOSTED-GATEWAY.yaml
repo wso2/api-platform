@@ -109,3 +109,43 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
           scenario: "An API deployed to two gateways is served by both, and an undeploy from one leaves the other serving it"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_010
+    title: "A REST API created on a self-hosted gateway is pushed to the cloud as a read-only API of the project its project-id annotation names, deployed on that gateway."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises "A REST API created on the gateway is pushed to the control
+      # plane" (dp_to_cp.feature), which has no scenario ID.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
+          scenario: "A REST API created on a self-hosted gateway is pushed to the cloud as a read-only API of its project, deployed on that gateway"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_011
+    title: "Deleting a REST API on the self-hosted gateway that created it marks it undeployed from that gateway in the cloud."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises "Deleting a gateway-originated artifact undeploys it on the
+      # control plane" (dp_to_cp.feature), with a REST API in place of its MCP proxy, which the cloud
+      # does not offer.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
+          scenario: "Deleting a REST API on the self-hosted gateway that created it undeploys it in the cloud"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_012
+    title: "A self-hosted gateway with its deployment sync turned off serves a REST API created on it and does not push it to the cloud."
+    priority: P2
+    cloud:
+      # The cloud counterpart of on-premises "A REST API is not pushed when sync is disabled"
+      # (dp_to_cp_sync_disabled.feature), which has no scenario ID.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
+          scenario: "A self-hosted gateway with its sync turned off serves a REST API created on it without pushing it to the cloud"
+  - id: ID_APIP_SELF_HOSTED_GATEWAY_013
+    title: "A definition uploaded in the cloud for a REST API a self-hosted gateway created is stored, its operations stay the gateway's, and a deployment from the cloud is refused with ARTIFACT_READ_ONLY."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises APIDEF-006 (update_read_only.feature).
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_self_hosted_gateway_runtime.feature
+          scenario: "A definition uploaded in the cloud for a REST API a self-hosted gateway created is stored, but its operations do not change and it cannot be deployed from the cloud"
