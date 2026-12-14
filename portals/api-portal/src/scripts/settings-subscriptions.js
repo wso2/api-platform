@@ -54,10 +54,28 @@
     return isNaN(d) ? '' : d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
   }
   function artifactLabel(s) { return s.artifactName || s.artifactId || ''; }
-  function isMcp(s) { return s.artifactType === MCP_TYPE; }
-  // The Type column, by the subscription's artifactType; any other type is an API.
-  var TYPE_LABELS = { Mcp: 'MCP server' };
-  function typeLabel(s) { return TYPE_LABELS[s.artifactType] || 'API'; }
+  function isMcp(s) { return String(s.artifactType || '').toLowerCase() === MCP_TYPE.toLowerCase(); }
+  // The Type column, by the subscription's artifactType, in the words the subscriber's own
+  // Subscriptions page uses (the apiTypeLabel helper): MCP, REST, GraphQL and so on.
+  var TYPE_LABELS = { mcp: 'MCP', restapi: 'REST', rest: 'REST', graphql: 'GraphQL', soap: 'SOAP', ws: 'WebSocket', websubapi: 'WebSub' };
+  function typeLabel(s) {
+    var type = String(s.artifactType || '');
+    return TYPE_LABELS[type.toLowerCase()] || type || 'REST';
+  }
+  function typePill(s) {
+    return '<span class="sub-kind-pill' + (isMcp(s) ? ' sub-kind-pill--mcp' : '') + '">' + esc(typeLabel(s)) + '</span>';
+  }
+  // The type filter offers the types there are, by the same words as the column.
+  (function fillTypes() {
+    var seen = {};
+    subs.forEach(function (s) { seen[typeLabel(s)] = true; });
+    Object.keys(seen).sort().forEach(function (label) {
+      var opt = document.createElement('option');
+      opt.value = label;
+      opt.textContent = label;
+      typeSel.appendChild(opt);
+    });
+  }());
 
   function matches(s) {
     var q = (search.value || '').trim().toLowerCase();
@@ -65,8 +83,7 @@
       var hay = [s.createdBy, artifactLabel(s), s.artifactId, s.subscriptionPlanName].join(' ').toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
-    if (typeSel.value === 'mcp' && !isMcp(s)) return false;
-    if (typeSel.value === 'api' && isMcp(s)) return false;
+    if (typeSel.value && typeLabel(s) !== typeSel.value) return false;
     if (planSel.value && s.subscriptionPlanId !== planSel.value) return false;
     if (statusSel.value && s.status !== statusSel.value) return false;
     return true;
@@ -103,9 +120,9 @@
       + (s.subscriptionPlanDeprecated ? ' <span class="cfg-plan-deprecated-badge" title="Kept for its subscriptions; not offered for new ones">Deprecated</span>' : '')
       + (s.paid ? ' <span class="cfg-plan-deprecated-badge">Paid</span>' : '');
     return '<tr data-id="' + esc(s.subscriptionId) + '">'
-      + '<td><div class="cfg-cell-name">' + esc(s.createdBy || '—') + '</div></td>'
-      + '<td><div class="cfg-cell-name">' + esc(artifactLabel(s)) + '</div></td>'
-      + '<td><span class="cfg-subs-type">' + esc(typeLabel(s)) + '</span></td>'
+      + '<td><div class="cfg-cell-name" title="' + esc(s.createdBy || '') + '">' + esc(s.createdBy || '—') + '</div></td>'
+      + '<td><div class="cfg-cell-name" title="' + esc(artifactLabel(s)) + '">' + esc(artifactLabel(s)) + '</div></td>'
+      + '<td>' + typePill(s) + '</td>'
       + '<td><div class="cfg-subs-plan">' + plan + '</div></td>'
       + '<td>' + statusCell(s) + '</td>'
       + '<td>' + esc(dateText(s.createdAt)) + '</td>'
