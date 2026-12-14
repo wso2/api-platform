@@ -338,17 +338,18 @@ func (s *ArtifactImportService) importValidated(orgID, gatewayID string, req dto
 		return nil, err
 	}
 
+	// Recorded before the deployment write: the artifact is already persisted, and a retry
+	// after a failed write takes the update path. A gateway push carries no user.
+	if result.Created && s.auditRepo != nil {
+		if resourceType, ok := importAuditResourceTypes[kind]; ok {
+			_ = s.auditRepo.Record("CREATE", result.ID, resourceType, orgID, "")
+		}
+	}
+
 	// Persist deployment + status for deployable kinds (everything except templates).
 	if result.Deployable {
 		if err := s.writeDeployment(ictx, result.ID); err != nil {
 			return nil, err
-		}
-	}
-
-	// A gateway push carries no user, so the record has no actor.
-	if result.Created && s.auditRepo != nil {
-		if resourceType, ok := importAuditResourceTypes[kind]; ok {
-			_ = s.auditRepo.Record("CREATE", result.ID, resourceType, orgID, "")
 		}
 	}
 

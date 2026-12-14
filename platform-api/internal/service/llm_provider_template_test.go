@@ -133,6 +133,7 @@ func (m *mockLLMProviderTemplateCRUDRepo) CreateNewVersion(t *model.LLMProviderT
 	if m.createNewVersionErr != nil {
 		return m.createNewVersionErr
 	}
+	t.UUID = "created-version-uuid"
 	m.createdVersion = t
 	return nil
 }

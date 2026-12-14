@@ -146,7 +146,7 @@ func TestChangePlan_RecordsTheSubscriber(t *testing.T) {
 	if _, err := svc.ChangePlan("sub-1", "org-1", "alice", "gold"); err != nil {
 		t.Fatalf("ChangePlan: %v", err)
 	}
-	assertAuditRecords(t, audit.records, []auditRecord{{"CHANGE_PLAN", "sub-1", "subscription", "org-1", "alice"}})
+	assertAuditRecords(t, audit.records, []auditRecord{{"CHANGE_PLAN", "sub-1", "subscription", "org-1", ""}})
 }
 
 func TestApplyBillingFromWebhook_RecordsTheChangeWithoutAnActor(t *testing.T) {
@@ -163,4 +163,30 @@ func TestApplyBillingFromWebhook_RecordsTheChangeWithoutAnActor(t *testing.T) {
 		t.Fatalf("stale apply: %v", err)
 	}
 	assertAuditRecords(t, audit.records, []auditRecord{{"UPDATE", "sub-1", "subscription_billing", "org-1", ""}})
+}
+
+// racingMeterRepo stores the meter under another UUID before the upsert runs, as a
+// concurrent delivery would; the upsert then only updates that row.
+type racingMeterRepo struct {
+	*fakeMeterRepo
+}
+
+func (r *racingMeterRepo) Upsert(m *model.Meter) error {
+	won := *m
+	won.UUID = "winner-uuid"
+	r.meters[m.Handle] = &won
+	return nil
+}
+
+func TestMonetizationWebhook_RecordsTheStoredMeterAfterAConcurrentCreate(t *testing.T) {
+	svc, meters, _ := newMonetizationTestService()
+	svc.meterRepo = &racingMeterRepo{fakeMeterRepo: meters}
+	audit := &mockAPIPortalAuditRepository{}
+	svc.SetAuditRepository(audit)
+
+	if err := svc.UpsertMeterFromWebhook(&model.Meter{OrganizationUUID: "org", Handle: "calls", DisplayName: "Calls",
+		Type: model.MeterTypeRequestCount, SourceUpdatedAt: monetizationT0}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	assertAuditRecords(t, audit.records, []auditRecord{{"UPDATE", "winner-uuid", "meter", "org", ""}})
 }

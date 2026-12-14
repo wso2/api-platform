@@ -1283,3 +1283,19 @@ func TestArtifactImport_RecordsCreateAuditOnlyForNewArtifacts(t *testing.T) {
 		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
 	}
 }
+
+func TestArtifactImport_RecordsCreateWhenTheDeploymentWriteFails(t *testing.T) {
+	d := setupImportTest(t)
+	audit := &mockAPIPortalAuditRepository{}
+	d.svc.SetAuditRepository(audit)
+	// An invalid limit makes the deployment write fail after the artifact is stored.
+	d.svc.cfg.Deployments.MaxPerAPIGateway = 0
+
+	req := withDeployedAt(restImportRequest("11111111-1111-1111-1111-111111111111", "weather-api", "Weather API"), baseDeployedAt)
+	if _, err := d.svc.Import(importTestOrgID, importTestGatewayID, req); err == nil {
+		t.Fatal("expected the deployment write to fail")
+	}
+	if len(audit.records) != 1 || audit.records[0].action != "CREATE" || audit.records[0].resourceUUID == "" {
+		t.Fatalf("audit records = %+v, want one CREATE with the artifact id", audit.records)
+	}
+}

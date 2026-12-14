@@ -368,6 +368,18 @@ func closeAndReadAuditLines(t *testing.T, s *AuditService, logPath string) []map
 	return lines
 }
 
+func TestAuditServiceWritesTheOrgReferenceUnchanged(t *testing.T) {
+	orgs := &countingAuditOrgs{refs: map[string]string{"org-1": " idp-org-1 "}}
+	s, logPath, _ := newFileAuditService(t, orgs, config.Audit{Enabled: true})
+	if err := s.Record("UPDATE", "res-1", "rest_api", "org-1", "user-1"); err != nil {
+		t.Fatalf("Record error = %v", err)
+	}
+	lines := closeAndReadAuditLines(t, s, logPath)
+	if len(lines) != 1 || lines[0]["orgId"] != " idp-org-1 " {
+		t.Fatalf("lines = %v, want one line with orgId %q", lines, " idp-org-1 ")
+	}
+}
+
 func TestAuditServiceResolvesTheOrgReference(t *testing.T) {
 	t.Run("found, then served from the cache", func(t *testing.T) {
 		orgs := &countingAuditOrgs{refs: map[string]string{"org-1": "idp-org-1"}}

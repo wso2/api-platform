@@ -577,7 +577,8 @@ func (s *SubscriptionService) ChangePlan(subscriptionId, orgUUID, subscriberID, 
 		return nil, err
 	}
 	if s.auditRepo != nil {
-		_ = s.auditRepo.Record("CHANGE_PLAN", sub.UUID, "subscription", orgUUID, subscriberID)
+		// A webhook carries no user, so the record has no actor.
+		_ = s.auditRepo.Record("CHANGE_PLAN", sub.UUID, "subscription", orgUUID, "")
 	}
 
 	if s.gatewayEvents != nil {

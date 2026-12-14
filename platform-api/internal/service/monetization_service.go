@@ -89,11 +89,20 @@ func (s *MonetizationService) UpsertMeterFromWebhook(meter *model.Meter) error {
 	if err := s.meterRepo.Upsert(meter); err != nil {
 		return err
 	}
-	action := "CREATE"
-	if existing != nil {
-		action = "UPDATE"
+	action, meterUUID := "UPDATE", meter.UUID
+	if existing == nil {
+		// A concurrent delivery may have stored the meter first, under its own UUID.
+		action = "CREATE"
+		if stored, err := s.meterRepo.GetByHandle(meter.OrganizationUUID, meter.Handle); err == nil && stored != nil {
+			if stored.UUID != meter.UUID {
+				action = "UPDATE"
+			}
+			meterUUID = stored.UUID
+		}
 	}
-	s.recordAudit(action, meter.UUID, meter.OrganizationUUID)
+	if meterUUID != "" {
+		s.recordAudit(action, meterUUID, meter.OrganizationUUID)
+	}
 	return nil
 }
 

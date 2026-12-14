@@ -350,7 +350,7 @@ Each audit record names an action, the changed resource's id and type, the organ
 | `ROTATE`, `DELETE_VERSION` | A webhook secret gets a new version, or one of its versions is removed |
 | `PUBLISH`, `UNPUBLISH`, `DEPRECATE` | An API is published to, removed from or deprecated on an API Portal. Saving the publication draft records `UPDATE` |
 | `CHANGE_PLAN` | A subscription moves to another plan |
-| `ASSOCIATE`, `DISSOCIATE` | An API key is mapped to or unmapped from an application (type `api_key`), an artifact is associated with or removed from an application (type `application`), or gateways are added to an API |
+| `LINK`, `UNLINK` | An API key is linked to or unlinked from an application (type `api_key`), an artifact is linked to or unlinked from an application (type `application`), or gateways are linked to an API |
 | `SUBSCRIPTION_TOKEN_READ`, `SUBSCRIPTION_TOKEN_READ_DENIED` | A subscription token is returned to its subscriber, or withheld from another caller on a single read |
 
 #### Authentication modes

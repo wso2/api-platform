@@ -637,7 +637,7 @@ func TestAddMappedAPIKeys_ResolvesByAssociatedEntityID(t *testing.T) {
 	if len(appRepo.addedAPIKeyIDs) != 1 || appRepo.addedAPIKeyIDs[0] != "api-key-db-id-b" {
 		t.Fatalf("expected add call to resolve entity-b key uuid, got %#v", appRepo.addedAPIKeyIDs)
 	}
-	want := auditRecord{"ASSOCIATE", "api-key-db-id-b", "api_key", "org-1", "creator-user"}
+	want := auditRecord{"LINK", "api-key-db-id-b", "api_key", "org-1", "creator-user"}
 	if len(audit.records) != 1 || audit.records[0] != want {
 		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
 	}
@@ -714,7 +714,7 @@ func TestAddApplicationAssociations_AssociatesProviderAndProxy(t *testing.T) {
 	if len(appRepo.addedAssociationIDs) != 2 {
 		t.Fatalf("expected 2 mapped associations, got %d", len(appRepo.addedAssociationIDs))
 	}
-	want := auditRecord{"ASSOCIATE", "app-uuid", "application", "org-1", "user-1"}
+	want := auditRecord{"LINK", "app-uuid", "application", "org-1", "user-1"}
 	if len(audit.records) != 1 || audit.records[0] != want {
 		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
 	}
@@ -801,7 +801,7 @@ func TestRemoveApplicationAssociation_RemovesByResolvedTarget(t *testing.T) {
 	if appRepo.removedAssociationID != "artifact-proxy-1" {
 		t.Fatalf("expected removed association uuid artifact-proxy-1, got %s", appRepo.removedAssociationID)
 	}
-	want := auditRecord{"DISSOCIATE", "app-uuid", "application", "org-1", "user-1"}
+	want := auditRecord{"UNLINK", "app-uuid", "application", "org-1", "user-1"}
 	if len(audit.records) != 1 || audit.records[0] != want {
 		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
 	}
@@ -832,7 +832,7 @@ func TestRemoveMappedAPIKey_DoesNotFailWhenBroadcastResolutionFails(t *testing.T
 	if !appRepo.removeMappedCalled {
 		t.Fatalf("expected RemoveApplicationAPIKey to be called")
 	}
-	want := auditRecord{"DISSOCIATE", "api-key-db-id-1", "api_key", "org-1", "creator-user"}
+	want := auditRecord{"UNLINK", "api-key-db-id-1", "api_key", "org-1", "creator-user"}
 	if len(audit.records) != 1 || audit.records[0] != want {
 		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
 	}
@@ -894,9 +894,67 @@ func TestSetAPIKeyApplication_DissociateBroadcastsToPriorApp(t *testing.T) {
 			appRepo.deployedGatewayLookups)
 	}
 	// A webhook event carries no user, so the record has no actor.
-	want := auditRecord{"DISSOCIATE", "key-1", "api_key", orgID, ""}
+	want := auditRecord{"UNLINK", "key-1", "api_key", orgID, ""}
 	if len(audit.records) != 1 || audit.records[0] != want {
 		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
+	}
+}
+
+func TestSetAPIKeyApplication_RecordsUnlinkOnceMappingsAreRemoved(t *testing.T) {
+	const orgID = "org-1"
+	prior := []*model.Application{{UUID: "app-a", Handle: "app-a", OrganizationUUID: orgID}}
+	target := &model.Application{UUID: "app-b", Handle: "app-b", OrganizationUUID: orgID}
+	unlink := auditRecord{"UNLINK", "key-1", "api_key", orgID, ""}
+	link := auditRecord{"LINK", "key-1", "api_key", orgID, ""}
+
+	cases := []struct {
+		name      string
+		appHandle string
+		prior     []*model.Application
+		priorErr  error
+		app       *model.Application
+		appErr    error
+		wantErr   bool
+		want      []auditRecord
+	}{
+		{name: "unlink after a failed lookup", priorErr: errors.New("lookup failed"), want: []auditRecord{unlink}},
+		{name: "unlink a key with no application", want: nil},
+		{name: "move to another application", appHandle: "app-b", prior: prior, app: target, want: []auditRecord{unlink, link}},
+		{name: "move whose target fails", appHandle: "app-b", prior: prior, appErr: errors.New("db down"), wantErr: true, want: []auditRecord{unlink}},
+		{name: "link a key with no application", appHandle: "app-b", app: target, want: []auditRecord{link}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			appRepo := &mockApplicationRepository{
+				apiKeysByLookupKey: map[string]*model.ApplicationAPIKey{
+					apiKeyLookupKey("my-key", "order-api"): {
+						ID: "key-1", Name: "my-key", ArtifactID: "artifact-1", ArtifactType: constants.RestApi,
+					},
+				},
+				artifactByID: map[string]*model.Artifact{
+					"artifact-1": {UUID: "artifact-1", Handle: "order-api", Type: constants.RestApi},
+				},
+				appsByAPIKey:    tc.prior,
+				appsByAPIKeyErr: tc.priorErr,
+				app:             tc.app,
+				appErr:          tc.appErr,
+			}
+			audit := &mockAPIPortalAuditRepository{}
+			svc := &ApplicationService{appRepo: appRepo, gatewayEventsService: &GatewayEventsService{}, auditRepo: audit}
+
+			err := svc.SetAPIKeyApplication("my-key", "artifact-1", constants.RestApi, tc.appHandle, orgID, "")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if len(audit.records) != len(tc.want) {
+				t.Fatalf("audit records = %+v, want %+v", audit.records, tc.want)
+			}
+			for i := range tc.want {
+				if audit.records[i] != tc.want[i] {
+					t.Fatalf("audit records = %+v, want %+v", audit.records, tc.want)
+				}
+			}
+		})
 	}
 }
 

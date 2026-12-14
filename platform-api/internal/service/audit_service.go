@@ -286,7 +286,7 @@ func (s *AuditService) idpOrgRef(orgUUID string) (ref string, found bool) {
 	if org == nil {
 		return "", false
 	}
-	ref = strings.TrimSpace(org.IdpOrganizationRefUUID)
+	ref = org.IdpOrganizationRefUUID
 
 	s.orgRefsMu.Lock()
 	defer s.orgRefsMu.Unlock()

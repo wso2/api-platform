@@ -425,7 +425,7 @@ func (s *ApplicationService) AddMappedAPIKeys(appIDOrHandle string, req *api.Add
 		return nil, err
 	}
 	for _, keyID := range apiKeyIDs {
-		s.recordAudit("ASSOCIATE", keyID, "api_key", orgID, userID)
+		s.recordAudit("LINK", keyID, "api_key", orgID, userID)
 	}
 
 	keys, err := s.buildMappedAPIKeyList(app.UUID)
@@ -501,11 +501,12 @@ func (s *ApplicationService) SetAPIKeyApplication(keyName, artifactRef, kind, ap
 	if err := s.appRepo.RemoveAPIKeyFromAllApplications(key.ID); err != nil {
 		return err
 	}
+	// A failed lookup cannot rule out removed mappings, so it is recorded too.
+	if lookupErr != nil || len(priorApps) > 0 {
+		s.recordAudit("UNLINK", key.ID, "api_key", orgID, userID)
+	}
 
 	if strings.TrimSpace(appIDOrHandle) == "" {
-		if len(priorApps) > 0 {
-			s.recordAudit("DISSOCIATE", key.ID, "api_key", orgID, userID)
-		}
 		// Dissociated: the key no longer belongs to any application. Broadcast an updated mapping for
 		// each previously-owning application so the gateways drop the key. listMappedAPIKeysForBroadcast
 		// now excludes the removed key (the mapping row is already gone), and the removed key's artifact
@@ -537,7 +538,7 @@ func (s *ApplicationService) SetAPIKeyApplication(keyName, artifactRef, kind, ap
 	if err := s.appRepo.AddApplicationAPIKeys(app.UUID, []string{key.ID}); err != nil {
 		return err
 	}
-	s.recordAudit("ASSOCIATE", key.ID, "api_key", orgID, userID)
+	s.recordAudit("LINK", key.ID, "api_key", orgID, userID)
 	broadcastKeys, err := s.listMappedAPIKeysForBroadcast(app.UUID)
 	if err == nil {
 		if berr := s.broadcastApplicationMappingUpdateWithArtifactHints(app, userID, broadcastKeys, []string{key.ArtifactID}); berr != nil && s.slogger != nil {
@@ -562,7 +563,7 @@ func (s *ApplicationService) AddApplicationAssociations(appIDOrHandle string, re
 	if err := s.appRepo.AddApplicationAssociations(app.UUID, targetUUIDs); err != nil {
 		return nil, err
 	}
-	s.recordAudit("ASSOCIATE", app.UUID, "application", orgID, userID)
+	s.recordAudit("LINK", app.UUID, "application", orgID, userID)
 
 	return s.buildApplicationAssociationListPaginated(app.UUID, -1, 0)
 }
@@ -586,7 +587,7 @@ func (s *ApplicationService) RemoveMappedAPIKey(appIDOrHandle, keyID, entityID, 
 	if err := s.appRepo.RemoveApplicationAPIKey(app.UUID, key.ID); err != nil {
 		return err
 	}
-	s.recordAudit("DISSOCIATE", key.ID, "api_key", orgID, userID)
+	s.recordAudit("UNLINK", key.ID, "api_key", orgID, userID)
 
 	broadcastKeys, err := s.listMappedAPIKeysForBroadcast(app.UUID)
 	if err != nil {
@@ -621,7 +622,7 @@ func (s *ApplicationService) RemoveApplicationAssociation(appIDOrHandle, associa
 	if err := s.appRepo.RemoveApplicationAssociation(app.UUID, target.UUID); err != nil {
 		return err
 	}
-	s.recordAudit("DISSOCIATE", app.UUID, "application", orgID, userID)
+	s.recordAudit("UNLINK", app.UUID, "application", orgID, userID)
 	return nil
 }
 

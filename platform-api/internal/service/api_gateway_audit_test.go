@@ -19,6 +19,7 @@
 package service
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/wso2/api-platform/platform-api/internal/model"
@@ -26,7 +27,12 @@ import (
 
 type gatewayAssocAPIRepo struct {
 	mockAPIRepository
-	created []*model.APIAssociation
+	created   []*model.APIAssociation
+	updateErr error
+}
+
+func (r *gatewayAssocAPIRepo) UpdateAPIAssociation(string, string, string, string, string) error {
+	return r.updateErr
 }
 
 func (r *gatewayAssocAPIRepo) GetAPIAssociations(string, string, string) ([]*model.APIAssociation, error) {
@@ -61,7 +67,32 @@ func TestAddGatewaysToAPI_RecordsAudit(t *testing.T) {
 	if len(apiRepo.created) != 1 {
 		t.Fatalf("created associations = %d, want 1", len(apiRepo.created))
 	}
-	want := auditRecord{"ASSOCIATE", "api-uuid-1", "rest_api", "org-1", "user-1"}
+	want := auditRecord{"LINK", "api-uuid-1", "rest_api", "org-1", "user-1"}
+	if len(audit.records) != 1 || audit.records[0] != want {
+		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
+	}
+}
+
+func TestAddGatewaysToAPI_RecordsCommittedLinksWhenALaterWriteFails(t *testing.T) {
+	apiRepo := &gatewayAssocAPIRepo{updateErr: errors.New("db down")}
+	apiRepo.getByUUIDFunc = func(string, string) (*model.API, error) {
+		return &model.API{ID: "api-uuid-1", OrganizationID: "org-1"}, nil
+	}
+	audit := &mockAPIPortalAuditRepository{}
+	svc := &APIService{
+		apiRepo:     apiRepo,
+		gatewayRepo: &mockGatewayRepository{getByNameResult: &model.Gateway{ID: "gw-uuid-1", Handle: "prod", OrganizationID: "org-1"}},
+		auditRepo:   audit,
+	}
+
+	// Both handles resolve to the same gateway: the first write creates it, the second update fails.
+	if _, err := svc.AddGatewaysToAPI("api-uuid-1", []string{"prod", "prod"}, "org-1", "user-1"); err == nil {
+		t.Fatal("expected the failed write to be returned")
+	}
+	if len(apiRepo.created) != 1 {
+		t.Fatalf("created associations = %d, want 1", len(apiRepo.created))
+	}
+	want := auditRecord{"LINK", "api-uuid-1", "rest_api", "org-1", "user-1"}
 	if len(audit.records) != 1 || audit.records[0] != want {
 		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
 	}

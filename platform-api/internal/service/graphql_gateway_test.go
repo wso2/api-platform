@@ -77,7 +77,7 @@ func TestGraphQLAddGatewaysToAPI_CreatesAssociationAndReturnsList(t *testing.T) 
 	if len(resp.List) != 1 || resp.List[0].Id == nil || *resp.List[0].Id != "prod-gateway" {
 		t.Errorf("expected the returned gateway list to include prod-gateway, got: %+v", resp.List)
 	}
-	want := auditRecord{"ASSOCIATE", stored.ID, "graphql_api", "org-1", "creator-uuid"}
+	want := auditRecord{"LINK", stored.ID, "graphql_api", "org-1", "creator-uuid"}
 	if len(audit.records) != 1 || audit.records[0] != want {
 		t.Errorf("audit records = %+v, want [%+v]", audit.records, want)
 	}

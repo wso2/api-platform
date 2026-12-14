@@ -46,7 +46,7 @@ func TestLLMProviderTemplateAudit_CreateVersion(t *testing.T) {
 	if _, err := svc.CreateVersion("org-1", "mistralai", "user-1", req); err != nil {
 		t.Fatalf("CreateVersion: %v", err)
 	}
-	assertSingleAudit(t, audit, auditRecord{"CREATE", repo.createdVersion.UUID, "llm_provider_template", "org-1", "user-1"})
+	assertSingleAudit(t, audit, auditRecord{"CREATE", "created-version-uuid", "llm_provider_template", "org-1", "user-1"})
 }
 
 func TestLLMProviderTemplateAudit_CopyVersion(t *testing.T) {
@@ -63,7 +63,7 @@ func TestLLMProviderTemplateAudit_CopyVersion(t *testing.T) {
 	if _, err := svc.CopyVersion("org-1", "mistralai-v1-0", "", "v2.0", "user-1", nil); err != nil {
 		t.Fatalf("CopyVersion: %v", err)
 	}
-	assertSingleAudit(t, audit, auditRecord{"CREATE", repo.createdVersion.UUID, "llm_provider_template", "org-1", "user-1"})
+	assertSingleAudit(t, audit, auditRecord{"CREATE", "created-version-uuid", "llm_provider_template", "org-1", "user-1"})
 }
 
 func TestLLMProviderTemplateAudit_EnableDisable(t *testing.T) {
