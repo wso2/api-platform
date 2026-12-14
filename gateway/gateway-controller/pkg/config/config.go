@@ -956,6 +956,11 @@ type PolicyEngineConfig struct {
 	TimeoutMs        uint32          `koanf:"timeout_ms"`
 	MessageTimeoutMs uint32          `koanf:"message_timeout_ms"`
 	TLS              PolicyEngineTLS `koanf:"tls"` // TLS configuration (TCP mode only)
+	// EnableEmptyChainBypass lets a RestApi route with nothing for the policy engine to
+	// do (no policies, no fault policies, no collector, no dynamic upstream) skip the
+	// ext_proc call and the Lua filter. Default true; false sends every route through
+	// the engine as before.
+	EnableEmptyChainBypass bool `koanf:"enable_empty_chain_bypass"`
 }
 
 // PolicyEngineTLS holds policy engine TLS configuration
@@ -1708,11 +1713,12 @@ func defaultConfig() *Config {
 				},
 			},
 			PolicyEngine: PolicyEngineConfig{
-				Mode:             "uds",           // UDS mode by default
-				Host:             "policy-engine", // Only used in TCP mode
-				Port:             9001,            // Only used in TCP mode
-				TimeoutMs:        60000,
-				MessageTimeoutMs: 60000,
+				Mode:                   "uds",           // UDS mode by default
+				Host:                   "policy-engine", // Only used in TCP mode
+				Port:                   9001,            // Only used in TCP mode
+				TimeoutMs:              60000,
+				MessageTimeoutMs:       60000,
+				EnableEmptyChainBypass: true,
 				TLS: PolicyEngineTLS{
 					Enabled:    false,
 					CertPath:   "",

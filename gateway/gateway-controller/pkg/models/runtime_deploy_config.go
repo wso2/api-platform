@@ -291,6 +291,42 @@ func (rdc *RuntimeDeployConfig) EffectiveCanonicalChainKey(routeKey string, rout
 	return routeKey
 }
 
+// RouteNeedsPolicyEngine reports whether the policy engine has work to do for a route.
+// When it has none, Envoy can skip the ext_proc call (and the Lua filter that only replays
+// the engine's rewrites) for that route. It answers true unless every condition below
+// holds, so any doubt keeps the engine in the path:
+//
+//   - The API is a RestApi. Other kinds rely on the engine beyond the chain itself.
+//   - The route is resolved by its own key, so its chain is fixed at deploy time. A route
+//     naming a protocol resolver has its chain picked from the request: an MCP proxy's
+//     POST /mcp route names the "mcp" resolver and files its chain under a composed key,
+//     so a lookup by route key finds nothing there even though that chain has policies.
+//   - The route has a chain entry, and it holds no policies and no fault policies. System
+//     policies are already in it when enabled: the collector behind analytics and traffic
+//     logging adds itself to both lists, so this also covers those being off.
+//   - The route does not pick its upstream through the cluster header. The engine sets that
+//     header for APIs with upstream definitions or a sandbox upstream, even with no policies.
+//   - The route names no error format for the engine to render.
+func (rdc *RuntimeDeployConfig) RouteNeedsPolicyEngine(routeKey string, route *Route) bool {
+	if rdc == nil || route == nil {
+		return true
+	}
+	if rdc.Metadata.Kind != string(KindRestApi) {
+		return true
+	}
+	if !IsDirectlyResolved(rdc.EffectiveResolverName(route)) {
+		return true
+	}
+	if route.Upstream.UseClusterHeader || route.ErrorFormat != "" {
+		return true
+	}
+	chain, ok := rdc.PolicyChains[rdc.EffectiveCanonicalChainKey(routeKey, route)]
+	if !ok || chain == nil {
+		return true
+	}
+	return len(chain.Policies) > 0 || len(chain.FaultPolicies) > 0
+}
+
 // IsDirectlyResolved reports whether a resolver name means "the route itself determines
 // the chain key", so the route carries that key rather than deriving one per request. An
 // empty name does, because that is what every RDC looked like before resolvers existed.

@@ -734,6 +734,11 @@ host = "policy-engine"
 port = 9001
 timeout_ms = 60000
 message_timeout_ms = 60000
+# Let a REST API route with nothing for the policy engine to do skip it: no ext_proc
+# call and no Lua filter on that route. That holds when the route has no policies and
+# no fault policies, analytics and traffic logging are off, and the API has no upstream
+# definitions or sandbox upstream. Set to false to send every route through the engine.
+enable_empty_chain_bypass = true
 
 [router.policy_engine.tls]
 enabled = false
