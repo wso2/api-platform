@@ -787,6 +787,9 @@ func (c *Client) pushGatewayArtifacts() {
 				slog.String("artifact_id", meta.UUID), slog.Any("error", err))
 			continue
 		}
+		if isTemplateFromControlPlane(cfg) {
+			continue
+		}
 		full = append(full, cfg)
 	}
 	if len(full) == 0 {

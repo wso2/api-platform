@@ -21,6 +21,9 @@ package controlplane
 import (
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -446,4 +449,38 @@ func TestTemplateDeletedEvent_WithoutServices_DoesNothing(t *testing.T) {
 		c.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
 		c.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
 	})
+}
+
+func TestReconnectPush_SkipsTemplatesFetchedFromControlPlane(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+	fetched, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	require.NoError(t, err, "precondition: the gateway holds the template the control plane sent")
+	gatewayMade, err := h.client.llmDeploymentService.CreateLLMProviderTemplate(utils.LLMTemplateParams{
+		Spec: []byte(tmplEvtTemplateYAML("gateway-made")), ContentType: "application/yaml",
+		CorrelationID: "corr-hand-applied", Logger: h.client.logger,
+	})
+	require.NoError(t, err, "precondition: a template applied through the management API")
+
+	var (
+		mu     sync.Mutex
+		pushed []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dpids := decodePushedArtifactDPIDs(t, r)
+		mu.Lock()
+		pushed = append(pushed, dpids...)
+		mu.Unlock()
+		writeImportArtifactsResponse(w, dpids)
+	}))
+	defer server.Close()
+	h.client.apiUtilsService.SetBaseURL(server.URL)
+
+	h.client.pushGatewayArtifacts()
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{gatewayMade.UUID}, pushed,
+		"the reconnect push sends the gateway's own template and never the one fetched from the control plane (%s)", fetched.UUID)
 }

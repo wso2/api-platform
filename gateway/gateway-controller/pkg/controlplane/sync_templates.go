@@ -25,6 +25,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
@@ -191,4 +193,18 @@ func (c *Client) reapplyLLMArtifactsUsingTemplate(handle, correlationID string) 
 			slog.String("correlation_id", correlationID),
 		)
 	}
+}
+
+// isTemplateFromControlPlane reports whether cfg is an LLM provider template the gateway fetched from the control
+// plane. Its tracking row is gateway-origin like every template's, so the connect/reconnect push must skip it, or the
+// control plane would be sent its own template back.
+func isTemplateFromControlPlane(cfg *models.StoredConfig) bool {
+	if cfg == nil || cfg.Kind != models.KindLlmProviderTemplate {
+		return false
+	}
+	tmpl, ok := cfg.Configuration.(api.LLMProviderTemplate)
+	if !ok {
+		return false
+	}
+	return (&models.StoredLLMProviderTemplate{Configuration: tmpl}).IsFromControlPlane()
 }
