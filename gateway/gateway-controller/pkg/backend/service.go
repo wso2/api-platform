@@ -111,6 +111,35 @@ func (e *InUseError) Error() string {
 
 func (e *InUseError) Unwrap() error { return ErrInUse }
 
+// UnreadableAPIError is a deployed API the delete guard could not read: its templates don't
+// render (a secret it names is gone), or it can't be put in the form the guard reads.
+type UnreadableAPIError struct {
+	Kind   string
+	Handle string
+	Cause  error
+}
+
+func (e *UnreadableAPIError) Error() string {
+	return fmt.Sprintf("can't read %s '%s': %v", e.Kind, e.Handle, e.Cause)
+}
+
+func (e *UnreadableAPIError) Unwrap() error { return e.Cause }
+
+// ReferenceCheckError is a delete refused because a deployed API can't be read, so the gateway
+// can't tell whether that API names the Backend. The delete goes through once that API is fixed
+// or undeployed.
+type ReferenceCheckError struct {
+	Name string
+	API  *UnreadableAPIError
+}
+
+func (e *ReferenceCheckError) Error() string {
+	return fmt.Sprintf("Can't verify that Backend '%s' is unused: %s '%s' can't be read. Fix or undeploy it, then delete the Backend",
+		e.Name, e.API.Kind, e.API.Handle)
+}
+
+func (e *ReferenceCheckError) Unwrap() error { return e.API }
+
 // EventPublisher publishes replica-sync events.
 type EventPublisher interface {
 	PublishEvent(gatewayID string, event eventhub.Event) error
@@ -358,6 +387,10 @@ func (s *Service) Delete(name, correlationID string) (*models.StoredBackend, err
 	}
 	refs, err := s.References(name)
 	if err != nil {
+		var unreadable *UnreadableAPIError
+		if errors.As(err, &unreadable) {
+			return nil, &ReferenceCheckError{Name: name, API: unreadable}
+		}
 		return nil, fmt.Errorf("failed to verify backend references: %w", err)
 	}
 	if len(refs) > 0 {
@@ -415,12 +448,42 @@ func (s *Service) RevisionsInService() ([]*models.StoredBackend, error) {
 }
 
 // Warnings returns the non-fatal findings for a stored Backend, reported in the create and update
-// responses: tls settings that weaken verification, an expired identity, or no trust source.
+// responses: tls settings that weaken verification, an expired identity, no trust source, or a
+// templated Backend that deployed APIs use as their own upstream.
 func (s *Service) Warnings(stored *models.StoredBackend) []clientca.Warning {
 	if stored == nil {
 		return nil
 	}
-	return s.validator.Warnings(&stored.Configuration)
+	return append(s.validator.Warnings(&stored.Configuration), s.templatedUpstreamWarnings(stored)...)
+}
+
+// templatedUpstreamWarnings returns a BACKEND_TEMPLATED warning for each deployed API whose own
+// upstream (upstream.main.ref or upstream.sandbox.ref) names this Backend while it is templated.
+// An update can make a plain Backend templated under the APIs that already use it; they keep
+// their routes, and their requests get 503 until a policy supplies the key. The APIs were
+// deployed without the warning, so the update's response is where it is reported.
+func (s *Service) templatedUpstreamWarnings(stored *models.StoredBackend) []clientca.Warning {
+	if _, templated := stored.EndpointTemplate(); !templated {
+		return nil
+	}
+	name := stored.GetHandle()
+	refs, err := s.References(name)
+	if err != nil {
+		// The Backend is already stored; a warning that can't be computed must not fail the write.
+		s.logger.Warn("Could not check which APIs use a templated Backend as their upstream",
+			slog.String("backend", name), slog.Any("error", err))
+		return nil
+	}
+	var warnings []clientca.Warning
+	for _, ref := range refs {
+		if ref.FieldPath != "spec.upstream.main.ref" && ref.FieldPath != "spec.upstream.sandbox.ref" {
+			continue
+		}
+		warnings = append(warnings, clientca.Warning{Code: WarningBackendTemplated, Field: "spec.endpoints[0].url",
+			Message: fmt.Sprintf("API '%s' uses this Backend as its own upstream (%s). The Backend is templated: only a "+
+				"policy can supply the key its host needs, so those requests get 503", ref.APIHandle, ref.FieldPath)})
+	}
+	return warnings
 }
 
 // WarningBackendTemplated is the warning code for an API whose own upstream refers to a
@@ -655,14 +718,20 @@ func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, secret
 				read := *cfg
 				if !inGuardForm(read.Configuration) {
 					if hydrate == nil {
-						return nil, fmt.Errorf("can't read %s '%s' as a REST API", cfg.Kind, cfg.Handle)
+						return nil, &UnreadableAPIError{Kind: cfg.Kind, Handle: cfg.Handle,
+							Cause: errors.New("it can't be read as a REST API")}
 					}
 					if err := hydrate(&read); err != nil {
-						return nil, fmt.Errorf("can't read %s '%s' as a REST API: %w", cfg.Kind, cfg.Handle, err)
+						return nil, &UnreadableAPIError{Kind: cfg.Kind, Handle: cfg.Handle,
+							Cause: fmt.Errorf("it can't be read as a REST API: %w", err)}
 					}
 				}
-				if err := templateengine.RenderSpec(&read, secrets, nil); err != nil {
-					return nil, fmt.Errorf("can't render the templates of %s '%s': %w", cfg.Kind, cfg.Handle, err)
+				// Rendered for reading: the network access control check that deployment runs
+				// on a rendering resolves every upstream host, and says nothing about which
+				// Backends the API names.
+				if err := templateengine.RenderSpecForReading(&read, secrets, nil); err != nil {
+					return nil, &UnreadableAPIError{Kind: cfg.Kind, Handle: cfg.Handle,
+						Cause: fmt.Errorf("its templates can't be rendered: %w", err)}
 				}
 				deployed = append(deployed, &read)
 				if db != nil && store != nil {

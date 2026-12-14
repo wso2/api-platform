@@ -316,9 +316,11 @@ func TestBackendServiceStatus_MatchesTheResponseCode(t *testing.T) {
 	cases := map[error]int{
 		&backend.ValidationError{}:     http.StatusBadRequest,
 		&backend.InUseError{Name: "b"}: http.StatusConflict,
-		storage.ErrConflict:            http.StatusConflict,
-		backend.ErrNotFound:            http.StatusNotFound,
-		context.DeadlineExceeded:       http.StatusInternalServerError,
+		&backend.ReferenceCheckError{Name: "b", API: &backend.UnreadableAPIError{Kind: models.KindRestApi, Handle: "a",
+			Cause: errors.New("its templates can't be rendered")}}: http.StatusConflict,
+		storage.ErrConflict:      http.StatusConflict,
+		backend.ErrNotFound:      http.StatusNotFound,
+		context.DeadlineExceeded: http.StatusInternalServerError,
 	}
 	for err, want := range cases {
 		w := httptest.NewRecorder()
@@ -441,6 +443,26 @@ func TestBackendHandlers_InUseListsEachReference(t *testing.T) {
 	assert.Equal(t, "referenced by API 'orders'", *(*resp.Errors)[0].Message)
 	assert.Nil(t, (*resp.Errors)[1].Field)
 	assert.Equal(t, "referenced by "+models.KindMcp+" 'assistant'", *(*resp.Errors)[1].Message)
+}
+
+// A deployed API that can't be read blocks the delete, because the gateway can't tell whether it
+// names the Backend. The answer is a 409 that names the API to fix, not a 500, and it leaves out
+// the cause, which can quote a template or a secret's name.
+func TestBackendHandlers_AnUnreadableAPIIsNamedInTheConflict(t *testing.T) {
+	s := newBackendTestServer(t)
+	w := httptest.NewRecorder()
+	s.writeBackendServiceError(w, s.logger, "delete", "billing-eu", &backend.ReferenceCheckError{Name: "billing-eu",
+		API: &backend.UnreadableAPIError{Kind: models.KindRestApi, Handle: "orders",
+			Cause: errors.New(`its templates can't be rendered: no secret named orders-backend`)}})
+	require.Equal(t, http.StatusConflict, w.Code)
+	var resp api.ErrorResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Contains(t, resp.Message, "Can't verify that Backend 'billing-eu' is unused")
+	assert.Contains(t, resp.Message, "RestApi 'orders'")
+	require.NotNil(t, resp.Errors)
+	require.Len(t, *resp.Errors, 1)
+	assert.Equal(t, "RestApi 'orders' can't be read", *(*resp.Errors)[0].Message)
+	assert.NotContains(t, w.Body.String(), "orders-backend")
 }
 
 // A certificate a Backend's tls block names cannot be deleted: as a trusted CA or as the identity,

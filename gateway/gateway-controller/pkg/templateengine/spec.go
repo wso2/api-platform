@@ -136,6 +136,26 @@ func RenderString(value string, secretResolver funcs.SecretResolver, logger *slo
 	return string(rendered), nil
 }
 
+// RenderSpecForReading renders the templates in cfg's spec as RenderSpec does, without running
+// the post-render check. It is for reading what a stored configuration renders to, such as the
+// names it refers to, not for deploying it: the check resolves every upstream host, which a read
+// of every deployed configuration must not repeat, and a configuration the check would refuse
+// today can still be deployed from an earlier rendering.
+//
+// Returns *RenderError if rendering fails (e.g. missing secret, malformed template).
+func RenderSpecForReading(cfg *models.StoredConfig, secretResolver funcs.SecretResolver, logger *slog.Logger) error {
+	if cfg.Configuration == nil {
+		return nil
+	}
+	renderResult, err := renderSpec(cfg.Configuration, secretResolver, logger)
+	if err != nil {
+		return &RenderError{Cause: fmt.Errorf("failed to render config %q (kind=%s): %w", cfg.Handle, cfg.Kind, err)}
+	}
+	cfg.Configuration = renderResult.Config
+	cfg.SensitiveValues = renderResult.Tracker.Values()
+	return nil
+}
+
 // renderSpec renders Go template expressions in the "spec" portion of a parsed
 // artifact config. Only spec fields are processed — apiVersion, kind, and
 // metadata are left untouched.
