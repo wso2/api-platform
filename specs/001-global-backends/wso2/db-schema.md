@@ -21,7 +21,7 @@ PostgreSQL (`gateway/gateway-controller/pkg/storage/gateway-controller-db.postgr
 CREATE TABLE IF NOT EXISTS backends (
     uuid VARCHAR(40) NOT NULL,
     gateway_id VARCHAR(64) NOT NULL,
-    handle VARCHAR(255) NOT NULL,
+    handle VARCHAR(40) NOT NULL,
     configuration BYTEA NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -37,7 +37,7 @@ SQLite (`gateway/gateway-controller/pkg/storage/gateway-controller-db.sql`, `gat
 CREATE TABLE IF NOT EXISTS backends (
     uuid VARCHAR(40) NOT NULL,
     gateway_id VARCHAR(64) NOT NULL,
-    handle VARCHAR(255) NOT NULL,
+    handle VARCHAR(40) NOT NULL,
     configuration BLOB NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -54,7 +54,7 @@ IF OBJECT_ID(N'dbo.backends', N'U') IS NULL
 CREATE TABLE dbo.backends (
     uuid NVARCHAR(64) NOT NULL,
     gateway_id NVARCHAR(64) NOT NULL,
-    handle VARCHAR(255) NOT NULL,
+    handle VARCHAR(40) NOT NULL,
     configuration VARBINARY(MAX) NOT NULL,
     created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     updated_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
@@ -64,7 +64,7 @@ CREATE TABLE dbo.backends (
 );
 ```
 
-On SQL Server, `uuid` and `gateway_id` are `NVARCHAR(64)` because a foreign key's columns must have the same type and length as the `dbo.artifacts` columns they reference. The column types follow the `budgets` table, at the request of the team's DB review of 2026-12-14.
+On SQL Server, `uuid` and `gateway_id` are `NVARCHAR(64)` because a foreign key's columns must have the same type and length as the `dbo.artifacts` columns they reference. The column types follow the `budgets` table, at the request of the team's DB review of 2026-12-14, except `handle`: it is `VARCHAR(40)`, the R3 handle width, which the schema rules apply to the gateway controller since #4671. A Backend name is at most 40 characters.
 
 **`artifacts` row per Backend** (no schema change)
 

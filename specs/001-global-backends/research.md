@@ -253,7 +253,7 @@ Each entry follows the plan template: Decision, Rationale, Alternatives consider
 
 - **Column types.** The team DB review asked for specific types instead of `TEXT`, following
   `budgets`:
-  - `uuid VARCHAR(40)`, `gateway_id VARCHAR(64)`, `handle VARCHAR(255)`;
+  - `uuid VARCHAR(40)`, `gateway_id VARCHAR(64)`, `handle VARCHAR(40)` (R3's handle width, which the schema rules apply to the gateway controller since #4671; a Backend name is at most 40 characters);
   - `configuration` as binary JSON;
   - SQLite timestamps as `DATETIME`.
   SQL Server keeps `NVARCHAR(64)` for the two foreign-key columns, to match `dbo.artifacts`.

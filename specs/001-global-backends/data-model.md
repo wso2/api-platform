@@ -74,7 +74,7 @@ Created by the schema files in `pkg/storage/` and by the upgrade steps in
 |---|---|---|---|
 | `uuid` | `VARCHAR(40) NOT NULL` | `VARCHAR(40) NOT NULL` | `NVARCHAR(64) NOT NULL` |
 | `gateway_id` | `VARCHAR(64) NOT NULL` | `VARCHAR(64) NOT NULL` | `NVARCHAR(64) NOT NULL` |
-| `handle` (the name) | `VARCHAR(255) NOT NULL` | `VARCHAR(255) NOT NULL` | `VARCHAR(255) NOT NULL` |
+| `handle` (the name) | `VARCHAR(40) NOT NULL` | `VARCHAR(40) NOT NULL` | `VARCHAR(40) NOT NULL` |
 | `configuration` (JSON bytes) | `BLOB NOT NULL` | `BYTEA NOT NULL` | `VARBINARY(MAX) NOT NULL` |
 | `created_at`, `updated_at` | `DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP` | `TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP` | `DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME()` |
 

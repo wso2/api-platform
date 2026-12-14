@@ -306,8 +306,8 @@ tests (T053) and the `ap gateway apply` integration scenarios GWBE-013 and GWBE-
   load
 - [ ] T085 Operator: move a Backend when a label change makes a different gateway select it.
   Today a relabel does not move it, and the previous gateway keeps its copy.
-- [ ] T086 DNS cache validation message: it says "must be from 1000" although 0 (keep the default)
-  is accepted, and the template does not say that 0 means the default
+- [X] T086 DNS cache validation message: it said "must be from 1000" although 0 (keep the default)
+  is accepted, and the template did not say that 0 means the default (#4265)
 
 ## Phase 2 of the feature (out of scope here)
 
