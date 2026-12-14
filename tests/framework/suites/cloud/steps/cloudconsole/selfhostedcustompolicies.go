@@ -431,11 +431,11 @@ func customPolicyDeleter(topo *frameworkruntime.Topology, client *httpx.Client) 
 			return err
 		}
 		for range maxStableListings {
-			leftovers, listErr := stableCustomPolicyLeftovers(ctx, client, base, token)
-			var errs []error
-			if listErr != nil {
-				errs = append(errs, fmt.Errorf("listing custom policies to remove %s: %w", resource.ID, listErr))
+			leftovers, err := stableCustomPolicyLeftovers(ctx, client, base, token)
+			if err != nil {
+				return fmt.Errorf("listing custom policies to remove %s: %w", resource.ID, err)
 			}
+			var errs []error
 			found := false
 			for _, leftover := range leftovers {
 				if leftover.Names[0] == resource.ID {

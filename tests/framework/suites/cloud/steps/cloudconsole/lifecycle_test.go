@@ -14348,7 +14348,7 @@ func TestTheListedChecksWaitForAListingThatSettles(t *testing.T) {
 	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "no longer list"), "still listed")
 }
 
-func TestTheCustomPolicyDeleterRemovesWhatItFoundWhenTheListingNeverSettles(t *testing.T) {
+func TestTheCustomPolicyDeleterStopsWhenTheListingNeverSettles(t *testing.T) {
 	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
 	platform := &customPolicyPlatform{pageSize: 5, policies: []map[string]any{
 		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
@@ -14367,7 +14367,13 @@ func TestTheCustomPolicyDeleterRemovesWhatItFoundWhenTheListingNeverSettles(t *t
 
 	err := customPolicyDeleter(steps.topo, steps.client)(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"})
 	require.ErrorIs(t, err, errListingUnsettled, "a listing that never settled is reported")
-	require.Equal(t, []string{"s-1/v1.0.0"}, platform.deletes, "the policy it saw is still deleted")
+	require.Empty(t, platform.deletes, "nothing is deleted from an unsettled listing")
+
+	base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+	leftovers, err := customPolicySweep(steps.client, base, "console-token").List(ctx)
+	require.ErrorIs(t, err, errListingUnsettled)
+	require.Contains(t, leftovers, finalizer.Leftover{ID: "s-1/versions/v1.0.0", Names: []string{"it-cp-run1"}}, "the sweep still finds the policy")
 }
 
 func TestTheCustomPolicySweepRetriesADeleteThePlatformRefusesForAWhile(t *testing.T) {
