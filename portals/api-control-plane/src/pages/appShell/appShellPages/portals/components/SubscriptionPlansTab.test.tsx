@@ -16,7 +16,7 @@
  * under the License.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { ApiScopeProvider } from '@/api/core/ApiScopeProvider';
 import { resetHttpClient } from '@/api/core/http';
@@ -157,6 +157,11 @@ describe('SubscriptionPlansTab', () => {
   });
 
   it("shows each plan's name and description only: no limit and no price", async () => {
+    // A clock before Starter's expiry; only Date is faked, so the page's timers still run.
+    vi.useFakeTimers({ now: new Date('2026-06-01T00:00:00Z'), toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const starter = aSubscriptionPlan({
       description: 'Small teams.',
       displayName: 'Starter',

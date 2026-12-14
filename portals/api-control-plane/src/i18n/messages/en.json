@@ -3162,6 +3162,10 @@
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.loading": {
     "defaultMessage": "Loading API"
   },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.missingOnPoliciesPage": {
+    "defaultMessage": "Some of the API’s resources already have these, so attach them on the Policies page, on every resource that needs them.",
+    "description": "Under the missing-policy list, when every missing policy is on only some resources, so Usage Plans can’t attach it."
+  },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.missingPolicies": {
     "defaultMessage": "You have not yet attached the following required policies:",
     "description": "Followed by a bullet list of the policies the attached plans need that the API lacks."

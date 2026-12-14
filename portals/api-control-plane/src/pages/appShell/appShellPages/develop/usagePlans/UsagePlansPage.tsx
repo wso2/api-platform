@@ -172,6 +172,13 @@ const messages = defineMessages({
       'The attached plans have conditions enforced by these policies, which aren’t in the Policy Hub or synced from any gateway, so they can’t be attached. If a gateway runs one, sync it from that gateway’s Policies tab, then attach it here.',
     description: 'Followed by a bullet list of custom-condition policies that no source offers.',
   },
+  missingOnPoliciesPage: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.missingOnPoliciesPage',
+    defaultMessage:
+      'Some of the API’s resources already have these, so attach them on the Policies page, on every resource that needs them.',
+    description:
+      'Under the missing-policy list, when every missing policy is on only some resources, so Usage Plans can’t attach it.',
+  },
   missingPolicies: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.missingPolicies',
     defaultMessage: 'You have not yet attached the following required policies:',
@@ -1186,6 +1193,9 @@ function PlanAttachmentPanel({
         >
           <FormattedMessage {...messages.missingPolicies} />
           <PolicyBullets labels={missing.map(labelOf)} />
+          {!readOnly && missingToAttach.length === 0 && (
+            <FormattedMessage {...messages.missingOnPoliciesPage} />
+          )}
         </Alert>
       )}
       {plansQuery.data && missingUnavailable.length > 0 && prompt === null && (
