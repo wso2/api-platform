@@ -276,8 +276,12 @@ var slowResponseWarning = 5 * time.Second
 // up. The underlying cache's watch fires once, and the client asks again only after it receives
 // a response, so a response dropped here is never sent again: the client would keep its previous
 // state (for example a Backend record naming a cluster Envoy no longer has) until it reconnects.
-// The server's channel is a fresh one-slot buffer per request, so waiting is the normal case only
-// while the process is starved of CPU. A version counts as delivered only once the server has it.
+//
+// The server's channel is a fresh one-slot buffer per request and a cache answers a watch once,
+// so the send does not wait in practice. A give-up timer beside it could still win: when this
+// goroutine is itself stalled past the timer (a process starved of CPU), the send and the timer
+// are both ready and the select picks one at random. With no timer there is nothing to lose the
+// send to. A version counts as delivered only once the server has it.
 func (c *CombinedCache) forwardResponse(watcherID int64, kind string, response cache.Response, lastVersion *string,
 	mainResponseChan chan cache.Response, done chan struct{}) bool {
 	version, err := response.GetVersion()

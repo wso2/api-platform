@@ -559,34 +559,41 @@ func TestCombinedCache_HandleCombinedResponses(t *testing.T) {
 		subscriptionCache := newMockCache()
 		cc := NewCombinedCache(policyCache, apiKeyCache, lazyResourceCache, subscriptionCache, nil, nil, nil, logger).(*CombinedCache)
 
-		policyResponseChan := make(chan cache.Response, 2)
+		policyResponseChan := make(chan cache.Response, 3)
 		apiKeyResponseChan := make(chan cache.Response, 1)
 		lazyResourceResponseChan := make(chan cache.Response, 1)
 		subscriptionResponseChan := make(chan cache.Response, 1)
-		mainResponseChan := make(chan cache.Response, 2)
+		mainResponseChan := make(chan cache.Response, 3)
 		done := make(chan struct{})
+
+		// The handler stops after a forward when its watcher is no longer registered, and would
+		// then never read the duplicate: register it, so the handler outlives the first forward.
+		cc.mu.Lock()
+		cc.watchers[1] = &combinedWatcher{id: 1, combinedCache: cc}
+		cc.mu.Unlock()
 
 		go cc.handleCombinedResponses(1, policyResponseChan, apiKeyResponseChan, lazyResourceResponseChan, subscriptionResponseChan, nil, nil, nil, mainResponseChan, done)
 
-		// Send same response twice
+		// The same version twice, then a new one.
 		policyResponseChan <- &mockResponse{version: "v1"}
 		policyResponseChan <- &mockResponse{version: "v1"}
+		policyResponseChan <- &mockResponse{version: "v2"}
 
-		// Wait for first response
+		// v1 is forwarded once, and v2 follows it: the repeat between them was skipped.
+		for _, want := range []string{"v1", "v2"} {
+			select {
+			case resp := <-mainResponseChan:
+				version, _ := resp.GetVersion()
+				assert.Equal(t, want, version)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("timeout waiting for %s", want)
+			}
+		}
 		select {
 		case resp := <-mainResponseChan:
 			version, _ := resp.GetVersion()
-			assert.Equal(t, "v1", version)
-		case <-time.After(200 * time.Millisecond):
-			t.Fatal("timeout waiting for first response")
-		}
-
-		// Second response should be skipped
-		select {
-		case <-mainResponseChan:
-			t.Fatal("should not receive duplicate response")
+			t.Fatalf("received a third response, version %s", version)
 		case <-time.After(150 * time.Millisecond):
-			// Expected - no duplicate
 		}
 
 		close(done)
