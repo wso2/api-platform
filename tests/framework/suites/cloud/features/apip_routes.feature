@@ -206,7 +206,7 @@ Feature: APIP cloud route and path matching
     And I find the APIP test project
     And I find an active APIP gateway
     When I create a synthetic REST API in the APIP test project with:
-      | operations | [{"name":"get","request":{"method":"GET","path":"/*"}},{"name":"getSecureData","request":{"method":"GET","path":"/secure/data"}},{"name":"getAlertsActive","request":{"method":"GET","path":"/alerts/active"}},{"name":"getOrdersOpen","request":{"method":"GET","path":"/orders/open"}},{"name":"getItemsId","request":{"method":"GET","path":"/items/{id}"}}] |
+      | operations | [{"name":"get","request":{"method":"GET","path":"/*"}},{"name":"getSecureData","request":{"method":"GET","path":"/secure/data"}},{"name":"getAlertsActive","request":{"method":"GET","path":"/alerts/active"}},{"name":"getOrdersOpen","request":{"method":"GET","path":"/orders/open"}},{"name":"getItemsId","request":{"method":"GET","path":"/items/{id}","policies":[{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-Matched-Operation","value":"items-id"}]}}}]}}] |
     And I deploy the synthetic REST API to the active gateway
     Then the synthetic REST API deployment should become DEPLOYED
     And I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/orders/open" until status 200
@@ -216,6 +216,7 @@ Feature: APIP cloud route and path matching
     Then the cloud API response status code should be 200
     When I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/items/ABC"
     Then the cloud API response status code should be 200
+    And the response header "X-Matched-Operation" should be "items-id"
     And the cloud API response should report:
       | path | /items/ABC |
     When I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/SECURE/DATA"
@@ -268,6 +269,8 @@ Feature: APIP cloud route and path matching
 
   # The cloud counterpart of on-premises PATHV-005. The enclosing API's /* operation also answers the
   # inner path, so the scenario waits for the inner operation's own header before it checks the variant.
+  # Before the inner API is deployed, the same variant is answered by the outer wildcard, so its later
+  # 404 is the inner API's doing.
   @ID_APIP_ROUTES_013 @type:negative
   Scenario: A case variant is refused when another API's wildcard operation would catch it
     Given I obtain an APIP cloud console token
@@ -277,6 +280,7 @@ Feature: APIP cloud route and path matching
       | operations | [{"name":"get","request":{"method":"GET","path":"/*","policies":[{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-Matched-Operation","value":"outer-wildcard"}]}}}]}}] |
     And I deploy the synthetic REST API to the active gateway
     Then the synthetic REST API deployment should become DEPLOYED
+    And I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/inner/v1/Secure/data" until the response header "X-Matched-Operation" is "outer-wildcard"
     When I create a new version "2.0.0" of the synthetic REST API with:
       | context    | /${CTX:cloudAPIID}/v1/inner/v1 |
       | operations | [{"name":"getSecureData","request":{"method":"GET","path":"/secure/data","policies":[{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-Matched-Operation","value":"inner"}]}}}]}}] |
@@ -398,5 +402,7 @@ Feature: APIP cloud route and path matching
       | environment | ${CTX:cloudGatewayEnvironment}                  |
       | gatewayId   | ${CTX:cloudGatewayID}                           |
       | parameters  | {"productionEndpoint":"http://192.0.2.1:8080"} |
-    Then the synthetic REST API deployment should become DEPLOYED
+    Then the cloud API response status code should be 201
+    And the deployment response should list the active gateway
+    And the synthetic REST API deployment should become DEPLOYED
     And I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/" until it times out after 5 seconds with status 503

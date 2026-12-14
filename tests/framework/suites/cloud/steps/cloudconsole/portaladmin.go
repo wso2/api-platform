@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -25,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -53,6 +56,9 @@ const (
 	// syntheticListingPrefix starts the handle of every API a scenario creates, and so of its
 	// listing on a portal.
 	syntheticListingPrefix = "syn-"
+	// syntheticSubscriberPrefix starts the id of every webhook subscriber a scenario creates: the
+	// portal administrator's create generates it from the collection name and sends it.
+	syntheticSubscriberPrefix = "syn-webhook-subscribers-"
 
 	portalListPageSize = 50
 	portalListMaxPages = 200
@@ -63,11 +69,20 @@ const (
 
 	// portalAdminDeployTimeout bounds the wait for a change to be pending and for a deploy that
 	// another deploy holds up.
-	portalAdminDeployTimeout = 2 * time.Minute
+	portalAdminDeployTimeout = 5 * time.Minute
+
+	// identityPlatformRequestTimeout bounds one Identity Platform request, within
+	// portalAdminDeployTimeout.
+	identityPlatformRequestTimeout = 3 * time.Minute
 
 	// gatewayApplyInProgress is the Identity Platform's answer to a deploy while another one runs.
 	gatewayApplyInProgress = "GTW-1018"
 )
+
+// suiteSubscriberID matches the whole id the suite generates for a scenario's webhook subscriber:
+// the prefix, a runner suffix and the runner's counter (unique.Unique). Only such an id is proof
+// that the suite created the subscriber; a lookalike that merely starts with the prefix is not.
+var suiteSubscriberID = regexp.MustCompile("^" + regexp.QuoteMeta(syntheticSubscriberPrefix) + `[a-z2-7]{8}-[0-9]+$`)
 
 var (
 	// errDeployInProgress marks a deploy refused because another deploy to the gateway runs.
@@ -527,7 +542,7 @@ func (s sweepScope) removable(item portalItem) bool {
 
 // sweepPortal removes the leftovers of every run from the portal, whichever run made them: the
 // listings of synthetic APIs the platform no longer holds, then the synthetic subscription plans
-// scope allows. The portal refuses to remove a plan an API offers or a subscription uses, and a
+// and webhook subscribers scope allows. The portal refuses to remove a plan an API offers or a subscription uses, and a
 // listing a subscription uses; those are kept and reported. Nothing without a synthetic name is
 // touched.
 func sweepPortal(ctx context.Context, browser *portalBrowser, held apiHeld, scope sweepScope) (portalSweep, error) {
@@ -569,6 +584,26 @@ func sweepPortal(ctx context.Context, browser *portalBrowser, held apiHeld, scop
 			return sweep, err
 		}
 	}
+	// A subscriber a scenario left behind still receives the portal's events, and one that fails
+	// them would mark another run's events as failed. A scenario's subscriber is known by the id the
+	// suite generates and sends, which the portal keeps, in its whole generated shape; a display
+	// name or an id that only starts like one proves nothing, since anyone can choose them.
+	subscribers, err := browser.listItems(ctx, "/webhook-subscribers")
+	if err != nil {
+		return sweep, err
+	}
+	for _, subscriber := range subscribers {
+		if !suiteSubscriberID.MatchString(subscriber.ID) {
+			continue
+		}
+		if !scope.removable(subscriber) {
+			sweep.recent = append(sweep.recent, "webhook-subscriber/"+subscriber.ID)
+			continue
+		}
+		if err := sweep.remove(ctx, browser, "webhook-subscriber", "/webhook-subscribers/", subscriber.ID); err != nil {
+			return sweep, err
+		}
+	}
 	return sweep, nil
 }
 
@@ -602,8 +637,9 @@ func sessionEnded(status int) bool {
 // portalItem is an item of a portal collection: its id, and when it was created when the portal
 // says.
 type portalItem struct {
-	ID        string    `json:"id"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID          string    `json:"id"`
+	DisplayName string    `json:"displayName"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // listItems returns every item of a portal collection, page by page.

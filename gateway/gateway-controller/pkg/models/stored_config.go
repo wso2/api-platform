@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -41,6 +41,7 @@ const (
 	KindLlmProviderTemplate ArtifactKind = "LlmProviderTemplate"
 	KindAgent               ArtifactKind = "Agent"
 	KindGraphQLApi          ArtifactKind = "GraphQLApi"
+	KindBudget              ArtifactKind = "Budget"
 	KindModel               ArtifactKind = "Model"
 	KindModelEndpoint       ArtifactKind = "ModelEndpoint"
 )
@@ -199,6 +200,8 @@ func apiVersionOf(cfg any) string {
 		return string(sc.ApiVersion)
 	case api.GraphQLAPI:
 		return string(sc.ApiVersion)
+	case api.BudgetRequest:
+		return string(sc.ApiVersion)
 	case api.ModelConfiguration:
 		return string(sc.ApiVersion)
 	case api.ModelEndpointConfiguration:
@@ -245,6 +248,39 @@ func (c *StoredConfig) GetContext() (string, error) {
 		return "", nil
 	}
 	return "", fmt.Errorf("unsupported source configuration type: %T", c.SourceConfiguration)
+}
+
+// GetContextTemplate returns the context path from SourceConfiguration with the
+// "$version" placeholder rewritten to the "{version}" form used by APIM context
+// templates. Unlike GetContext, the placeholder is not resolved, so the result is
+// the same for every version of the API. GetContext stays the value used for routing.
+func (c *StoredConfig) GetContextTemplate() (string, error) {
+	var raw string
+	switch sc := c.SourceConfiguration.(type) {
+	case api.RestAPI:
+		raw = sc.Spec.Context
+	case api.LLMProviderConfiguration:
+		if sc.Spec.Context != nil {
+			raw = *sc.Spec.Context
+		}
+	case api.LLMProxyConfiguration:
+		if sc.Spec.Context != nil {
+			raw = *sc.Spec.Context
+		}
+	case api.MCPProxyConfiguration:
+		if sc.Spec.Context != nil {
+			raw = *sc.Spec.Context
+		}
+	case api.AgentConfiguration:
+		if sc.Spec.Context != nil {
+			raw = *sc.Spec.Context
+		}
+	case api.GraphQLAPI:
+		raw = sc.Spec.Context
+	default:
+		return "", fmt.Errorf("unsupported source configuration type: %T", c.SourceConfiguration)
+	}
+	return strings.ReplaceAll(raw, "$version", "{version}"), nil
 }
 
 func (c *StoredConfig) GetPolicies() *[]api.Policy {

@@ -108,3 +108,53 @@ scenarios:
       refs:
         - feature: suites/cloud/features/apip_graphql.feature
           scenario: "Validating a GraphQL schema from a refused SDL URL or introspection endpoint is refused, while a permitted SDL URL is fetched"
+  - id: ID_APIP_GRAPHQL_011
+    title: "A GraphQL API serves only POST on its context: a GET answers 404 and a POST the backend's answer."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises "A GraphQL API exposes exactly one POST route - other
+      # methods to the same context are not routed".
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_graphql.feature
+          scenario: "A GraphQL API serves only POST on its context"
+  - id: ID_APIP_GRAPHQL_012
+    title: "A set-headers response policy on a GraphQL API adds its header to the answer."
+    priority: P2
+    cloud:
+      # The cloud counterpart of on-premises "A GraphQL API with set-headers correctly mutates the
+      # proxied response".
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_graphql.feature
+          scenario: "A set-headers policy on a GraphQL API adds its header to the answer"
+  - id: ID_APIP_GRAPHQL_013
+    title: "A GraphQL API with a CORS policy answers a preflight from its allowed origin with 204 and that origin in Access-Control-Allow-Origin."
+    priority: P2
+    cloud:
+      # The cloud counterpart of on-premises "A GraphQL API with cors answers a preflight request".
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_graphql.feature
+          scenario: "A GraphQL API with a CORS policy answers a preflight request from its allowed origin"
+  - id: ID_APIP_GRAPHQL_014
+    title: "A basic rate limit of three requests on a GraphQL API serves three and refuses the fourth with 429."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises "A GraphQL API with basic-ratelimit enforces its
+      # configured limit".
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_graphql.feature
+          scenario: "A basic rate limit on a GraphQL API refuses the request past its limit"
+  - id: ID_APIP_GRAPHQL_015
+    title: "A GraphQL API with jwt-auth trusting the testbench issuer refuses a request without a token with 401 and serves one with a token that issuer signed."
+    priority: P1
+    cloud:
+      # The cloud counterpart of on-premises "A GraphQL API with jwt-auth rejects requests without a
+      # token and accepts a valid one". The issuer is trusted on a synthetic managed gateway of the
+      # runner, never the shared one.
+      status: automated
+      refs:
+        - feature: suites/cloud/features/apip_graphql.feature
+          scenario: "A GraphQL API with jwt-auth refuses a request without a token and serves one with a valid token"

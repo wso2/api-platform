@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -63,6 +63,7 @@ const (
 	apimImportPath        = apimPublisherBasePath + "/apis/import" + apimImportQueryParams
 	apimUndeployPath      = apimPublisherBasePath + "/apis/%s/undeploy-revision?revisionId=%s"
 	apimSwaggerPath       = apimPublisherBasePath + "/apis/%s/swagger"
+	apimAPIInfoPath       = apimPublisherBasePath + "/apis/%s"
 )
 
 // APIM zip entry path constants
@@ -364,7 +365,7 @@ func ImportAPIToAPIMWithConfig(apimConfig APIMConfig, httpClient *http.Client, l
 			slog.Int("status_code", resp.StatusCode),
 			slog.String("response", string(bodyBytes)),
 		)
-		return nil, fmt.Errorf("on-prem APIM service unavailable (503)")
+		return nil, newAPIMHTTPError("on-prem APIM service unavailable", resp.StatusCode, bodyBytes)
 	}
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
@@ -373,7 +374,7 @@ func ImportAPIToAPIMWithConfig(apimConfig APIMConfig, httpClient *http.Client, l
 			slog.Int("status_code", resp.StatusCode),
 			slog.String("response", string(bodyBytes)),
 		)
-		return nil, fmt.Errorf("API import failed with status %d: %s", resp.StatusCode, string(bodyBytes))
+		return nil, newAPIMHTTPError("API import failed", resp.StatusCode, bodyBytes)
 	}
 
 	// Parse the successful response to extract id and revision
@@ -668,7 +669,7 @@ func UndeployRevisionFromAPIM(apimConfig APIMConfig, httpClient *http.Client, ap
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("undeploy-revision returned status %d: %s", resp.StatusCode, string(respBody))
+		return newAPIMHTTPError("undeploy-revision", resp.StatusCode, respBody)
 	}
 
 	return nil
@@ -703,7 +704,7 @@ func FetchSwaggerFromAPIM(apimConfig APIMConfig, httpClient *http.Client, apiID 
 
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("swagger endpoint returned status %d: %s", resp.StatusCode, string(bodyBytes))
+		return "", newAPIMHTTPError("swagger endpoint", resp.StatusCode, bodyBytes)
 	}
 
 	bodyBytes, err := io.ReadAll(resp.Body)
@@ -721,9 +722,22 @@ func FetchSwaggerFromAPIM(apimConfig APIMConfig, httpClient *http.Client, apiID 
 //	├── deployment_environments.yaml (deployment config)
 //	└── Definitions/swagger.yaml
 //
-// swaggerOverride, if non-empty, is used as the OpenAPI definition instead of generating it locally.
+// swaggerOverride, if non-empty, is the OpenAPI definition APIM currently holds for the API.
+// It is sent back exactly as it is, so edits made in APIM are kept and operations added or
+// removed on the gateway are not applied to it; when empty the definition is generated locally.
 // Returns a bytes.Buffer containing the zip file.
+//
+// Every error returned here is a local one (nothing has been sent to APIM yet) and is
+// wrapped in *LocalExportError, which the sync treats as permanent.
 func ExportAPIAsZip(api *models.StoredConfig, gatewayName string, swaggerOverride string) (*bytes.Buffer, error) {
+	buf, err := exportAPIAsZip(api, gatewayName, swaggerOverride)
+	if err != nil {
+		return nil, &LocalExportError{Err: err}
+	}
+	return buf, nil
+}
+
+func exportAPIAsZip(api *models.StoredConfig, gatewayName string, swaggerOverride string) (*bytes.Buffer, error) {
 	// Extract API metadata from configuration
 	apiName, apiVersion, err := extractAPIMetadata(api.Configuration)
 	if err != nil {
@@ -966,7 +980,10 @@ func buildEndpointConfig(config interface{}) (map[string]interface{}, error) {
 
 // buildAPIData constructs the APIM-compatible api.yaml data structure from a StoredConfig.
 func buildAPIData(api *models.StoredConfig, apiName, apiVersion string) (map[string]interface{}, error) {
-	contextValue, err := api.GetContext()
+	// Export the context template ("$version" as "{version}"), not the value resolved for
+	// this version: APIM resolves "{version}" itself, and sending the resolved value made
+	// it append the version a second time. The gateway still routes on GetContext().
+	contextValue, err := api.GetContextTemplate()
 	if err != nil {
 		contextValue = ""
 	}

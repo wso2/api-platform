@@ -48,6 +48,7 @@ var dataMinorVersions = map[ArtifactKind]int{
 	KindAgent:         0,
 	KindModel:         0,
 	KindModelEndpoint: 0,
+	KindBudget:        0,
 }
 
 // majorFromApiVersion parses "<group>/v<N>..." and returns "N" (the leading

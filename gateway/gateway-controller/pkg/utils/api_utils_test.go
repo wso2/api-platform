@@ -429,6 +429,40 @@ func TestAPIUtilsService_PushArtifact(t *testing.T) {
 		assert.Contains(t, err.Error(), "project")
 		assert.False(t, hit, "no request should be sent when the project annotation is missing")
 	})
+
+	t.Run("MCP proxy without a project annotation is pushed as organization-level", func(t *testing.T) {
+		server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reqs := readPushedArtifacts(t, r)
+			require.Len(t, reqs, 1)
+			md, _ := reqs[0].Configuration["metadata"].(map[string]interface{})
+			anns, _ := md["annotations"].(map[string]interface{})
+			_, hasProject := anns[commonconstants.AnnotationProjectID]
+			assert.False(t, hasProject, "no project is defaulted for an organization-level MCP proxy")
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"total":1,"success":1,"failed":0,"artifacts":{"0000-test-mcp-0000-000000000000":{"id":"cp-mcp-1","origin":"gateway_api","status":"deployed"}}}`))
+		}))
+		defer server.Close()
+
+		mcp := api.MCPProxyConfiguration{
+			ApiVersion: api.MCPProxyConfigurationApiVersionGatewayApiPlatformWso2Comv1,
+			Kind:       api.MCPProxyConfigurationKindMcp,
+			Metadata:   api.Metadata{Name: "org-mcp"}, // no project annotation
+			Spec:       api.MCPProxyConfigData{DisplayName: "Org MCP", Version: "v1.0"},
+		}
+		cfg := &models.StoredConfig{
+			UUID:                "0000-test-mcp-0000-000000000000",
+			Kind:                models.KindMcp,
+			DesiredState:        models.StateDeployed,
+			Origin:              models.OriginGatewayAPI,
+			Configuration:       mcp,
+			SourceConfiguration: mcp,
+		}
+
+		svc := NewAPIUtilsService(PlatformAPIConfig{BaseURL: server.URL, Token: "test-token"}, testHTTPClient(), logger)
+		cpArtifactID, err := svc.PushArtifact(cfg.UUID, cfg, "")
+		require.NoError(t, err)
+		assert.Equal(t, "cp-mcp-1", cpArtifactID)
+	})
 }
 
 func TestMapToStruct(t *testing.T) {
@@ -857,4 +891,35 @@ func TestImportArtifactRequest_JSON(t *testing.T) {
 	assert.Contains(t, string(data), `"status":"deployed"`)
 	assert.Contains(t, string(data), `"kind":"RestApi"`)
 	assert.Contains(t, string(data), `"name":"weather-api"`)
+}
+
+// What the control plane answers to a fetch is its own text: the errors made from it, which
+// reach the logs, name the status and not the answer.
+func TestControlPlaneAnswersAreNotRepeatedInErrors(t *testing.T) {
+	const answer = "text-the-control-plane-sent-back"
+	server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	svc := NewAPIUtilsService(PlatformAPIConfig{BaseURL: server.URL, Token: "test-token"}, testHTTPClient(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	_, err := svc.FetchBudgets()
+	assert.Error(t, err)
+	assert.NotContains(t, err.Error(), answer)
+	assert.Contains(t, err.Error(), "500")
+
+}
+
+// The configured response limit bounds the budget list too.
+func TestFetchBudgets_HonoursTheResponseLimit(t *testing.T) {
+	server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"budgetId":"b1"},{"budgetId":"b2"}]`))
+	}))
+	defer server.Close()
+	svc := NewAPIUtilsService(PlatformAPIConfig{BaseURL: server.URL, Token: "test-token", MaxResponseBytes: 10},
+		testHTTPClient(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	_, err := svc.FetchBudgets()
+	assert.Error(t, err)
 }

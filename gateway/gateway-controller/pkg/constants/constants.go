@@ -284,6 +284,27 @@ const (
 	// policy module asserts the same literal on its side.
 	JWKS_SYSTEM_POLICY_NAME = "wso2_apip_sys_jwks"
 
+	// AI_COST_SYSTEM_POLICY_NAME is the in-repo policy that enforces budgets
+	// (gateway/system-policies/ai-cost). Like the A2A policy it is not a
+	// defaultSystemPolicies entry: the LLM transform places it on every LLM provider
+	// route, after authentication and just before the policy that prices the
+	// response, the way llm-cost-based-ratelimit sits. An LLM proxy call reaches its
+	// provider's route over the internal loopback, so it is counted there, once. The
+	// "choreolabs_apip_sys_" prefix keeps it out of the control-plane manifest (pkg/controlplane/client.go).
+	AI_COST_SYSTEM_POLICY_NAME    = "choreolabs_apip_sys_ai_cost"
+	AI_COST_SYSTEM_POLICY_VERSION = "v1"
+
+	// BudgetAdmittedHeader carries an LLM proxy route's stamp to the provider route it
+	// forwards to, so the request is counted once. Never sent to an LLM provider: the
+	// provider route's AI cost policy removes it, and Envoy drops it there too.
+	BudgetAdmittedHeader = "x-choreolabs-budget-admitted"
+
+	// LLM_COST_POLICY_NAME prices LLM responses for budgets. Every LLM provider
+	// route gets it unless the route already has it or AZURE_LLM_COST_POLICY_NAME.
+	LLM_COST_POLICY_NAME       = "llm-cost"
+	LLM_COST_POLICY_VERSION    = "v1"
+	AZURE_LLM_COST_POLICY_NAME = "azure-llm-cost"
+
 	// A2A_POLICY_PARAM_* are the parameter names the policy above reads. Each
 	// gateway-answered A2A concern takes a nested block of its own rather than
 	// top-level fields, so the two cannot be confused for one another: a chain
