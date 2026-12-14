@@ -879,6 +879,7 @@ rendered regardless, so your body always stands.
 |---|---|
 | `Fault` set, no body | **not authored** — the gateway renders |
 | `Fault` set, plus a body | **not authored** — the body is a *fallback*, the gateway renders |
+| `Fault` set, plus a body already in the route's own `error_format` | **authored** — left exactly as-is; the fault policies and analytics still see the `Fault` |
 | a body, no `Fault` | **authored** — left exactly as-is |
 | an explicitly empty body, no `Fault` | **authored** — the client gets nothing, as you asked |
 | no body, no `Fault` | **not described** — left exactly as-is, with no body |
@@ -913,6 +914,15 @@ the one path the fallback exists to protect.
 
 If the fallback suppressed rendering, it would defeat its own purpose — every `Agent` API back to
 whatever JSON the policy wrote, which its JSON-RPC callers cannot read. So it does not.
+
+The exception is a route that names its own error format with `error_format` — a model
+endpoint. There a body already in that format is not a fallback: it is the client's error,
+written the way the route promises, with details a render from the `Fault` would lose. The model
+endpoint answers a model it does not serve with OpenAI's own
+`{"error":{…,"param":"model","code":"model_not_found"}}`, which an OpenAI SDK reads, and
+describes it as `960006` for the fault policies and analytics. A body in any other shape on such
+a route is still rendered from the `Fault`. An LLM API keeps a rejection body already in the
+OpenAI envelope the same way; see [OpenAI-format errors on LLM APIs](#openai-format-errors-on-llm-apis).
 
 #### A body written by a fault policy IS authored
 

@@ -119,9 +119,9 @@ Feature: API keys on model endpoints and Models
     Then the response status code should be 404
     And the JSON response field "error.code" should be "model_not_found"
 
-    # The Model key reaches its own Model...
+    # The Model key reaches its own Model, once it has reached the runtime...
     When I set header "Authorization" to "Bearer ${CTX:alphaKey}"
-    And I send a "POST" request to "${CTX:endpointContext}/chat/completions" with body:
+    And I send a "POST" request to "${CTX:endpointContext}/chat/completions" until status 200 with body:
       """
       {"model": "${CTX:alpha}", "messages": [{"role": "user", "content": "Hello"}]}
       """

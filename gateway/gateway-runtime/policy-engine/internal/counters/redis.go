@@ -37,7 +37,7 @@ type RedisStore interface {
 
 // runRedis syncs with Redis every Interval. While Redis cannot be reached the counters
 // stay here, and Redis is tried again after waits that grow with each failure
-// ([counters.redis.retry_config]).
+// (counterstore.DefaultRetry).
 func (s *Syncer) runRedis(ctx context.Context) {
 	var store RedisStore
 	defer func() {
