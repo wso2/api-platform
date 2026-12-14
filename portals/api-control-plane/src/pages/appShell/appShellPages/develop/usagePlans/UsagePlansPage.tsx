@@ -768,12 +768,17 @@ function PlanAttachmentPanel({
     };
   };
 
-  // The warning's Attach: the same dialog, for every attached plan's missing policies.
+  // The warning's Attach: the same dialog, for every attached plan's missing policies. A policy that is
+  // on only some resources isn't one it can add, so with nothing to add the warning has no Attach.
+  const attachedPlans = planIds.flatMap((id) => plansById.get(id) ?? []);
+  const missingToAttach = attachable(
+    policiesToAttach(attachedPlans, kind, attachment, policies, attachedPlans),
+  );
   const attachMissingPolicies = () => {
-    const attached = planIds.flatMap((id) => plansById.get(id) ?? []);
+    const attached = attachedPlans;
     setPrompt(
       attachPrompt(
-        attachable(policiesToAttach(attached, kind, attachment, policies, attached)),
+        missingToAttach,
         attached.length,
         attached.length === 1
           ? attached[0].displayName
@@ -1164,7 +1169,7 @@ function PlanAttachmentPanel({
       {plansQuery.data && missing.length > 0 && prompt === null && (
         <Alert
           action={
-            readOnly ? undefined : (
+            readOnly || missingToAttach.length === 0 ? undefined : (
               <Button
                 color="inherit"
                 disabled={saving}
