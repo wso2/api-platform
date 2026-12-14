@@ -57,8 +57,12 @@ type TracingTargetSink interface {
 }
 
 // SetTracingTargets makes the client accept tracing.updated events and hand them to sink.
-// Call it before Start.
+// With [tracing] off it does nothing, so the control plane isn't asked for the event. Call it
+// before Start.
 func (c *Client) SetTracingTargets(sink TracingTargetSink) {
+	if !c.systemConfig.TracingConfig.Enabled {
+		return
+	}
 	c.tracingTargets = sink
 }
 

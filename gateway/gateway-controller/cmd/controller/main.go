@@ -763,7 +763,7 @@ func main() {
 	if budgetUsage != nil {
 		cpClient.SetBudgetUsageReporter(budgetUsage)
 	}
-	// Where the policy engine sends its spans, when the control plane says so
+	// Where the policy engine sends its spans, when the control plane says so and tracing is on
 	cpClient.SetTracingTargets(policyXDSServer.TracingTargets())
 	if costStore != nil {
 		cpClient.ReportCost(costStore)

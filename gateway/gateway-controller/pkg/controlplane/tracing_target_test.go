@@ -41,10 +41,11 @@ func (r *targets) Set(endpoint, token string) error {
 	return nil
 }
 
-// tracingClient is a test client that logs everything into the returned buffer.
+// tracingClient is a test client with tracing on that logs everything into the returned buffer.
 func tracingClient(t *testing.T, sink TracingTargetSink) (*Client, *bytes.Buffer) {
 	t.Helper()
 	c := createTestClient(t)
+	c.systemConfig.TracingConfig.Enabled = true
 	logs := &bytes.Buffer{}
 	c.logger = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	if sink != nil {
@@ -113,4 +114,17 @@ func TestTracingUpdatedWithoutASinkIsIgnored(t *testing.T) {
 	c, logs := tracingClient(t, nil)
 	sendTracingUpdated(t, c, map[string]any{"endpoint": "http://otel-collector:4319", "token": key})
 	assert.NotContains(t, logs.String(), key)
+}
+
+// With [tracing] off the client takes no sink: it doesn't list tracing.updated and ignores
+// the event.
+func TestTracingOffTakesNoTracingTargets(t *testing.T) {
+	c := createTestClient(t)
+	require.False(t, c.systemConfig.TracingConfig.Enabled)
+	sink := &targets{}
+	c.SetTracingTargets(sink)
+
+	assert.Empty(t, c.connectHeaders().Values(AcceptEventsHeader))
+	sendTracingUpdated(t, c, map[string]any{"endpoint": "http://otel-collector:4319", "token": "test-" + rand.Text()})
+	assert.Empty(t, sink.got)
 }
