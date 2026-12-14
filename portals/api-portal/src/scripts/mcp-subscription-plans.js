@@ -354,6 +354,12 @@
           : 'You can subscribe again at any time.';
       }
 
+      // For a plan no longer offered, the note that it can't be subscribed to again; empty otherwise.
+      function notOfferedNote(planName) {
+        var note = resubscribeNote(planName);
+        return note.indexOf('no longer offered') === -1 ? '' : ' ' + note;
+      }
+
       function askUnsub() {
         if (!_sub) return;
         _unsubAction = 'unsub';
@@ -361,7 +367,8 @@
         var desc = UNSUB_DEFAULTS.desc + ' ' + resubscribeNote(_sub.policyName || _sub.subscriptionPlanName);
         if (_sub.paid && _sub.byUsage === false) {
           desc = 'Your subscription will remain active until '
-            + (_sub.periodEnd ? formatBillingDate(_sub.periodEnd) : 'the end of the period') + '.';
+            + (_sub.periodEnd ? formatBillingDate(_sub.periodEnd) : 'the end of the period') + '.'
+            + notOfferedNote(_sub.policyName || _sub.subscriptionPlanName);
         } else if (_sub.paid) {
           desc = 'You\'ll lose access to this MCP server, and its subscription token will stop '
             + 'working. Usage up to now is billed on a final invoice. ' + resubscribeNote(_sub.policyName || _sub.subscriptionPlanName);

@@ -124,7 +124,10 @@
     val.value = value === undefined ? '' : (typeof value === 'string' ? value : JSON.stringify(value));
     // The saved value, so an untouched one is sent back as it was ("00123" stays a string).
     if (value !== undefined) {
+      // The saved key, and the key as the input shows it (an input drops line breaks): a key left as
+      // shown goes back as it was saved.
       row.dataset.savedKey = key;
+      row.dataset.shownKey = k.value;
       row.dataset.savedText = val.value;
       row.dataset.savedValue = JSON.stringify(value);
     }
@@ -158,11 +161,11 @@
     if (/^[[{]/.test(text)) {
       try {
         var parsed = JSON.parse(text);
-        // As for a single number: a nested number JSON can't carry (1e309 would be sent as null, and
-        // one past 2^53 changes) keeps the whole value as the text typed.
-        if (!jsonSafe(parsed)) return text;
-        return parsed;
-      } catch (e) { /* plain text */ }
+      } catch (e) { return text; /* plain text */ }
+      // A nested number JSON can't carry (1e309 would be sent as null, one past 2^53 changes) is
+      // refused, rather than changing the value or its type without a word.
+      if (!jsonSafe(parsed)) throw new Error('The value ' + text + ' has a number too large to save exactly; quote it to keep it as text.');
+      return parsed;
     }
     return text;
   }
@@ -444,8 +447,11 @@
           // A saved pair left as it was goes back as it was saved, its key's spaces, the value's
           // spaces and its type included; only edited or new keys are trimmed.
           var valueUntouched = row.dataset.savedText !== undefined && raw === row.dataset.savedText;
-          var untouched = valueUntouched && row.dataset.savedKey === rawKey;
-          var k = untouched ? rawKey : rawKey.trim();
+          var keyUntouched = row.dataset.shownKey !== undefined && rawKey === row.dataset.shownKey;
+          var untouched = valueUntouched && keyUntouched;
+          // A key left as shown keeps its saved form (spaces and line breaks included), whatever
+          // happened to its value; only an edited or new key is trimmed.
+          var k = keyUntouched ? row.dataset.savedKey : rawKey.trim();
           if (!k && !val) return;
           if (!k) throw new Error('Each value of the condition ' + id + ' needs a key.');
           // A saved policy value that isn't a named policy is kept while the policy fields are empty.
@@ -460,8 +466,10 @@
         var saved = savedPolicy ? JSON.parse(savedPolicy) : null;
         // A saved policy whose fields weren't changed goes back as it was saved: not re-checked (the
         // API took it), and with no version added when it had none.
-        var policyUntouched = saved && pName === saved.name
-          && (pVersion === (saved.version || '') || (!saved.version && pVersion === 'v1'));
+        // Compared with what the fields showed when the form opened (a version the editor can't show
+        // as text, such as 2, shows as v1), not with the saved values themselves.
+        var shown = customPolicyOf({ policy: saved || {} });
+        var policyUntouched = saved && shown && pName === shown.name && pVersion === shown.version;
         if (policyUntouched) {
           params[POLICY_KEY] = saved;
         } else if (pName || pVersion) {
