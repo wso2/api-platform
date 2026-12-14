@@ -16,7 +16,7 @@
  * under the License.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders, screen } from '@/test/utils';
 import { PlanCard } from './PlanCard';
@@ -122,22 +122,28 @@ describe('PlanCard', () => {
   });
 
   it('shows when a plan expires in a chip under its name', () => {
-    renderWithProviders(
-      // Far in the future, so the plan hasn't expired whenever the test runs.
-      <PlanCard displayName="Plan" expiryTime="2099-03-31T12:00:00Z" selected={false} />,
-    );
+    // A clock before the expiry, so the chip says "Expires" whenever the test runs. Only Date is faked.
+    vi.useFakeTimers({ now: new Date('2026-06-01T00:00:00Z'), toFake: ['Date'] });
+    try {
+      renderWithProviders(
+        // Far in the future, so the plan hasn't expired whenever the test runs.
+        <PlanCard displayName="Plan" expiryTime="2099-03-31T12:00:00Z" selected={false} />,
+      );
 
-    // The date as the host's time zone shows it, as the card does (Apr 1 in Pacific/Auckland).
-    const shown = new Date('2099-03-31T12:00:00Z').toLocaleDateString('en-US', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-    });
-    const [chip] = chipsOf(screen.getByRole('checkbox', { name: /Plan/ }));
-    expect(chip).toHaveTextContent(`Expires ${shown}`);
-    // On its own line under the name's, not beside the name.
-    expect(screen.getByText('Plan').nextElementSibling).toBeNull();
-    expect(screen.getByText('Plan').parentElement?.nextElementSibling).toBe(chip);
+      // The date as the host's time zone shows it, as the card does (Apr 1 in Pacific/Auckland).
+      const shown = new Date('2099-03-31T12:00:00Z').toLocaleDateString('en-US', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      });
+      const [chip] = chipsOf(screen.getByRole('checkbox', { name: /Plan/ }));
+      expect(chip).toHaveTextContent(`Expires ${shown}`);
+      // On its own line under the name's, not beside the name.
+      expect(screen.getByText('Plan').nextElementSibling).toBeNull();
+      expect(screen.getByText('Plan').parentElement?.nextElementSibling).toBe(chip);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows no expiry chip on a plan that never expires', () => {
