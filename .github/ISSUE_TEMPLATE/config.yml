@@ -1,0 +1,4 @@
+# Every issue must come from one of the templates in this folder, so that it
+# carries an issue type, its Type/* label and, for features, the design
+# checklist that the design gate (enforce-design-gate.yml) depends on.
+blank_issues_enabled: false

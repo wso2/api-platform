@@ -1,5 +1,5 @@
 name: "💡 New Feature Request"
-description: Suggest new functionality and features for the product.
+description: Something users can see or use that did not exist before, such as a new API or endpoint, CLI command, policy, config option, UI page or integration. Needs a design document and a design mail before development.
 title: "[Feature]: "
 labels: ["Type/NewFeature"]
 type: feature

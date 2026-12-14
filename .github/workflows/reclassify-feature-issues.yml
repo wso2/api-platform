@@ -1,0 +1,91 @@
+name: Reclassify Feature Issues
+
+# Task and Improvement issues ask whether the work adds a new user-facing
+# capability. When the answer is "Yes", the issue is a feature: this workflow
+# sets its issue type to Feature, swaps the Type/* label, adds the design
+# checklist from new-feature.yml and explains why in a comment, so that the
+# design gate (enforce-design-gate.yml) applies to it.
+#
+# It never moves an issue away from Feature: downgrading is a human decision.
+on:
+  issues:
+    types: [opened, edited, reopened]
+
+jobs:
+  reclassify:
+    if: "contains(github.event.issue.body, 'Yes: new user-facing capability')"
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+
+    steps:
+      - name: Convert the issue to a feature
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const FEATURE_TYPE = 'Feature';
+            const FEATURE_LABEL = 'Type/NewFeature';
+            const NON_FEATURE_LABELS = ['Type/Task', 'Type/Improvement'];
+            const ANSWER = 'Yes: new user-facing capability';
+
+            // Keep these lines identical to the checklist in
+            // .github/ISSUE_TEMPLATE/new-feature.yml: design-done-label.yml
+            // matches them to set the Design Done / Mail Sent labels.
+            const CHECKLIST = [
+              '### Steps to Verify',
+              '',
+              '- [ ] **Design Document** — A detailed design document has been created and reviewed, covering architecture, data flow, and edge cases.',
+              '- [ ] **Design Mail** — A design summary email has been sent to relevant stakeholders for awareness and feedback.',
+              "- [ ] **Code Review** — All code changes have been peer-reviewed and approved according to the project's review standards.",
+              '- [ ] **Testing Complete** — Adequate unit, integration, and/or end-to-end tests have been written and are passing.',
+              '- [ ] **Documentation Review** — User-facing and/or developer documentation has been updated to reflect the new feature and reviewed.',
+              '- [ ] **Feature Complete** — The feature is fully implemented, all checklist items above are done, and it is ready for release.',
+            ].join('\n');
+
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+
+            // Read the issue fresh: the event payload may predate an earlier run.
+            const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+            const body = issue.body || '';
+
+            if (!body.includes(ANSWER)) {
+              console.log(`#${issue_number} no longer answers "${ANSWER}". Nothing to do.`);
+              return;
+            }
+            if ((issue.type?.name || '').toLowerCase() === FEATURE_TYPE.toLowerCase()) {
+              console.log(`#${issue_number} is already a ${FEATURE_TYPE}. Nothing to do.`);
+              return;
+            }
+
+            const update = { owner, repo, issue_number, type: FEATURE_TYPE };
+            if (!/\*\*Design Document\*\*/.test(body)) {
+              update.body = `${body.trimEnd()}\n\n${CHECKLIST}\n`;
+            }
+            const title = issue.title.replace(/^\[(Task|Improvement)\]:\s*/i, '[Feature]: ');
+            if (title !== issue.title) {
+              update.title = title;
+            }
+            await github.rest.issues.update(update);
+
+            await github.rest.issues.addLabels({ owner, repo, issue_number, labels: [FEATURE_LABEL] });
+            for (const name of NON_FEATURE_LABELS) {
+              try {
+                await github.rest.issues.removeLabel({ owner, repo, issue_number, name });
+              } catch (err) {
+                if (err.status !== 404) throw err;
+              }
+            }
+
+            await github.rest.issues.createComment({
+              owner, repo, issue_number,
+              body: [
+                `This issue says it adds a new user-facing capability, so it has been converted to a **${FEATURE_TYPE}**.`,
+                '',
+                'Features go through the design gate: tick **Design Document** and **Design Mail** in the checklist above before the issue moves to *Development* on the project board, or it is moved back to *Design*.',
+                '',
+                'If this was a mistake and the work adds nothing new for users, ask a maintainer to change the issue type back.',
+              ].join('\n'),
+            });
+
+            console.log(`#${issue_number} converted to ${FEATURE_TYPE}.`);
