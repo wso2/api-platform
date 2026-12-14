@@ -28,17 +28,29 @@ jobs:
             const NON_FEATURE_LABELS = ['Type/Task', 'Type/Improvement'];
             const ANSWER = 'Yes: new user-facing capability';
 
-            // Keep these lines identical to the checklist in
-            // .github/ISSUE_TEMPLATE/new-feature.yml: design-done-label.yml
-            // matches them to set the Design Done / Mail Sent labels.
+            // Keep these lines identical to the Evidence Links and Steps to
+            // Verify sections of .github/ISSUE_TEMPLATE/new-feature.yml: the
+            // step titles are what .github/scripts/feature-checklist.js reads.
             const CHECKLIST = [
+              '### Evidence Links',
+              '',
+              '- Specification:',
+              '- Design document:',
+              '- Design mail:',
+              '- Threat model:',
+              '- Pull requests:',
+              '- Documentation PR:',
+              '',
               '### Steps to Verify',
               '',
-              '- [ ] **Design Document** — A detailed design document has been created and reviewed, covering architecture, data flow, and edge cases.',
+              '- [ ] **Specification** — A specification (user stories, acceptance criteria, API and contract changes) has been written and reviewed before the design, for example with Spec Kit (/speckit.specify, /speckit.plan).',
+              '- [ ] **Design Document** — A detailed design document, derived from the specification, has been created and reviewed, covering architecture, data flow, and edge cases.',
               '- [ ] **Design Mail** — A design summary email has been sent to relevant stakeholders for awareness and feedback.',
-              "- [ ] **Code Review** — All code changes have been peer-reviewed and approved according to the project's review standards.",
+              '- [ ] **Threat Model** — A threat model of the design (assets, trust boundaries, threats, mitigations) has been done and reviewed, and its findings are fixed or tracked, before code review starts.',
+              '- [ ] **Code Review** — All code changes have been reviewed and approved according to the project\'s review standards.',
               '- [ ] **Testing Complete** — Adequate unit, integration, and/or end-to-end tests have been written and are passing.',
-              '- [ ] **Documentation Review** — User-facing and/or developer documentation has been updated to reflect the new feature and reviewed.',
+              '- [ ] **Documentation Review** — User-facing and/or developer documentation has been updated to reflect the new feature, reviewed, and merged.',
+              '- [ ] **Peer Review** — After the documentation is merged, someone who did not build the feature has used it end to end by following the published documentation, and confirmed it works as specified.',
               '- [ ] **Feature Complete** — The feature is fully implemented, all checklist items above are done, and it is ready for release.',
             ].join('\n');
 
@@ -59,7 +71,7 @@ jobs:
             }
 
             const update = { owner, repo, issue_number, type: FEATURE_TYPE };
-            if (!/\*\*Design Document\*\*/.test(body)) {
+            if (!/\*\*Specification\*\*|\*\*Design Document\*\*/.test(body)) {
               update.body = `${body.trimEnd()}\n\n${CHECKLIST}\n`;
             }
             const title = issue.title.replace(/^\[(Task|Improvement)\]:\s*/i, '[Feature]: ');
@@ -82,7 +94,7 @@ jobs:
               body: [
                 `This issue says it adds a new user-facing capability, so it has been converted to a **${FEATURE_TYPE}**.`,
                 '',
-                'Features go through the design gate: tick **Design Document** and **Design Mail** in the checklist above before the issue moves to *Development* on the project board, or it is moved back to *Design*.',
+                'Features follow the **Steps to Verify** checklist added above, in order. **Specification**, **Design Document** and **Design Mail** must be done before the issue moves to *Development* on the project board, or it is moved back to *Design*; a **Threat Model** comes before code review, and the issue cannot be closed as completed until every step is done.',
                 '',
                 'If this was a mistake and the work adds nothing new for users, ask a maintainer to change the issue type back.',
               ].join('\n'),
