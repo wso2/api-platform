@@ -35,7 +35,7 @@ Not `schema*.sql` - that misses every gateway-controller and event-gateway file.
 
 Two notes:
 
-- **Gateway Controller and Event Gateway Controller skip R3** (column types). Those teams own their type choices. Every other rule applies.
+- **Every rule applies to every component**, including Gateway Controller and Event Gateway Controller.
 - **Gateway Controller keeps two copies** of its schema, under `pkg/storage/` and `resources/`. Grep before editing: `grep -rln "<table>" --include="*.sql" .`
 
 ## Workflow A - making a change
@@ -130,7 +130,7 @@ Report which dialects you actually ran and which you only edited.
 
 ## Workflow B - reviewing DDL
 
-1. Locate and read every schema file. Note which skip R3.
+1. Locate and read every schema file.
 2. Evaluate R0-R11 in order. For R11 check both directions: an `ALTER` sitting in a schema file, and a DDL change with no step.
 3. Record findings: rule id, table/column, severity, what is wrong, exact fix.
 
