@@ -5932,7 +5932,7 @@ export interface components {
             conditions?: components["schemas"]["SubscriptionPlanCondition"][];
             /**
              * @deprecated
-             * @description Request limits, for clients that predate conditions; use conditions instead. Each limit is a window of the plan's request-count condition (only REQUEST_COUNT limits are accepted), and whether requests over the limit are blocked is taken from the first one.
+             * @description Request limits, for clients that predate conditions; use conditions instead. Each limit is a window of the plan's request-count condition (only REQUEST_COUNT limits are accepted), and whether requests over the limit are blocked is taken from the first one. As before conditions, only the first limit is validated: a later limit that is invalid, or repeats a window length already given, is skipped, and at most ten windows are kept. Send conditions to have every window validated.
              */
             limits?: components["schemas"]["SubscriptionPlanLimit"][];
             /**
@@ -5962,7 +5962,7 @@ export interface components {
             conditions?: components["schemas"]["SubscriptionPlanCondition"][];
             /**
              * @deprecated
-             * @description The windows of the plan's request-count condition, for clients that predate conditions; empty when the plan has none. On update, limits replace only the request-count condition and keep the plan's other conditions; [] removes it.
+             * @description The windows of the plan's request-count condition, for clients that predate conditions; empty when the plan has none. On update, limits replace only the request-count condition and keep the plan's other conditions; [] removes it. As on create, only the first limit is validated: a later limit that is invalid, or repeats a window length already given, is skipped, and at most ten windows are kept. Send conditions to have every window validated.
              */
             limits?: components["schemas"]["SubscriptionPlanLimit"][];
             /**
