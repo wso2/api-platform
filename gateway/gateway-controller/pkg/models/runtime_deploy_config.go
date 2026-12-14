@@ -304,8 +304,11 @@ func (rdc *RuntimeDeployConfig) EffectiveCanonicalChainKey(routeKey string, rout
 //   - The route has a chain entry, and it holds no policies and no fault policies. System
 //     policies are already in it when enabled: the collector behind analytics and traffic
 //     logging adds itself to both lists, so this also covers those being off.
-//   - The route does not pick its upstream through the cluster header. The engine sets that
-//     header for APIs with upstream definitions or a sandbox upstream, even with no policies.
+//   - A route that picks its upstream through the cluster header has a default cluster.
+//     The engine sets that header for APIs with upstream definitions or a sandbox upstream,
+//     even with no policies; with an empty chain nothing can change it from the default, so
+//     Envoy can route to that cluster directly (see PinnedCluster). Without a default the
+//     engine has no header to set, so the route is left as it is.
 //   - The route names no error format for the engine to render.
 func (rdc *RuntimeDeployConfig) RouteNeedsPolicyEngine(routeKey string, route *Route) bool {
 	if rdc == nil || route == nil {
@@ -317,7 +320,7 @@ func (rdc *RuntimeDeployConfig) RouteNeedsPolicyEngine(routeKey string, route *R
 	if !IsDirectlyResolved(rdc.EffectiveResolverName(route)) {
 		return true
 	}
-	if route.Upstream.UseClusterHeader || route.ErrorFormat != "" {
+	if (route.Upstream.UseClusterHeader && route.Upstream.DefaultCluster == "") || route.ErrorFormat != "" {
 		return true
 	}
 	chain, ok := rdc.PolicyChains[rdc.EffectiveCanonicalChainKey(routeKey, route)]
@@ -325,6 +328,18 @@ func (rdc *RuntimeDeployConfig) RouteNeedsPolicyEngine(routeKey string, route *R
 		return true
 	}
 	return len(chain.Policies) > 0 || len(chain.FaultPolicies) > 0
+}
+
+// PinnedCluster is the cluster Envoy routes to when the policy engine is skipped for a
+// route, and whether the route's cluster specifier must change to reach it. A route that
+// picks its upstream through the cluster header gets that header from the engine, set to
+// its default cluster when no policy redirects it; without the engine the route names that
+// cluster directly. Any other route already names its cluster.
+func (r *RouteUpstream) PinnedCluster() (string, bool) {
+	if r == nil || !r.UseClusterHeader || r.DefaultCluster == "" {
+		return "", false
+	}
+	return r.DefaultCluster, true
 }
 
 // IsDirectlyResolved reports whether a resolver name means "the route itself determines

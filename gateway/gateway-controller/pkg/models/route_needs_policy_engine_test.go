@@ -76,7 +76,17 @@ func TestRouteNeedsPolicyEngine(t *testing.T) {
 			want: true,
 		},
 		{
-			name:   "upstream picked by cluster header (upstream definitions or sandbox)",
+			// Upstream definitions or a sandbox upstream: with an empty chain the engine would
+			// only set the header to the default, so Envoy routes to it directly instead.
+			name: "upstream picked by cluster header, default cluster set",
+			modify: func(_ *RuntimeDeployConfig, r *Route) {
+				r.Upstream.UseClusterHeader = true
+				r.Upstream.DefaultCluster = "upstream_main"
+			},
+			want: false,
+		},
+		{
+			name:   "upstream picked by cluster header, no default cluster",
 			modify: func(_ *RuntimeDeployConfig, r *Route) { r.Upstream.UseClusterHeader = true },
 			want:   true,
 		},
@@ -164,4 +174,25 @@ func TestRouteNeedsPolicyEngine_NilInputs(t *testing.T) {
 	assert.True(t, nilRDC.RouteNeedsPolicyEngine("k", &Route{}))
 	rdc := &RuntimeDeployConfig{Metadata: Metadata{Kind: string(KindRestApi)}, PolicyChains: map[string]*PolicyChain{"k": {}}}
 	assert.True(t, rdc.RouteNeedsPolicyEngine("k", nil))
+}
+
+func TestRouteUpstreamPinnedCluster(t *testing.T) {
+	tests := []struct {
+		name        string
+		upstream    *RouteUpstream
+		wantCluster string
+		wantPin     bool
+	}{
+		{name: "cluster header with default", upstream: &RouteUpstream{ClusterKey: "upstream_main", UseClusterHeader: true, DefaultCluster: "upstream_main"}, wantCluster: "upstream_main", wantPin: true},
+		{name: "cluster header without default", upstream: &RouteUpstream{ClusterKey: "upstream_main", UseClusterHeader: true}, wantPin: false},
+		{name: "static cluster", upstream: &RouteUpstream{ClusterKey: "upstream_main"}, wantPin: false},
+		{name: "nil", upstream: nil, wantPin: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cluster, pin := tt.upstream.PinnedCluster()
+			assert.Equal(t, tt.wantPin, pin)
+			assert.Equal(t, tt.wantCluster, cluster)
+		})
+	}
 }

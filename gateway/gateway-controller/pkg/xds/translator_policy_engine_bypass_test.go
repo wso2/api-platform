@@ -31,21 +31,27 @@ import (
 
 // TestCreateRouteFromRDC_PolicyEngineBypass checks the Envoy side of the bypass: a route
 // that needs nothing from the policy engine gets ext_proc and Lua turned off per route,
-// only while router.policy_engine.enable_empty_chain_bypass is on. Which routes need the
-// engine is covered by the RouteNeedsPolicyEngine tests in pkg/models and pkg/transform.
+// only while router.policy_engine.enable_empty_chain_bypass is on, and a route that picked
+// its upstream through the cluster header names its default cluster instead. Which routes
+// need the engine is covered by the RouteNeedsPolicyEngine tests in pkg/models and
+// pkg/transform.
 func TestCreateRouteFromRDC_PolicyEngineBypass(t *testing.T) {
 	const routeKey = "GET|/api/v1.0/items|"
 	withPolicy := &models.PolicyChain{Policies: []models.Policy{{Name: "set-headers", Version: "v1"}}}
 
 	tests := []struct {
-		name         string
-		bypassOn     bool
-		chain        *models.PolicyChain
-		wantDisabled bool
+		name          string
+		bypassOn      bool
+		chain         *models.PolicyChain
+		clusterHeader bool
+		wantDisabled  bool
 	}{
 		{name: "empty chain, bypass on", bypassOn: true, chain: &models.PolicyChain{}, wantDisabled: true},
 		{name: "empty chain, bypass off", bypassOn: false, chain: &models.PolicyChain{}, wantDisabled: false},
 		{name: "chain with a policy, bypass on", bypassOn: true, chain: withPolicy, wantDisabled: false},
+		{name: "cluster header, empty chain, bypass on", bypassOn: true, chain: &models.PolicyChain{}, clusterHeader: true, wantDisabled: true},
+		{name: "cluster header, empty chain, bypass off", bypassOn: false, chain: &models.PolicyChain{}, clusterHeader: true, wantDisabled: false},
+		{name: "cluster header, chain with a policy, bypass on", bypassOn: true, chain: withPolicy, clusterHeader: true, wantDisabled: false},
 	}
 
 	for _, tt := range tests {
@@ -69,10 +75,27 @@ func TestCreateRouteFromRDC_PolicyEngineBypass(t *testing.T) {
 				OperationPath: "/items",
 				Upstream:      models.RouteUpstream{ClusterKey: "main"},
 			}
+			if tt.clusterHeader {
+				rdcRoute.Upstream.UseClusterHeader = true
+				rdcRoute.Upstream.DefaultCluster = "main"
+			}
 
 			r := translator.createRouteFromRDC(routeKey, rdcRoute, rdc)
 			require.NotNil(t, r)
 			perFilter := r.GetTypedPerFilterConfig()
+
+			if tt.clusterHeader {
+				// The header is stripped either way: a client must not steer the request
+				// through it, whether or not the engine runs.
+				assert.Contains(t, r.GetRequestHeadersToRemove(), constants.TargetUpstreamHeader)
+				if tt.wantDisabled {
+					assert.Equal(t, "main", r.GetRoute().GetCluster(), "bypassed route names the default cluster")
+					assert.Empty(t, r.GetRoute().GetClusterHeader())
+				} else {
+					assert.Equal(t, constants.TargetUpstreamHeader, r.GetRoute().GetClusterHeader(), "the engine still picks the upstream")
+					assert.Empty(t, r.GetRoute().GetCluster())
+				}
+			}
 
 			if !tt.wantDisabled {
 				assert.NotContains(t, perFilter, constants.ExtProcFilterName, "ext_proc must stay on")

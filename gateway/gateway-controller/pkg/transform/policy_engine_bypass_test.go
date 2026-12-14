@@ -78,8 +78,42 @@ func TestRouteNeedsPolicyEngine_CollectorEnabled(t *testing.T) {
 	assertEveryRoute(t, transformRest(t, trafficLogging, makeRestAPIStoredConfig(nil, nil)), true)
 }
 
+// assertPinnedToOwnCluster checks that every cluster-header route, once the engine is
+// skipped, routes to the cluster the engine would have chosen for it: its own upstream,
+// which exists in the RDC and is the one its path rewrite is built from.
+func assertPinnedToOwnCluster(t *testing.T, rdc *models.RuntimeDeployConfig) {
+	t.Helper()
+	for key, r := range rdc.Routes {
+		require.True(t, r.Upstream.UseClusterHeader, "fixture premise: route %s uses the cluster header", key)
+		cluster, pin := r.Upstream.PinnedCluster()
+		require.True(t, pin, "route %s", key)
+		assert.Equal(t, r.Upstream.ClusterKey, cluster, "route %s must pin to its own upstream", key)
+		assert.Contains(t, rdc.UpstreamClusters, cluster, "route %s pins to a cluster the RDC defines", key)
+	}
+}
+
+// A sandbox upstream makes every route pick its upstream through the cluster header. With
+// no policies the engine only ever sets it to the route's default, so the routes bypass the
+// engine and name that cluster: the sandbox one on sandbox-vhost routes, main on the rest.
 func TestRouteNeedsPolicyEngine_SandboxUpstream(t *testing.T) {
 	cfg := makeRestAPIStoredConfig(nil, nil)
+	restAPI := cfg.Configuration.(api.RestAPI)
+	restAPI.Spec.Upstream.Sandbox = &api.Upstream{Url: ptrStr("http://sandbox-backend:9080")}
+	cfg.Configuration = restAPI
+	rdc := transformRest(t, &config.Config{}, cfg)
+	assertEveryRoute(t, rdc, false)
+	assertPinnedToOwnCluster(t, rdc)
+
+	clusters := map[string]bool{}
+	for _, r := range rdc.Routes {
+		clusters[r.Upstream.ClusterKey] = true
+	}
+	assert.Len(t, clusters, 2, "main and sandbox routes pin to different clusters")
+}
+
+// With a policy on the route, the engine may redirect the upstream, so nothing is pinned.
+func TestRouteNeedsPolicyEngine_SandboxUpstreamWithPolicy(t *testing.T) {
+	cfg := makeRestAPIStoredConfig(nil, []api.Policy{{Name: "set-headers", Version: "v1"}})
 	restAPI := cfg.Configuration.(api.RestAPI)
 	restAPI.Spec.Upstream.Sandbox = &api.Upstream{Url: ptrStr("http://sandbox-backend:9080")}
 	cfg.Configuration = restAPI
@@ -96,7 +130,11 @@ func TestRouteNeedsPolicyEngine_UpstreamDefinitions(t *testing.T) {
 	}{Url: "http://alt:8080"})
 	restAPI.Spec.UpstreamDefinitions = &[]api.UpstreamDefinition{alt}
 	cfg.Configuration = restAPI
-	assertEveryRoute(t, transformRest(t, &config.Config{}, cfg), true)
+	// This is the shape the gateway operator produces for every HTTPRoute: an upstream
+	// definition per backend, whether or not a policy on the route refers to one.
+	rdc := transformRest(t, &config.Config{}, cfg)
+	assertEveryRoute(t, rdc, false)
+	assertPinnedToOwnCluster(t, rdc)
 }
 
 // An MCP proxy is desugared into a REST API, but its POST /mcp route carries every tool

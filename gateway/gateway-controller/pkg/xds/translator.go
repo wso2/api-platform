@@ -578,6 +578,11 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			// Fail closed: keep the policy engine in the path rather than drop the route.
 			t.logger.Warn("Failed to build per-route filter overrides; keeping the policy engine on the route",
 				"route", routeKey, "error", err)
+		} else if cluster, ok := rdcRoute.Upstream.PinnedCluster(); ok {
+			// The engine would have set the cluster header to this default on every request;
+			// with the engine skipped, name the cluster on the route instead. The header is
+			// still stripped, so a client cannot steer the request through it.
+			r.GetRoute().ClusterSpecifier = &route.RouteAction_Cluster{Cluster: cluster}
 		}
 	}
 
