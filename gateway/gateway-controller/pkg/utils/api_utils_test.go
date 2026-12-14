@@ -892,3 +892,34 @@ func TestImportArtifactRequest_JSON(t *testing.T) {
 	assert.Contains(t, string(data), `"kind":"RestApi"`)
 	assert.Contains(t, string(data), `"name":"weather-api"`)
 }
+
+// What the control plane answers to a fetch is its own text: the errors made from it, which
+// reach the logs, name the status and not the answer.
+func TestControlPlaneAnswersAreNotRepeatedInErrors(t *testing.T) {
+	const answer = "text-the-control-plane-sent-back"
+	server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	svc := NewAPIUtilsService(PlatformAPIConfig{BaseURL: server.URL, Token: "test-token"}, testHTTPClient(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	_, err := svc.FetchBudgets()
+	assert.Error(t, err)
+	assert.NotContains(t, err.Error(), answer)
+	assert.Contains(t, err.Error(), "500")
+
+}
+
+// The configured response limit bounds the budget list too.
+func TestFetchBudgets_HonoursTheResponseLimit(t *testing.T) {
+	server := newHTTPTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[{"budgetId":"b1"},{"budgetId":"b2"}]`))
+	}))
+	defer server.Close()
+	svc := NewAPIUtilsService(PlatformAPIConfig{BaseURL: server.URL, Token: "test-token", MaxResponseBytes: 10},
+		testHTTPClient(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	_, err := svc.FetchBudgets()
+	assert.Error(t, err)
+}

@@ -528,16 +528,25 @@ func exceptionMatches(ex api.RouteException, method, path string) bool {
 var paramSegment = regexp.MustCompile(`\{[^}/]+\}`)
 
 // exceptionPathPattern compiles an access-control path into an anchored pattern.
+//
+// A trailing "/*" is matched as the provider's generated route matches it: the
+// path before it as well as everything below it, so "/v1/messages/*" covers
+// "/v1/messages", with that prefix taken literally. The route's wildcard branch
+// wins over its parameter branch, so a {param} before "/*" is literal text there,
+// and a binding through it is refused here rather than accepted for a route that
+// would not serve it.
 func exceptionPathPattern(p string) (*regexp.Regexp, error) {
 	if p == "/*" || p == "*" {
 		return regexp.Compile(`^/.*$`)
 	}
+	if prefix, ok := strings.CutSuffix(p, "/*"); ok {
+		return regexp.Compile("^" + regexp.QuoteMeta(prefix) + `(?:/.*)?$`)
+	}
 	var b strings.Builder
 	b.WriteString("^")
-	rest := p
-	wildcard := strings.HasSuffix(rest, "*")
-	if wildcard {
-		rest = strings.TrimSuffix(rest, "*")
+	rest, suffix := p, ""
+	if strings.HasSuffix(rest, "*") {
+		rest, suffix = strings.TrimSuffix(rest, "*"), ".*"
 	}
 	last := 0
 	for _, loc := range paramSegment.FindAllStringIndex(rest, -1) {
@@ -546,9 +555,7 @@ func exceptionPathPattern(p string) (*regexp.Regexp, error) {
 		last = loc[1]
 	}
 	b.WriteString(regexp.QuoteMeta(rest[last:]))
-	if wildcard {
-		b.WriteString(".*")
-	}
+	b.WriteString(suffix)
 	b.WriteString("$")
 	return regexp.Compile(b.String())
 }
