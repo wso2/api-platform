@@ -20,7 +20,7 @@ code: GWBE
 title: Gateway Global Backends
 scenarios:
   - id: GWBE-001
-    title: "Create a Backend with labels, a base path, a timeout and two weighted endpoints; 201 with status.id equal to its name, and it can be read, listed, updated (labels, base path, endpoints) and deleted, after which a read returns 404."
+    title: "Create a Backend with labels, a base path, a timeout and two weighted endpoints; 201 with status.id equal to its name and a Location header ending in /backends/<name>, and it can be read, listed, updated (labels, base path, endpoints) and deleted, after which a read returns 404."
     priority: P0
     ui:
       status: exempt
@@ -31,7 +31,7 @@ scenarios:
         - feature: suites/it/features/gateway/core/backend_management.feature
           scenario: "A Backend is created, read, listed, updated and deleted"
   - id: GWBE-002
-    title: "Create a Backend with the wrong apiVersion, an invalid name, mixed http and https endpoints, a base path ending in /, or no endpoints; each is 400 naming the field at fault and nothing is created, while a valid Backend with the same name is then created with 201."
+    title: "Create a Backend with the wrong apiVersion, an invalid name, mixed http and https endpoints (the message says it mixes https and http), a base path ending in / or carrying a query string, or no endpoints; each is 400 naming the field at fault and nothing is created, while a valid Backend with the same name is then created with 201."
     priority: P1
     ui:
       status: exempt
@@ -151,3 +151,36 @@ scenarios:
       refs:
         - feature: suites/it/features/cli/gateway/backend.feature
           scenario: "A Backend the gateway refuses is not applied, and the stored Backend keeps its base path"
+  - id: GWBE-015
+    title: "Deploy an API whose upstream.sandbox.ref names a Backend that does not exist; 400 naming spec.upstream.sandbox.ref and the missing Backend; once the Backend exists the API deploys, production requests get 200 from the main upstream, sandbox requests get 202 from the Backend's endpoint, and deleting the Backend is 409 naming the API and spec.upstream.sandbox.ref until the API is deleted."
+    priority: P1
+    ui:
+      status: exempt
+      reason: Backends are managed through the gateway management API only; no portal or console page creates or deploys them.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/core/backend_management.feature
+          scenario: "An API's sandbox upstream refers to a Backend, which serves only sandbox requests and is held by the API"
+  - id: GWBE-016
+    title: "Deploy an API that reaches a Backend by upstream.main.ref, or by dynamic-endpoint's targetUpstream, and update the Backend twice: to an endpoint that answers 202 under base path /status, then to an endpoint that reflects the request under base path /after; with no change to the API its requests get 200 with path /before/202, then 202, then 200 with path /after/202."
+    priority: P0
+    ui:
+      status: exempt
+      reason: Backends are managed through the gateway management API only; no portal or console page creates or deploys them.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/core/backend_management.feature
+          scenario: "A change to a Backend reaches the API that routes to it by <chosen by>, without changing the API"
+  - id: GWBE-017
+    title: "Deploy an API whose targetUpstream names a Backend that does not exist; it deploys, and its requests get the policy engine's 503 (error Service Unavailable, error_id equal to the x-error-id header) instead of the API's main upstream; once the Backend is created its requests get 202 from the Backend's own endpoint, with no change to the API."
+    priority: P0
+    ui:
+      status: exempt
+      reason: Backends are managed through the gateway management API only; no portal or console page creates or deploys them.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/core/backend_management.feature
+          scenario: "A targetUpstream that names a Backend not created yet gets 503 until the Backend exists"

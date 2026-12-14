@@ -4658,3 +4658,21 @@ func TestADeletedBackendLeavesNoDumpExpectation(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, map[string]bool{"orders-mcp": false}, v)
 }
+
+// The controller's config dump lists APIs, so a Backend no API names yet never appears in it:
+// creating or updating one sets no expectation, where creating any other resource does.
+func TestACreatedBackendSetsNoDumpExpectation(t *testing.T) {
+	ctx := tcontext.WithLocal(
+		tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"),
+	)
+	expectCreatedInDump(ctx, collBackends, "orders-eu")
+	_, set := tcontext.Get(ctx, keyDumpExpectations)
+	require.False(t, set, "a Backend was expected in the config dump")
+
+	expectCreatedInDump(ctx, collMCPProxies, "orders-mcp")
+	expectCreatedInDump(ctx, collMCPProxies, "")
+	v, ok := tcontext.Get(ctx, keyDumpExpectations)
+	require.True(t, ok)
+	require.Equal(t, map[string]bool{"orders-mcp": true}, v)
+}

@@ -21,6 +21,7 @@ package apcli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -525,6 +526,35 @@ func TestDeployFromTemplateAppliesABackendAndRegistersItForCleanup(t *testing.T)
 	}
 	require.Equal(t, []string{"orders"}, registered)
 	require.Equal(t, cleanup.KindBackend, s.deployed["backend/orders"])
+}
+
+// The CLI has no command that deletes a Backend. When an applied Backend can't be registered for
+// the sweep, the step says it stays on the gateway instead of running a delete command that
+// doesn't exist; for a kind the CLI can delete, it runs that command.
+func TestRegistrationFailedDoesNotRunACLIDeleteForABackend(t *testing.T) {
+	ctx, _ := testContext(t)
+	cliPath := fakeCLI(t)
+	t.Setenv(EnvBinary, cliPath)
+	s := &Steps{topo: &runtime.Topology{}, featureRoot: t.TempDir(), deployed: map[string]cleanup.Kind{}}
+	session, err := s.ensureSession(ctx)
+	require.NoError(t, err)
+	calls := func() string {
+		data, readErr := os.ReadFile(filepath.Join(session.Home(), "calls.log"))
+		if readErr != nil {
+			return ""
+		}
+		return string(data)
+	}
+	cause := errors.New("no registry")
+
+	err = s.registrationFailed(ctx, "Backend", cliResources["Backend"], "orders", cause)
+	require.ErrorIs(t, err, cause)
+	require.ErrorContains(t, err, "the CLI has no command that deletes it")
+	require.NotContains(t, calls(), "delete")
+
+	err = s.registrationFailed(ctx, "subscription", cliResources["subscription"], "sub-1", cause)
+	require.ErrorIs(t, err, cause)
+	require.Contains(t, calls(), "gateway subscription delete --id sub-1")
 }
 
 func TestCreatedID(t *testing.T) {

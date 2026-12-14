@@ -36,6 +36,7 @@ Feature: Global backend management
       | spec.timeout         | {"connect":"2s"}                                                |
       | spec.endpoints       | [{"url":"http://testbench:3000","weight":80},{"url":"http://testbench:3000","weight":20}] |
     Then the response status code should be 201
+    And the response header "Location" should match pattern "/backends/${CTX:backendName}$"
     And the JSON response field "status.id" should be "${CTX:backendName}"
     And the JSON response field "spec.basePath" should be "/v1"
 
@@ -97,6 +98,7 @@ Feature: Global backend management
       | spec.endpoints       | [{"url":"https://testbench:3443"},{"url":"http://testbench:3000"}] |
     Then the response status code should be 400
     And the response body should contain "spec.endpoints"
+    And the response body should contain "mixes https and http"
 
     When I create Backend from "resources/templates/backend.yaml" with values:
       | apiVersion           | ${CTX:backendSpecVersion}                 |
@@ -105,6 +107,16 @@ Feature: Global backend management
       | spec.endpoints       | [{"url":"http://testbench:3000"}]         |
     Then the response status code should be 400
     And the response body should contain "spec.basePath"
+
+    # The base path is put in front of the request path as it is, so it can't carry a query.
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion           | ${CTX:backendSpecVersion}                 |
+      | name                 | ${CTX:backendName}                       |
+      | spec.basePath        | /v1?tenant=a                              |
+      | spec.endpoints       | [{"url":"http://testbench:3000"}]         |
+    Then the response status code should be 400
+    And the response body should contain "spec.basePath"
+    And the response body should contain "only path characters are allowed"
 
     When I create Backend from "resources/templates/backend.yaml" with values:
       | apiVersion           | ${CTX:backendSpecVersion}                 |
@@ -294,6 +306,99 @@ Feature: Global backend management
     Then the response status code should be 200
     And the JSON response field "path" should be "/own/items"
 
+  # The Backend's endpoints tell the revisions apart by the status they answer: testbench:3000
+  # reflects the request with 200, and testbench:3002 answers /status/202 with 202. A status the
+  # earlier revision can't give is one the new revision served, with the API left as it was.
+  @GWBE-016
+  Scenario Outline: A change to a Backend reaches the API that routes to it by <chosen by>, without changing the API
+    Given I generate a unique resource name from "ep-update" and store it as "backendName"
+    And I generate a unique value from "backend-update-api" and store it as "apiName"
+    And I generate a unique API context from "/backend-update" and store it as "apiContext"
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion     | ${CTX:backendSpecVersion}         |
+      | name           | ${CTX:backendName}                |
+      | spec.basePath  | /before                           |
+      | spec.endpoints | [{"url":"http://testbench:3000"}] |
+    Then the response status code should be 201
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion       | ${CTX:gatewaySpecVersion}  |
+      | name             | ${CTX:apiName}             |
+      | spec.displayName | ${CTX:apiName}             |
+      | spec.version     | v1.0                       |
+      | spec.context     | ${CTX:apiContext}/$version |
+      | spec.upstream    | <upstream>                 |
+      | spec.operations  | <operations>               |
+    Then the response should be successful
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/202" until status 200
+    And the JSON response field "path" should be "/before/202"
+
+    # New endpoints and a new base path: a new revision of the Backend.
+    When I update Backend "${CTX:backendName}" from "resources/templates/backend.yaml" with values:
+      | apiVersion     | ${CTX:backendSpecVersion}         |
+      | name           | ${CTX:backendName}                |
+      | spec.basePath  | /status                           |
+      | spec.endpoints | [{"url":"http://testbench:3002"}] |
+    Then the response status code should be 200
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/202" until status 202
+
+    # And back, to a base path the first revision didn't have.
+    When I update Backend "${CTX:backendName}" from "resources/templates/backend.yaml" with values:
+      | apiVersion     | ${CTX:backendSpecVersion}         |
+      | name           | ${CTX:backendName}                |
+      | spec.basePath  | /after                            |
+      | spec.endpoints | [{"url":"http://testbench:3000"}] |
+    Then the response status code should be 200
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/202" until status 200
+    And the JSON response field "path" should be "/after/202"
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    When I delete the Backend "${CTX:backendName}"
+    Then the response status code should be 200
+
+    Examples:
+      | chosen by         | upstream                                 | operations |
+      | upstream.main.ref | {"main":{"ref":"${CTX:backendName}"}}    | [{"method":"GET","path":"/202"}] |
+      | targetUpstream    | {"main":{"url":"http://testbench:3000"}} | [{"method":"GET","path":"/202","policies":[{"name":"dynamic-endpoint","version":"v1","params":{"targetUpstream":"${CTX:backendName}"}}]}] |
+
+  # The API's main upstream reflects every request with 200. The Backend's endpoint answers
+  # /status/202 with 202, so a 202 is a request the Backend's own endpoint served.
+  @GWBE-017 @type:negative
+  Scenario: A targetUpstream that names a Backend not created yet gets 503 until the Backend exists
+    Given I generate a unique resource name from "ep-late" and store it as "backendName"
+    And I generate a unique value from "backend-late-api" and store it as "apiName"
+    And I generate a unique API context from "/backend-late" and store it as "apiContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}          |
+      | name                   | ${CTX:apiName}                      |
+      | spec.displayName       | ${CTX:apiName}                      |
+      | spec.version           | v1.0                                |
+      | spec.context           | ${CTX:apiContext}/$version          |
+      | spec.upstream.main.url | http://testbench:3000               |
+      | spec.operations        | [{"method":"GET","path":"/202","policies":[{"name":"dynamic-endpoint","version":"v1","params":{"targetUpstream":"${CTX:backendName}"}}]}] |
+    Then the response should be successful
+
+    # The request fails closed: it never falls back to the API's main upstream. The reply is the
+    # policy engine's own, whose body carries the same error ID as the x-error-id header.
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/202" until status 503
+    And the response header "x-error-id" should exist
+    And I store the response header "x-error-id" as "errorId"
+    And the JSON response field "error" should be "Service Unavailable"
+    And the JSON response field "error_id" should be "${CTX:errorId}"
+
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion     | ${CTX:backendSpecVersion}         |
+      | name           | ${CTX:backendName}                |
+      | spec.basePath  | /status                           |
+      | spec.endpoints | [{"url":"http://testbench:3002"}] |
+    Then the response status code should be 201
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/202" until status 202
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    When I delete the Backend "${CTX:backendName}"
+    Then the response status code should be 200
+
   @GWBE-008 @type:negative
   Scenario: A templated Backend is checked when saved, and an API that names it without a key gets 503
     Given I generate a unique resource name from "ep-env" and store it as "backendName"
@@ -410,6 +515,66 @@ Feature: Global backend management
     And the response body should contain "spec.upstream.main.ref"
     When I send a "GET" request to "${CTX:apiContext}/v1.0/items"
     Then the response status code should be 200
+
+    When I delete the API "${CTX:apiName}"
+    Then the response should be successful
+    When I delete the Backend "${CTX:backendName}"
+    Then the response status code should be 200
+
+  # The sandbox Backend's endpoint answers /status/202 with 202, and the main upstream reflects
+  # every request with 200, so the status says which of the two served the request.
+  @GWBE-015 @type:negative
+  Scenario: An API's sandbox upstream refers to a Backend, which serves only sandbox requests and is held by the API
+    Given I generate a unique resource name from "ep-sandbox" and store it as "backendName"
+    And I generate a unique value from "backend-sandbox-api" and store it as "apiName"
+    And I generate a unique API context from "/backend-sandbox" and store it as "apiContext"
+    And I generate a unique resource name from "backend-sandbox" and store it as "sandboxLabel"
+
+    # A sandbox ref that names no Backend is refused like a main one, and nothing is deployed.
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion                | ${CTX:gatewaySpecVersion}          |
+      | name                      | ${CTX:apiName}                      |
+      | spec.displayName          | ${CTX:apiName}                      |
+      | spec.version              | v1.0                                |
+      | spec.context              | ${CTX:apiContext}/$version          |
+      | spec.vhosts.sandbox       | ${CTX:sandboxLabel}.example         |
+      | spec.upstream.main.url    | http://testbench:3000               |
+      | spec.upstream.sandbox.ref | ${CTX:backendName}                  |
+      | spec.operations           | [{"method":"GET","path":"/202"}]    |
+    Then the response status code should be 400
+    And the response body should contain "spec.upstream.sandbox.ref"
+    And the response body should contain "no Backend named '${CTX:backendName}' exists"
+
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion     | ${CTX:backendSpecVersion}         |
+      | name           | ${CTX:backendName}                |
+      | spec.basePath  | /status                           |
+      | spec.endpoints | [{"url":"http://testbench:3002"}] |
+    Then the response status code should be 201
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion                | ${CTX:gatewaySpecVersion}          |
+      | name                      | ${CTX:apiName}                      |
+      | spec.displayName          | ${CTX:apiName}                      |
+      | spec.version              | v1.0                                |
+      | spec.context              | ${CTX:apiContext}/$version          |
+      | spec.vhosts.sandbox       | ${CTX:sandboxLabel}.example         |
+      | spec.upstream.main.url    | http://testbench:3000               |
+      | spec.upstream.sandbox.ref | ${CTX:backendName}                  |
+      | spec.operations           | [{"method":"GET","path":"/202"}]    |
+    Then the response should be successful
+
+    # Production requests keep the main upstream.
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/202" until status 200
+    And the JSON response field "path" should be "/202"
+    # Sandbox requests reach the Backend.
+    When I set request host to "${CTX:sandboxLabel}.example"
+    And I send a "GET" request to "${CTX:apiContext}/v1.0/202" until status 202
+    And I reset the request
+
+    When I delete the Backend "${CTX:backendName}"
+    Then the response status code should be 409
+    And the response body should contain "${CTX:apiName}"
+    And the response body should contain "spec.upstream.sandbox.ref"
 
     When I delete the API "${CTX:apiName}"
     Then the response should be successful
