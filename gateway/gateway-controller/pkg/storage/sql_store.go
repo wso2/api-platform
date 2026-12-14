@@ -3489,9 +3489,12 @@ func (s *sqlStore) UpdateSubscriptionPlan(plan *models.SubscriptionPlan) error {
 // conditionsColumn encodes a plan's conditions for the conditions column, a binary column (BYTEA,
 // BLOB, VARBINARY) like the budgets' configuration: NULL when the plan has none recorded (synced
 // before conditions), else a JSON array as bytes.
-func conditionsColumn(conditions []models.SubscriptionPlanCondition) (any, error) {
+//
+// NULL is a nil []byte, not an untyped nil: SQL Server takes an untyped nil as an NVARCHAR NULL and
+// refuses to convert it to VARBINARY(MAX).
+func conditionsColumn(conditions []models.SubscriptionPlanCondition) ([]byte, error) {
 	if conditions == nil {
-		return nil, nil
+		return []byte(nil), nil
 	}
 	data, err := json.Marshal(conditions)
 	if err != nil {
@@ -3500,9 +3503,10 @@ func conditionsColumn(conditions []models.SubscriptionPlanCondition) (any, error
 	return data, nil
 }
 
-// parseConditionsColumn decodes the conditions column; NULL stays nil.
+// parseConditionsColumn decodes the conditions column; NULL (or empty) stays nil.
 func parseConditionsColumn(column []byte) ([]models.SubscriptionPlanCondition, error) {
-	if column == nil {
+	// A driver may give an empty value back for a NULL written as a nil []byte.
+	if len(column) == 0 {
 		return nil, nil
 	}
 	conditions := []models.SubscriptionPlanCondition{}
