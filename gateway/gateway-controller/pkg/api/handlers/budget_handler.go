@@ -73,7 +73,7 @@ func (s *APIServer) CreateBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stored, err := s.budgetService.Create(budget.CreateParams{Body: body, ContentType: r.Header.Get("Content-Type"), CorrelationID: middleware.GetCorrelationID(r), Logger: log})
+	stored, err := s.budgetService.Create(budget.CreateParams{Body: body, ContentType: r.Header.Get("Content-Type"), CorrelationID: middleware.GetCorrelationID(r), Actor: actorFromRequest(r), Logger: log})
 	if err != nil {
 		if storage.IsConflictError(err) {
 			httputil.WriteJSON(w, http.StatusConflict, budgetConflictResponse(err))
@@ -146,7 +146,7 @@ func (s *APIServer) UpdateBudget(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 
-	cfg, err := s.budgetService.Update(budget.UpdateParams{Name: id, Body: body, ContentType: r.Header.Get("Content-Type"), CorrelationID: middleware.GetCorrelationID(r), Logger: log})
+	cfg, err := s.budgetService.Update(budget.UpdateParams{Name: id, Body: body, ContentType: r.Header.Get("Content-Type"), CorrelationID: middleware.GetCorrelationID(r), Actor: actorFromRequest(r), Logger: log})
 	if err != nil {
 		writeBudgetError(w, log, "update", err)
 		return
@@ -162,7 +162,7 @@ func (s *APIServer) DeleteBudget(w http.ResponseWriter, r *http.Request, id stri
 	}
 	log := middleware.GetLogger(r, s.logger)
 
-	if err := s.budgetService.Delete(id, middleware.GetCorrelationID(r), log); err != nil {
+	if err := s.budgetService.Delete(id, middleware.GetCorrelationID(r), actorFromRequest(r), log); err != nil {
 		writeBudgetError(w, log, "delete", err)
 		return
 	}

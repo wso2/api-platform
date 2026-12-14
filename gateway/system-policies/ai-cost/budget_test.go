@@ -1166,3 +1166,81 @@ func TestValuesChargedTogetherAreChargedOncePerRequest(t *testing.T) {
 		t.Fatalf("the shared value was charged %v for one request of cost 1, want 1", got)
 	}
 }
+
+// The policy engine finds the method by this signature (kernel.responseAbortedPolicy).
+var _ interface {
+	OnResponseAborted(shared *policy.SharedContext, responseStatus int)
+} = (*BudgetSystemPolicy)(nil)
+
+// A request whose response never ended (the client left) published no cost: it is counted as unpriced,
+// once, and charged nothing.
+func TestAnAbortedResponseIsCountedAsUnpricedOnce(t *testing.T) {
+	p, _, _ := testPolicy(t, budgetBody("all", testBudgetUUID, "1", "day", "block", allProviders, nil))
+	req := call{provider: "openai"}.context()
+	p.OnRequestHeaders(context.Background(), req, nil)
+
+	p.OnResponseAborted(req.SharedContext, 0)
+	p.OnResponseAborted(req.SharedContext, 0)
+
+	key := spendKey{"all", sharedUsage, periodStart(periodDay, wednesdayNoon)}
+	if p.tracker.spentIn(key) != 0 || p.tracker.unpricedIn(key) != 1 {
+		t.Fatalf("spent %v unpriced %d, want 0 and 1", p.tracker.spentIn(key), p.tracker.unpricedIn(key))
+	}
+}
+
+// A request already charged when its response ended is not counted again.
+func TestAnAbortedCallAfterTheChargeChangesNothing(t *testing.T) {
+	p, _, _ := testPolicy(t, budgetBody("all", testBudgetUUID, "10", "day", "block", allProviders, nil))
+	req := call{provider: "openai"}.context()
+	p.OnRequestHeaders(context.Background(), req, nil)
+	req.Metadata[metadataLLMCost] = "1"
+	req.Metadata[metadataLLMCostStatus] = costStatusCalculated
+	p.OnResponseBodyChunk(context.Background(), &policy.ResponseStreamContext{SharedContext: req.SharedContext}, &policy.StreamBody{EndOfStream: true}, nil)
+
+	p.OnResponseAborted(req.SharedContext, 200)
+
+	key := spendKey{"all", sharedUsage, periodStart(periodDay, wednesdayNoon)}
+	if p.tracker.spentIn(key) != 1 || p.tracker.unpricedIn(key) != 0 {
+		t.Fatalf("spent %v unpriced %d, want 1 and 0", p.tracker.spentIn(key), p.tracker.unpricedIn(key))
+	}
+}
+
+// An error answer stores nothing, as charge does for one that ended; so does a request no budget
+// covered and the cost stats do not count.
+func TestAnAbortedErrorResponseOrAnUncountedRequestStoresNothing(t *testing.T) {
+	p, _, _ := testPolicy(t, budgetBody("all", testBudgetUUID, "1", "day", "block", allProviders, nil))
+	key := spendKey{"all", sharedUsage, periodStart(periodDay, wednesdayNoon)}
+
+	failed := call{provider: "openai"}.context()
+	p.OnRequestHeaders(context.Background(), failed, nil)
+	p.OnResponseAborted(failed.SharedContext, 502)
+	if p.tracker.unpricedIn(key) != 0 {
+		t.Fatalf("an error answer counted %d unpriced", p.tracker.unpricedIn(key))
+	}
+
+	never := &policy.SharedContext{Metadata: map[string]any{}}
+	p.OnResponseAborted(never, 0)
+	p.OnResponseAborted(nil, 0)
+	if p.tracker.unpricedIn(key) != 0 {
+		t.Fatalf("a request that was never admitted counted %d unpriced", p.tracker.unpricedIn(key))
+	}
+}
+
+// With cost stats on, an aborted request is counted in them as one whose usage is unavailable, with or
+// without a budget covering it.
+func TestAnAbortedResponseIsCountedInTheCostStats(t *testing.T) {
+	p, _, _ := testPolicy(t)
+	mem := counters.NewMemory()
+	p.tracker = newTracker(mem)
+	p.apiKeyName = func(_, _ string) string { return "ci-key" }
+	req := call{provider: "openai", apiKey: "hash-1", params: map[string]any{paramCostStats: true}}.context()
+	p.OnRequestHeaders(context.Background(), req, map[string]any{paramCostStats: true})
+
+	p.OnResponseAborted(req.SharedContext, 0)
+	p.OnResponseAborted(req.SharedContext, 0)
+
+	who := map[string]string{costLabelAPIKey: "ci-key", costLabelLLMProvider: "openai"}
+	if total, _ := mem.Total(costKey(namespaceCostUsageUnavailable, who)); total != 1 {
+		t.Fatalf("%s counted %v, want 1", namespaceCostUsageUnavailable, total)
+	}
+}

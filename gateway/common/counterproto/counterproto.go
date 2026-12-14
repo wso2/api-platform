@@ -34,7 +34,6 @@ package counterproto
 import (
 	"encoding/json"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -142,6 +141,11 @@ type SyncRequest struct {
 	Counters map[string]Counter `json:"counters"`
 }
 
+// MaxAdd is the largest amount one sync request adds to one counter, which is the sum of the
+// engine's Add calls since its last sync request: far above any spend or request count, and
+// low enough that a total stays finite.
+const MaxAdd = 1e12
+
 // Counter is what a request says about one counter.
 type Counter struct {
 	// Add is what is new since the last counted request; 0 only reads.
@@ -150,7 +154,8 @@ type Counter struct {
 
 // Parts splits a request into what a store is asked: the amounts to add, and the counters
 // to read back, those readBack allows. unreadable lists the keys that are not key texts.
-// Only an amount above zero is added; NaN, an infinity or a negative amount is ignored.
+// Only an amount above zero and up to MaxAdd is added; NaN, an infinity, a negative amount or
+// one above MaxAdd is ignored.
 func (r *SyncRequest) Parts(readBack func(Key) bool) (adds []Add, keys []Key, unreadable []string) {
 	for text, counter := range r.Counters {
 		key, ok := ParseKey(text)
@@ -158,7 +163,7 @@ func (r *SyncRequest) Parts(readBack func(Key) bool) (adds []Add, keys []Key, un
 			unreadable = append(unreadable, text)
 			continue
 		}
-		if counter.Add > 0 && !math.IsInf(counter.Add, 1) {
+		if counter.Add > 0 && counter.Add <= MaxAdd {
 			adds = append(adds, Add{Key: key, Delta: counter.Add})
 		}
 		if readBack(key) {

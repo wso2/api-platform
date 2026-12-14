@@ -1,3 +1,7 @@
+# Budgets on, so that budget changes are audited too.
+[ai_cost.budgets]
+enabled = true
+
 [controller.audit]
 enabled = true
 outputs = ["stdout", "file", "http"]
