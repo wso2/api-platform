@@ -3392,7 +3392,7 @@ func (s *sqlStore) GetSubscriptionPlanByID(id, gatewayID string) (*models.Subscr
 		WHERE uuid = ? AND gateway_id = ?
 	`
 	plan := &models.SubscriptionPlan{}
-	var conditions sql.NullString
+	var conditions []byte
 	err := s.queryRow(query, id, s.gatewayId).Scan(
 		&plan.ID, &plan.GatewayID, &plan.PlanName, &plan.BillingPlan,
 		&plan.StopOnQuotaReach, &plan.ThrottleLimitCount, &plan.ThrottleLimitUnit, &conditions,
@@ -3427,7 +3427,7 @@ func (s *sqlStore) ListSubscriptionPlans(gatewayID string) ([]*models.Subscripti
 	var list []*models.SubscriptionPlan
 	for rows.Next() {
 		plan := &models.SubscriptionPlan{}
-		var conditions sql.NullString
+		var conditions []byte
 		if err := rows.Scan(
 			&plan.ID, &plan.GatewayID, &plan.PlanName, &plan.BillingPlan,
 			&plan.StopOnQuotaReach, &plan.ThrottleLimitCount, &plan.ThrottleLimitUnit, &conditions,
@@ -3486,8 +3486,9 @@ func (s *sqlStore) UpdateSubscriptionPlan(plan *models.SubscriptionPlan) error {
 	return nil
 }
 
-// conditionsColumn encodes a plan's conditions for the conditions column: NULL when the plan has
-// none recorded (synced before conditions), else a JSON array.
+// conditionsColumn encodes a plan's conditions for the conditions column, a binary column (BYTEA,
+// BLOB, VARBINARY) like the budgets' configuration: NULL when the plan has none recorded (synced
+// before conditions), else a JSON array as bytes.
 func conditionsColumn(conditions []models.SubscriptionPlanCondition) (any, error) {
 	if conditions == nil {
 		return nil, nil
@@ -3496,16 +3497,16 @@ func conditionsColumn(conditions []models.SubscriptionPlanCondition) (any, error
 	if err != nil {
 		return nil, fmt.Errorf("failed to encode subscription plan conditions: %w", err)
 	}
-	return string(data), nil
+	return data, nil
 }
 
 // parseConditionsColumn decodes the conditions column; NULL stays nil.
-func parseConditionsColumn(column sql.NullString) ([]models.SubscriptionPlanCondition, error) {
-	if !column.Valid {
+func parseConditionsColumn(column []byte) ([]models.SubscriptionPlanCondition, error) {
+	if column == nil {
 		return nil, nil
 	}
 	conditions := []models.SubscriptionPlanCondition{}
-	if err := json.Unmarshal([]byte(column.String), &conditions); err != nil {
+	if err := json.Unmarshal(column, &conditions); err != nil {
 		return nil, fmt.Errorf("unreadable conditions: %w", err)
 	}
 	return conditions, nil

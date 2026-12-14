@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS model_endpoints (
 );
 
 -- subscription_plans.conditions: the plan's conditions as a JSON array; NULL for a plan synced before conditions.
-ALTER TABLE subscription_plans ADD COLUMN conditions TEXT;
+ALTER TABLE subscription_plans ADD COLUMN conditions BLOB;
 
 -- Budgets: spend limits on LLM traffic.
 -- configuration is the Budget kind as JSON; cp_updated_at is when the control plane

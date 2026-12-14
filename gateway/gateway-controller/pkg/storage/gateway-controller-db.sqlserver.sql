@@ -259,7 +259,7 @@ CREATE TABLE dbo.subscription_plans (
     throttle_limit_count INT,
     throttle_limit_unit NVARCHAR(64),
     -- The plan's conditions as a JSON array (added in schema version 8); NULL for a plan synced before conditions.
-    conditions NVARCHAR(MAX) NULL,
+    conditions VARBINARY(MAX) NULL,
     expiry_time DATETIME2(7),
     status NVARCHAR(20) NOT NULL CHECK(status IN ('ACTIVE', 'INACTIVE')) DEFAULT 'ACTIVE',
     created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),

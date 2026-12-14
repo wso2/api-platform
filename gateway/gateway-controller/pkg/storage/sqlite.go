@@ -226,7 +226,7 @@ func migrateSchemaV7ToV8(tx *sql.Tx) error {
 		return fmt.Errorf("failed to read the subscription_plans columns: %w", err)
 	}
 	if hasConditions == 0 {
-		if _, err := tx.Exec(`ALTER TABLE subscription_plans ADD COLUMN conditions TEXT`); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE subscription_plans ADD COLUMN conditions BLOB`); err != nil {
 			return fmt.Errorf("failed to add subscription_plans.conditions column: %w", err)
 		}
 	}
