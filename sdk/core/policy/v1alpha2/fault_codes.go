@@ -397,6 +397,16 @@ const (
 	// The URI counterpart of FaultCodeInvalidRequestBody and FaultCodeInvalidRequestHeader.
 	// Pair it with FaultTypeValidation and DirectionRequest.
 	FaultCodeInvalidRequestURI = "960005"
+	// FaultCodeModelNotFound is a request naming a model the gateway does not serve there —
+	// no deployed Model answers to the name on the endpoint that received it. The request was
+	// well formed, so it is not FaultCodeInvalidRequestBody; and it named a model rather than
+	// running out of them, so it is not FaultCodeNoModelAvailable. The failure is the
+	// caller's.
+	//
+	// The same code whether the model does not exist or exists but is not served on this
+	// endpoint, so the code cannot tell a caller which models exist. Pair it with
+	// FaultTypeRouting and DirectionRequest.
+	FaultCodeModelNotFound = "960006"
 )
 
 // Blocks a policy may allocate in.

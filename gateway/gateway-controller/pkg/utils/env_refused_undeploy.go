@@ -126,6 +126,10 @@ func replicaSyncEventType(kind string) (eventhub.EventType, bool) {
 		return eventhub.EventTypeMCPProxy, true
 	case models.KindAgent:
 		return eventhub.EventTypeAgent, true
+	case models.KindModel:
+		return eventhub.EventTypeModel, true
+	case models.KindModelEndpoint:
+		return eventhub.EventTypeModelEndpoint, true
 	default:
 		return "", false
 	}
