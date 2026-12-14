@@ -36,6 +36,12 @@ import (
 // cluster names and arrive in request values, so nothing outside this set is accepted.
 var backendNameRegex = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
+// backendBasePathRegex is the Backend's basePath rule: the shared upstream basePath rule, with its
+// last character also limited to path characters. The shared rule's last character may be
+// anything but '/', so it accepts '?' and '#'; the engine prefixes the basePath to the request's
+// path and query, so "/a?" would turn the rest of the path into query data.
+var backendBasePathRegex = regexp.MustCompile(`^/[a-zA-Z0-9\-._~!$&'()*+,;=:@%/]*[a-zA-Z0-9\-._~!$&'()*+,;=:@%]$`)
+
 const (
 	backendNameMinLength        = 3
 	backendNameMaxLength        = 40
@@ -191,6 +197,11 @@ func (v *BackendValidator) Validate(backend *api.BackendRequest) []ValidationErr
 			continue // the template error above already names the problem
 		}
 		errs = append(errs, e)
+	}
+	// A basePath the shared rule refused already has its error.
+	if bp := checked.Spec.BasePath; bp != nil && upstreamBasePathRegex.MatchString(*bp) && !backendBasePathRegex.MatchString(*bp) {
+		errs = append(errs, ValidationError{Field: "spec.basePath",
+			Message: "Invalid basePath (only path characters are allowed; '?', '#' and spaces are not)"})
 	}
 	errs = append(errs, validateBackendSchemes(checked.Spec.Endpoints)...)
 	for _, e := range validateBackendHostnames(checked.Spec.Endpoints) {

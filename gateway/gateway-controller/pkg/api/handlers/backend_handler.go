@@ -288,7 +288,9 @@ const certificateReferencesSuffix = "; remove those references first"
 // certificateDeleteConflict adds the global Backends that name the certificate in their tls
 // block (as their identity when identity is true, else in trustedCAs) to the answer of the
 // deployed-API check (apiResp, apiStatus, apiBlocked), so one 409 lists every reference. A
-// failed check is answered as it is.
+// failed check is answered as it is. When the Backends cannot be read, a 409 the API check
+// already found still answers, so the caller keeps the API references to remove; without one
+// the delete fails closed with 500.
 func (s *APIServer) certificateDeleteConflict(certName string, identity bool,
 	apiResp api.ErrorResponse, apiStatus int, apiBlocked bool) (api.ErrorResponse, int, bool) {
 	if apiBlocked && apiStatus != http.StatusConflict {
@@ -301,6 +303,9 @@ func (s *APIServer) certificateDeleteConflict(certName string, identity bool,
 		if names, errs, err = s.backendCertificateReferences(certName, identity); err != nil {
 			s.logger.Error("Failed to read global backends for certificate referential-integrity check",
 				slog.String("certificate", certName), slog.Any("error", err))
+			if apiBlocked {
+				return apiResp, http.StatusConflict, true
+			}
 			return api.ErrorResponse{Status: "error", Message: "Failed to verify certificate references"},
 				http.StatusInternalServerError, true
 		}
