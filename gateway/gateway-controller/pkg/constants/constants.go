@@ -167,6 +167,10 @@ const (
 	// rules, so it enforces nothing on its own; the gateway health routes enable it per
 	// route to admit only router.health.allowed_clients.
 	RBACFilterName = "envoy.filters.http.rbac"
+	// LuaFilterName is the Lua HTTP filter that applies the path, host and method rewrites
+	// the policy engine leaves in ext_proc dynamic metadata. A route that skips the policy
+	// engine turns it off per route under this name.
+	LuaFilterName = "envoy.filters.http.lua"
 	// GatewayHealthClientsPolicyName names the RBAC policy on the gateway health routes.
 	GatewayHealthClientsPolicyName = "health-clients"
 
