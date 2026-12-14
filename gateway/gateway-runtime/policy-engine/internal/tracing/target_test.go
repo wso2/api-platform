@@ -21,9 +21,18 @@ package tracing
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"log/slog"
+	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,6 +45,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -245,11 +255,11 @@ func (c *authCollector) exports() []string {
 }
 
 // serveCollector serves c on a local port and returns its address.
-func serveCollector(t *testing.T, c *authCollector) string {
+func serveCollector(t *testing.T, c *authCollector, opts ...grpc.ServerOption) string {
 	t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(opts...)
 	coltracepb.RegisterTraceServiceServer(srv, c)
 	go func() { _ = srv.Serve(lis) }()
 	t.Cleanup(srv.Stop)
@@ -273,4 +283,49 @@ func TestTargetSendsItsKeyAndNotTheConfigFilesKey(t *testing.T) {
 	exportOne(t, target)
 
 	assert.Equal(t, []string{"Bearer " + key, ""}, coll.exports())
+}
+
+// selfSignedCert is a certificate for 127.0.0.1 made per run, and a file holding it as a CA.
+func selfSignedCert(t *testing.T) (tls.Certificate, string) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "collector"},
+		NotBefore:             time.Now().Add(-time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	require.NoError(t, err)
+	file := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}, file
+}
+
+// An https target trusts the CA the environment names, and an http target stays plaintext
+// with that CA set.
+func TestTargetUsesTheEnvironmentsCAForHTTPS(t *testing.T) {
+	cert, caFile := selfSignedCert(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE", caFile)
+	overTLS, plain := &authCollector{}, &authCollector{}
+	tlsAddr := serveCollector(t, overTLS, grpc.Creds(credentials.NewServerTLSFromCert(&cert)))
+	plainAddr := serveCollector(t, plain)
+	key := "test-" + rand.Text()
+
+	target := NewTarget()
+	target.useFallback(&fakeExporter{})
+	t.Cleanup(func() { _ = target.Shutdown(context.Background()) })
+	target.Set("https://"+tlsAddr, key)
+	exportOne(t, target)
+	target.Set("http://"+plainAddr, key)
+	exportOne(t, target)
+
+	assert.Equal(t, []string{"Bearer " + key}, overTLS.exports())
+	assert.Equal(t, []string{"Bearer " + key}, plain.exports())
 }

@@ -20,7 +20,6 @@ package tracing
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -31,7 +30,7 @@ import (
 
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // retireTimeout bounds how long a replaced exporter may finish its exports.
@@ -182,27 +181,24 @@ func (t *Target) Shutdown(ctx context.Context) error {
 	return err
 }
 
-// newTargetExporter is an OTLP/gRPC exporter to endpoint, plaintext for http:// and TLS with
-// the system roots for https://, sending token as a bearer token. Its headers replace any
-// from OTEL_EXPORTER_OTLP_TRACES_HEADERS, so the config file's key never goes to it.
+// newTargetExporter is an OTLP/gRPC exporter to endpoint, sending token as a bearer token.
+// http:// is plaintext and https:// is TLS, whatever OTEL_EXPORTER_OTLP_* says; TLS uses the
+// exporter's defaults, so the CA and client certificate the environment names apply. Its
+// headers replace any from OTEL_EXPORTER_OTLP_TRACES_HEADERS, so the config file's key never
+// goes to it.
 func newTargetExporter(endpoint, token string) (sdktrace.SpanExporter, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil || u.Hostname() == "" || u.Port() == "" {
-		return nil, fmt.Errorf("the endpoint is not an http(s)://host:port address")
-	}
-	opts := []otlptracegrpc.Option{otlptracegrpc.WithEndpoint(u.Host)}
-	switch u.Scheme {
-	case "http":
-		opts = append(opts, otlptracegrpc.WithInsecure())
-	case "https":
-		opts = append(opts, otlptracegrpc.WithTLSCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})))
-	default:
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.Port() == "" {
 		return nil, fmt.Errorf("the endpoint is not an http(s)://host:port address")
 	}
 	headers := map[string]string{}
 	if token != "" {
 		headers["authorization"] = "Bearer " + token
 	}
-	opts = append(opts, otlptracegrpc.WithHeaders(headers))
+	opts := []otlptracegrpc.Option{otlptracegrpc.WithEndpointURL(endpoint), otlptracegrpc.WithHeaders(headers)}
+	if u.Scheme == "http" {
+		// The environment's CA would otherwise turn TLS on
+		opts = append(opts, otlptracegrpc.WithTLSCredentials(insecure.NewCredentials()))
+	}
 	return otlptracegrpc.New(context.Background(), opts...)
 }
