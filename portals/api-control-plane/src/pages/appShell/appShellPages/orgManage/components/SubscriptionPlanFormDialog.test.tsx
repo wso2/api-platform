@@ -1323,6 +1323,20 @@ describe('SubscriptionPlanFormDialog conditions', () => {
     expect(screen.getByRole('button', { name: 'Add plan' })).toBeEnabled();
   });
 
+  it('refuses a name longer than the Platform API accepts', async () => {
+    const { user } = setup();
+
+    await user.click(screen.getByLabelText(/Plan name/));
+    await user.paste('x'.repeat(129));
+
+    expect(screen.getByText('Use at most 128 characters (129 now).')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add plan' })).toBeDisabled();
+
+    await user.keyboard('{Backspace}');
+    expect(screen.queryByText(/Use at most 128 characters/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add plan' })).toBeEnabled();
+  });
+
   it('refuses a description longer than the Platform API keeps', async () => {
     const { user } = setup();
 
