@@ -61,7 +61,7 @@ Resolution semantics:
 
 ### `ap gateway apply`
 
-Creates or updates a gateway resource (REST API, GraphQL API, MCP proxy, LLM provider, LLM proxy) from a YAML or JSON file. The command reads `kind` and `metadata.name` from the file, checks whether the resource already exists, and then creates (`POST`) or updates (`PUT`) it.
+Creates or updates a gateway resource (REST API, GraphQL API, MCP proxy, LLM provider, LLM proxy, budget) from a YAML or JSON file. The command reads `kind` and `metadata.name` from the file, checks whether the resource already exists, and then creates (`POST`) or updates (`PUT`) it.
 
 ```shell
 ap gateway apply --file <path> [--platform <platform>] [--gateway <display-name>]
@@ -77,9 +77,9 @@ ap gateway apply -f mcp-proxy.yaml --platform eu --gateway prod
 
 Notes:
 
-- Supported kinds: `RestApi`, `Mcp`, `LlmProvider`, `LlmProxy`, and `GraphQLApi`.
+- Supported kinds: `RestApi`, `Mcp`, `LlmProvider`, `LlmProxy`, `GraphQLApi`, and `Budget`.
 - JSON input is converted to YAML before being sent.
-- Ready-to-use sample CRs live in [`gateway/examples`](../../../gateway/examples): [`sample-echo-api.yaml`](../../../gateway/examples/sample-echo-api.yaml) and [`petstore-api.yaml`](../../../gateway/examples/petstore-api.yaml) (`RestApi`), [`mcp-proxy.yaml`](../../../gateway/examples/mcp-proxy.yaml) (`Mcp`), and [`countries-graphql-api.yaml`](../../../gateway/examples/countries-graphql-api.yaml) and [`blog-graphql-api.yaml`](../../../gateway/examples/blog-graphql-api.yaml) (`GraphQLApi`).
+- Ready-to-use sample CRs live in [`gateway/examples`](../../../gateway/examples): [`sample-echo-api.yaml`](../../../gateway/examples/sample-echo-api.yaml) and [`petstore-api.yaml`](../../../gateway/examples/petstore-api.yaml) (`RestApi`), [`mcp-proxy.yaml`](../../../gateway/examples/mcp-proxy.yaml) (`Mcp`), [`countries-graphql-api.yaml`](../../../gateway/examples/countries-graphql-api.yaml) and [`blog-graphql-api.yaml`](../../../gateway/examples/blog-graphql-api.yaml) (`GraphQLApi`), and [`budget.yaml`](../../../gateway/examples/budget.yaml) (`Budget`).
 
 ## REST API Commands
 
@@ -658,6 +658,78 @@ Example:
 
 ```shell
 ap gateway subscription delete --id sub-1
+```
+
+## Budget Commands
+
+These commands manage AI cost budgets using the `/budgets` management endpoints. The gateway needs budgets turned on (`[ai_cost.budgets] enabled = true`); see [AI cost management](../../gateway/ai-cost-management.md). Create or update a budget with `ap gateway apply --file <budget.yaml>`.
+
+### `ap gateway budget list`
+
+Lists budgets on the gateway.
+
+```shell
+ap gateway budget list [--platform <platform>] [--gateway <display-name>]
+```
+
+Examples:
+
+```shell
+ap gateway budget list
+ap gateway budget list --platform eu --gateway prod
+```
+
+Behavior:
+
+- Prints a table with `ID`, `AMOUNT_USD`, `PERIOD`, `ACTION`, `SPLIT_BY`, `STATUS`, and `SPENT_USD` (the current period).
+- For a budget with `splitBy`, `AMOUNT_USD` is the limit of each value and `SPENT_USD` is the total of all of them; `ap gateway budget usage` shows each one.
+
+### `ap gateway budget get`
+
+Gets a budget by ID, without its `status` block, so the output can be applied again.
+
+```shell
+ap gateway budget get --id <budget-id> [--format yaml|json] [--platform <platform>] [--gateway <display-name>]
+```
+
+Examples:
+
+```shell
+ap gateway budget get --id openai-daily
+ap gateway budget get --id openai-daily --format json
+```
+
+### `ap gateway budget usage`
+
+Shows what a budget has spent in its current period, one entry for each value its limit is split by.
+
+```shell
+ap gateway budget usage --id <budget-id> [--limit <number>] [--offset <number>] [--platform <platform>] [--gateway <display-name>]
+```
+
+Examples:
+
+```shell
+ap gateway budget usage --id openai-daily
+ap gateway budget usage --id per-key-daily --limit 100 --offset 100
+```
+
+Notes:
+
+- The gateway returns 20 entries by default, and at most 100.
+
+### `ap gateway budget delete`
+
+Deletes a budget by ID.
+
+```shell
+ap gateway budget delete --id <budget-id> [--platform <platform>] [--gateway <display-name>]
+```
+
+Examples:
+
+```shell
+ap gateway budget delete --id openai-daily
 ```
 
 ## Image Commands

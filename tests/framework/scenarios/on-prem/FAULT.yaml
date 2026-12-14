@@ -320,3 +320,14 @@ scenarios:
       refs:
         - feature: suites/it/features/ai-workspace-gateway/llm/llm_openai_compatible_errors_disabled.feature
           scenario: "A rate-limit rejection keeps the rate limiter's own body"
+  - id: FAULT-029
+    title: "Send a request naming no model, then one naming a model the endpoint does not serve, to a model endpoint with fault policies; 400 and 404 rendered by the endpoint's error-response-formatter entry with the endpoint's own fault code (960001, 960006), type and message."
+    priority: P1
+    ui:
+      status: exempt
+      reason: Fault policies are declared on the gateway model endpoint definition; no portal journey invokes gateway traffic.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/ai-workspace-gateway/models/model_gateway.feature
+          scenario: "An endpoint's fault policies see the code and message of the errors it answers itself"

@@ -183,6 +183,7 @@ All configurable values are documented in `values.yaml`. Component blocks are fu
 - `gateway.controller.upstreamCerts.*` – Custom CA certificates for upstream backend TLS verification.
 - `gateway.config.policy_engine.*` – policy engine configuration including xDS client settings and admin API.
 - `gateway.config.api_key` / `gateway.config.subscriptions` – API-key policy tuning (length/algorithm/issuer) and opt-in application-subscription validation.
+- `gateway.config.controller.audit` – audit records of management API changes (off by default) and their `stdout`/`file`/`http` outputs. The `file` output gets its own emptyDir (`gateway.controller.auditLogVolume`) and its `path` must sit under that mount; an `http` auth credential must be an `{{ env "NAME" "" }}` token with an empty default, or the render fails; inject the variable through `gateway.controller.deployment.extraEnv`. The gateway runtime reads the same config, and a `{{ file }}` token or a token it cannot resolve fails it.
 - `gateway.<component>.deployment.podSecurityContext` / `securityContext` – pod and container security contexts, rendered as given (empty by default).
 - `openshift.*` – OpenShift support, rendered only when `openshift.enabled=true`: an optional Route to the management API (`openshift.routes.managementApi`, off by default, edge termination). That Route fails at install time while `gateway.config.controller.auth` still has the chart's default `admin` password, or no authentication (no basic auth users and IDP off). The chart does not create Routes for API traffic, because the hostnames the gateway runtime serves come from the virtual hosts configured in `gateway.config.router.vhosts` and in each API definition. Create a Route to the `<release>-gateway-runtime` Service for each hostname you use.
 
@@ -231,12 +232,18 @@ there as well.
 | Control-plane token | `gateway.controller.controlPlane.token.{source,secretName,key,mountPath}` | `/secrets/gateway-controller/controlplane` |
 | PostgreSQL password | `gateway.controller.postgres.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/postgres` |
 | SQL Server password | `gateway.controller.sqlserver.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/sqlserver` |
-| Redis password (shared counters, when `gateway.config.counters.redis.enabled`) | `gateway.controller.redis.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/redis` |
+| Redis password (when `gateway.config.redis.enabled`) | `gateway.controller.redis.passwordSecretRef.{source,name,key,mountPath}` | `/secrets/gateway-controller/redis` |
 
 The gateway runtime connects to the same Redis, so it gets the Redis password too: as the same env
 var, or, with `source=file`, mounted at `/secrets/gateway-runtime/redis/<key>`. In that case
 `config.toml` carries the runtime's `{{ file }}` token and `controller-secrets.toml` replaces it
 for the controller.
+
+For TLS to Redis, set `gateway.config.redis.tls.enabled`. A CA file (`ca_file`, for a Redis with a
+private CA) or a client certificate (`cert_file` and `key_file`) is read by both the controller
+and the runtime: mount it at the same path in both, with
+`gateway.controller.deployment.extraVolumes`/`extraVolumeMounts` and
+`gateway.gatewayRuntime.deployment.extraVolumes`/`extraVolumeMounts`.
 
 All gateways of one organization must use the same Redis: a budget's limit is enforced on the
 totals in Redis, so separate Redis servers would each allow the whole limit.

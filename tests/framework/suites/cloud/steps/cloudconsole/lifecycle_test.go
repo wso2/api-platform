@@ -3906,7 +3906,7 @@ func (p *starterPlatform) handler(t *testing.T) http.HandlerFunc {
 				status = "failed"
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": strings.TrimPrefix(r.URL.Path, "/managed-api-portals/"), "status": status})
-		case r.Method == http.MethodGet && slices.Contains([]string{"/projects", "/environments", "/secrets", "/service-accounts", "/rest-apis", "/graphql-apis", "/subscription-plans", "/self-hosted-gateways"}, r.URL.Path):
+		case r.Method == http.MethodGet && slices.Contains([]string{"/projects", "/environments", "/secrets", "/service-accounts", "/rest-apis", "/graphql-apis", "/subscription-plans", "/self-hosted-gateways", "/gateway-custom-policies"}, r.URL.Path):
 			// What the finalizer reads: this organisation holds none of it.
 			_ = json.NewEncoder(w).Encode(map[string]any{"list": []map[string]any{}})
 		default:
@@ -12888,14 +12888,18 @@ func TestFieldMatchesAnAnchoredPattern(t *testing.T) {
 	steps, ctx, _, _ := cloudSteps(t, nil)
 	publishedResponse(t, steps, ctx, http.StatusCreated, `{"id":"0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b","n":1,"total":12,"page":{"x":1}}`)
 	uuid := "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
-	require.NoError(t, steps.assertFieldMatches(ctx, "id", uuid))
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "id", "[0-9a-f]{8}"), "does not match", "the pattern must match the whole value")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "n", uuid), "does not match")
-	require.NoError(t, steps.assertFieldMatches(ctx, "total", "([3-9]|[1-9][0-9]+)"), "a number is matched as it is written")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "n", "([3-9]|[1-9][0-9]+)"), "does not match")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "page", ".*"), "has no text or number page")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "missing", uuid), "has no text or number missing")
-	require.ErrorContains(t, steps.assertFieldMatches(ctx, "id", "("), "invalid pattern")
+	require.NoError(t, steps.assertFieldMatches(ctx, "field", "id", uuid))
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "field", "id", "[0-9a-f]{8}"), "does not match", "the pattern must match the whole value")
+	require.NoError(t, steps.assertFieldMatches(ctx, "number", "total", "([3-9]|[1-9][0-9]+)"), "a number is matched as it is written")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "number", "n", "([3-9]|[1-9][0-9]+)"), "does not match")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "field", "total", ".*"), "has no text total", "a number is not text")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "number", "id", ".*"), "has no number id", "text is not a number")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "field", "page", ".*"), "has no text page")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "field", "missing", uuid), "has no text missing")
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "field", "id", "("), "invalid pattern")
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"pagination":{"total":"12"}}`)
+	require.ErrorContains(t, steps.assertFieldMatches(ctx, "number", "pagination.total", "([3-9]|[1-9][0-9]+)"), "has no number",
+		"a total sent as text is a type regression")
 }
 
 func TestUpstreamURLOverrideKeepsTheUpstreamsOtherSettings(t *testing.T) {
@@ -13442,6 +13446,9 @@ func TestPortalAdministratorCreatesAnMCPServerAndListingsAreReadAcrossPages(t *t
 	require.NoError(t, steps.assertPortalAPIListing(ctx, "portal administrator", "contain", "syn-api-100"), "the last API is on the second page")
 	require.NoError(t, steps.assertPortalAPIListing(ctx, "portal administrator", "not contain", "syn-missing"))
 	require.ErrorContains(t, steps.assertPortalAPIListing(ctx, "portal administrator", "not contain", "syn-api-000"), "should not contain")
+	site.consumer.failEvery = map[string]int{http.MethodGet + " /apis": http.StatusNotFound}
+	require.ErrorContains(t, steps.assertPortalAPIListing(ctx, "portal administrator", "not contain", "syn-missing"), "answered 404",
+		"a listing that answered 404 does not show the API is absent")
 }
 
 func TestServiceAccountRecoveryKeepsWhatAnEarlierPageListed(t *testing.T) {
@@ -13560,9 +13567,14 @@ func TestSessionCookieChecks(t *testing.T) {
 		"replaced none":    {callback("connect.sid=after; Path=/api-portal; HttpOnly; Secure")},
 		"kept the session": {page("connect.sid=first; Path=/api-portal"), page("connect.sid=after; Path=/api-portal"), callback("connect.sid=after; Path=/api-portal; HttpOnly; Secure")},
 		"callback set no":  {before, page("connect.sid=after; Path=/api-portal; HttpOnly; Secure")},
+		// The callback's second header undoes its first, and the browser keeps the second.
+		"kept the session ": {before, callback("connect.sid=after; Path=/api-portal; HttpOnly; Secure"),
+			callback("connect.sid=before; Path=/api-portal; HttpOnly; Secure")},
+		"not HttpOnly ": {before, callback("connect.sid=after; Path=/api-portal; HttpOnly; Secure"),
+			callback("connect.sid=after; Path=/api-portal; Secure")},
 	} {
 		browser.setCookies["connect.sid"] = lines
-		require.ErrorContains(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"), name)
+		require.ErrorContains(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"), strings.TrimSpace(name))
 	}
 	delete(browser.setCookies, "connect.sid")
 	require.ErrorContains(t, steps.assertSessionCookie(ctx, "connect.sid", "/api-portal"), "set no session cookie")
@@ -13671,8 +13683,8 @@ func TestPortalOrganizationIsRestoredToTheSettingsItHadBeforeTheScenario(t *test
 	require.Len(t, records, 1)
 	var record portalOrganizationRestore
 	require.NoError(t, json.Unmarshal([]byte(records[0]), &record))
-	require.Equal(t, map[string]any{"id": "acme", "idpRefId": "idp-1", "displayName": "Acme", "cpRefId": "cp-1",
-		"configuration": map[string]any{"theme": "dark"}}, record.Settings, "empty fields and read-only ones are left out")
+	require.Equal(t, map[string]any{"id": "acme", "idpRefId": "idp-1", "displayName": "Acme", "cpRefId": "cp-1", "businessOwner": "",
+		"configuration": map[string]any{"theme": "dark"}}, record.Settings, "an empty field is kept, and read-only ones are left out")
 
 	require.NoError(t, steps.uploadOrganizationYAML(ctx, "portal administrator", "acme", valuesTable(t, []string{"name", "acme"}, []string{"displayName", "Renamed"})))
 	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusBadRequest), "the answer is published")
@@ -13855,6 +13867,40 @@ func TestReadPortalUntilReportedWaitsForTheChange(t *testing.T) {
 		"labels is []")
 }
 
+func TestTwoGatewayStepsKeepTheFirstGatewayAndDeployment(t *testing.T) {
+	var query string
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		query = r.URL.RawQuery
+		writeJSON(w, http.StatusOK, map[string]any{"list": []any{}})
+	})
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	require.ErrorContains(t, steps.keepFirstGateway(ctx), "no gateway to keep")
+	local.Set(keyGatewayID, "managed")
+	local.Set(keyGatewayEnv, "development")
+	local.Set(keyGatewayEndpoint, "https://managed.example.test")
+	require.NoError(t, steps.keepFirstGateway(ctx))
+	local.Set(keyGatewayID, "self-hosted")
+	local.Set(keyGatewayEndpoint, "http://localhost:9090")
+	require.NoError(t, steps.useFirstGateway(ctx))
+	require.Equal(t, "managed", optionalValue(ctx, keyGatewayID))
+	require.Equal(t, "https://managed.example.test", optionalValue(ctx, keyGatewayEndpoint))
+
+	require.ErrorContains(t, steps.keepDeployment(ctx, "synthetic REST API", "deployedId"), "no deployment to keep")
+	require.ErrorContains(t, steps.deploySameBuild(ctx, "synthetic REST API"), "no deployed build")
+	local.Set(keyDeploymentID, "dep-1")
+	require.NoError(t, steps.keepDeployment(ctx, "synthetic REST API", "deployedId"))
+	require.Equal(t, "dep-1", optionalValue(ctx, "deployedId"))
+
+	local.Set(keyAPIID, "syn-api-1")
+	require.NoError(t, steps.listDeployments(ctx, "synthetic REST API", "", ""))
+	require.Empty(t, query)
+	require.NoError(t, steps.listDeployments(ctx, "synthetic REST API", "gatewayId", "${CTX:cloudGatewayID}"))
+	require.Equal(t, "gatewayId=managed", query)
+	require.NoError(t, steps.listDeployments(ctx, "synthetic REST API", "status", "RUNNING"))
+	require.Equal(t, "status=RUNNING", query)
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusOK), "the list is published")
+}
+
 // newTagOf builds an element of a godog tag list without naming the messages type.
 func newTagOf[T any](_ []*T) *T { return new(T) }
 
@@ -13924,6 +13970,496 @@ func TestPortalSessionsAreReusedOnlyWhileThePortalTakesThem(t *testing.T) {
 	require.False(t, reused, "a scenario that tests its sign-in signs in afresh")
 	require.Nil(t, reusableAdminSession(ctx))
 	require.Empty(t, probes, "and the portal is not even asked")
+}
+
+// customPolicyPlatform serves the organisation's custom policies as platform-api does: a sync
+// stores a version once, the list is paged, and a delete removes the record of that version.
+type customPolicyPlatform struct {
+	mu       sync.Mutex
+	policies []map[string]any
+	pageSize int
+	// dropSyncAnswer stores a synced policy and closes the connection without answering.
+	dropSyncAnswer bool
+	syncs          []url.Values
+	deletes        []string
+	next           int
+}
+
+func (p *customPolicyPlatform) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == customPoliciesCollection+"/sync":
+			query := r.URL.Query()
+			p.syncs = append(p.syncs, query)
+			for _, policy := range p.policies {
+				if policy["name"] == query.Get("policyName") && policy["version"] == query.Get("policyVersion") {
+					writeJSON(w, http.StatusConflict, map[string]any{"code": "POLICY_VERSION_CONFLICT"})
+					return
+				}
+			}
+			p.next++
+			policy := map[string]any{
+				"uuid": fmt.Sprintf("cp-%d", p.next), "name": query.Get("policyName"), "version": query.Get("policyVersion"),
+				"displayName": "IT Custom Basic", "updatedAt": time.Now().UTC().Format(time.RFC3339Nano),
+			}
+			p.policies = append(p.policies, policy)
+			if p.dropSyncAnswer {
+				conn, _, err := w.(http.Hijacker).Hijack()
+				require.NoError(t, err)
+				_ = conn.Close()
+				return
+			}
+			writeJSON(w, http.StatusOK, policy)
+		case r.Method == http.MethodGet && r.URL.Path == customPoliciesCollection:
+			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			limit := p.pageSize
+			if requested, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && requested > 0 {
+				limit = requested
+			}
+			offset = min(offset, len(p.policies))
+			page := p.policies[offset:min(offset+limit, len(p.policies))]
+			writeJSON(w, http.StatusOK, map[string]any{
+				"count": len(page), "list": page,
+				"pagination": map[string]any{"total": len(p.policies), "offset": offset, "limit": limit},
+			})
+		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, customPoliciesCollection+"/"):
+			id, version, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, customPoliciesCollection+"/"), customPolicyVersionsPart)
+			p.deletes = append(p.deletes, id+"/"+version)
+			for i, policy := range p.policies {
+				if policy["uuid"] == id && policy["version"] == version {
+					p.policies = append(p.policies[:i], p.policies[i+1:]...)
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+			}
+			writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND"})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.String())
+			w.WriteHeader(http.StatusTeapot)
+		}
+	}
+}
+
+func TestManifestReportsCustomAndBuiltInPoliciesOnceThePlatformHoldsIt(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	reads := 0
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method)
+		require.Equal(t, "/gateways/development-syn-shgw-1/manifest", r.URL.Path)
+		reads++
+		if reads == 1 {
+			writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"policies": []map[string]any{
+			{"name": "it-custom-basic", "version": "v1.0.0", "isCustomPolicy": true, "policyDefinition": map[string]any{"name": "it-custom-basic"}},
+			{"name": "it-builtin", "version": "v1.0.0", "isCustomPolicy": false},
+		}})
+	})
+	local.Set(keySelfHostedGatewayID, "development-syn-shgw-1")
+
+	require.NoError(t, steps.assertManifestReportsPolicy(ctx, "it-custom-basic", "v1.0.0", "custom"))
+	require.Equal(t, 2, reads, "a manifest the platform does not hold yet is waited for")
+	require.NoError(t, steps.assertManifestReportsPolicy(ctx, "it-builtin", "v1.0.0", "built in"))
+	require.ErrorContains(t, steps.assertManifestReportsPolicy(ctx, "it-builtin", "v1.0.0", "custom"), "want custom")
+	require.ErrorContains(t, steps.assertManifestReportsPolicy(ctx, "it-custom-basic", "v1.0.0", "built in"), "want built in")
+}
+
+func TestManifestPolicyChecksTheFlagAndTheDefinition(t *testing.T) {
+	for name, tc := range map[string]struct {
+		policy map[string]any
+		custom bool
+		want   string
+	}{
+		"no flag":                     {map[string]any{"policyDefinition": map[string]any{"a": 1}}, true, "no boolean isCustomPolicy"},
+		"custom without a definition": {map[string]any{"isCustomPolicy": true}, true, "without its definition"},
+		"custom with an empty one":    {map[string]any{"isCustomPolicy": true, "policyDefinition": map[string]any{}}, true, "without its definition"},
+		"built in with a definition":  {map[string]any{"isCustomPolicy": false, "policyDefinition": map[string]any{"a": 1}}, false, "with a definition"},
+		"custom reported as built in": {map[string]any{"isCustomPolicy": false}, true, "want custom"},
+		"built in reported as custom": {map[string]any{"isCustomPolicy": true, "policyDefinition": map[string]any{"a": 1}}, false, "want built in"},
+	} {
+		require.ErrorContains(t, checkManifestPolicy(tc.policy, "p", "v1.0.0", tc.custom), tc.want, name)
+	}
+	require.NoError(t, checkManifestPolicy(map[string]any{"isCustomPolicy": true, "policyDefinition": map[string]any{"a": 1}}, "p", "v1.0.0", true))
+	require.NoError(t, checkManifestPolicy(map[string]any{"isCustomPolicy": false}, "p", "v1.0.0", false))
+
+	policy, err := manifestPolicy([]byte(`{"policies":[{"name":"p","version":"v1.0.0"}]}`), "p", "v1.1.0")
+	require.NoError(t, err)
+	require.Nil(t, policy, "another version of the policy is not it")
+	policy, err = manifestPolicy([]byte(`{}`), "p", "v1.0.0")
+	require.NoError(t, err)
+	require.Nil(t, policy, "a manifest with no policies does not report it yet")
+	_, err = manifestPolicy([]byte(`not json`), "p", "v1.0.0")
+	require.ErrorContains(t, err, "decoding the gateway manifest")
+}
+
+func TestACustomPolicyIsSyncedListedAndDeleted(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
+		{"uuid": "o-1", "name": "other-a", "version": "v1.0.0"},
+		{"uuid": "o-2", "name": "other-b", "version": "v1.0.0"},
+		{"uuid": "o-3", "name": "other-c", "version": "v1.0.0"},
+	}}
+	steps, ctx, local, registry := cloudSteps(t, platform.handler(t))
+	local.Set(keySelfHostedGatewayID, "development-syn-shgw-1")
+	local.Set(keyCustomPolicyName, "it-cp-run1")
+
+	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "list"), "sync a custom policy first")
+	require.NoError(t, steps.syncCustomPolicy(ctx, "${CTX:"+keyCustomPolicyName+"}", "v1.0.0"))
+	require.Equal(t, url.Values{
+		"gatewayId": {"development-syn-shgw-1"}, "policyName": {"it-cp-run1"}, "policyVersion": {"v1.0.0"},
+	}, platform.syncs[0])
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusOK), "the sync answer is published")
+	id := optionalValue(ctx, keyCustomPolicyID)
+	require.Equal(t, "cp-1", id)
+	require.Equal(t, []string{"it-cp-run1"}, pendingOf(registry, kindCustomPolicy))
+	require.NoError(t, steps.assertCustomPolicyListed(ctx, "list"), "the record is on the last page")
+	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "no longer list"), "still listed")
+
+	platform.policies[3]["version"] = "v1.1.0"
+	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "list"), `listed at version "v1.1.0"`)
+	platform.policies[3]["version"] = "v1.0.0"
+
+	require.NoError(t, steps.syncCustomPolicy(ctx, "it-cp-run1", "v1.0.0"))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusConflict))
+	require.Empty(t, optionalValue(ctx, keyCustomPolicyID), "a refused sync leaves no record to work with")
+	require.Equal(t, []string{"it-cp-run1"}, pendingOf(registry, kindCustomPolicy))
+
+	local.Set(keyCustomPolicyID, id)
+	local.Set(keyCustomPolicyVersion, "v1.0.0")
+	require.NoError(t, steps.deleteSyncedCustomPolicy(ctx))
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusNoContent))
+	require.Equal(t, []string{"cp-1/v1.0.0"}, platform.deletes)
+	require.Empty(t, pendingOf(registry, kindCustomPolicy), "a deleted record needs no cleanup")
+	require.NoError(t, steps.assertCustomPolicyListed(ctx, "no longer list"))
+	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "list"), "is not among the 3 listed")
+}
+
+func TestASyncWhoseAnswerIsLostIsStillCleanedUp(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 2, dropSyncAnswer: true, policies: []map[string]any{
+		{"uuid": "o-1", "name": "other-a", "version": "v1.0.0"},
+	}}
+	steps, ctx, local, registry := cloudSteps(t, platform.handler(t))
+	local.Set(keySelfHostedGatewayID, "development-syn-shgw-1")
+
+	require.Error(t, steps.syncCustomPolicy(ctx, "it-cp-run1", "v1.0.0"), "the answer never arrives")
+	require.Len(t, platform.policies, 2, "the platform stored the policy")
+	require.Empty(t, optionalValue(ctx, keyCustomPolicyID))
+	require.Equal(t, []string{"it-cp-run1"}, pendingOf(registry, kindCustomPolicy), "it is registered before the request")
+
+	require.NoError(t, customPolicyDeleter(steps.topo, steps.client)(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}))
+	require.Equal(t, []string{"cp-1/v1.0.0"}, platform.deletes)
+	require.Len(t, platform.policies, 1, "another policy stays")
+}
+
+func TestTheCustomPolicyDeleterRemovesEveryVersionOfItsName(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
+		{"uuid": "o-1", "name": "other-a", "version": "v1.0.0"},
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v2.0.0"},
+	}}
+	steps, ctx, _, _ := cloudSteps(t, platform.handler(t))
+
+	deleter := customPolicyDeleter(steps.topo, steps.client)
+	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}))
+	require.Equal(t, []string{"s-1/v1.0.0", "s-1/v2.0.0"}, platform.deletes)
+	require.Len(t, platform.policies, 1, "another policy stays")
+	require.NoError(t, deleter(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"}), "nothing left is not an error")
+}
+
+func TestTheCustomPolicySweepReportsARouteThatDisappearsAfterAListing(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	for name, tc := range map[string]struct {
+		policies []map[string]any
+		served   int
+		want     []finalizer.Leftover
+		wantErr  bool
+	}{
+		"after a listing with entries": {
+			policies: []map[string]any{{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"}},
+			served:   1, wantErr: true,
+			want: []finalizer.Leftover{{ID: "s-1/versions/v1.0.0", Names: []string{"it-cp-run1"}}},
+		},
+		"after an empty listing": {served: 1, wantErr: true, want: []finalizer.Leftover{}},
+		"on the first listing":   {served: 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			platform := &customPolicyPlatform{pageSize: 5, policies: tc.policies}
+			handler := platform.handler(t)
+			gets := 0
+			steps, _, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+				if gets++; gets > tc.served {
+					writeJSON(w, http.StatusNotFound, map[string]any{"code": "NOT_FOUND"})
+					return
+				}
+				handler(w, r)
+			})
+			base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+			require.NoError(t, err)
+
+			leftovers, err := customPolicySweep(steps.client, base, "console-token").List(context.Background())
+			if !tc.wantErr {
+				require.NoError(t, err, "a route that was never served holds no leftovers")
+				require.Empty(t, leftovers)
+				return
+			}
+			require.ErrorIs(t, err, errCollectionNotServed)
+			require.ErrorIs(t, err, errListingInterrupted, "an incomplete discovery is reported")
+			require.Equal(t, tc.want, leftovers)
+		})
+	}
+}
+
+func TestTheListedCheckStopsAtItsDeadline(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	})
+	steps.policyListing = retry.Options{Timeout: 2 * time.Second, Interval: 10 * time.Millisecond}
+	local.Set(keyCustomPolicyID, "cp-1")
+	local.Set(keyCustomPolicyVersion, "v1.0.0")
+
+	started := time.Now()
+	require.Error(t, steps.assertCustomPolicyListed(ctx, "list"))
+	require.Less(t, time.Since(started), 10*time.Second, "a hung listing does not outlive the step's deadline")
+	require.Equal(t, customPolicyListingTimeout, (&Steps{}).customPolicyListingWait().Timeout, "the default deadline")
+}
+
+func TestStableListingRescansACollectionThatChangesBetweenListings(t *testing.T) {
+	ctx := context.Background()
+	id := func(s string) string { return s }
+	listings := [][]string{{"a", "b"}, {"a", "c"}, {"c", "a"}}
+	calls := 0
+	got, err := stableListing(ctx, func(context.Context) ([]string, error) {
+		listing := listings[min(calls, len(listings)-1)]
+		calls++
+		return listing, nil
+	}, id)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"a", "c"}, got)
+	require.Equal(t, 3, calls, "a listing of the same size but other entries is read again")
+
+	calls = 0
+	got, err = stableListing(ctx, func(context.Context) ([]string, error) {
+		calls++
+		return []string{fmt.Sprint(calls)}, nil
+	}, id)
+	require.ErrorContains(t, err, "kept changing")
+	require.Equal(t, maxStableListings, calls, "the rescans are bounded")
+	require.Equal(t, []string{"1", "2", "3", "4"}, got, "every entry read is kept")
+
+	calls = 0
+	got, err = stableListing(ctx, func(context.Context) ([]string, error) {
+		calls++
+		if calls == 1 {
+			return []string{"a", "b"}, nil
+		}
+		return []string{"c"}, errors.New("boom")
+	}, id)
+	require.ErrorContains(t, err, "boom")
+	require.ErrorIs(t, err, errListingInterrupted)
+	require.Equal(t, []string{"a", "b", "c"}, got, "every entry read before the failure is kept")
+}
+
+func TestTheCustomPolicyCleanupRescansWhenARecordIsDeletedBetweenPages(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	for name, run := range map[string]func(*Steps, context.Context) error{
+		"deleter": func(steps *Steps, ctx context.Context) error {
+			return customPolicyDeleter(steps.topo, steps.client)(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"})
+		},
+		"finalizer sweep": func(steps *Steps, ctx context.Context) error {
+			base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+			if err != nil {
+				return err
+			}
+			sweep := customPolicySweep(steps.client, base, "console-token")
+			leftovers, err := sweep.List(ctx)
+			if err != nil {
+				return err
+			}
+			for _, leftover := range leftovers {
+				if leftover.Names[0] == "it-cp-run1" {
+					if err := sweep.Delete(ctx, leftover.ID); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
+				{"uuid": "o-1", "name": "other-a", "version": "v1.0.0"},
+				{"uuid": "o-2", "name": "other-b", "version": "v1.0.0"},
+				{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+			}}
+			handler := platform.handler(t)
+			gets := 0
+			steps, ctx, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					gets++
+					if gets == 2 {
+						// Another run deletes an earlier record after the first page was read.
+						platform.mu.Lock()
+						platform.policies = platform.policies[1:]
+						platform.mu.Unlock()
+					}
+				}
+				handler(w, r)
+			})
+
+			require.NoError(t, run(steps, ctx))
+			require.Equal(t, []string{"s-1/v1.0.0"}, platform.deletes, "the policy the skipped page held is still deleted")
+		})
+	}
+}
+
+func TestTheListedChecksWaitForAListingThatSettles(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 5, policies: []map[string]any{
+		{"uuid": "cp-1", "name": "it-cp-run1", "version": "v1.0.0"},
+	}}
+	handler := platform.handler(t)
+	gets := 0
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		if gets++; gets <= maxStableListings {
+			// Another run changes the collection between each of the first listings.
+			platform.mu.Lock()
+			platform.policies = append(platform.policies, map[string]any{"uuid": fmt.Sprintf("x-%d", gets), "name": "other", "version": "v1.0.0"})
+			platform.mu.Unlock()
+		}
+		handler(w, r)
+	})
+	steps.policyListing = retry.Options{Interval: 10 * time.Millisecond}
+	local.Set(keyCustomPolicyID, "cp-1")
+	local.Set(keyCustomPolicyVersion, "v1.0.0")
+
+	require.NoError(t, steps.assertCustomPolicyListed(ctx, "list"), "an unsettled collection is listed again")
+	require.Greater(t, gets, maxStableListings+1)
+	require.ErrorContains(t, steps.assertCustomPolicyListed(ctx, "no longer list"), "still listed")
+}
+
+func TestTheCustomPolicyDeleterStopsWhenTheListingNeverSettles(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 5, policies: []map[string]any{
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+	}}
+	handler := platform.handler(t)
+	gets := 0
+	steps, ctx, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			gets++
+			platform.mu.Lock()
+			platform.policies = append(platform.policies, map[string]any{"uuid": fmt.Sprintf("x-%d", gets), "name": "other", "version": "v1.0.0"})
+			platform.mu.Unlock()
+		}
+		handler(w, r)
+	})
+
+	err := customPolicyDeleter(steps.topo, steps.client)(ctx, cleanup.Resource{Kind: kindCustomPolicy, ID: "it-cp-run1"})
+	require.ErrorIs(t, err, errListingUnsettled, "a listing that never settled is reported")
+	require.Empty(t, platform.deletes, "nothing is deleted from an unsettled listing")
+
+	base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+	leftovers, err := customPolicySweep(steps.client, base, "console-token").List(ctx)
+	require.ErrorIs(t, err, errListingUnsettled)
+	require.Contains(t, leftovers, finalizer.Leftover{ID: "s-1/versions/v1.0.0", Names: []string{"it-cp-run1"}}, "the sweep still finds the policy")
+}
+
+func TestTheCustomPolicySweepRetriesADeleteThePlatformRefusesForAWhile(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 5, policies: []map[string]any{
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+	}}
+	handler := platform.handler(t)
+	deletes := 0
+	steps, ctx, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			if deletes++; deletes == 1 {
+				writeJSON(w, http.StatusBadGateway, map[string]any{"code": "BAD_GATEWAY"})
+				return
+			}
+		}
+		handler(w, r)
+	})
+	base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+
+	require.NoError(t, customPolicySweep(steps.client, base, "console-token").Delete(ctx, "s-1/versions/v1.0.0"))
+	require.Equal(t, 2, deletes, "the refused delete is retried")
+	require.Empty(t, platform.policies)
+	require.Error(t, customPolicySweep(steps.client, base, "console-token").Delete(ctx, "not-an-id"), "a malformed id is not retried")
+}
+
+func TestCustomPolicyLeftoversAreNamedByPolicyName(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	platform := &customPolicyPlatform{pageSize: 2, policies: []map[string]any{
+		{"uuid": "o-1", "name": "customer-policy", "version": "v1.0.0"},
+		{"uuid": "s-1", "name": "it-cp-run1", "version": "v1.0.0"},
+		{"uuid": "", "name": "broken", "version": "v1.0.0"},
+	}}
+	steps, ctx, _, _ := cloudSteps(t, platform.handler(t))
+	base, err := steps.topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+	require.NoError(t, err)
+
+	leftovers, err := customPolicyLeftovers(ctx, steps.client, base, "console-token")
+	require.NoError(t, err)
+	require.Equal(t, []finalizer.Leftover{
+		{ID: "o-1/versions/v1.0.0", Names: []string{"customer-policy"}},
+		{ID: "s-1/versions/v1.0.0", Names: []string{"it-cp-run1"}},
+	}, leftovers, "a record without a uuid cannot be deleted")
+
+	require.NoError(t, deleteCustomPolicyVersion(ctx, steps.client, base, "console-token", "s-1/versions/v1.0.0"))
+	require.NoError(t, deleteCustomPolicyVersion(ctx, steps.client, base, "console-token", "s-1/versions/v1.0.0"), "already gone")
+	for _, id := range []string{"", "s-1", "/versions/v1.0.0", "s-1/versions/"} {
+		require.Error(t, deleteCustomPolicyVersion(ctx, steps.client, base, "console-token", id), id)
+	}
+	require.Equal(t, "/gateway-custom-policies/a%2Fb/versions/v1.0.0", customPolicyVersionPath("a/b", "v1.0.0"))
+	require.Equal(t, "/gateways/a%2Fb/manifest", gatewayManifestPath("a/b"))
+}
+
+func TestCustomPolicyFilesMakeTheGatewayReportItAsCustom(t *testing.T) {
+	_, ctx, _, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) { t.Errorf("unexpected request %s", r.URL) })
+	generated, err := newCustomPolicy(ctx)
+	require.NoError(t, err)
+	name := optionalValue(ctx, keyCustomPolicyName)
+	require.Regexp(t, `^it-cp-[a-z0-9]+-[0-9]+$`, name, "a run-unique policy name")
+	require.Equal(t, customPolicyFiles(name), generated)
+	other, err := newCustomPolicy(ctx)
+	require.NoError(t, err)
+	require.NotEqual(t, generated, other, "each local gateway gets a policy of its own")
+
+	files := customPolicyFiles("it-cp-run1")
+	require.Len(t, files, 2)
+	var definition struct {
+		Name    string `yaml:"name"`
+		Version string `yaml:"version"`
+	}
+	require.NoError(t, yaml.Unmarshal(files["custom-policies/definitions/it-cp-run1-v1.0.0.yaml"], &definition))
+	require.Equal(t, "it-cp-run1", definition.Name)
+	require.Equal(t, customPolicyVersion, definition.Version)
+	var manifest struct {
+		Policies []struct {
+			Name     string `yaml:"name"`
+			Version  string `yaml:"version"`
+			FilePath string `yaml:"filePath"`
+		} `yaml:"policies"`
+	}
+	require.NoError(t, yaml.Unmarshal(files["custom-policies/build-manifest.yaml"], &manifest))
+	require.Len(t, manifest.Policies, 1, "it-builtin is left out, so the gateway reports it as built in")
+	require.Equal(t, "it-cp-run1", manifest.Policies[0].Name)
+	require.Equal(t, customPolicyVersion, manifest.Policies[0].Version)
+	require.NotEmpty(t, manifest.Policies[0].FilePath)
 }
 
 func TestRawHeadBodyReadsWhatFollowsTheHeaders(t *testing.T) {
@@ -14036,6 +14572,53 @@ func TestSubscriptionToAMissingAPIIsFoundAndRemoved(t *testing.T) {
 	require.Contains(t, site.consumer.subs, "sub-kept", "another API's subscription is left alone")
 }
 
+// A consumer's application or key mapping that a scenario deletes through the generic request
+// step is dropped from cleanup; a refused delete keeps the entry.
+func TestGenericDeleteDeregistersTheConsumersResource(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("cloud-runner"))
+	registry := cleanup.NewRegistry(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	require.NoError(t, cleanup.Install(ctx, registry))
+	require.NoError(t, registerApplication(ctx, "app-1"))
+	require.NoError(t, registerConsumerResource(ctx, cleanup.Resource{Kind: kindConsumerKeyMapping, ID: "app-1/map-1", Actor: consumerActor}))
+
+	deregisterDeletedConsumerResource(ctx, "/applications/app-1/oauth-keys/map-1")
+	require.Equal(t, []string{"portal-application:app-1"}, scenarioPending(registry))
+	deregisterDeletedConsumerResource(ctx, "/applications/app-1/api-keys")
+	require.Equal(t, []string{"portal-application:app-1"}, scenarioPending(registry), "another path drops nothing")
+	deregisterDeletedConsumerResource(ctx, "/applications/app-1")
+	require.Empty(t, scenarioPending(registry))
+}
+
+func TestNotedValuesMustEachAppearOnce(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"a"},{"id":"b"}]}`)
+	require.NoError(t, steps.noteListField(ctx, "id", "list", "paged"))
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"a"}]}`)
+	require.NoError(t, steps.noteListField(ctx, "id", "list", "paged"))
+	require.ErrorContains(t, steps.assertNotedValues(ctx, "paged", "a,b,c"), "each once", "a page that repeats a key hides the third")
+
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"c"}]}`)
+	require.NoError(t, steps.noteListField(ctx, "id", "list", "fresh"))
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"b"},{"id":"a"}]}`)
+	require.NoError(t, steps.noteListField(ctx, "id", "list", "fresh"))
+	require.NoError(t, steps.assertNotedValues(ctx, "fresh", "a,b,c"), "any order")
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"name":"x"}]}`)
+	require.ErrorContains(t, steps.noteListField(ctx, "id", "list", "fresh"), `has no text "id"`)
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"items":[]}`)
+	require.ErrorContains(t, steps.noteListField(ctx, "id", "list", "fresh"), `has no list "list"`)
+}
+
+func TestListItemOmitsChecksEveryMatchingRow(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"k-1"},{"id":"k-1","key":"secret"}]}`)
+	err := steps.assertListItemOmits(ctx, "list", "id", "k-1", "key")
+	require.ErrorContains(t, err, "reports key")
+	require.NotContains(t, err.Error(), "secret")
+	publishedResponse(t, steps, ctx, http.StatusOK, `{"list":[{"id":"k-1"},{"id":"k-2","key":"other"}]}`)
+	require.NoError(t, steps.assertListItemOmits(ctx, "list", "id", "k-1", "key"))
+	require.ErrorContains(t, steps.assertListItemOmits(ctx, "list", "id", "k-9", "key"), "holds no item")
+}
+
 // A request that fails while the portal is still answering with the old value stops the wait with
 // that failure, not with the earlier mismatch.
 func TestReadPortalUntilReportedKeepsTheErrorThatStoppedIt(t *testing.T) {
@@ -14138,4 +14721,33 @@ func TestPlanBodyWith(t *testing.T) {
 	if _, err := planBodyWith(ctx, "syn-plan-1", valuesTable(t, []string{"limits", `{"count":1}`})); err == nil {
 		t.Fatal("limits that are not an array were accepted")
 	}
+}
+
+// The restore puts back what the organization had, as the portal writes an update: every field it
+// names, an absent one as NULL, and the configuration only when it is sent.
+func TestOrganizationRestoreKeepsEmptyAndNullSettings(t *testing.T) {
+	var org map[string]any
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"acme","displayName":"Acme","businessOwner":"","businessOwnerEmail":null,`+
+		`"configuration":null,"createdAt":"2026-12-07"}`), &org))
+	settings := organizationRestoreSettings(org)
+	require.Equal(t, map[string]any{"id": "acme", "displayName": "Acme", "businessOwner": "", "configuration": nil}, settings,
+		"an empty string is restored as empty, a null configuration as null, and a null field is left for the portal to write as NULL")
+	raw, err := json.Marshal(settings)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"configuration":null`, "the null configuration is sent, so the portal writes it back")
+
+	require.NoError(t, json.Unmarshal([]byte(`{"id":"acme","configuration":"not an object"}`), &org))
+	require.NotContains(t, organizationRestoreSettings(org), "configuration", "a configuration of another shape is not sent back")
+}
+
+func TestPortalAnswerHeaderChecksEveryValue(t *testing.T) {
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	headers := http.Header{}
+	headers.Add("Link", "</a>; rel=first")
+	headers.Add("Link", "</undefined/b>; rel=second")
+	require.NoError(t, steps.funnel.Publish(ctx, &httpx.Response{StatusCode: http.StatusOK, Headers: headers}))
+	require.ErrorContains(t, steps.assertPortalAnswerHeaderOmits(ctx, "Link", "undefined"), "want it to not contain",
+		"a later value of a repeated header counts too")
+	require.NoError(t, steps.assertPortalAnswerHeader(ctx, "Link", "/UNDEFINED/b"))
+	require.NoError(t, steps.assertPortalAnswerHeaderOmits(ctx, "Link", "/c"))
 }
