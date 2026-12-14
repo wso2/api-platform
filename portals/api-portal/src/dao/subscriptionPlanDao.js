@@ -177,12 +177,12 @@ const attachConditions = async (plans, t) => {
   if (schema.conditions) {
     const ids = [...new Set(plans.map((p) => p.uuid))];
     grouped = groupBy(await exec.query(
-      `SELECT * FROM ${SUBSCRIPTION_PLAN_CONDITIONS_TABLE} WHERE plan_uuid IN (${inPlaceholders(ids.length)}) AND portal_id = ? ORDER BY sort_order ASC`,
+      `SELECT * FROM ${SUBSCRIPTION_PLAN_CONDITIONS_TABLE} WHERE plan_uuid IN (${inPlaceholders(ids.length)}) AND portal_id = ? ORDER BY condition_id ASC`,
       [...ids, getPortalId()]
     ), 'plan_uuid');
   }
   for (const plan of plans) {
-    plan.conditions = (grouped.get(plan.uuid) || []).map(toCondition);
+    plan.conditions = planConditions.sortConditions((grouped.get(plan.uuid) || []).map(toCondition));
   }
   if (schema.legacyLimits) {
     await loadLegacyLimits(plans.filter((p) => p.conditions.length === 0), exec);
@@ -251,11 +251,11 @@ const savePlanDetails = async (planId, plan, isNew, t) => {
   }
   const portalId = getPortalId();
   await exec.execute(`DELETE FROM ${SUBSCRIPTION_PLAN_CONDITIONS_TABLE} WHERE plan_uuid = ? AND portal_id = ?`, [planId, portalId]);
-  for (const [i, c] of conditions.entries()) {
+  for (const c of planConditions.sortConditions(conditions)) {
     await exec.execute(
-      `INSERT INTO ${SUBSCRIPTION_PLAN_CONDITIONS_TABLE} (uuid, portal_id, plan_uuid, condition_id, condition_type, params, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [crypto.randomUUID(), portalId, planId, c.id, c.type, db.binaryParam(Buffer.from(JSON.stringify(c.params), 'utf8')), i]
+      `INSERT INTO ${SUBSCRIPTION_PLAN_CONDITIONS_TABLE} (uuid, portal_id, plan_uuid, condition_id, condition_type, params)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [crypto.randomUUID(), portalId, planId, c.id, c.type, db.binaryParam(Buffer.from(JSON.stringify(c.params), 'utf8'))]
     );
   }
   if (schema.legacyLimits) {

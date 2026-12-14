@@ -236,9 +236,9 @@ const SEED = `
 `;
 
 const GOLD_CONDITION = `
-    INSERT INTO subscription_plan_conditions (uuid, plan_uuid, portal_id, condition_id, condition_type, params, sort_order)
+    INSERT INTO subscription_plan_conditions (uuid, plan_uuid, portal_id, condition_id, condition_type, params)
         VALUES ('c1', 'plan-gold', '${PORTAL}', 'requests', 'request-count',
-            CAST('{"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}' AS BLOB), 0);
+            CAST('{"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}' AS BLOB));
 `;
 
 function runProbe(name, seedSql, probe) {
