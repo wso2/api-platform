@@ -71,9 +71,9 @@ type BackendSpec struct {
 
 	// BasePath replaces the API's base path for requests routed to this Backend: the gateway
 	// strips the API context and prefixes this path. Must start with "/" and must not end with
-	// "/"; omit for root.
+	// "/"; only path characters are allowed (no "?", "#" or spaces); omit for root.
 	// +optional
-	// +kubebuilder:validation:Pattern=`^/[a-zA-Z0-9\-._~!$&'()*+,;=:@%/]*[^/]$`
+	// +kubebuilder:validation:Pattern=`^/[a-zA-Z0-9\-._~!$&'()*+,;=:@%/]*[a-zA-Z0-9\-._~!$&'()*+,;=:@%]$`
 	BasePath *string `json:"basePath,omitempty"`
 
 	// Endpoints are the Backend's targets, load-balanced by weight.

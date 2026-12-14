@@ -22,9 +22,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"sort"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -127,9 +130,28 @@ func (a *backendAdapter) Deploy(ctx context.Context, _ client.Client, gatewayEnd
 		return DeployResult{}, &gatewayclient.NonRetryableError{Err: fmt.Errorf("build payload: %w", err)}
 	}
 	if err := deployEnvelopeResource(ctx, gatewayEndpoint, gatewayclient.BackendsPath(), cr.Name, body, authFn); err != nil {
-		return DeployResult{}, err
+		return DeployResult{}, retryBackendDependencyErrors(err)
 	}
 	return DeployResult{Fingerprint: backendLabelsFingerprint(cr.Labels)}, nil
+}
+
+// retryBackendDependencyErrors makes the gateway's refusal of a Backend whose tls names a
+// certificate that is not on the gateway yet retryable. A Certificate CR applied together with
+// the Backend that names it can reach the gateway after the Backend does; a plain 400 would leave
+// the Backend Invalid until it is edited. The retries are bounded like any other, so a name that
+// never appears ends as DeploymentFailed with the gateway's message. The texts matched are the
+// gateway's (pkg/config/upstream_tls_validator.go).
+func retryBackendDependencyErrors(err error) error {
+	var refused *gatewayclient.NonRetryableError
+	if !errors.As(err, &refused) || refused.StatusCode != http.StatusBadRequest || refused.Err == nil {
+		return err
+	}
+	msg := refused.Err.Error()
+	if strings.Contains(msg, "exists on this gateway") &&
+		(strings.Contains(msg, "no certificate named") || strings.Contains(msg, "no gateway identity named")) {
+		return &gatewayclient.RetryableError{Err: refused.Err, StatusCode: refused.StatusCode}
+	}
+	return err
 }
 
 // needsRedeployForExternalDeps reports a label change since the last successful deploy. The

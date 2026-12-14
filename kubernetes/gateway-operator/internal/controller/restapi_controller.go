@@ -290,7 +290,7 @@ func (r *RestApiReconciler) decideAndProcess(
 		}
 
 		// The gateway refused the API because a Backend its upstream names did not exist yet.
-		// Deploy it again once every such Backend is Programmed.
+		// Deploy it again when such a Backend becomes Programmed.
 		if programmedCond != nil && programmedCond.Status == metav1.ConditionFalse &&
 			programmedCond.Reason == apiv1.APIProgrammedReasonBackendNotFound {
 			var observed backendsObservation
@@ -566,7 +566,7 @@ func (r *RestApiReconciler) handleDeploymentError(
 	entry *APITrackingEntry,
 	err error,
 ) (ctrl.Result, error) {
-	switch e := err.(type) {
+	switch e := retryBackendLookupFailure(err).(type) {
 	case *gatewayclient.RetryableError:
 		return r.handleRetryableError(ctx, apiConfig, trackingKey, entry, e)
 	case *gatewayclient.NonRetryableError:
