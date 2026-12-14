@@ -165,6 +165,10 @@
       <p class="mc-config-note" style="margin:0.625rem 0 0;">Use this token as the <code class="mc-inline-code">Subscription-Key</code> header when calling this API.</p>
       <hr class="mc-manage-divider">
       <div class="mc-manage-actions">
+        {{!-- Opens the plan dialog through the page's hidden picker; hidden when there is none. --}}
+        <button id="apiManageSwitchBtn" class="dp-btn mc-manage-action-btn mc-manage-action-btn--switch" hidden>
+          <i class="bi bi-arrow-left-right"></i> Switch plan
+        </button>
         <button id="apiManageRegenerateBtn" class="dp-btn mc-manage-action-btn mc-manage-action-btn--regenerate">
           <i class="bi bi-arrow-clockwise"></i> Regenerate
         </button>

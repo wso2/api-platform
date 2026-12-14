@@ -55,14 +55,19 @@
     return '';
   }
 
-  function close() {
+  // confirmed: a plan was chosen (rather than Cancel, Close, Escape or a click outside). Pages hear of
+  // it as a plan-picker:closed event: the View subscription popup opens again after a Switch plan it
+  // started.
+  function close(confirmed) {
     if (!overlay) return;
     overlay.remove();
     overlay = null;
     document.removeEventListener('keydown', onKey);
+    var opener = returnFocus;
     // Back to the button that opened the picker.
     if (returnFocus && document.contains(returnFocus)) returnFocus.focus();
     returnFocus = null;
+    document.dispatchEvent(new CustomEvent('plan-picker:closed', { detail: { opener: opener, confirmed: confirmed === true } }));
   }
 
   /* The picker is modal: Tab and Shift+Tab move between its own controls only. */
@@ -93,7 +98,10 @@
       // The card shows the result, success or error: bring it into view first, as on narrow screens it
       // can be below the fold once the picker closes.
       var card = onPage.closest('.aov-plan-card');
-      if (card && card.scrollIntoView) card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      // Not when switching from the View subscription popup, which shows the result itself.
+      if (card && card.scrollIntoView && !opener.hasAttribute('data-switch-plan')) card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      // Choosing the plan here is the confirmation: the page switches without asking again.
+      window.__planPickerConfirmed = true;
       onPage.click();
       return;
     }
@@ -142,7 +150,7 @@
     closeBtn.appendChild(el('i', 'bi bi-x-lg'));
     closeBtn.type = 'button';
     closeBtn.setAttribute('aria-label', 'Close');
-    closeBtn.addEventListener('click', close);
+    closeBtn.addEventListener('click', function () { close(); });
     var apiName = opener.dataset.apiName;
     heading.appendChild(title);
     heading.appendChild(el('p', 'plan-picker-sub',
@@ -186,14 +194,14 @@
     var actions = el('div', 'plan-picker-actions');
     var cancelBtn = el('button', 'dp-btn dp-btn--outline', 'Cancel');
     cancelBtn.type = 'button';
-    cancelBtn.addEventListener('click', close);
+    cancelBtn.addEventListener('click', function () { close(); });
     var confirmBtn = el('button', 'dp-btn dp-btn--primary plan-picker-confirm', switching ? 'Switch plan' : 'Subscribe');
     confirmBtn.type = 'button';
     confirmBtn.disabled = true;
     confirmBtn.addEventListener('click', function () {
       if (!selected) return;
       var plan = selected;
-      close();
+      close(true);
       subscribe(opener, plan);
     });
     actions.appendChild(cancelBtn);

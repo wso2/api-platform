@@ -377,7 +377,8 @@
 
 /* ── Manage subscription modal ───────────────────────────────── */
 .mc-manage-modal {
-  width: 31.25rem;
+  /* Room for its four actions (Switch plan, Regenerate, Suspend, Unsubscribe) on one row. */
+  width: 38rem;
   max-width: 100%;
   background: var(--white);
   border-radius: 1.125rem;
@@ -489,6 +490,7 @@
 .mc-manage-action-btn {
   flex: 1;
   min-width: 0;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -504,6 +506,8 @@
 .mc-manage-action-btn[hidden] { display: none; }
 .mc-manage-action-btn.mc-manage-action-btn--regenerate { border: 1px solid color-mix(in srgb, var(--primary) 34%, var(--surface)); color: var(--primary); }
 .mc-manage-action-btn.mc-manage-action-btn--regenerate:hover { background: color-mix(in srgb, var(--primary) 5%, var(--surface)); }
+.mc-manage-action-btn.mc-manage-action-btn--switch { border: 1px solid color-mix(in srgb, var(--primary) 34%, var(--surface)); color: var(--primary); }
+.mc-manage-action-btn.mc-manage-action-btn--switch:hover { background: color-mix(in srgb, var(--primary) 5%, var(--surface)); }
 .mc-manage-action-btn.mc-manage-action-btn--suspend { border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--surface)); color: var(--warning); }
 .mc-manage-action-btn.mc-manage-action-btn--resume  { border: 1px solid color-mix(in srgb, var(--success) 40%, var(--surface)); color: var(--success); }
 .mc-manage-action-btn.mc-manage-action-btn--suspend:hover { background: color-mix(in srgb, var(--warning) 7%, var(--surface)); }

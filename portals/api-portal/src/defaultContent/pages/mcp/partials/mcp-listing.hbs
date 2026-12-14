@@ -109,20 +109,24 @@
           <!-- Footer -->
           {{!-- Counts the plans the server page shows: a paid plan not on sale for it is left out. --}}
           {{!-- A subscriber keeps "View subscription" even when no plan of the API is on sale any more. --}}
-          {{#if (or subscriptionPlanDetails.length hasSubscription)}}
+          {{!-- Every card has the footer, so its line and the space below it sit alike on every card. --}}
           <div class="api-card-footer">
             <div class="api-card-footer-left">
               {{#if subscriptionPlanDetails.length}}
               <a href="{{../baseUrl}}/mcp/{{id}}#subscriptionPlans" class="api-plans-link">
                 <i class="bi bi-tag"></i> {{subscriptionPlanDetails.length}} {{conditionalIf (eq subscriptionPlanDetails.length 1) "plan" "plans"}}
               </a>
+              {{else}}
+              {{#unless hasSubscription}}<span class="api-no-plans"><i class="bi bi-tag"></i> No plans</span>{{/unless}}
               {{/if}}
             </div>
             {{#if hasSubscription}}
             <a href="{{../baseUrl}}/mcp/{{id}}#subscriptionPlans" class="api-card-view-sub-btn">
               <i class="bi bi-check-circle"></i> View subscription
             </a>
-            {{else if @root.access.offerSubscribe}}
+            {{!-- Nothing to subscribe to without a plan. --}}
+            {{else if subscriptionPlanDetails.length}}
+            {{#if @root.access.offerSubscribe}}
             {{#if @root.access.signedIn}}
             {{!-- Opens the plan dialog (plan-picker.js): each plan's name and description, to pick one and subscribe. --}}
             <button type="button" class="dp-btn dp-btn--primary" data-plan-picker
@@ -135,8 +139,8 @@
                >Subscribe</a>
             {{/if}}
             {{/if}}
+            {{/if}}
           </div>
-          {{/if}}
 
           <div class="message-overlay hidden">
             <div class="message-content">

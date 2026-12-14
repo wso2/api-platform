@@ -1181,6 +1181,8 @@
     document.getElementById('pol-id-hint').textContent = plan ? PLAN_ID_HINT_EDIT : PLAN_ID_HINT_ADD;
     document.getElementById('pol-desc').value = plan ? (plan.description || '') : '';
     document.getElementById('pol-refid').value = plan ? (plan.refId || '') : '';
+    // Advanced starts open only when there is something in it to see.
+    document.getElementById('pln-advanced').open = !!(plan && plan.refId);
     chooserDismissed = false;
     fillConditions(plan ? plan.conditions : []);
     fillPricing(plan ? plan.pricing : null);
