@@ -219,9 +219,12 @@ const (
 	FaultCodeResolutionBadRequest = "905006"
 	// FaultCodeResolutionUnsupportedEncoding is a content coding the gateway cannot decode.
 	FaultCodeResolutionUnsupportedEncoding = "905007"
-	// FaultCodeBackendUnavailable is a request routed to a global Backend the gateway does not
-	// hold — a fixed target that is not deployed yet, or one removed while the request was in
-	// flight. The request fails closed rather than falling back to another upstream.
+	// FaultCodeBackendUnavailable is a request routed to a global Backend the gateway can't
+	// send it to: a fixed target that is not deployed yet, one removed or moved to a new
+	// revision while the request was in flight, a templated Backend without a valid key or
+	// whose key expands to a host the gateway may not reach, or a Backend named from a route
+	// with one fixed upstream. The request fails closed rather than falling back to another
+	// upstream.
 	FaultCodeBackendUnavailable = "905008"
 )
 
