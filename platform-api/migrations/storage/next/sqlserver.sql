@@ -37,7 +37,6 @@ CREATE TABLE dbo.subscription_plan_conditions (
     condition_id VARCHAR(63) NOT NULL,
     condition_type VARCHAR(40) NOT NULL,
     params VARBINARY(MAX) NOT NULL,
-    sort_order INT NOT NULL DEFAULT 0,
     FOREIGN KEY (subscription_plan_uuid) REFERENCES subscription_plans(uuid) ON DELETE CASCADE,
     FOREIGN KEY (organization_uuid) REFERENCES organizations(uuid) ON DELETE NO ACTION,
     UNIQUE(subscription_plan_uuid, condition_id)

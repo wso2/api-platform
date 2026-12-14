@@ -146,7 +146,7 @@ func TestSubscriptionPlanRepo_SchemaCheckedUntilUpgraded(t *testing.T) {
 		`ALTER TABLE subscription_plans ADD COLUMN description VARCHAR(1023)`,
 		`CREATE TABLE subscription_plan_conditions (uuid VARCHAR(40) PRIMARY KEY, subscription_plan_uuid VARCHAR(40) NOT NULL,
 			organization_uuid VARCHAR(40) NOT NULL, condition_id VARCHAR(64) NOT NULL, condition_type VARCHAR(32) NOT NULL,
-			params TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, UNIQUE(subscription_plan_uuid, condition_id))`,
+			params TEXT NOT NULL, UNIQUE(subscription_plan_uuid, condition_id))`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			t.Fatalf("%s: %v", stmt, err)

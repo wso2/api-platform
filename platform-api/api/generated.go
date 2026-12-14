@@ -3651,7 +3651,7 @@ type CreateRESTAPIRequestLifeCycleStatus string
 
 // CreateSubscriptionPlanRequest defines model for CreateSubscriptionPlanRequest.
 type CreateSubscriptionPlanRequest struct {
-	// Conditions What the plan allows, in order. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. Send either conditions or limits, not both.
+	// Conditions What the plan allows, always listed in one order: request-count, tool-call-count, token-count, then custom conditions by id, A to Z. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. Send either conditions or limits, not both.
 	Conditions *[]SubscriptionPlanCondition `json:"conditions,omitempty" yaml:"conditions,omitempty"`
 
 	// Description What the plan offers, in words for developers and subscribers. Optional.
@@ -6239,7 +6239,7 @@ type SubscriptionListResponse struct {
 
 // SubscriptionPlan defines model for SubscriptionPlan.
 type SubscriptionPlan struct {
-	// Conditions What the plan allows, in order. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. On update, an omitted conditions leaves them unchanged and [] removes them all. Send either conditions or limits, not both. A plan saved before conditions is returned with its request limit as a request-count condition.
+	// Conditions What the plan allows, always listed in one order: request-count, tool-call-count, token-count, then custom conditions by id, A to Z. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. On update, an omitted conditions leaves them unchanged and [] removes them all. Send either conditions or limits, not both. A plan saved before conditions is returned with its request limit as a request-count condition.
 	Conditions *[]SubscriptionPlanCondition `json:"conditions,omitempty" yaml:"conditions,omitempty"`
 	CreatedAt  *time.Time                   `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
 

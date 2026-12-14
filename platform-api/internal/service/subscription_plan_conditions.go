@@ -88,6 +88,8 @@ func normalizeConditions(conditions []model.SubscriptionPlanCondition) ([]model.
 		seenIDs[c.ID] = true
 		out = append(out, c)
 	}
+	// One order for every plan: requests, tool calls, tokens, then custom conditions A to Z.
+	model.SortConditions(out)
 	return out, nil
 }
 
@@ -192,11 +194,16 @@ func normalizeCustomParams(field string, raw json.RawMessage) (json.RawMessage, 
 	return out, nil
 }
 
-// sameConditions reports whether two normalized condition lists are equal, in order.
+// sameConditions reports whether two normalized condition lists hold the same conditions. Order isn't
+// part of a plan (conditions are kept in one fixed order), so both are compared in that order.
 func sameConditions(a, b []model.SubscriptionPlanCondition) bool {
 	if len(a) != len(b) {
 		return false
 	}
+	a = append([]model.SubscriptionPlanCondition(nil), a...)
+	b = append([]model.SubscriptionPlanCondition(nil), b...)
+	model.SortConditions(a)
+	model.SortConditions(b)
 	for i := range a {
 		if a[i].ID != b[i].ID || a[i].Type != b[i].Type || !bytes.Equal(a[i].Params, b[i].Params) {
 			return false

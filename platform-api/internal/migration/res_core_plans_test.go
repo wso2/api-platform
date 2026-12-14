@@ -35,7 +35,7 @@ func TestPlanConditionValues(t *testing.T) {
 	if len(values) != len(planConditionColumns) {
 		t.Fatalf("values = %v, want one per column", values)
 	}
-	if values[1] != "p1" || values[2] != "org-1" || values[3] != "requests" || values[4] != "request-count" || values[6] != 0 {
+	if values[1] != "p1" || values[2] != "org-1" || values[3] != "requests" || values[4] != "request-count" {
 		t.Fatalf("values = %v", values)
 	}
 	if got, want := string(values[5].([]byte)), `{"limits":[{"count":50,"timeAmount":1,"timeUnit":"HOUR"}],"onExceed":"allow"}`; got != want {
