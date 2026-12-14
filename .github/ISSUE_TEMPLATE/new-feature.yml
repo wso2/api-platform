@@ -1,5 +1,5 @@
 name: "💡 New Feature Request"
-description: Something users can see or use that did not exist before, such as a new API or endpoint, CLI command, policy, config option, UI page or integration. Needs a design document and a design mail before development.
+description: Something new for users, such as an API, CLI command, policy, config option, UI page or integration. Needs a design document and a design mail before development.
 title: "[Feature]: "
 labels: ["Type/NewFeature"]
 type: feature
