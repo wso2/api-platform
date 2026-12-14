@@ -112,7 +112,11 @@ type Config struct {
 	TrafficLogging       TrafficLoggingConfig   `koanf:"traffic_logging"`
 	TracingConfig        TracingConfig          `koanf:"tracing"`
 	Signing              SigningConfig          `koanf:"signing"`
-	Counters             CountersConfig         `koanf:"counters"`
+	// Redis is [redis]: the Redis (or Valkey) the engine and the gateway-controller share, with
+	// the same settings as the controller's. The shared counters any policy can use
+	// (sdk/core/counters) are synced with it when it is enabled, and otherwise through the
+	// gateway-controller.
+	Redis counterstore.Config `koanf:"redis"`
 }
 
 // CollectorConfig holds the data-collection ("collector") configuration. The
@@ -1041,16 +1045,6 @@ type ConfigModeConfig struct {
 	Mode string `koanf:"mode"`
 }
 
-// CountersConfig is the shared [counters] section, as the policy engine reads it: the
-// shared counters any policy can use (sdk/core/counters), synced once one is used, with
-// Redis when it is set up and otherwise through the gateway-controller. Budgets keep their
-// spend in them.
-type CountersConfig struct {
-	// Redis is the Redis (or Valkey) the engine and the gateway-controller share; the
-	// same settings as the controller's.
-	Redis counterstore.Config `koanf:"redis"`
-}
-
 // XDSConfig holds xDS client configuration
 type XDSConfig struct {
 	// ConnectTimeout is the timeout for establishing initial connection
@@ -1505,9 +1499,7 @@ func defaultConfig() *Config {
 			ExcludeFields:   []string{},
 			Properties:      map[string]string{},
 		},
-		Counters: CountersConfig{
-			Redis: counterstore.DefaultConfig(),
-		},
+		Redis: counterstore.DefaultConfig(),
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
 			EnabledPublishers: []string{"moesif"},
@@ -1835,7 +1827,7 @@ func (c *Config) validateXDSConfig() error {
 		return fmt.Errorf("xds.keepalive_timeout must be positive")
 	}
 
-	if err := counterstore.ValidateSettings(c.Counters.Redis); err != nil {
+	if err := counterstore.ValidateSettings(c.Redis); err != nil {
 		return err
 	}
 

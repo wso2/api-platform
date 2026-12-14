@@ -106,14 +106,20 @@ func (s *Steps) restorePortalOrganizationAfterScenario(ctx context.Context, org 
 // organizationRestoreSettings picks what an organization update takes back out of its answer: its
 // identity, its owner's contacts and its configuration, as the on-premises suite restores them.
 func organizationRestoreSettings(org map[string]any) map[string]any {
+	// The portal writes every one of these fields on an update, an absent one as NULL, so an empty
+	// string is kept as it is: dropping it would change the setting instead of restoring it. A field
+	// the answer had as null stays absent, which the portal writes back as NULL.
 	settings := map[string]any{}
 	for _, field := range []string{"id", "idpRefId", "displayName", "cpRefId", "businessOwner", "businessOwnerContact", "businessOwnerEmail"} {
-		if value, ok := org[field].(string); ok && value != "" {
+		if value, ok := org[field].(string); ok {
 			settings[field] = value
 		}
 	}
-	if configuration, ok := org["configuration"].(map[string]any); ok {
-		settings["configuration"] = configuration
+	// The configuration is written only when it is sent, so a null one is sent as null to put it back.
+	if configuration, present := org["configuration"]; present {
+		if _, object := configuration.(map[string]any); object || configuration == nil {
+			settings["configuration"] = configuration
+		}
 	}
 	return settings
 }

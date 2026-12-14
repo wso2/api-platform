@@ -20,6 +20,7 @@ package gateway
 
 import (
 	"github.com/spf13/cobra"
+	"github.com/wso2/api-platform/cli/cmd/gateway/budget"
 	"github.com/wso2/api-platform/cli/cmd/gateway/graphqlapi"
 	"github.com/wso2/api-platform/cli/cmd/gateway/image"
 	"github.com/wso2/api-platform/cli/cmd/gateway/mcp"
@@ -63,4 +64,5 @@ func init() {
 	GatewayCmd.AddCommand(mcp.McpCmd)
 	GatewayCmd.AddCommand(subscriptionplan.SubscriptionPlanCmd)
 	GatewayCmd.AddCommand(subscription.SubscriptionCmd)
+	GatewayCmd.AddCommand(budget.BudgetCmd)
 }
