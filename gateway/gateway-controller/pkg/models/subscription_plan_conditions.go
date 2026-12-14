@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"math"
 	"math/big"
 	"regexp"
 	"strings"
@@ -236,6 +237,11 @@ func (p *SubscriptionPlan) SetThrottleLimitFromConditions() {
 		}
 		if pick != nil {
 			count, unit := pick.Count, conditionUnitNames[pick.TimeUnit]
+			// throttle_limit_count is a 32-bit INTEGER on PostgreSQL and SQL Server: a larger count is
+			// stored as the largest it holds, which an older reader treats as practically unlimited.
+			if count > math.MaxInt32 {
+				count = math.MaxInt32
+			}
 			p.ThrottleLimitCount = &count
 			p.ThrottleLimitUnit = &unit
 		}

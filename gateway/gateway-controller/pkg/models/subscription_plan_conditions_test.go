@@ -138,6 +138,12 @@ func TestSetThrottleLimitFromConditions(t *testing.T) {
 	assert.Nil(t, plan.ThrottleLimitCount)
 	assert.Nil(t, plan.ThrottleLimitUnit)
 	assert.True(t, plan.StopOnQuotaReach)
+
+	// A count past the 32-bit throttle_limit_count column is stored as the largest it holds.
+	plan.Conditions = []SubscriptionPlanCondition{cond("requests", "request-count", `{"limits":[{"count":2147483648,"timeAmount":1,"timeUnit":"MONTH"}],"onExceed":"reject"}`)}
+	plan.SetThrottleLimitFromConditions()
+	assert.Equal(t, 2147483647, *plan.ThrottleLimitCount)
+	assert.Equal(t, "Month", *plan.ThrottleLimitUnit)
 }
 
 func TestWithThrottleLimit(t *testing.T) {
