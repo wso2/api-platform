@@ -791,3 +791,22 @@ func TestSnapshotManager_LongerWindowPlan(t *testing.T) {
 func (m *MockStorage) DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID string) error {
 	return nil
 }
+
+// A condition whose params the xDS resource can't carry (1e400 is past float64) is left out, and
+// the rest of the plan still goes to the policy engine, so one plan can't stop every subscription's
+// update.
+func TestPolicyConditionsLeavesOutUnsendableParams(t *testing.T) {
+	conditions := []models.SubscriptionPlanCondition{
+		{ID: "requests", Type: "request-count", Params: json.RawMessage(`{"limits":[{"count":5,"timeAmount":1,"timeUnit":"MINUTE"}]}`)},
+		{ID: "huge", Type: "custom", Params: json.RawMessage(`{"n":1e400}`)},
+		{ID: "region", Type: "custom", Params: json.RawMessage(`{"regions":["eu"]}`)},
+	}
+	got := policyConditions(conditions, nil, "plan-1")
+	if len(got) != 2 || got[0].ID != "requests" || got[1].ID != "region" {
+		t.Fatalf("conditions = %+v, want requests and region", got)
+	}
+	state := &policyenginev1.SubscriptionStateResource{Subscriptions: []policyenginev1.SubscriptionData{{Conditions: got}}}
+	if _, err := createSubscriptionStateResource(state); err != nil {
+		t.Fatalf("the resource with the kept conditions failed: %v", err)
+	}
+}
