@@ -153,6 +153,10 @@ Read those lines before trusting a green run: a skip is not a pass.
 | `CLOUD_API_PORTAL_ID` | pins the managed API Portal the portal scenarios use; required when the organisation has more than one portal that no scenario created and that is not being deleted, since the suite never guesses between them. The starter never builds or replaces a pinned portal |
 | `CLOUD_IAM_ACCESS_TOKEN` | a token of the organisation's administrator for the Identity Platform API, for the portal administrator (optional, never printed) |
 | `CLOUD_IAM_ACCESS_TOKEN_FILE` | a file holding that token, replaced during a run like the console token's; wins over `CLOUD_IAM_ACCESS_TOKEN` |
+| `CLOUD_CONSOLE_READ_ONLY_ACCESS_TOKEN` | a console token of the organisation holding `ap:rest_api:read` and no REST API write scope, for the authorization scenarios (optional, never printed; without it they are skipped) |
+| `CLOUD_CONSOLE_READ_ONLY_ACCESS_TOKEN_FILE` | a file holding that token, read on every request like the console token's; wins over the variable |
+| `CLOUD_CONSOLE_NO_SCOPE_ACCESS_TOKEN` | a console token of the organisation holding no `ap:` scope, for the same scenarios (optional, never printed) |
+| `CLOUD_CONSOLE_NO_SCOPE_ACCESS_TOKEN_FILE` | a file holding that token; wins over the variable |
 | `CLOUD_IAM_API_URL` | the Identity Platform API's base URL, `https://api-<env>.gateway.<domain>/iam/v1` |
 
 ### The portal administrator and the portal sweep

@@ -57,7 +57,7 @@ type RedisStore struct {
 
 // NewRedisStore connects to Redis and returns the store. When Redis cannot be reached it
 // still returns the store, which reconnects in the background.
-func NewRedisStore(cfg config.CountersRedisConfig, retention time.Duration, logger *slog.Logger) *RedisStore {
+func NewRedisStore(cfg config.RedisConfig, retention time.Duration, logger *slog.Logger) *RedisStore {
 	if retention <= 0 {
 		retention = DefaultRetention
 	}

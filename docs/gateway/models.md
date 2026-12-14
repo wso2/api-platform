@@ -32,13 +32,13 @@ On startup the gateway creates the endpoint `openai`:
 - authenticating with `api-key-auth` on `Authorization: Bearer <key>`, which is what every OpenAI client library sends;
 - with transformers for the provider templates it ships with (see [Transformers](#transformers)).
 
-If another artifact already serves the configured context when the gateway first provisions `openai`, or after you change the context, the gateway refuses to start instead, so the endpoint never takes over something you own. That includes the first start after an upgrade: a gateway with an API, LLM provider or proxy at `/openai/v1` on the same vhost will not start until you move it, set another `context`, or set `provision = false`. Endpoint writes are checked the same way: an endpoint cannot take a context another endpoint or API serves.
+If another artifact already serves the configured context when the gateway first provisions `openai`, or after you change the context, the gateway starts without provisioning or moving the endpoint, so it never takes over something you own. The controller logs a warning naming the artifact, which keeps serving its context; an `openai` endpoint already provisioned at another context stays there. That includes the first start after an upgrade: on a gateway with an API, LLM provider or proxy at `/openai/v1` on the same vhost, `openai` is not provisioned until you move that artifact or set another `context`. Set `provision = false` to stop the warning. Endpoint writes are checked the same way: an endpoint cannot take a context another endpoint or API serves.
 
 Other kinds do not check model endpoints, so an API created later at an endpoint's context is not refused. Requests there may then reach either, and the controller logs the conflict at startup; move one of them.
 
 While provisioning is on, `openai` belongs to the gateway:
 - It cannot be created or deleted through the API.
-- Its context always comes from `controller.models.endpoint.context`.
+- Its context comes from `controller.models.endpoint.context`, except while another artifact serves the configured context, as above.
 
 An admin may still change its policies, transformers, display name and resilience settings. The transformers are written once, when the endpoint is first created, and an upgrade never rewrites them. With `provision = false`, `openai` is an ordinary endpoint you create yourself.
 
@@ -147,6 +147,8 @@ Some requests are answered with an error in the endpoint's format, always after 
 - a body that is not JSON.
 
 On an OpenAI endpoint the error codes are `missing_model`, `model_not_found` and `invalid_json`. On an Anthropic endpoint the body is `{"type": "error", "error": {"type": "not_found_error", ...}}`, and on a Gemini endpoint it is `{"error": {"code": 404, "status": "NOT_FOUND", ...}}`.
+
+Fault policies and analytics see these errors with a [gateway error code](error-codes.md) and the same message: `960006` for a model the endpoint does not serve, and `960001` for a missing or invalid model or a body that is not JSON (`960005` for a missing or invalid model on a Gemini endpoint, which names it in the path). A fault policy such as `error-response-formatter` reads them as `${Code}` and `${Message}`. The client still receives the body above, with the provider's own codes, unless a fault policy writes a body of its own.
 
 ## How a target's provider is reached
 

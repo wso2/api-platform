@@ -68,12 +68,10 @@ func (c *Client) handleBudgetEvent(event map[string]interface{}) {
 		return
 	}
 	log := c.logger.With(slog.String("correlation_id", evt.CorrelationID), slog.String("event", evt.Type))
-	c.eventTouches(evt.Payload.BudgetID, false, func() error {
-		err := applier.ApplyControlPlaneBudget(evt.Payload, evt.CorrelationID, log)
-		if err != nil {
+	c.eventChanges(evt.Payload.BudgetID, false, func() {
+		if err := applier.ApplyControlPlaneBudget(evt.Payload, evt.CorrelationID, log); err != nil {
 			log.Error("Failed to apply control-plane budget", slog.String("budget_id", evt.Payload.BudgetID), slog.Any("error", err))
 		}
-		return err
 	})
 }
 
@@ -90,43 +88,39 @@ func (c *Client) handleBudgetDeletedEvent(event map[string]interface{}) {
 		return
 	}
 	log := c.logger.With(slog.String("correlation_id", evt.CorrelationID), slog.String("event", evt.Type))
-	c.eventTouches(evt.Payload.BudgetID, true, func() error {
-		err := applier.DeleteControlPlaneBudget(evt.Payload.BudgetID, evt.CorrelationID, log)
-		if err != nil {
+	c.eventChanges(evt.Payload.BudgetID, true, func() {
+		if err := applier.DeleteControlPlaneBudget(evt.Payload.BudgetID, evt.CorrelationID, log); err != nil {
 			log.Error("Failed to delete control-plane budget", slog.String("budget_id", evt.Payload.BudgetID), slog.Any("error", err))
 		}
-		return err
 	})
 }
 
-// eventTouches runs op, an event's change to budget id. While a sync runs it notes the budget:
-// the sync fetched its list before the event, so it must leave the budget as the event made it.
-// op runs under the lock the sync takes for each of its own changes, so the two never
-// interleave on one budget.
+// eventChanges runs op, an event's change to budget id, under the lock the sync takes for
+// each of its own changes, so the two never interleave on one budget.
 //
-// A create or update that failed changed nothing, so the sync still saves the budget; one that
-// is refused only because an older budget holds its name is saved once the sync has deleted
-// that one. A delete is noted even when it failed: the budget may not be stored, and the list
-// fetched before the event must not bring it back (alwaysTouches).
-func (c *Client) eventTouches(id string, alwaysTouches bool, op func() error) {
+// While a sync runs, a delete is noted, even one that failed: the budget may not be stored,
+// and the list fetched before the event must not bring it back. A create or update needs no
+// note: the sync saves only a copy newer than the stored one, and deletes only budgets that
+// were stored before it asked for the list.
+func (c *Client) eventChanges(id string, deletes bool, op func()) {
 	c.budgetSyncMu.Lock()
 	defer c.budgetSyncMu.Unlock()
-	err := op()
-	if c.budgetSyncs > 0 && (err == nil || alwaysTouches) {
-		if c.budgetTouched == nil {
-			c.budgetTouched = make(map[string]struct{})
+	op()
+	if deletes && c.budgetSyncs > 0 {
+		if c.budgetDeleted == nil {
+			c.budgetDeleted = make(map[string]struct{})
 		}
-		c.budgetTouched[id] = struct{}{}
+		c.budgetDeleted[id] = struct{}{}
 	}
 }
 
-// syncChanges runs op, the sync's change to budget id, unless an event touched the budget
+// syncChanges runs op, the sync's change to budget id, unless an event deleted the budget
 // since the sync started. It reports whether op ran.
 func (c *Client) syncChanges(id string, op func()) bool {
 	c.budgetSyncMu.Lock()
 	defer c.budgetSyncMu.Unlock()
-	if _, touched := c.budgetTouched[id]; touched {
-		c.logger.Debug("A live event changed the budget during the sync; leaving it as the event made it",
+	if _, deleted := c.budgetDeleted[id]; deleted {
+		c.logger.Debug("A live event deleted the budget during the sync; leaving it deleted",
 			slog.String("budget_id", id))
 		return false
 	}
@@ -140,12 +134,12 @@ func (c *Client) beginBudgetSync() {
 	c.budgetSyncs++
 }
 
-// endBudgetSync forgets what events touched once no sync is running.
+// endBudgetSync forgets what events deleted once no sync is running.
 func (c *Client) endBudgetSync() {
 	c.budgetSyncMu.Lock()
 	defer c.budgetSyncMu.Unlock()
 	if c.budgetSyncs--; c.budgetSyncs == 0 {
-		c.budgetTouched = nil
+		c.budgetDeleted = nil
 	}
 }
 
@@ -168,9 +162,12 @@ func (c *Client) syncBudgets() {
 		return // stopped while waiting: Stop waits for every sync, and a fetch can take its whole timeout
 	default:
 	}
-	// From here until the end, live events that touch a budget win over the list fetched next.
+	// From here until the end, a budget a live event deletes is not saved from the list.
 	c.beginBudgetSync()
 	defer c.endBudgetSync()
+	// Read before the list is asked for: a budget stored by then and not listed is gone,
+	// while one an event creates from now on is not in it.
+	stored, storedErr := applier.ControlPlaneBudgetIDs()
 	budgets, err := c.apiUtilsService.FetchBudgets()
 	if errors.Is(err, utils.ErrBudgetsNotSupported) {
 		c.logger.Debug("The control plane does not support budgets; keeping the stored ones")
@@ -184,9 +181,8 @@ func (c *Client) syncBudgets() {
 	for _, b := range budgets {
 		listed[b.BudgetID] = true
 	}
-	stored, err := applier.ControlPlaneBudgetIDs()
-	if err != nil {
-		c.logger.Warn("Failed to list control-plane budgets for reconciliation", slog.Any("error", err))
+	if storedErr != nil {
+		c.logger.Warn("Failed to list control-plane budgets for reconciliation", slog.Any("error", storedErr))
 	}
 	// Deletes go first: a budget made again under its name while the gateway was away has a
 	// new ID, and can only be saved once the old one has freed the name.

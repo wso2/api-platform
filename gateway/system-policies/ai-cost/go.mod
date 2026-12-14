@@ -7,7 +7,7 @@ go 1.26.11
 // requirement here would raise the engine's own versions as a side effect.
 require (
 	cel.dev/cel-go v0.33.1
-	github.com/google/uuid v1.6.0 // indirect
+	github.com/google/uuid v1.6.0
 	github.com/wso2/api-platform/common v0.0.0-20260326194347-3d85c50eae71
 	github.com/wso2/api-platform/sdk/core v0.5.6-alpha
 )
