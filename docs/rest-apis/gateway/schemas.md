@@ -770,7 +770,7 @@ and
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
 |*anonymous*|object|false|none|none|
-|» status|[ResourceStatus](#schemaresourcestatus)|false|read-only|Server-managed lifecycle fields. Populated on responses. status.id is the Backend's metadata.name. Create and update responses add status.warnings when the Backend's tls settings warrant one.|
+|» status|[ResourceStatus](#schemaresourcestatus)|false|read-only|Server-managed lifecycle fields. Populated on responses. status.id is the Backend's metadata.name. Create and update responses add status.warnings when the Backend's tls settings warrant one, and an update's when it makes templated a Backend that deployed REST APIs use as their own upstream.|
 
 ## BackendConfiguration
 
@@ -815,7 +815,7 @@ A gateway-wide backend. It carries the fields of an upstreamDefinitions entry, w
 |---|---|---|---|---|
 |displayName|string|false|none|Human-readable name|
 |description|string|false|none|Free-form description|
-|basePath|string|false|none|Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with '/' and must not end with '/'; omit for root.|
+|basePath|string|false|none|Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with '/', must not end with '/', and holds path characters only ('?', '#' and spaces are refused); omit for root.|
 |timeout|[UpstreamTimeout](#schemaupstreamtimeout)|false|none|Timeout configuration for upstream requests|
 |endpoints|[object]|true|none|The Backend's endpoint URLs, with optional weights for load balancing. All endpoints of a Backend must use the same scheme, all http:// or all https://, with or without `tls`; a Backend carrying `tls` must use https://. A templated Backend has a single endpoint whose host contains one placeholder, such as `{env}`, which each request fills with the key a custom policy computes; the dynamic-endpoint policy supplies no key.|
 |» url|string|true|none|Backend URL (host and port only, path comes from basePath). For a templated Backend, one placeholder sits in the host's first label, between optional fixed text, followed by at least one fixed label, for example `https://api-{env}.example.com`. The Backend's author names the placeholder: a lowercase letter, then up to 31 lowercase letters, digits or underscores, in braces. The key that fills it is one lowercase DNS label, so every host the Backend reaches ends in the template's fixed domain. The expanded host must still be a valid DNS name, with a first label of at most 63 characters and at most 253 characters in all; a request whose key makes it longer gets `503`.|

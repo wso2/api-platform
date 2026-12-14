@@ -2670,6 +2670,9 @@ paths:
         (main or sandbox) get `503`, unless a custom policy routes them to the Backend with a
         valid key; requests that use the API's other upstream are not affected. Each change to the Backend's endpoints,
         weights, base path, TLS settings or timeout is a new revision with its own cluster.
+        The Backends of one gateway reach the policy engine together, and that
+        configuration must stay under 8 MiB: a create or update that would take it over
+        is refused (`400` on `spec`).
       operationId: createBackend
       x-basicauth-roles: [admin]
       tags:
@@ -6234,7 +6237,9 @@ components:
               description: >
                 Server-managed lifecycle fields. Populated on responses. status.id is
                 the Backend's metadata.name. Create and update responses add
-                status.warnings when the Backend's tls settings warrant one.
+                status.warnings when the Backend's tls settings warrant one, and an
+                update's when it makes templated a Backend that deployed REST APIs use
+                as their own upstream.
               allOf:
                 - $ref: '#/components/schemas/ResourceStatus'
       example:
@@ -6281,7 +6286,7 @@ components:
           maxLength: 1023
         basePath:
           type: string
-          description: Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with '/' and must not end with '/'; omit for root.
+          description: Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with '/', must not end with '/', and holds path characters only ('?', '#' and spaces are refused); omit for root.
           pattern: '^/[a-zA-Z0-9\-._~!$&''()*+,;=:@%/]*[a-zA-Z0-9\-._~!$&''()*+,;=:@%]$'
           example: /v1
         timeout:
