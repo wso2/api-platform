@@ -188,6 +188,8 @@ const loadSettingsPage = async (req, res) => {
         }));
 
         let orgPlans = [];
+        // Whether the plans, and so their pricing, loaded: until they do, no plan counts as free.
+        let plansLoaded = false;
         try {
             const plansRaw = await subscriptionPlanDao.list(orgId);
             const metersByHandle = new Map((await meterDao.list(orgId)).map(m => [m.handle, m]));
@@ -222,6 +224,7 @@ const loadSettingsPage = async (req, res) => {
                 ...visibleChips(planConditions.conditionChips(p.conditions)),
                 pricingText: pricingSummary(p.pricing, metersByHandle),
             }));
+            plansLoaded = true;
         } catch (err) {
             logger.warn('Failed to load subscription plans for settings page', { error: err.message });
         }
@@ -238,11 +241,15 @@ const loadSettingsPage = async (req, res) => {
                     id: p.handle,
                     name: p.display_name,
                     paid: pricedPlans.has(p.handle),
+                    // Pricing that didn't load is unknown, not free: the plan can't be picked.
+                    pricingUnknown: !plansLoaded,
                 }));
             }
             orgSubscriptions = await subscriptionService.listAllForAdmin(orgId, util.resolveActor(req));
         } catch (err) {
             logger.warn('Failed to load subscriptions for settings page', { error: err.message });
+            // Shown as a load error with a reload, not as an empty list.
+            templateContent.subscriptionsLoadError = true;
         }
         templateContent.orgSubscriptions = orgSubscriptions;
         templateContent.subscriptionPlanOffers = subscriptionPlanOffers;

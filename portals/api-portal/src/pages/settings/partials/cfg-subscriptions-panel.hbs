@@ -34,8 +34,7 @@
             </label>
             <select id="cfg-subs-type" class="form-select cfg-subs-filter" aria-label="Filter by type">
               <option value="">All types</option>
-              <option value="api">APIs</option>
-              <option value="mcp">MCP servers</option>
+              {{!-- settings-subscriptions.js adds the types there are: REST, MCP and so on. --}}
             </select>
             <select id="cfg-subs-plan" class="form-select cfg-subs-filter" aria-label="Filter by plan">
               <option value="">All plans</option>
@@ -55,6 +54,16 @@
 
         <div class="cfg-table-wrap">
           <table class="cfg-table cfg-subs-table">
+            {{!-- Fixed column widths, so the columns stay put whatever the filters leave in the table. --}}
+            <colgroup>
+              <col class="cfg-subs-col-subscriber">
+              <col class="cfg-subs-col-name">
+              <col class="cfg-subs-col-type">
+              <col class="cfg-subs-col-plan">
+              <col class="cfg-subs-col-status">
+              <col class="cfg-subs-col-since">
+              <col class="cfg-subs-col-actions">
+            </colgroup>
             <thead>
               <tr>
                 <th>Subscriber</th>
@@ -63,7 +72,7 @@
                 <th>Plan</th>
                 <th>Status</th>
                 <th>Subscribed at</th>
-                <th style="width:120px;"></th>
+                <th></th>
               </tr>
             </thead>
             <tbody id="cfg-subs-tbody">

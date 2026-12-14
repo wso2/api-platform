@@ -32,6 +32,7 @@
 
   var subs = readJson('cfg-subscriptions-data', []) || [];
   var offers = readJson('cfg-subscription-offers-data', {}) || {};
+  var loadError = readJson('cfg-subscriptions-load-error', false) === true;
   var byId = {};
   subs.forEach(function (s) { byId[s.subscriptionId] = s; });
 
@@ -53,10 +54,28 @@
     return isNaN(d) ? '' : d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
   }
   function artifactLabel(s) { return s.artifactName || s.artifactId || ''; }
-  function isMcp(s) { return s.artifactType === MCP_TYPE; }
-  // The Type column, by the subscription's artifactType; any other type is an API.
-  var TYPE_LABELS = { Mcp: 'MCP server' };
-  function typeLabel(s) { return TYPE_LABELS[s.artifactType] || 'API'; }
+  function isMcp(s) { return String(s.artifactType || '').toLowerCase() === MCP_TYPE.toLowerCase(); }
+  // The Type column, by the subscription's artifactType, in the words the subscriber's own
+  // Subscriptions page uses (the apiTypeLabel helper): MCP, REST, GraphQL and so on.
+  var TYPE_LABELS = { mcp: 'MCP', restapi: 'REST', rest: 'REST', graphql: 'GraphQL', soap: 'SOAP', ws: 'WebSocket', websubapi: 'WebSub' };
+  function typeLabel(s) {
+    var type = String(s.artifactType || '');
+    return TYPE_LABELS[type.toLowerCase()] || type || 'REST';
+  }
+  function typePill(s) {
+    return '<span class="sub-kind-pill' + (isMcp(s) ? ' sub-kind-pill--mcp' : '') + '">' + esc(typeLabel(s)) + '</span>';
+  }
+  // The type filter offers the types there are, by the same words as the column.
+  (function fillTypes() {
+    var seen = {};
+    subs.forEach(function (s) { seen[typeLabel(s)] = true; });
+    Object.keys(seen).sort().forEach(function (label) {
+      var opt = document.createElement('option');
+      opt.value = label;
+      opt.textContent = label;
+      typeSel.appendChild(opt);
+    });
+  }());
 
   function matches(s) {
     var q = (search.value || '').trim().toLowerCase();
@@ -64,8 +83,7 @@
       var hay = [s.createdBy, artifactLabel(s), s.artifactId, s.subscriptionPlanName].join(' ').toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
-    if (typeSel.value === 'mcp' && !isMcp(s)) return false;
-    if (typeSel.value === 'api' && isMcp(s)) return false;
+    if (typeSel.value && typeLabel(s) !== typeSel.value) return false;
     if (planSel.value && s.subscriptionPlanId !== planSel.value) return false;
     if (statusSel.value && s.status !== statusSel.value) return false;
     return true;
@@ -102,9 +120,9 @@
       + (s.subscriptionPlanDeprecated ? ' <span class="cfg-plan-deprecated-badge" title="Kept for its subscriptions; not offered for new ones">Deprecated</span>' : '')
       + (s.paid ? ' <span class="cfg-plan-deprecated-badge">Paid</span>' : '');
     return '<tr data-id="' + esc(s.subscriptionId) + '">'
-      + '<td><div class="cfg-cell-name">' + esc(s.createdBy || '—') + '</div></td>'
-      + '<td><div class="cfg-cell-name">' + esc(artifactLabel(s)) + '</div></td>'
-      + '<td><span class="cfg-subs-type">' + esc(typeLabel(s)) + '</span></td>'
+      + '<td><div class="cfg-cell-name" title="' + esc(s.createdBy || '') + '">' + esc(s.createdBy || '—') + '</div></td>'
+      + '<td><div class="cfg-cell-name" title="' + esc(artifactLabel(s)) + '">' + esc(artifactLabel(s)) + '</div></td>'
+      + '<td>' + typePill(s) + '</td>'
       + '<td><div class="cfg-subs-plan">' + plan + '</div></td>'
       + '<td>' + statusCell(s) + '</td>'
       + '<td>' + esc(dateText(s.createdAt)) + '</td>'
@@ -114,7 +132,12 @@
 
   function render() {
     var shown = subs.filter(matches);
-    if (subs.length === 0) {
+    if (loadError) {
+      tbody.innerHTML = '<tr><td colspan="7" class="cfg-tbl-empty">The subscriptions couldn\'t be loaded. '
+        + '<button type="button" class="cfg-btn-secondary cfg-btn-sm" id="cfg-subs-reload">Reload</button></td></tr>';
+      var reload = document.getElementById('cfg-subs-reload');
+      if (reload) reload.addEventListener('click', function () { window.location.reload(); });
+    } else if (subs.length === 0) {
       tbody.innerHTML = '<tr><td colspan="7" class="cfg-tbl-empty">No subscriptions yet. They appear here when someone subscribes to an API or MCP server.</td></tr>';
     } else if (shown.length === 0) {
       tbody.innerHTML = '<tr><td colspan="7" class="cfg-tbl-empty">No subscriptions match these filters.</td></tr>';
@@ -372,11 +395,12 @@
     var options = (offers[s.artifactId] || []).filter(function (p) { return p.id !== s.subscriptionPlanId; });
     planSelect.innerHTML = options.length
       ? options.map(function (p) {
-          var why = p.deprecated ? ' (deprecated)' : (p.paid ? ' (paid)' : '');
+          var why = p.deprecated ? ' (deprecated)'
+            : (p.pricingUnknown ? ' (pricing unavailable)' : (p.paid ? ' (paid)' : ''));
           return '<option value="' + esc(p.id) + '"' + (why ? ' disabled' : '') + '>' + esc(p.name || p.id) + why + '</option>';
         }).join('')
       : '<option value="" disabled>This API offers no other plan</option>';
-    var firstFree = options.filter(function (p) { return !p.deprecated && !p.paid; })[0];
+    var firstFree = options.filter(function (p) { return !p.deprecated && !p.paid && !p.pricingUnknown; })[0];
     planSelect.value = firstFree ? firstFree.id : '';
     planConfirm.disabled = !firstFree;
     document.getElementById('cfg-sub-plan-who').textContent = s.createdBy || 'this subscriber';
@@ -418,6 +442,8 @@
   }
 
   tbody.addEventListener('click', function (e) {
+    // No new action while one is in flight or its success message and reload are pending.
+    if (busy) return;
     var btn = e.target.closest('button[data-id]');
     if (!btn || btn.disabled) return;
     var s = byId[btn.dataset.id];

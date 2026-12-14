@@ -3252,8 +3252,39 @@
 /* .form-select is width: 100% (Bootstrap); a filter is only as wide as its longest option. */
 .cfg-subs-controls .form-select.cfg-subs-filter { width: auto; max-width: 240px; min-height: 38px; font-size: 0.8125rem; }
 .cfg-subs-count { font-size: 0.8125rem; color: var(--text-muted); margin: 0 0 10px; min-height: 1em; }
-.cfg-subs-type { font-size: 0.75rem; color: var(--text-muted); margin-top: 2px; }
+/* The Type column: the same pills as the subscriber's Subscriptions page. */
+.sub-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 0.375rem;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  background: var(--info-surface);
+  color: var(--info);
+}
+.sub-kind-pill--mcp { background: #e0f7fa; color: #006064; }
 .cfg-subs-plan { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 0.875rem; }
+/* The subscriptions table keeps one layout whatever the filters show. The Type, Status and
+   Subscribed at columns are as wide as their pills and dates, so they are never cut; the
+   Subscriber, Name and Plan columns share the rest, and only their text is cut with an
+   ellipsis (the full text is in the title). Headers are never cut. */
+.cfg-subs-table { table-layout: fixed; width: 100%; }
+.cfg-subs-col-subscriber { width: 18%; }
+.cfg-subs-col-name { width: 26%; }
+.cfg-subs-col-type { width: 104px; }
+.cfg-subs-col-plan { width: 22%; }
+.cfg-subs-col-status { width: 136px; }
+.cfg-subs-col-since { width: 156px; }
+.cfg-subs-col-actions { width: 160px; }
+.cfg-subs-table th { white-space: nowrap; }
+.cfg-subs-table td:nth-child(1),
+.cfg-subs-table td:nth-child(2),
+.cfg-subs-table td:nth-child(4) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfg-subs-table .cfg-cell-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfg-subs-table td:nth-child(6) { white-space: nowrap; }
 /* Filters (settings-subscriptions.js): one menu style for all; about ten options, then the list scrolls. */
 .cfg-subs-filter-combo { position: relative; }
 .cfg-subs-filter-trigger { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 160px; }
