@@ -81,7 +81,12 @@ type UpstreamRequestHeaderModifications struct {
 	// UpstreamName and BackendName share one last-write-wins slot across the chain. A result
 	// that sets both routes to the API's upstream definition named UpstreamName when the API
 	// has one, and otherwise to the global Backend named BackendName. A Backend missing from
-	// the gateway fails closed with a 503.
+	// the gateway fails closed with a 503. An empty name counts as not set.
+	//
+	// A Backend can be reached only from a route whose upstream the gateway picks per request.
+	// A route with one fixed upstream (a GraphQLApi's, or an Agent's that has no upstream
+	// definitions) ignores a result that sets both names, as it ignores UpstreamName alone,
+	// and fails a result that sets only BackendName closed with a 503.
 	//
 	// A policy that checks a Backend's record before naming it, for example its base path or
 	// endpoint template, sets BackendClusterName to the ClusterName of the record it checked. The
@@ -97,7 +102,7 @@ type UpstreamRequestHeaderModifications struct {
 	// request is routed anywhere else, including to an upstream definition of the API that
 	// takes precedence over a Backend of the same name.
 	UpstreamName            *string             // route to a named upstream definition (nil = no change)
-	BackendName             *string             // route to a global Backend by name (nil = no change)
+	BackendName             *string             // route to a global Backend by name (nil or "" = no change)
 	BackendClusterName      *string             // with BackendName: the ClusterName of the Backend record the policy checked (nil = any revision)
 	BackendKey              *string             // with BackendName: the key that fills a templated Backend's host (nil = none)
 	UpstreamSlot            *UpstreamSlot       // route to the API's main or sandbox upstream slot instead of the slot implied by the current vhost (nil = no change); requesting a slot the API doesn't have configured is a no-op (logged, not an error)
@@ -173,7 +178,7 @@ type UpstreamRequestModifications struct {
 	// UpstreamName, BackendName, BackendClusterName and BackendKey behave as in
 	// UpstreamRequestHeaderModifications.
 	UpstreamName            *string             // route to a named upstream definition (nil = no change)
-	BackendName             *string             // route to a global Backend by name (nil = no change)
+	BackendName             *string             // route to a global Backend by name (nil or "" = no change)
 	BackendClusterName      *string             // with BackendName: the ClusterName of the Backend record the policy checked (nil = any revision)
 	BackendKey              *string             // with BackendName: the key that fills a templated Backend's host (nil = none)
 	UpstreamSlot            *UpstreamSlot       // route to the API's main or sandbox upstream slot instead of the slot implied by the current vhost (nil = no change); requesting a slot the API doesn't have configured is a no-op (logged, not an error)
