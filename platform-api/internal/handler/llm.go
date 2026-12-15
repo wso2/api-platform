@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package handler
@@ -252,7 +253,11 @@ func (h *LLMHandler) SetLLMProviderTemplateVersionEnabled(w http.ResponseWriter,
 		return apperror.ValidationFailed.New("Request body must include a boolean 'enabled' field")
 	}
 
-	resp, err := h.templateService.SetEnabledByHandle(orgID, id, *body.Enabled)
+	actor, err := resolveActorErr(r, h.identity, "set LLM provider template version enabled")
+	if err != nil {
+		return err
+	}
+	resp, err := h.templateService.SetEnabledByHandle(orgID, id, actor, *body.Enabled)
 	if err != nil {
 		return serviceError(err, fmt.Sprintf("failed to set LLM provider template version enabled for template %s in org %s", id, orgID))
 	}
@@ -298,7 +303,11 @@ func (h *LLMHandler) DeleteLLMProviderTemplateVersion(w http.ResponseWriter, r *
 	}
 	id := r.PathValue("llmProviderTemplateId")
 
-	if err := h.templateService.DeleteByHandle(orgID, id); err != nil {
+	actor, err := resolveActorErr(r, h.identity, "delete LLM provider template version")
+	if err != nil {
+		return err
+	}
+	if err := h.templateService.DeleteByHandle(orgID, id, actor); err != nil {
 		return serviceError(err, fmt.Sprintf("failed to delete LLM provider template version %s in org %s", id, orgID))
 	}
 

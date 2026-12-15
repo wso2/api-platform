@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -561,7 +562,8 @@ func TestAddMappedAPIKeys_RejectsWhenRequesterIsNotCreator(t *testing.T) {
 		},
 	}
 
-	svc := &ApplicationService{appRepo: appRepo, identity: newTestIdentityService()}
+	audit := &mockAPIPortalAuditRepository{}
+	svc := &ApplicationService{appRepo: appRepo, identity: newTestIdentityService(), auditRepo: audit}
 
 	_, err := svc.AddMappedAPIKeys("my-app", &api.AddApplicationAPIKeysRequest{ApiKeys: []api.APIKeyMappingSelector{{
 		KeyId: "key-1",
@@ -574,6 +576,9 @@ func TestAddMappedAPIKeys_RejectsWhenRequesterIsNotCreator(t *testing.T) {
 	}
 	if appRepo.addMappedCalled {
 		t.Fatalf("expected AddApplicationAPIKeys not to be called when requester is not creator")
+	}
+	if len(audit.records) != 0 {
+		t.Fatalf("audit records = %+v, want none", audit.records)
 	}
 }
 
@@ -617,7 +622,8 @@ func TestAddMappedAPIKeys_ResolvesByAssociatedEntityID(t *testing.T) {
 		},
 	}
 
-	svc := &ApplicationService{appRepo: appRepo, identity: newTestIdentityService()}
+	audit := &mockAPIPortalAuditRepository{}
+	svc := &ApplicationService{appRepo: appRepo, identity: newTestIdentityService(), auditRepo: audit}
 
 	_, err := svc.AddMappedAPIKeys("my-app", &api.AddApplicationAPIKeysRequest{ApiKeys: []api.APIKeyMappingSelector{{
 		KeyId: "shared-key",
@@ -630,6 +636,10 @@ func TestAddMappedAPIKeys_ResolvesByAssociatedEntityID(t *testing.T) {
 	}
 	if len(appRepo.addedAPIKeyIDs) != 1 || appRepo.addedAPIKeyIDs[0] != "api-key-db-id-b" {
 		t.Fatalf("expected add call to resolve entity-b key uuid, got %#v", appRepo.addedAPIKeyIDs)
+	}
+	want := auditRecord{"LINK", "api-key-db-id-b", "api_key", "org-1", "creator-user"}
+	if len(audit.records) != 1 || audit.records[0] != want {
+		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
 	}
 }
 
@@ -687,12 +697,13 @@ func TestAddApplicationAssociations_AssociatesProviderAndProxy(t *testing.T) {
 		},
 	}
 
-	svc := &ApplicationService{appRepo: appRepo, identity: newTestIdentityService()}
+	audit := &mockAPIPortalAuditRepository{}
+	svc := &ApplicationService{appRepo: appRepo, identity: newTestIdentityService(), auditRepo: audit}
 
 	_, err := svc.AddApplicationAssociations("my-app", &AddApplicationAssociationsRequest{Associations: []ApplicationAssociationSelector{
 		{Id: "provider-1", Kind: constants.LLMProvider},
 		{Id: "proxy-1", Kind: constants.LLMProxy},
-	}}, "org-1")
+	}}, "org-1", "user-1")
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -702,6 +713,10 @@ func TestAddApplicationAssociations_AssociatesProviderAndProxy(t *testing.T) {
 	}
 	if len(appRepo.addedAssociationIDs) != 2 {
 		t.Fatalf("expected 2 mapped associations, got %d", len(appRepo.addedAssociationIDs))
+	}
+	want := auditRecord{"LINK", "app-uuid", "application", "org-1", "user-1"}
+	if len(audit.records) != 1 || audit.records[0] != want {
+		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
 	}
 }
 
@@ -726,7 +741,7 @@ func TestAddApplicationAssociations_RejectsCrossProjectProxy(t *testing.T) {
 	_, err := svc.AddApplicationAssociations("my-app", &AddApplicationAssociationsRequest{Associations: []ApplicationAssociationSelector{{
 		Id:   "proxy-1",
 		Kind: constants.LLMProxy,
-	}}}, "org-1")
+	}}}, "org-1", "user-1")
 	if !apperror.ValidationFailed.Is(err) {
 		t.Fatalf("expected ErrInvalidInput, got %v", err)
 	}
@@ -773,9 +788,10 @@ func TestRemoveApplicationAssociation_RemovesByResolvedTarget(t *testing.T) {
 		},
 	}
 
-	svc := &ApplicationService{appRepo: appRepo, identity: newTestIdentityService()}
+	audit := &mockAPIPortalAuditRepository{}
+	svc := &ApplicationService{appRepo: appRepo, identity: newTestIdentityService(), auditRepo: audit}
 
-	err := svc.RemoveApplicationAssociation("my-app", "proxy-1", "org-1")
+	err := svc.RemoveApplicationAssociation("my-app", "proxy-1", "org-1", "user-1")
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -784,6 +800,10 @@ func TestRemoveApplicationAssociation_RemovesByResolvedTarget(t *testing.T) {
 	}
 	if appRepo.removedAssociationID != "artifact-proxy-1" {
 		t.Fatalf("expected removed association uuid artifact-proxy-1, got %s", appRepo.removedAssociationID)
+	}
+	want := auditRecord{"UNLINK", "app-uuid", "application", "org-1", "user-1"}
+	if len(audit.records) != 1 || audit.records[0] != want {
+		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
 	}
 }
 
@@ -802,7 +822,8 @@ func TestRemoveMappedAPIKey_DoesNotFailWhenBroadcastResolutionFails(t *testing.T
 		artifactErr: errors.New("artifact lookup failed"),
 	}
 
-	svc := &ApplicationService{appRepo: appRepo, gatewayEventsService: &GatewayEventsService{}, identity: newTestIdentityService()}
+	audit := &mockAPIPortalAuditRepository{}
+	svc := &ApplicationService{appRepo: appRepo, gatewayEventsService: &GatewayEventsService{}, identity: newTestIdentityService(), auditRepo: audit}
 
 	err := svc.RemoveMappedAPIKey("my-app", "key-1", "orders-api", "org-1", "creator-user")
 	if err != nil {
@@ -810,6 +831,10 @@ func TestRemoveMappedAPIKey_DoesNotFailWhenBroadcastResolutionFails(t *testing.T
 	}
 	if !appRepo.removeMappedCalled {
 		t.Fatalf("expected RemoveApplicationAPIKey to be called")
+	}
+	want := auditRecord{"UNLINK", "api-key-db-id-1", "api_key", "org-1", "creator-user"}
+	if len(audit.records) != 1 || audit.records[0] != want {
+		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
 	}
 }
 
@@ -841,7 +866,8 @@ func TestSetAPIKeyApplication_DissociateBroadcastsToPriorApp(t *testing.T) {
 		},
 	}
 
-	svc := &ApplicationService{appRepo: appRepo, gatewayEventsService: &GatewayEventsService{}}
+	audit := &mockAPIPortalAuditRepository{}
+	svc := &ApplicationService{appRepo: appRepo, gatewayEventsService: &GatewayEventsService{}, auditRepo: audit}
 
 	// appIDOrHandle empty => dissociation.
 	if err := svc.SetAPIKeyApplication("my-key", "artifact-1", constants.RestApi, "", orgID, ""); err != nil {
@@ -866,6 +892,69 @@ func TestSetAPIKeyApplication_DissociateBroadcastsToPriorApp(t *testing.T) {
 	if !found {
 		t.Fatalf("expected dissociation to broadcast for the removed key's artifact (artifact-1); gateway lookups=%v",
 			appRepo.deployedGatewayLookups)
+	}
+	// A webhook event carries no user, so the record has no actor.
+	want := auditRecord{"UNLINK", "key-1", "api_key", orgID, ""}
+	if len(audit.records) != 1 || audit.records[0] != want {
+		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
+	}
+}
+
+func TestSetAPIKeyApplication_RecordsUnlinkOnceMappingsAreRemoved(t *testing.T) {
+	const orgID = "org-1"
+	prior := []*model.Application{{UUID: "app-a", Handle: "app-a", OrganizationUUID: orgID}}
+	target := &model.Application{UUID: "app-b", Handle: "app-b", OrganizationUUID: orgID}
+	unlink := auditRecord{"UNLINK", "key-1", "api_key", orgID, ""}
+	link := auditRecord{"LINK", "key-1", "api_key", orgID, ""}
+
+	cases := []struct {
+		name      string
+		appHandle string
+		prior     []*model.Application
+		priorErr  error
+		app       *model.Application
+		appErr    error
+		wantErr   bool
+		want      []auditRecord
+	}{
+		{name: "unlink after a failed lookup", priorErr: errors.New("lookup failed"), want: []auditRecord{unlink}},
+		{name: "unlink a key with no application", want: nil},
+		{name: "move to another application", appHandle: "app-b", prior: prior, app: target, want: []auditRecord{unlink, link}},
+		{name: "move whose target fails", appHandle: "app-b", prior: prior, appErr: errors.New("db down"), wantErr: true, want: []auditRecord{unlink}},
+		{name: "link a key with no application", appHandle: "app-b", app: target, want: []auditRecord{link}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			appRepo := &mockApplicationRepository{
+				apiKeysByLookupKey: map[string]*model.ApplicationAPIKey{
+					apiKeyLookupKey("my-key", "order-api"): {
+						ID: "key-1", Name: "my-key", ArtifactID: "artifact-1", ArtifactType: constants.RestApi,
+					},
+				},
+				artifactByID: map[string]*model.Artifact{
+					"artifact-1": {UUID: "artifact-1", Handle: "order-api", Type: constants.RestApi},
+				},
+				appsByAPIKey:    tc.prior,
+				appsByAPIKeyErr: tc.priorErr,
+				app:             tc.app,
+				appErr:          tc.appErr,
+			}
+			audit := &mockAPIPortalAuditRepository{}
+			svc := &ApplicationService{appRepo: appRepo, gatewayEventsService: &GatewayEventsService{}, auditRepo: audit}
+
+			err := svc.SetAPIKeyApplication("my-key", "artifact-1", constants.RestApi, tc.appHandle, orgID, "")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if len(audit.records) != len(tc.want) {
+				t.Fatalf("audit records = %+v, want %+v", audit.records, tc.want)
+			}
+			for i := range tc.want {
+				if audit.records[i] != tc.want[i] {
+					t.Fatalf("audit records = %+v, want %+v", audit.records, tc.want)
+				}
+			}
+		})
 	}
 }
 
