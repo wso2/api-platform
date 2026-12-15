@@ -89,6 +89,22 @@ test('the view name is URL-encoded, so a crafted path cannot break out of the CS
     assert.ok(!css.includes('x")}body{'));
 });
 
+test('when an organization resolves, the rewritten image and import URLs name it', async () => {
+    // Multi-organization mode: ?orgId=B picks organization B. Its stylesheet's assets
+    // must be requested for B too, not for the session or configured organization.
+    // That organization has no stored copy, so the packaged sheet is served.
+    const saved = orgContext.resolvePublicContentOrg;
+    orgContext.resolvePublicContentOrg = async () => 'org b&x';
+    try {
+        const css = text(await fetchAsset('default', 'style', 'components.css'));
+        assert.ok(css.includes(`url("${ENDPOINT}orgId=org%20b%26x&fileType=image&fileName=mcp-icon.svg")`));
+        const main = text(await fetchAsset('default', 'style', 'main.css'));
+        assert.ok(main.includes(`@import url("${ENDPOINT}orgId=org%20b%26x&fileType=style&fileName=components.css");`));
+    } finally {
+        orgContext.resolvePublicContentOrg = saved;
+    }
+});
+
 test('a packaged image is served byte for byte', async () => {
     const res = await fetchAsset('default', 'image', 'mcp-icon.svg');
     assert.strictEqual(res.statusCode, 200);
