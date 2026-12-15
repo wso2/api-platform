@@ -116,7 +116,8 @@
   }
 
   function row(s) {
-    var plan = esc(s.subscriptionPlanName || s.subscriptionPlanId || '—')
+    var planName = s.subscriptionPlanName || s.subscriptionPlanId || '—';
+    var plan = '<span class="cfg-subs-plan-name" title="' + esc(planName) + '">' + esc(planName) + '</span>'
       + (s.subscriptionPlanDeprecated ? ' <span class="cfg-plan-deprecated-badge" title="Kept for its subscriptions; not offered for new ones">Deprecated</span>' : '')
       + (s.paid ? ' <span class="cfg-plan-deprecated-badge">Paid</span>' : '');
     return '<tr data-id="' + esc(s.subscriptionId) + '">'
@@ -408,7 +409,8 @@
     pending = s;
     open('cfg-sub-plan-modal');
   }
-  planSelect.addEventListener('change', function () { planConfirm.disabled = !planSelect.value; });
+  // While a request is in flight, Confirm stays disabled whatever is selected.
+  planSelect.addEventListener('change', function () { if (!busy) planConfirm.disabled = !planSelect.value; });
 
   function openStatusModal(s) {
     var suspend = s.status === 'ACTIVE';
@@ -442,7 +444,8 @@
   }
 
   tbody.addEventListener('click', function (e) {
-    // No new action while one is in flight or its success message and reload are pending.
+    // No new action while one is in flight, or while its success message and reload, or its
+    // error message, are showing.
     if (busy) return;
     var btn = e.target.closest('button[data-id]');
     if (!btn || btn.disabled) return;
@@ -459,20 +462,20 @@
 
   planConfirm.addEventListener('click', function () {
     var s = pending;
-    if (!s || !planSelect.value) return;
+    if (busy || !s || !planSelect.value) return;
     withButtonBusy(this, 'Changing…', async function () {
       busy = true;
       try {
         await send('POST', subUrl(s.subscriptionId, '/change-plan'), { artifactId: s.artifactId, planId: planSelect.value });
         close('cfg-sub-plan-modal', true);
         await done('Plan changed.');
-      } catch (err) { busy = false; await showAlert('Plan change failed: ' + err.message, 'error'); }
+      } catch (err) { await showAlert('Plan change failed: ' + err.message, 'error'); busy = false; }
     });
   });
 
   document.getElementById('cfg-sub-status-confirm').addEventListener('click', function () {
     var s = pending;
-    if (!s) return;
+    if (busy || !s) return;
     var suspend = s.status === 'ACTIVE';
     withButtonBusy(this, suspend ? 'Suspending…' : 'Resuming…', async function () {
       busy = true;
@@ -480,20 +483,20 @@
         await send('PUT', subUrl(s.subscriptionId), { status: suspend ? 'INACTIVE' : 'ACTIVE' });
         close('cfg-sub-status-modal', true);
         await done(suspend ? 'Subscription suspended.' : 'Subscription resumed.');
-      } catch (err) { busy = false; await showAlert((suspend ? 'Suspend' : 'Resume') + ' failed: ' + err.message, 'error'); }
+      } catch (err) { await showAlert((suspend ? 'Suspend' : 'Resume') + ' failed: ' + err.message, 'error'); busy = false; }
     });
   });
 
   document.getElementById('cfg-sub-delete-confirm').addEventListener('click', function () {
     var s = pending;
-    if (!s) return;
+    if (busy || !s) return;
     withButtonBusy(this, 'Unsubscribing…', async function () {
       busy = true;
       try {
         var data = await send('DELETE', subUrl(s.subscriptionId));
         close('cfg-sub-delete-modal', true);
         await done(data.endsAt ? 'Cancelled. The subscription stays active until ' + dateText(data.endsAt) + '.' : 'Unsubscribed.');
-      } catch (err) { busy = false; await showAlert('Unsubscribe failed: ' + err.message, 'error'); }
+      } catch (err) { await showAlert('Unsubscribe failed: ' + err.message, 'error'); busy = false; }
     });
   });
 
