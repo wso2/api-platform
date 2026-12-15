@@ -76,6 +76,12 @@ type globalPropertyEvaluator struct {
 	// skipping the request.header/response.header parse+lowercase+mask entirely when no
 	// expression references either. Never nil (see newGlobalPropertyEvaluator).
 	referencedVars map[string]bool
+	// tokenFingerprintKey protects auth.token_id the same way the auth block's
+	// tokenId is protected (protectTokenID), so a property expression such as
+	// "$ctx:auth.token_id" cannot re-expose a credential fingerprint — the unsalted
+	// SHA-256 of an API key — that auth.tokenId never emits. Set by NewLog; nil
+	// means such fingerprints resolve to "".
+	tokenFingerprintKey []byte
 }
 
 // newGlobalPropertyEvaluator compiles every "$ctx:" expression once. A
@@ -262,7 +268,7 @@ func (e *globalPropertyEvaluator) resolve(event *dto.Event) map[string]interface
 		return result
 	}
 
-	evalCtx := buildGlobalPropertyEvalCtx(event, e.referencedVars, e.maskedHeaders)
+	evalCtx := buildGlobalPropertyEvalCtx(event, e.referencedVars, e.maskedHeaders, e.tokenFingerprintKey)
 	for name, program := range e.compiled {
 		out, _, err := program.Eval(evalCtx)
 		if err != nil {
@@ -291,7 +297,7 @@ func (e *globalPropertyEvaluator) resolve(event *dto.Event) map[string]interface
 // parse+lowercase+mask work (and the json.Unmarshal calls for auth.property/metadata) is
 // itself skipped whenever the corresponding variable isn't referenced by any configured
 // expression, which is the whole point of this function taking referenced at all.
-func buildGlobalPropertyEvalCtx(event *dto.Event, referenced map[string]bool, maskedHeaders map[string]bool) map[string]interface{} {
+func buildGlobalPropertyEvalCtx(event *dto.Event, referenced map[string]bool, maskedHeaders map[string]bool, tokenFingerprintKey []byte) map[string]interface{} {
 	ctx := make(map[string]interface{}, len(referenced))
 	for _, v := range globalPropertyVariables {
 		if referenced[v.name] {
@@ -381,20 +387,20 @@ func buildGlobalPropertyEvalCtx(event *dto.Event, referenced map[string]bool, ma
 
 	// Auth-context, backed by analytics metadata the collector system policy stamps
 	// generically for any authenticated request (see globalPropertyEvaluator doc
-	// comment). auth.subject presence is what auth.authenticated derives from, rather
-	// than a separately stamped flag, since the collector only ever stamps these keys
-	// together, gated on Authenticated && Subject != "" (see populateAuthAnalyticsMetadata
-	// in gateway/system-policies/analytics/analytics.go). Both are derived from the same
-	// lookup, so it's guarded by either being referenced.
-	if referenced["auth.subject"] || referenced["auth.authenticated"] {
+	// comment). auth.authenticated is derived rather than separately stamped: the
+	// collector stamps these keys only for an authenticated layer, and always with
+	// x-wso2-auth-authorized (see selectAuthLayer/populateAuthAnalyticsMetadata in
+	// gateway/system-policies/analytics/analytics.go), so a subject or that key means
+	// authenticated — including a layer without a subject, such as api-key-auth's.
+	if referenced["auth.subject"] {
 		if subject, ok := event.Properties[dto.PropKeyAuthUserID].(string); ok && subject != "" {
-			if referenced["auth.subject"] {
-				ctx["auth.subject"] = subject
-			}
-			if referenced["auth.authenticated"] {
-				ctx["auth.authenticated"] = true
-			}
+			ctx["auth.subject"] = subject
 		}
+	}
+	if referenced["auth.authenticated"] {
+		// An authenticated layer without a subject (api-key-auth sets none) is still
+		// authenticated; see authContextAuthenticated.
+		ctx["auth.authenticated"] = authContextAuthenticated(event.Properties)
 	}
 	if referenced["auth.type"] {
 		if authType, ok := event.Properties[dto.PropKeyAuthType].(string); ok {
@@ -408,22 +414,30 @@ func buildGlobalPropertyEvalCtx(event *dto.Event, referenced map[string]bool, ma
 	}
 	if referenced["auth.credential_id"] {
 		if credentialID, ok := event.Properties[dto.PropKeyAuthCredentialID].(string); ok {
+			// mtls-auth's credential id (the certificate's SHA-256 thumbprint) is
+			// HMAC-protected or dropped, exactly as for the auth block's clientId; any
+			// other layer's credential id is passed through, as upstream does.
+			if authType, _ := event.Properties[dto.PropKeyAuthType].(string); authType == authTypeMTLS {
+				credentialID = protectTokenID(credentialID, tokenFingerprintKey)
+			}
 			ctx["auth.credential_id"] = credentialID
 		}
 	}
 	if referenced["auth.token_id"] {
 		if tokenID, ok := event.Properties[dto.PropKeyAuthTokenID].(string); ok {
-			ctx["auth.token_id"] = tokenID
+			// A JWT jti passes through; a credential fingerprint is HMAC-protected or
+			// dropped, exactly as for the auth block's tokenId.
+			ctx["auth.token_id"] = protectTokenID(tokenID, tokenFingerprintKey)
 		}
 	}
 	if referenced["auth.audience"] {
 		if audience, ok := event.Properties[dto.PropKeyAuthAudience].(string); ok && audience != "" {
-			ctx["auth.audience"] = strings.Split(audience, ",")
+			ctx["auth.audience"] = splitAuthAudience(audience)
 		}
 	}
 	if referenced["auth.scopes"] {
 		if scopes, ok := event.Properties[dto.PropKeyAuthScopes].(string); ok && scopes != "" {
-			ctx["auth.scopes"] = strings.Split(scopes, " ")
+			ctx["auth.scopes"] = splitAuthScopes(scopes)
 		}
 	}
 	if referenced["auth.property"] {

@@ -463,7 +463,9 @@ func TestLog_Publish_GoldenLine_HeaderSourceIndependent(t *testing.T) {
 	stringOut := readString()
 	typedOut := readTyped()
 	require.NotEmpty(t, stringOut)
-	assert.Equal(t, stringOut, typedOut, "store-hit (typed) and fallback (string) header sources must produce byte-identical log lines")
+	// Each line has its own eventId (UUIDv7); everything else must match byte for byte.
+	assert.Equal(t, withoutLineIdentity(t, stringOut), withoutLineIdentity(t, typedOut),
+		"store-hit (typed) and fallback (string) header sources must produce byte-identical log lines")
 
 	// Sanity-check the golden line actually captured masking and both headers,
 	// so an empty/degenerate line couldn't trivially satisfy the equality above.

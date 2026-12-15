@@ -67,6 +67,17 @@ const (
 	// "$ctx:metadata['<key>']" property (see internal/analytics/publishers/global_properties.go).
 	PropKeyMetadata = "x-wso2-metadata"
 
+	// PropKeyTerminalReason and the PropKeyDeniedBy* keys carry the engine's own
+	// attribution of a request it ended rather than forwarded: why (one of the
+	// constants.TerminalReason* values), and for a policy denial which policy, which
+	// version, and in which phase ("request_headers"/"request_body"). Stamped by the
+	// kernel (kernel.TerminalReasonKey, kernel.DeniedBy*Key) and copied 1:1 into
+	// Event.Properties by prepareAnalyticEvent. Absent on a pass-through.
+	PropKeyTerminalReason        = "x-wso2-terminal-reason"
+	PropKeyDeniedByPolicy        = "x-wso2-denied-by-policy"
+	PropKeyDeniedByPolicyVersion = "x-wso2-denied-by-policy-version"
+	PropKeyDeniedPhase           = "x-wso2-denied-phase"
+
 	// PropKeyOperationPath carries the matched operation path template (e.g.
 	// "/basepath/auth/{channel}") as configured on the API, as opposed to the concrete
 	// request path. Consumed by the traffic-logging global "$ctx:request.pathTemplate" property.
@@ -125,6 +136,14 @@ type Event struct {
 	// separate so Moesif's millisecond units are unaffected. Never serialized
 	// (json:"-") and not sent to other publishers.
 	TrafficLogLatencies *TrafficLogLatencies `json:"-" bson:"-"`
+
+	// DownstreamPeerIP is the physical TCP peer of the downstream connection (the ALS
+	// entry's downstream_direct_remote_address), as opposed to UserIP, which is Envoy's
+	// downstream_remote_address and — with use_remote_address unset on the listener —
+	// is taken from the caller-settable X-Forwarded-For. Carried for the stdout
+	// traffic-logging publisher so the two can be compared. Empty when Envoy did not
+	// report it. Never serialized (json:"-") and not sent to other publishers.
+	DownstreamPeerIP string `json:"-" bson:"-"`
 }
 
 // TrafficLogDirective is the presentation config for the stdout traffic-logging

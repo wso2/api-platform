@@ -24,6 +24,9 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
+
+	"github.com/google/uuid"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/dto"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
@@ -65,6 +68,19 @@ type Log struct {
 	// traffic_logging.outputs. Each sink owns its own synchronization, so no lock
 	// is held here across the fan-out.
 	sinks []Sink
+	// gateway is the static gateway identity stamped on every line, built once from
+	// traffic_logging.gateway_id/organization/environment. Nil when none is set, and
+	// shared read-only across concurrent Publish calls.
+	gateway *TrafficLogGateway
+	// auditClaims is the set of custom auth claims emitted under auth.claims, from
+	// traffic_logging.audit_claims. Empty means none. Read-only after NewLog.
+	auditClaims map[string]bool
+	// tokenFingerprintKey keys protectTokenID (traffic_logging.token_fingerprint_key).
+	// Nil means credential fingerprints are omitted. Read-only after NewLog.
+	tokenFingerprintKey []byte
+	// seq numbers the lines this publisher emits, starting at 1. There is one Log per
+	// policy-engine process, so it is a per-process (per-replica, per-restart) counter.
+	seq atomic.Uint64
 }
 
 // NewLog creates a new traffic-logging publisher and its configured sinks.
@@ -93,7 +109,28 @@ func NewLog(logCfg *config.TrafficLoggingConfig) (*Log, error) {
 		maxPayloadSize:   logCfg.MaxPayloadSize,
 		globalDir:        buildGlobalDirective(*logCfg),
 		globalProperties: newGlobalPropertyEvaluator(logCfg.Properties, masked),
+		gateway:          newTrafficLogGateway(logCfg.GatewayID, logCfg.Organization, logCfg.Environment),
+		auditClaims:      make(map[string]bool, len(logCfg.AuditClaims)),
 		exclusions:       compileFieldExclusions(logCfg.ExcludeFields),
+	}
+	if logCfg.TokenFingerprintKey != "" {
+		l.tokenFingerprintKey = []byte(logCfg.TokenFingerprintKey)
+	}
+	l.globalProperties.tokenFingerprintKey = l.tokenFingerprintKey
+	for _, c := range logCfg.AuditClaims {
+		if c = strings.TrimSpace(c); c != "" {
+			l.auditClaims[c] = true
+		}
+	}
+
+	// exclude_fields may drop audit fields — honoured, not refused, since an operator may
+	// have a reason (a downstream that already holds the identity, a privacy rule) — but
+	// the audit trail is then degraded, which must not go unnoticed.
+	if logCfg.Enabled {
+		if dropped := excludedAuditFields(logCfg.ExcludeFields); len(dropped) > 0 {
+			slog.Warn("traffic_logging.exclude_fields removes audit fields from every traffic-log line; the audit trail is degraded",
+				"excluded", dropped)
+		}
 	}
 
 	// Only build sinks when traffic logging is on: Publish is a no-op otherwise,
@@ -156,6 +193,8 @@ func (l *Log) Publish(event *dto.Event) {
 
 	dir := l.resolveGlobalDirective(event)
 	tl := l.toTrafficLogEvent(event, dir)
+	l.stampLineIdentity(tl)
+	// After the identity stamp, so exclude_fields can drop eventId/seq/gateway too.
 	l.exclusions.applyToStruct(tl)
 
 	data, err := json.Marshal(tl)
@@ -183,6 +222,20 @@ func (l *Log) Publish(event *dto.Event) {
 	}
 
 	l.write(data)
+}
+
+// stampLineIdentity gives the line its own identity: a UUIDv7 event id (time-ordered,
+// so ids sort by emission time), the next per-process sequence number, and the
+// configured gateway identity. A failure to draw randomness for the id leaves eventId
+// out rather than dropping the line.
+func (l *Log) stampLineIdentity(tl *TrafficLogEvent) {
+	if id, err := uuid.NewV7(); err == nil {
+		tl.EventID = id.String()
+	} else {
+		slog.Warn("Failed to generate traffic-log event id", "error", err)
+	}
+	tl.Seq = l.seq.Add(1)
+	tl.Gateway = l.gateway
 }
 
 // write fans the serialized line out to every configured sink. Each sink handles

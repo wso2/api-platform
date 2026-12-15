@@ -74,6 +74,35 @@ const (
 	// is the upstream's and its status says so. The value is one of the
 	// constants.TerminalReason* strings — a closed set, safe as a metric label.
 	TerminalReasonKey = Wso2MetadataPrefix + "terminal-reason"
+
+	// DeniedByPolicyKey, DeniedByPolicyVersionKey and DeniedPhaseKey name the policy
+	// that denied a request with an ImmediateResponse, its version, and the phase
+	// ("request_headers" or "request_body") it ran in. Stamped by
+	// collectShortCircuitAnalytics alongside TerminalReasonKey, and only when that
+	// reason is constants.TerminalReasonPolicyDenied: a policy that answered a request
+	// (a 2xx/3xx ImmediateResponse) did not deny it. Like TerminalReasonKey they are
+	// engine facts: a policy-supplied value is never emitted (see skipAnalyticsKey).
+	//
+	// The executor already records each policy's name and version on its result, but
+	// nothing carried them onto the access log, so a denied line could say that the
+	// policy layer refused the request but not which policy did. Mirrored as
+	// dto.PropKeyDeniedBy* in the analytics package, which copies them into the event.
+	DeniedByPolicyKey        = Wso2MetadataPrefix + "denied-by-policy"
+	DeniedByPolicyVersionKey = Wso2MetadataPrefix + "denied-by-policy-version"
+	DeniedPhaseKey           = Wso2MetadataPrefix + "denied-phase"
+
+	// DeniedPhase* are the DeniedPhaseKey values. A header policy that runs late on the
+	// deferred-binding path is still a request-headers policy, so the phase names the
+	// policy's phase, not the ext_proc callback that happened to carry it.
+	DeniedPhaseRequestHeaders  = "request_headers"
+	DeniedPhaseRequestBody     = "request_body"
+	DeniedPhaseResponseHeaders = "response_headers"
+	DeniedPhaseResponseBody    = "response_body"
+	// DeniedPhaseResponseBodyStream is a response-body policy that ended a streamed
+	// response mid-flight with TerminateResponseChunk. The status line was already
+	// committed downstream, so the client may see a 2xx even though the policy
+	// refused the response; the phase is what tells an auditor that it happened.
+	DeniedPhaseResponseBodyStream = "response_body_stream"
 )
 
 // The captured header and body keys (request_headers, response_headers,
@@ -347,10 +376,14 @@ func buildAnalyticsStruct(analyticsData map[string]any, execCtx *PolicyExecution
 	// Start with the analytics data from policies
 	fields := make(map[string]*structpb.Value)
 
-	// Add policy-provided analytics data
+	// Add policy-provided analytics data. The engine attribution keys are emitted only
+	// when the kernel wrote them, never when a policy merely set the same names.
 	inProcess := correlatesInProcess(execCtx, analyticsData)
 	ignored := inProcess && execCtx.pathIgnoredByCollector()
 	for key, value := range analyticsData {
+		if skipAnalyticsKey(analyticsData, key) {
+			continue
+		}
 		// The token key is reserved for the stream's own token (added below). A
 		// policy-supplied value could point this request's access-log entry at
 		// another request's stored fields.

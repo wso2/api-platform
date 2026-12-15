@@ -4,7 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"math"
+	"strconv"
 	"strings"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
@@ -25,6 +28,9 @@ const (
 
 	// SHA-256 of params.requestState, the value a client echoes when retrying.
 	attrBodyRequestStateHash = "mcp.body.request.state.hash"
+	// attrBodyJSONRPCID is the request's JSON-RPC id as a JSON token: 7 for a number and
+	// "7" with its quotes for a string. Absent on a notification, which carries no id.
+	attrBodyJSONRPCID = "mcp.body.jsonrpc.id"
 
 	// The first revision to mirror values into headers. Versions are ISO-8601 dates, so string
 	// comparison is chronological.
@@ -89,6 +95,7 @@ func mcpRequestPropsFromResolver(headers *policy.Headers, shared *policy.SharedC
 		props.CapabilityName = target
 	}
 	props.RequestStateHash = attrs.Get(attrBodyRequestStateHash)
+	props.JsonRpcID = jsonRPCIDFromToken(attrs.Get(attrBodyJSONRPCID))
 
 	// The resolver publishes these for both eras. Legacy carries them on initialize only.
 	clientInfo := McpClientInfo{
@@ -100,6 +107,29 @@ func mcpRequestPropsFromResolver(headers *policy.Headers, shared *policy.SharedC
 		props.ClientInfo = &clientInfo
 	}
 	return props
+}
+
+// jsonRPCIDFromToken renders the resolver's JSON-token id the way the body-parsing path
+// renders the id it reads (OnRequestBody): a string id unquoted, a number through float64
+// to an integer. JSON-RPC allows only a string or a number as an id, so anything else
+// (null, true, an object or array, a malformed token) yields "" and the field is omitted
+// rather than logging a caller-chosen value verbatim. An empty token is a notification.
+func jsonRPCIDFromToken(token string) string {
+	if token == "" {
+		return ""
+	}
+	if token[0] == '"' {
+		var s string
+		if err := json.Unmarshal([]byte(token), &s); err != nil {
+			return ""
+		}
+		return s
+	}
+	n, err := strconv.ParseFloat(token, 64)
+	if err != nil || math.IsInf(n, 0) || math.IsNaN(n) {
+		return ""
+	}
+	return strconv.FormatInt(int64(n), 10)
 }
 
 // resolutionAttributes returns what the route's resolver published, or a zero value whose Get
