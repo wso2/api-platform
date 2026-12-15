@@ -376,6 +376,10 @@ func (c *objectCache) run(k string, ld *load, fn state.Loader, opts []state.Entr
 	timedOut := false
 	select {
 	case r = <-results:
+		// When the result and the deadline are ready together, select picks either,
+		// so a result that arrives once the deadline has passed is a timeout too: it
+		// reaches no waiter and is not cached.
+		timedOut = ctx.Err() != nil
 	case <-ctx.Done():
 		timedOut = true
 	}

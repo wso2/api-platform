@@ -23,6 +23,7 @@ import (
 	"errors"
 	"math"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -340,11 +341,13 @@ func TestGetOrLoadTimeout(t *testing.T) {
 			t.Errorf("a waiter got %v, want ErrLoadTimeout", err)
 		}
 	}
-	if calls.Load() != 1 {
-		t.Errorf("the loader ran %d times, want 1", calls.Load())
+	// No exact count: a caller scheduled after the first load timed out starts a load
+	// of its own, which times out too. TestGetOrLoadCoalesces checks coalescing.
+	if calls.Load() == 0 {
+		t.Error("the loader never ran")
 	}
 
-	time.Sleep(30 * time.Millisecond) // let the stuck loader return its late value
+	time.Sleep(30 * time.Millisecond) // let the stuck loaders return their late values
 	if _, ok, _ := objs.Get(ctx, key); ok {
 		t.Fatal("a timed-out load cached its late value")
 	}
@@ -352,6 +355,36 @@ func TestGetOrLoadTimeout(t *testing.T) {
 	mustNoErr(t, err)
 	if v != "fresh" {
 		t.Errorf("the next GetOrLoad got %v, want a new load", v)
+	}
+}
+
+// A loader that returns as soon as its deadline passes, with a value or with its
+// context's error, has timed out: every waiter gets ErrLoadTimeout and nothing is
+// cached, as in the real store.
+func TestGetOrLoadResultAtTheDeadlineIsATimeout(t *testing.T) {
+	objs := NewTestStore(withLoaderTimeout(time.Nanosecond)).Private().Objects()
+	loaders := map[string]state.Loader{
+		"value": func(ctx context.Context) (any, time.Duration, error) {
+			<-ctx.Done()
+			return "late", 0, nil
+		},
+		"context error": func(ctx context.Context) (any, time.Duration, error) {
+			<-ctx.Done()
+			return nil, 0, ctx.Err()
+		},
+	}
+	i := 0
+	for name, load := range loaders {
+		for range 200 {
+			i++
+			key := state.NewKey(strconv.Itoa(i))
+			if _, err := objs.GetOrLoad(ctx, key, load); !errors.Is(err, state.ErrLoadTimeout) {
+				t.Fatalf("%s, attempt %d: got %v, want ErrLoadTimeout", name, i, err)
+			}
+			if _, ok, _ := objs.Get(ctx, key); ok {
+				t.Fatalf("%s: a result at the deadline was cached", name)
+			}
+		}
 	}
 }
 

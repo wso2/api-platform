@@ -62,8 +62,10 @@ type PolicyMetadata struct {
 	AttachedTo Level
 
 	// State is the policy's handle to the state store, bound to the policy's name and
-	// major version. The Policy Engine sets it before calling the factory. It is nil
-	// only when a test builds PolicyMetadata by hand.
+	// major version. A Policy Engine with a state store sets it before calling the
+	// factory. It is nil when the Policy Engine predates the state store, and when a
+	// test builds PolicyMetadata by hand (use statetest.NewTestStore there), so a
+	// policy that may run on such an engine checks it before use.
 	State state.Store
 }
 
