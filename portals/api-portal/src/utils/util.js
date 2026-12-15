@@ -1586,6 +1586,8 @@ async function isAiDisabledForPortal(orgId, viewName) {
 
 module.exports = {
     loadMarkdown,
+    rewriteViewImages,
+    rewriteViewStyleImports,
     renderTemplate,
     renderTemplateWithView,
     rewriteViewStyles,
