@@ -1,7 +1,7 @@
 name: Platform API Cloud Release
 
 # The cloud image is built and pushed to ACR by an Azure DevOps pipeline. This
-# workflow no longer builds anything: on a push to a release branch (main or
+# workflow no longer builds anything: on a push to a release branch (platform-api/0.17.x or
 # platform-api/v0.10.x) — which a merge produces — it just calls the Azure
 # pipeline's incoming webhook, passing the repo + branch to build. The payload
 # is authenticated with an HMAC-SHA1 signature.
@@ -18,7 +18,7 @@ on:
   # Fire on a push to a release branch (merging a PR produces such a push)...
   push:
     branches:
-      - main
+      - platform-api/0.17.x
       - platform-api/v0.10.x
     paths:
       - 'platform-api/**'
