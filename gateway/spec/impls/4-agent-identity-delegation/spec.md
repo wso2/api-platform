@@ -1,9 +1,8 @@
 # Feature Spec: Agent Identity & Delegation for the Gateway
 
-**Status:** Ready for team review — all decisions recorded (D1–D30) as author recommendations for owner sign-off; adversarial review folded in ([`spec-review.md`](./spec-review.md)); 1 open question (§10)
+**Status:** Ready for team review — all decisions recorded (D1–D30) as author recommendations for owner sign-off; adversarial review folded in; 1 open question (§10)
 **Branch:** `feat/agent-identity-delegation-spec` (`api-platform`); policies in `gateway-controllers`
 **Scope:** The gateway's authentication policies (`jwt-auth`, `opaque-token-auth`, `mcp-auth`) build a *caller context*. It says what kind of caller this is (user, AI agent or application), who acts for whom (the RFC 8693 delegation chain), and a trust tier. It works for any identity provider (IdP), for JWT and opaque tokens, and for REST and MCP traffic. Every later policy can read it. The feature also closes three platform gaps it depends on: API parameters overriding operator configuration, secrets in debug logs and config dumps, and `executionCondition` errors that surface only at request time. Allow/deny decisions, DPoP, approvals and propagation to the backend are out of scope.
-**Background:** [`research-codebase.md`](./research-codebase.md), [`research-idps.md`](./research-idps.md) and [`research-spec-practice.md`](./research-spec-practice.md) hold the analysis this spec draws on. They are not required reading.
 
 **Conventions.** The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are to be interpreted as described in BCP 14 (RFC 2119, RFC 8174) when, and only when, they appear in all capitals.
 
@@ -48,7 +47,7 @@ The operator describes, per IdP, which claims mark an agent, a user or an applic
 - N8. **Dotted paths in jwt-auth's existing `claims`, `requiredClaims` and `claimMappings`.** The new rules have their own path syntax (D7).
 - N9. **Migrating JWKS fetch and introspection to the shared HTTP client.** This feature makes no outbound call of its own.
 - N10. **Agent-registry lookups.** The gateway types callers from token claims only (D9). A party the IdP does not mark in its tokens stays `unknown` (§7.5).
-- N11. **Caller identity on LLM proxy and LLM provider traffic.** These routes are secured by API keys only, and an API key names an application, not an agent or a user, so their callers stay `unknown` (N5). Findings and the options that would change this are in [llm-traffic.md](llm-traffic.md).
+- N11. **Caller identity on LLM proxy and LLM provider traffic.** These routes are secured by API keys only, and an API key names an application, not an agent or a user, so their callers stay `unknown` (N5).
 
 ### 1.3 Drawbacks
 
@@ -370,7 +369,7 @@ uri = "https://tenant.auth0.com/.well-known/jwks.json"
 
 Notes:
 - **The ThunderID example types the subject only.** `sub_type` is on `client_credentials` tokens; the last rule types a subject that has `sub` and no `sub_type` as `user`, which relies on every agent and application client issuing `sub_type` (it can be removed per client, E10). A token with no `sub`, or whose `sub_type` is present but is not one of the mapped values, stays `unknown`. An application client whose token has `sub` and no `sub_type` is treated as a user (`ActingType` is `user`), and a protection written as `caller.ActingType != 'user'` (§5.4) skips it. Operators who cannot guarantee `sub_type` on every non-user client should drop that rule and leave those subjects `unknown`. ThunderID puts no type in `act` today, so its actors stay `unknown` (Q-A).
-- **Coverage of other IdPs.** WSO2 IS `aut` is covered by a `subjectTypeMap` mapping or subject rules; WSO2 IS puts no type in `act` today, so its actors stay `unknown` (Q-A). Okta `act.sub_profile` can hold several words (`"ai_agent web_app"`), so it is covered by an actor rule with the word pattern `(^| )ai_agent( |$)` on `$.act.sub_profile`, not by a whole-value mapping. Entra Agent ID is covered by `actorFromClaims` on `$.azp` (`$.appid` for v1 tokens), limited to delegated tokens by `idtyp = user` (which needs the `idtyp` optional claim with `include_user_token`) because `xms_act_fct` holds `11` in app-only tokens too, plus actor rules on the optional top-level `$.xms_act_fct` claim and subject rules on `$.xms_sub_fct` (E11). Type and tier claims must come from sources the IdP's administrators control; a signature does not prove who chose a value. Keycloak is covered by claim rules where its tokens carry a marker. The facts are in [`research-idps.md`](./research-idps.md) sections 1–6.
+- **Coverage of other IdPs.** WSO2 IS `aut` is covered by a `subjectTypeMap` mapping or subject rules; WSO2 IS puts no type in `act` today, so its actors stay `unknown` (Q-A). Okta `act.sub_profile` can hold several words (`"ai_agent web_app"`), so it is covered by an actor rule with the word pattern `(^| )ai_agent( |$)` on `$.act.sub_profile`, not by a whole-value mapping. Entra Agent ID is covered by `actorFromClaims` on `$.azp` (`$.appid` for v1 tokens), limited to delegated tokens by `idtyp = user` (which needs the `idtyp` optional claim with `include_user_token`) because `xms_act_fct` holds `11` in app-only tokens too, plus actor rules on the optional top-level `$.xms_act_fct` claim and subject rules on `$.xms_sub_fct` (E11). Type and tier claims must come from sources the IdP's administrators control; a signature does not prove who chose a value. Keycloak is covered by claim rules where its tokens carry a marker.
 
 #### 3.3.6 Load-time validation and refusals
 
@@ -515,7 +514,6 @@ Subject and actor ids are not span attributes by default (S12). With `tracing.en
 
 **No separate audit log (D28).** Decisions are reported on the signals above only. An operator who needs an audit trail uses analytics, or the traffic log with the `authorization.*` and `caller.*` variables mapped and bodies off. The `authorization_*` Metadata keys are written by the engine after the policy runs, but a later policy can overwrite them; treat them as reporting, never as an input to an access decision.
 
-
 **Access log.** The Envoy access log is unchanged.
 
 **Analytics keys** (via `ResolveCaller`, from the layer `CallerLayer` picks; values are plain strings):
@@ -547,7 +545,6 @@ Subject and actor ids are not span attributes by default (S12). With `tracing.en
 | F8 | Chain deeper than 10 | Truncated (`ChainTruncated`) | unchanged | `{delegation=delegated}` | §8.9 |
 | F9 | Engine restart | Re-derived on each token's next request | unchanged | none needed | §8.12 |
 | F10 | Verdict eviction | Re-derived on the next miss | unchanged | none needed | §8.7 |
-
 
 ### 3.9 Performance and scalability budgets
 
@@ -629,7 +626,6 @@ policies:
     version: v1
     executionCondition: "caller.ActingType != 'user'"
 ```
-
 
 ### 5.5 Helm and operator
 
@@ -1013,7 +1009,7 @@ A tier from claims is a pure function of the verified token, so it is cacheable 
 
 ### A.9 D9 — Types from claims only
 
-Every target IdP types callers in the token: WSO2 IS `aut`, ThunderID `sub_type`, Auth0 `sub_profile` and `act.sub_profile`, Okta `act.sub_profile`, Entra's facet claims (`research-idps.md`). The one gap is that WSO2 IS and ThunderID put no type in `act`; both teams have said they will add it, as Auth0 does. A lookup of the IdP's agent registry would close that gap at the cost of an outbound call on the request path, a credential to manage, caches, a circuit breaker, and a "not found" outcome that consumers would have to interpret. Until those IdPs ship the claim, their actors stay `unknown`, which a protection written to name the safe case (`caller.ActingType != 'user'`) already treats safely. A lookup can be added later as an additive change if an IdP needs it.
+Every target IdP types callers in the token: WSO2 IS `aut`, ThunderID `sub_type`, Auth0 `sub_profile` and `act.sub_profile`, Okta `act.sub_profile`, Entra's facet claims. The one gap is that WSO2 IS and ThunderID put no type in `act`; both teams have said they will add it, as Auth0 does. A lookup of the IdP's agent registry would close that gap at the cost of an outbound call on the request path, a credential to manage, caches, a circuit breaker, and a "not found" outcome that consumers would have to interpret. Until those IdPs ship the claim, their actors stay `unknown`, which a protection written to name the safe case (`caller.ActingType != 'user'`) already treats safely. A lookup can be added later as an additive change if an IdP needs it.
 
 ### A.11 D11 — Visible, not fatal
 
@@ -1049,7 +1045,7 @@ Map iteration is random, so classification would differ per token and per replic
 
 ### A.19 D19 — Actors from claims
 
-Entra Agent ID carries the agent in `azp` with a facet claim and no `act` (`research-idps.md` section 4). Without synthesis, an Entra agent acting for a user would read as a direct user call, which is a silent miss. Requiring explicit conditions keeps `azp` from becoming an actor for IdPs where it means only "client".
+Entra Agent ID carries the agent in `azp` with a facet claim and no `act`. Without synthesis, an Entra agent acting for a user would read as a direct user call, which is a silent miss. Requiring explicit conditions keeps `azp` from becoming an actor for IdPs where it means only "client".
 
 ### A.20 D20 — Deploy-time CEL validation
 
@@ -1073,7 +1069,7 @@ Most IdPs put a party's type in one claim (ThunderID `sub_type`, WSO2 IS `aut`).
 
 ### A.26 D26 — No issuer setting for an `act` without `iss`
 
-A setting that typed such an actor's origin as `unknown` would protect one case: an IdP that puts an actor from another IdP in `act` without writing `act.iss`, so it would be reported as local. None of the IdPs checked (`research-idps.md`) is known to do this: ThunderID writes `act.iss` for outside actors, Auth0, Okta and Entra don't federate actors in their documented flows, and WSO2 IS is unconfirmed. A setting kept for one unconfirmed IdP is surface without a user. It can be added as an additive change if such an IdP appears.
+A setting that typed such an actor's origin as `unknown` would protect one case: an IdP that puts an actor from another IdP in `act` without writing `act.iss`, so it would be reported as local. None of the IdPs checked is known to do this: ThunderID writes `act.iss` for outside actors, Auth0, Okta and Entra don't federate actors in their documented flows, and WSO2 IS is unconfirmed. A setting kept for one unconfirmed IdP is surface without a user. It can be added as an additive change if such an IdP appears.
 
 ### A.27 D27 — `caller.ActingType`
 
@@ -1086,7 +1082,6 @@ The audit log duplicated most of the traffic log: the same three kinds of sink, 
 ### A.29 D29 — The engine gives decisions no policy's vocabulary
 
 The gateway is generic: a policy's own concepts (an approval, its type, a request hash) belong to that policy, not to the engine. Promoting chosen detail keys to dedicated fields would make one policy's vocabulary part of the gateway's analytics and traffic-log contract, and the decision list already carries every detail of every decision. Inferring a challenge from a `WWW-Authenticate` error value would make the engine interpret responses on a policy's behalf; no built-in policy sends such a value, and a policy that challenges says so with `RecordDecision`. A derived decision is therefore always a deny, and a policy's own deny or challenge replaces it. For the same reason the engine reads no fault text: matching the D14 refusal by its message would have made one policy's wording part of the engine, and a reworded diagnostic would silently change the telemetry. The refusing policies report their decision instead.
-
 
 ### A.30 D30 — A complete caller with typed values
 
@@ -1106,4 +1101,4 @@ A policy should not have to know which object holds which part of the identity. 
 | How do they know it is broken? | The §6.3 triggers; `caller_config_invalid`; the F rows. |
 | Does it change existing responses? | Only through D14 (refused key manager) and D3 (dropped params), both announced (§3.6, §6.4). |
 | Scalability limits | Per-process verdict and introspection caches; no outbound calls (§3.9). |
-| Security review | §7. Every S has a test in §8; the adversarial review is folded in (`spec-review.md`). |
+| Security review | §7. Every S has a test in §8; the adversarial review is folded in. |
