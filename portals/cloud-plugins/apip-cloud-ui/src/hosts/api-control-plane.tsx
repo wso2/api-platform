@@ -54,7 +54,8 @@ import {
 import { useConsoleScope } from '../../../../api-control-plane/src/scope/ConsoleScopeContext';
 import { ScopeGate } from '../../../../api-control-plane/src/scope/ScopeGate';
 import { defineCloudPlugin, getCloudExtensions, type CloudPluginFeature } from '../plugin';
-import { filterExtensionsForRuntime } from '../runtimeFlags';
+import { moesifAnalyticsFor } from '../moesifAnalytics';
+import { filterExtensionsForRuntime, isAnalyticsEnabledForOrg } from '../runtimeFlags';
 import cloudLogoDark from '../assets/logos/choreo-api-management-white.svg';
 import cloudLogoLight from '../assets/logos/choreo-api-management-dark.svg';
 
@@ -364,6 +365,7 @@ export const cloudPluginFeatures: CloudPluginFeature<ApiControlPlaneCloudEntry>[
               ...port,
               gatewayVersions: API_GATEWAY_VERSIONS,
               controlPlaneHost: port.gatewayControlPlaneHost,
+              moesifAnalytics: moesifAnalyticsFor(port.orgId, runtimeConfig.platformApiBaseUrl),
             }}
           />
         ),
@@ -474,6 +476,7 @@ export const cloudPluginFeatures: CloudPluginFeature<ApiControlPlaneCloudEntry>[
               port={port}
               forcedScopeLevel="organization"
               embedProfile="api-control-plane"
+              enabled={isAnalyticsEnabledForOrg(port.orgId)}
             />
           </PageContent>
         ),
@@ -503,6 +506,7 @@ export const cloudPluginFeatures: CloudPluginFeature<ApiControlPlaneCloudEntry>[
               port={port}
               forcedScopeLevel="project"
               embedProfile="api-control-plane"
+              enabled={isAnalyticsEnabledForOrg(port.orgId)}
             />
           </PageContent>
         ),

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -18,6 +18,7 @@
 
 import { useEffect, useRef, useState, type FC, type ReactNode } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Card,
@@ -46,7 +47,9 @@ import {
   GatewaySetupStepsPreV1_2,
   GatewaySetupStepsV1_2Plus,
   isGatewayV12OrAbove,
+  isShellSafeMoesifKey,
   RELEASE_PATH,
+  type MoesifSetup,
   type SetupCommandStep,
 } from './GatewaySetupSteps';
 import { gatewayStatusColor, gatewayStatusLabel, gatewayTypeLabel } from '../utils/gateway';
@@ -87,6 +90,8 @@ export type GatewayOverviewProps = {
   renderPolicies?: (gatewayId: string) => ReactNode;
   /** The host's feature-usage reporter, when it has one; see `AIWorkspaceHostPort.trackFeature`. */
   trackFeature?: AIWorkspaceHostPort['trackFeature'];
+  /** Adds analytics to a self-hosted gateway's setup commands; see `AIWorkspaceHostPort.moesifAnalytics`. */
+  moesifAnalytics?: AIWorkspaceHostPort['moesifAnalytics'];
 };
 
 const ACCENT = '#f7882f';
@@ -179,6 +184,7 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
   canEdit = true,
   renderPolicies,
   trackFeature,
+  moesifAnalytics,
 }) => {
   const [tab, setTab] = useState<'configurations' | 'policies'>('configurations');
   // The Policies tab is reported once per visit, the first time it is opened, as on
@@ -199,6 +205,30 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
   const [isReconfigureConfirmOpen, setIsReconfigureConfirmOpen] = useState(false);
   // The first-token check runs once per opened gateway, not again on a re-render.
   const firstTokenCheckedRef = useRef(false);
+  const [moesif, setMoesif] = useState<MoesifSetup | null>(null);
+  const [isMoesifUnavailable, setIsMoesifUnavailable] = useState(false);
+
+  const moesifIngestUrl = moesifAnalytics?.ingestUrl;
+  const readCollectorKey = moesifAnalytics?.collectorKey;
+  useEffect(() => {
+    if (!moesifIngestUrl || !readCollectorKey || gateway.hosting !== 'self-hosted' || !gateway.environmentId) {
+      return;
+    }
+    let cancelled = false;
+    readCollectorKey(gateway.environmentId).then(
+      (key) => {
+        if (cancelled) return;
+        if (isShellSafeMoesifKey(key)) setMoesif({ key, ingestUrl: moesifIngestUrl });
+        else setIsMoesifUnavailable(true);
+      },
+      () => {
+        if (!cancelled) setIsMoesifUnavailable(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [gateway.hosting, gateway.environmentId, moesifIngestUrl, readCollectorKey]);
 
   // The catalog entry whose release this gateway was created against. A gateway that
   // reports a version is matched by it, and when the catalog does not list it the setup
@@ -283,6 +313,7 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
     isRegeneratingToken: isRegeneratingToken || !canManageTokens,
     onRegenerateToken: requestReconfigure,
     onCommandCopied: (step: SetupCommandStep) => reportCopy(step),
+    moesif,
   };
 
   const isActive = gateway.status === 'active';
@@ -481,6 +512,13 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
                   ) : null}
                 </PrerequisitesCard>
 
+                {isMoesifUnavailable ? (
+                  <Alert severity="info" sx={{ mb: 3 }}>
+                    Analytics settings could not be loaded, so these commands set up the gateway without
+                    analytics.
+                  </Alert>
+                ) : null}
+
                 {installMethod === 'Kubernetes' ? (
                   <GatewaySetupStepsKubernetes
                     gatewayVersionHelm={resolvedVersion.replace(/^v/, '')}
@@ -491,6 +529,7 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
                     isRegeneratingToken={isRegeneratingToken || !canManageTokens}
                     onRegenerateToken={requestReconfigure}
                     onCommandCopied={reportCopy}
+                    moesif={moesif}
                   />
                 ) : isGatewayV12OrAbove(distVersion) ? (
                   <GatewaySetupStepsV1_2Plus {...setupStepsProps} />

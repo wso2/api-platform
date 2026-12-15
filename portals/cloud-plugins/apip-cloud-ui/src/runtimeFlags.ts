@@ -7,16 +7,51 @@
  * You may not alter or remove any copyright or other notice from copies of this content.
  */
 
-export const readRuntimeBoolean = (key: string): boolean => {
-  if (typeof window === 'undefined') return false;
+const runtimeBag = (): Record<string, unknown> | undefined => {
+  if (typeof window === 'undefined') return undefined;
   const runtimeWindow = window as Window & {
     __RUNTIME_CONFIG__?: object;
     config?: object;
   };
-  const bag = (runtimeWindow.__RUNTIME_CONFIG__ ??
-    runtimeWindow.config) as Record<string, unknown> | undefined;
-  const value = bag?.[key];
+  return (runtimeWindow.__RUNTIME_CONFIG__ ?? runtimeWindow.config) as
+    | Record<string, unknown>
+    | undefined;
+};
+
+export const readRuntimeBoolean = (key: string): boolean => {
+  const value = runtimeBag()?.[key];
   return value === true || value === 'true';
+};
+
+const readRuntimeString = (key: string): string => {
+  const value = runtimeBag()?.[key];
+  return typeof value === 'string' ? value.trim() : '';
+};
+
+/**
+ * Whether the organization is listed in `analyticsEnabledOrgs`: comma-separated
+ * organization ids, or `*` for every organization. Unset lists none.
+ */
+export const isAnalyticsEnabledForOrg = (orgId: string | undefined): boolean => {
+  const orgs = readRuntimeString('analyticsEnabledOrgs')
+    .toLowerCase()
+    .split(',')
+    .map((org) => org.trim())
+    .filter(Boolean);
+  const id = orgId?.trim().toLowerCase();
+  return orgs.includes('*') || (!!id && orgs.includes(id));
+};
+
+const MOESIF_INGEST_URL = /^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?(\/[A-Za-z0-9._~-]+)*$/;
+
+/**
+ * The Moesif address self-hosted gateways publish analytics to
+ * (`moesifIngestUrl`), without a trailing slash. Empty when unset or not a
+ * plain https URL, since it is copied into shell commands.
+ */
+export const readMoesifIngestUrl = (): string => {
+  const url = readRuntimeString('moesifIngestUrl').replace(/\/+$/, '');
+  return MOESIF_INGEST_URL.test(url) ? url : '';
 };
 
 /** Cloud Insights sidebar entries require the BFF "cloud" named upstream. */
