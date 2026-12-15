@@ -73,6 +73,21 @@ Base URLs:
 - [Associate an MCP server API key with an application](mcp-server-keys.md#associate-an-mcp-server-api-key-with-an-application)
 - [Remove an MCP server API key's application association](mcp-server-keys.md#remove-an-mcp-server-api-keys-application-association)
 
+### [Agents](agents.md)
+
+- [Create an agent](agents.md#create-an-agent)
+- [List agents](agents.md#list-agents)
+- [Get an agent](agents.md#get-an-agent)
+- [Update an agent](agents.md#update-an-agent)
+- [Delete an agent](agents.md#delete-an-agent)
+
+### [Agent Content](agent-content.md)
+
+- [Add agent content](agent-content.md#add-agent-content)
+- [Replace agent content](agent-content.md#replace-agent-content)
+- [Get an agent content file](agent-content.md#get-an-agent-content-file)
+- [Delete agent content files](agent-content.md#delete-agent-content-files)
+
 ### [Subscription Plans](subscription-plans.md)
 
 - [List subscription plans](subscription-plans.md#list-subscription-plans)
@@ -179,6 +194,8 @@ Base URLs:
 - [ApiOwnersResponse](schemas.md#apiownersresponse)
 - [ApiEndpointsResponse](schemas.md#apiendpointsresponse)
 - [ApiImageMetadataResponse](schemas.md#apiimagemetadataresponse)
+- [AgentResponse](schemas.md#agentresponse)
+- [AgentInfo](schemas.md#agentinfo)
 - [SubscriptionPlanResponse](schemas.md#subscriptionplanresponse)
 - [LabelResponse](schemas.md#labelresponse)
 - [ApplicationResponse](schemas.md#applicationresponse)

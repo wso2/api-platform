@@ -123,3 +123,7 @@ roles:
 
   - name: ap_publisher
     scopes: []
+
+  # Manages APIs but only reads agents in the Portal mapping (agents.feature).
+  - name: dp_api_writer_it
+    scopes: []

@@ -84,6 +84,8 @@ roles:
       - dp:api_content:manage
       - dp:mcp_server:manage
       - dp:mcp_server_content:manage
+      - dp:agent:manage
+      - dp:agent_content:manage
       - dp:api_workflow:manage
       - dp:api_key:manage
       - dp:mcp_server_key:manage
@@ -122,6 +124,8 @@ roles:
       - dp:api_content:read
       - dp:mcp_server:read
       - dp:mcp_server_content:read
+      - dp:agent:read
+      - dp:agent_content:read
       - dp:api_workflow:read
       - dp:subscription_plan:read
       - dp:organization:read
@@ -155,7 +159,8 @@ roles:
   # Service identity for Platform API publish calls and its own webhook-subscriber
   # registration. Narrower than dp_admin: only the artifacts Platform API produces
   # (including plan pricing, and the meters the plans' prices use, which it creates here
-  # when it publishes), no org / applications / subscriptions / key managers.
+  # when it publishes), no org / applications / subscriptions / key managers. It also
+  # covers agents, which the AI Control Plane publishes.
   # Not aliased - a strict subset of dp_admin that maps to no page-access tier.
   - name: platform-api-system
     scopes:
@@ -163,6 +168,8 @@ roles:
       - dp:api_content:manage
       - dp:mcp_server:manage
       - dp:mcp_server_content:manage
+      - dp:agent:manage
+      - dp:agent_content:manage
       - dp:subscription_plan:manage
       - dp:webhook_subscriber:manage
       - dp:meter:manage

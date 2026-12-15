@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -156,7 +156,7 @@ const loadSettingsPage = async (req, res) => {
         // MCP servers get their own admin tab; keep REST/WS/GraphQL/SOAP/WebSub in the APIs tab.
         // orgAllAPIs backs the client-side apiMap (edit/drawer lookups) shared by both tables.
         templateContent.orgAllAPIs = mappedAPIs;
-        templateContent.orgAPIs = mappedAPIs.filter(api => api.apiType !== constants.API_TYPE.MCP);
+        templateContent.orgAPIs = mappedAPIs.filter(api => !constants.DEDICATED_FAMILY_TYPES.includes(api.apiType));
         templateContent.orgMCPs = mappedAPIs.filter(api => api.apiType === constants.API_TYPE.MCP);
 
         let orgLabels = [];

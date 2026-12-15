@@ -236,7 +236,8 @@ config:
   # --- Artifacts: which types this portal serves (allowlist) ---
   # A type left out gets no nav entry, no landing-page section, and 404s on its
   # routes. An unrecognised entry aborts startup, so a typo can't silently drop
-  # a type. Valid entries: apis | mcp-servers | api-workflows.
+  # a type. Valid entries: apis | mcp-servers | api-workflows | agents.
+  # Agents are served only when listed.
   artifacts:
     enabledTypes:
       - apis
@@ -253,6 +254,8 @@ config:
   uploads:
     maxBytes: 10485760          # 10 MiB — single upload / single archive entry
     maxTotalBytes: 52428800     # 50 MiB — total extracted per archive
+    # Largest accepted agent definition file (Agent Card, OpenAPI or AsyncAPI), in bytes.
+    maxAgentDefinitionBytes: 1048576  # 1 MiB
     maxZipEntries: 500
     maxDepth: 10
 

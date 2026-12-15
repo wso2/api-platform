@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -301,6 +301,7 @@ func TestCanonicalResourceTemplates(t *testing.T) {
 	// apiVersion, kind, metadata and spec resource envelope.
 	gatewayKinds := map[string]string{
 		"agent.yaml":                   "Agent",
+		"api-portal-agent.yaml":        "Agent",
 		"api-portal-organization.yaml": "Organization",
 		"graphql-api.yaml":             "GraphQLApi",
 		"llm-provider-template.yaml":   "LlmProviderTemplate",
@@ -1217,4 +1218,108 @@ func TestHealthFunnelTrustsEachComponentsCertificate(t *testing.T) {
 		require.Same(t, suite.funnel, suite.healthFunnel(component), component)
 	}
 	require.NotSame(t, suite.funnel, suite.portalFunnel)
+}
+
+func TestStoredJSONFieldSteps(t *testing.T) {
+	base := &Base{}
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	publish := func(body string) {
+		require.NoError(t, tcontext.Set(ctx, httpx.ResponseKey, &httpx.Response{Body: []byte(body)}))
+	}
+	publish(`{"name":"a","doc":{"spec":{"ids":[1,2]}},"empty":"","flag":false}`)
+
+	require.NoError(t, base.storeJSONField(ctx, "name", "name"))
+	require.NoError(t, base.storeJSONField(ctx, "doc", "doc"))
+	require.NoError(t, base.storeJSONField(ctx, "flag", "flag"))
+	stored, err := tcontext.ResolveString(ctx, "name")
+	require.NoError(t, err)
+	require.Equal(t, "a", stored)
+	require.Error(t, base.storeJSONField(ctx, "empty", "empty"))
+	require.Error(t, base.storeJSONField(ctx, "missing", "missing"))
+	require.Error(t, base.storeJSONField(ctx, "name", " "))
+
+	publish(`{"name":"a","doc":{"spec":{"ids":[1,2]}},"flag":false}`)
+	require.NoError(t, base.jsonFieldEqualsStored(ctx, "name", "name"))
+	require.NoError(t, base.jsonFieldEqualsStored(ctx, "doc", "doc"))
+	require.NoError(t, base.jsonFieldEqualsStored(ctx, "flag", "flag"))
+
+	publish(`{"name":"b","doc":{"spec":{"ids":[2,1]}},"flag":"false"}`)
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "name", "name"))
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "doc", "doc"))
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "flag", "flag"))
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "flag", "name"))
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "missing", "doc"))
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "doc", "unknown"))
+
+	publish(`not json`)
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "doc", "doc"))
+	require.Error(t, base.storeJSONField(ctx, "doc", "doc"))
+}
+
+func TestStoredJSONFieldMarkerResetByOtherStores(t *testing.T) {
+	base := &Base{}
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	publish := func(body string, headers map[string]string) {
+		resp := &httpx.Response{Body: []byte(body), Headers: http.Header{}}
+		for name, value := range headers {
+			resp.Headers.Set(name, value)
+		}
+		require.NoError(t, tcontext.Set(ctx, httpx.ResponseKey, resp))
+	}
+
+	// A body stored over a JSON value is a string again.
+	publish(`{"ids":[1,2]}`, nil)
+	require.NoError(t, base.storeJSONField(ctx, "ids", "value"))
+	publish(`[1,2]`, nil)
+	require.NoError(t, base.storeResponseBody(ctx, "value"))
+	publish(`{"ids":[1,2],"text":"[1,2]"}`, nil)
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "ids", "value"))
+	require.NoError(t, base.jsonFieldEqualsStored(ctx, "text", "value"))
+
+	// So is a header.
+	publish(`{"ids":[1,2]}`, map[string]string{"X-Ids": "[1,2]"})
+	require.NoError(t, base.storeJSONField(ctx, "ids", "value"))
+	require.NoError(t, base.jsonFieldEqualsStored(ctx, "ids", "value"))
+	require.NoError(t, base.storeResponseHeader(ctx, "X-Ids", "value"))
+	publish(`{"ids":[1,2],"text":"[1,2]"}`, nil)
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "ids", "value"))
+	require.NoError(t, base.jsonFieldEqualsStored(ctx, "text", "value"))
+
+	// And a value another step sets directly.
+	publish(`{"ids":[1,2]}`, nil)
+	require.NoError(t, base.storeJSONField(ctx, "ids", "value"))
+	require.NoError(t, tcontext.Set(ctx, "value", "[2,1]"))
+	publish(`{"ids":[2,1]}`, nil)
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "ids", "value"))
+
+	// A stored JSON value is found through the bracketed key form too.
+	publish(`{"ids":[1,2]}`, nil)
+	require.NoError(t, base.storeJSONField(ctx, "ids", "value"))
+	require.NoError(t, base.jsonFieldEqualsStored(ctx, "ids", "<value>"))
+	publish(`{"ids":[1,2],"text":"[1,2]"}`, nil)
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "text", "<value>"))
+}
+
+func TestStoredJSONFieldKeepsLargeIntegers(t *testing.T) {
+	base := &Base{}
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	publish := func(body string) {
+		require.NoError(t, tcontext.Set(ctx, httpx.ResponseKey, &httpx.Response{Body: []byte(body)}))
+	}
+	publish(`{"n":{"id":9007199254740993}}`)
+	require.NoError(t, base.storeJSONField(ctx, "n", "n"))
+	stored, err := tcontext.ResolveString(ctx, "n")
+	require.NoError(t, err)
+	require.Equal(t, `{"id":9007199254740993}`, stored)
+	require.NoError(t, base.jsonFieldEqualsStored(ctx, "n", "n"))
+
+	// Float64 decoding would make these equal.
+	publish(`{"n":{"id":9007199254740992}}`)
+	require.Error(t, base.jsonFieldEqualsStored(ctx, "n", "n"))
+
+	// Key order and spacing do not matter.
+	publish(`{"m":{"b":1,"a":[1, 2]}}`)
+	require.NoError(t, base.storeJSONField(ctx, "m", "m"))
+	publish(`{"m":{"a":[1,2],"b":1}}`)
+	require.NoError(t, base.jsonFieldEqualsStored(ctx, "m", "m"))
 }

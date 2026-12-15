@@ -203,6 +203,9 @@ data:
     [api_portal.uploads]
     max_bytes = {{ $cfg.uploads.maxBytes | int }}
     max_total_bytes = {{ $cfg.uploads.maxTotalBytes | int }}
+    {{- if $cfg.uploads.maxAgentDefinitionBytes }}
+    max_agent_definition_bytes = {{ $cfg.uploads.maxAgentDefinitionBytes | int }}
+    {{- end }}
     max_zip_entries = {{ $cfg.uploads.maxZipEntries | int }}
     max_depth = {{ $cfg.uploads.maxDepth | int }}
 

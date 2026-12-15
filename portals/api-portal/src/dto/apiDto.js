@@ -1,8 +1,8 @@
 
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -18,6 +18,8 @@
  */
 const constants = require('../utils/constants');
 const { applyAudit } = require('./dtoUtils');
+const { parseJsonColumn } = require('../db/rows');
+const { publicAgentView } = require('../services/agentIntake');
 
 class APIDTO {
     constructor(api, audit) {
@@ -59,7 +61,8 @@ class APIInfo {
         if (apiInfo.removedLabels) {
             this.removedLabels = apiInfo.removedLabels;
         }
-        if (apiInfo.business_owner || apiInfo.technical_owner) {
+        if (apiInfo.business_owner || apiInfo.technical_owner
+            || apiInfo.business_owner_email || apiInfo.technical_owner_email) {
             this.owners = new Owner(apiInfo);
         }
         if (apiInfo.api_contents) {
@@ -71,6 +74,9 @@ class APIInfo {
         }
         if (apiInfo.labels) {
             this.labels = apiInfo.labels.map(label => label.handle);
+        }
+        if (apiInfo.type === constants.API_TYPE.AGENT) {
+            this.agent = publicAgentView(parseJsonColumn(apiInfo.metadata_search)?.agent);
         }
     }
 }

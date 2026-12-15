@@ -524,9 +524,11 @@ auto_create_subscription_plans = true    # Auto-create Bronze/Silver/Gold/Unlimi
 # than rendering an empty page. Any combination is valid; an empty list leaves a
 # portal with nothing to browse.
 #
-# Valid entries: "apis", "mcp-servers", "api-workflows".
+# Valid entries: "apis", "mcp-servers", "api-workflows", "agents".
+# "agents" is opt-in and not in the default list. While it is off, the /agents
+# admin API answers 404 (after the usual sign-in, scope and request checks).
 # An unrecognised entry aborts startup, so a typo can't silently drop a type.
-# Omit the whole section to serve all of them.
+# Omit the whole section to serve the default list below (agents stay off).
 [api_portal.artifacts]
 enabled_types = ["apis", "mcp-servers", "api-workflows"]
 
@@ -629,6 +631,9 @@ max_bytes = 10485760        # 10 MiB — single upload / single archive entry
 max_total_bytes = 52428800  # 50 MiB — total extracted per archive
 max_zip_entries = 500
 max_depth = 10
+# Largest accepted agent definition file (Agent Card, OpenAPI or AsyncAPI), in raw
+# bytes before parsing. Larger files get a 413.
+max_agent_definition_bytes = 1048576  # 1 MiB
 
 # =============================================================================
 # API TRY-IT PROXY

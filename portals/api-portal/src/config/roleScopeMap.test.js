@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -190,7 +190,7 @@ test('the shipped role-to-scope-mapping.yaml validates against the shipped OpenA
     );
 });
 
-test('the shipped platform-api-system role grants exactly the seven publish + self-registration scopes', () => {
+test('the shipped platform-api-system role grants exactly the nine publish + self-registration scopes', () => {
     // Pinned scope list, not just presence: this role is granted to Platform API's
     // outbound publish caller, so silently widening it (accidentally adding
     // application/subscription scopes, say) would hand a service identity powers
@@ -204,17 +204,35 @@ test('the shipped platform-api-system role grants exactly the seven publish + se
     // actor already making publish calls, so keeping the grant on this role
     // avoids introducing a second service credential. dp:meter:manage is here because, when it
     // publishes an API, the Platform API creates here the meters its plans' prices use (made in
-    // the Management Portal), and removes them again if the publish fails.
+    // the Management Portal), and removes them again if the publish fails. The agent
+    // scopes are here because the AI Control Plane publishes agents with the same key.
     const map = roleScopeMap.loadRoleScopeMap(SHIPPED_MAPPING_PATH, SPEC_PATH);
     assert.deepEqual(map.get('platform-api-system'), [
         'dp:api:manage',
         'dp:api_content:manage',
         'dp:mcp_server:manage',
         'dp:mcp_server_content:manage',
+        'dp:agent:manage',
+        'dp:agent_content:manage',
         'dp:subscription_plan:manage',
         'dp:webhook_subscriber:manage',
         'dp:meter:manage',
     ]);
+});
+
+test('the shipped roles grant the agent scopes the way they grant the MCP server ones', () => {
+    // Admins manage agents and subscribers browse them. The platform-api-system role
+    // manages them, as it manages MCP servers, so a control plane can publish agents.
+    const map = roleScopeMap.loadRoleScopeMap(SHIPPED_MAPPING_PATH, SPEC_PATH);
+    assert.ok(map.get('dp_admin').includes('dp:agent:manage'));
+    assert.ok(map.get('dp_admin').includes('dp:agent_content:manage'));
+    assert.ok(map.get('dp_subscriber').includes('dp:agent:read'));
+    assert.ok(map.get('dp_subscriber').includes('dp:agent_content:read'));
+    assert.ok(!map.get('dp_subscriber').some((scope) => scope.startsWith('dp:agent:') && scope !== 'dp:agent:read'));
+    assert.ok(!map.get('dp_subscriber').some((scope) => scope.startsWith('dp:agent_content:')
+        && scope !== 'dp:agent_content:read'));
+    assert.deepEqual(map.get('platform-api-system').filter((scope) => scope.startsWith('dp:agent')),
+        ['dp:agent:manage', 'dp:agent_content:manage']);
 });
 
 test('the shipped admin role covers every resource the shipped subscriber role touches', () => {
@@ -323,7 +341,7 @@ test('role mode is usable by the shipped local-auth quickstart out of the box', 
 //
 // Why guard the reach set explicitly:
 //
-//   - Silent widening. Adding one of the six dp:*:manage scopes to a new
+//   - Silent widening. Adding one of the role's dp:*:manage scopes to a new
 //     operation's `security` block (a copy-paste from a neighbouring op, say)
 //     hands that operation to the shared-key caller without any code change
 //     visible in a review of sharedKeyAuth.js or role-to-scope-mapping.yaml.
@@ -338,8 +356,8 @@ test('role mode is usable by the shipped local-auth quickstart out of the box', 
 //     "does one of the role's scopes match one of the operation's declared
 //     scopes." This test is the equivalent guard for that model.
 //
-// The pinned set below reflects the intent that these six scopes carry
-// *manage* over the six publish-touching resources — which today means the
+// The pinned set below reflects the intent that these scopes carry
+// *manage* over the publish-touching resources — which today means the
 // full CRUD surface on each (list, get, create, update, delete, plus the
 // content-blob variants). If a review-approved change alters the set, update
 // this list in the same commit; that is the whole point of the guard.
@@ -373,7 +391,7 @@ test('the shipped platform-api-system role reaches exactly the pinned publish-op
     reachable.sort();
 
     // Update in lockstep with any intentional widening / narrowing of the
-    // six dp:*:manage grants OR the operation `security` blocks. Deliberately
+    // dp:*:manage grants OR the operation `security` blocks. Deliberately
     // exhaustive rather than a count check, so a rename or a swap between two
     // operations still tripping the same count is caught.
     assert.deepEqual(reachable, [
@@ -397,6 +415,16 @@ test('the shipped platform-api-system role reaches exactly the pinned publish-op
         'createMcpServerContent',
         'deleteMcpServerContentFile',
         'replaceMcpServerContent',
+        // Agents (dp:agent:manage), which the AI Control Plane publishes
+        'createAgent',
+        'deleteAgent',
+        'getAgent',
+        'getAllAgentsForOrganization',
+        'updateAgent',
+        // Agent content (dp:agent_content:manage)
+        'createAgentContent',
+        'deleteAgentContentFile',
+        'replaceAgentContent',
         // Subscription plans and their pricing (dp:subscription_plan:manage)
         'addSubscriptionPlans',
         'deleteSubscriptionPlan',

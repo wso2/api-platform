@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -48,6 +48,7 @@ const { config } = require('../config/configLoader');
 const logger = require('../config/logger');
 const orgDao = require('../dao/organizationDao');
 const apiDao = require('../dao/apiDao');
+const constants = require('../utils/constants');
 const apiMetadataService = require('./apiMetadataService');
 const {
     createGuardedLookup,
@@ -144,7 +145,11 @@ function getClient() {
  */
 async function resolveAllowedEndpoints(orgName, apiHandle) {
     const orgId = await orgDao.getId(orgName);
-    const apiId = await apiDao.getId(orgId, apiHandle);
+    // Agents have no try-it console, so their endpoints are never proxied.
+    const apiId = await apiDao.getIdExcludingType(orgId, apiHandle, constants.API_TYPE.AGENT);
+    if (!apiId) {
+        return [];
+    }
     const metaData = await apiMetadataService.getMetadataFromDB(orgId, apiId);
     if (!metaData) {
         return [];
