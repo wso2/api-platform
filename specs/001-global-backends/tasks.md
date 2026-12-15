@@ -30,7 +30,8 @@ PRs:
 ## Phase 1: Setup (independent fixes the feature relies on)
 
 - [X] T001 [P] Keep the route's path rewrite off a policy-completed upstream path, also on an API
-  with the root context (UPATH-007), and keep the slash before a root operation's query string. Files: `gateway/gateway-controller/lua/request_transformation.lua`,
+  with the root context (UPATH-007), keep the slash before a root operation's query string, and
+  complete the bare context on a wildcard route without one (UPATH-008). Files: `gateway/gateway-controller/lua/request_transformation.lua`,
   `gateway/gateway-controller/pkg/xds/translator.go`, scenario list `tests/framework/scenarios/on-prem/UPATH.yaml` (#4592)
 - [X] T002 [P] Never drop a policy xDS response that the server is slow to take, in
   `gateway/gateway-controller/pkg/policyxds/combined_cache.go` (#4649)
@@ -341,9 +342,10 @@ tests (T053) and the `ap gateway apply` integration scenarios GWBE-013 and GWBE-
   spec change.
 - [X] T086 DNS cache validation message: it said "must be from 1000" although 0 (keep the default)
   is accepted, and the template did not say that 0 means the default (#4265)
-- [ ] T089 Bare-context path: on a wildcard route, a request to the API's context with nothing
-  after it reaches a policy-chosen target with base path `/v2` as `/v2/`, where the route's own
-  rewrite forwards `/v2`. The difference predates #4592, which leaves it.
+- [X] T089 Bare-context path: on a wildcard route, a request to the API's context with nothing
+  after it reached a policy-chosen target with base path `/v2` as `/v2/`, where the route's own
+  rewrite forwards `/v2`. #4592 now marks a wildcard operation's route, and the request
+  transformation script completes the bare context there as the route does (`UPATH-008`).
 
 ## Phase 2 of the feature (out of scope here)
 

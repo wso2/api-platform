@@ -151,7 +151,6 @@ Out of scope:
 | A replica that fails to read a Backend while applying a change does not retry. | It serves the previous state until that Backend's next change or a restart. | Not yet filed |
 | Startup publishes Backend records one at a time. | Startup time grows quadratically with the number of Backends. | Not yet filed |
 | A fixed Backend endpoint's addresses are checked against network access control only on save, at startup and on replica sync. | A DNS change to a denied address in between is not caught, as for API upstream URLs. | Not yet filed |
-| A request to an API's context with nothing after it, on a wildcard route, gets a trailing slash when a policy chooses its target. | With base path `/v2`, the Backend or upstream definition that the policy chooses receives `/v2/`, where the route's own rewrite forwards `/v2`. The difference predates Backends. | Not yet filed |
 | An immutable-mode gateway cannot load certificates. | A Backend whose `tls` names a certificate fails to load there, with an error naming the field. | Not yet filed |
 | On Kubernetes, same-named Backends in two namespaces collide on one gateway, and a relabelled or deleted Backend can stay on a gateway that no longer selects it. | One Backend resource can overwrite or remove another's gateway copy. | wso2/api-platform#4536 |
 
