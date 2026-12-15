@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -922,11 +923,16 @@ func (s *GraphQLAPIService) AddGatewaysToAPI(handle string, gatewayIds []string,
 	for _, assoc := range existingAssociations {
 		existingGatewayIds[assoc.GatewayID] = true
 	}
-	for _, gateway := range validGateways {
+	recordLink := func() {
+		if s.auditRepo != nil {
+			_ = s.auditRepo.Record("LINK", apiModel.ID, "graphql_api", orgUUID, createdBy)
+		}
+	}
+	// Each write commits on its own, so links made before a failure are still recorded.
+	for i, gateway := range validGateways {
+		var err error
 		if existingGatewayIds[gateway.ID] {
-			if err := s.repo.UpdateAPIAssociation(apiModel.ID, gateway.ID, constants.AssociationTypeGateway, orgUUID, createdBy); err != nil {
-				return nil, err
-			}
+			err = s.repo.UpdateAPIAssociation(apiModel.ID, gateway.ID, constants.AssociationTypeGateway, orgUUID, createdBy)
 		} else {
 			association := &model.APIAssociation{
 				ArtifactID:     apiModel.ID,
@@ -934,12 +940,18 @@ func (s *GraphQLAPIService) AddGatewaysToAPI(handle string, gatewayIds []string,
 				GatewayID:      gateway.ID,
 				CreatedBy:      createdBy,
 			}
-			if err := s.repo.CreateAPIAssociation(association); err != nil {
-				return nil, err
+			if err = s.repo.CreateAPIAssociation(association); err == nil {
+				existingGatewayIds[gateway.ID] = true
 			}
-			existingGatewayIds[gateway.ID] = true
+		}
+		if err != nil {
+			if i > 0 {
+				recordLink()
+			}
+			return nil, err
 		}
 	}
+	recordLink()
 
 	return s.getAPIGateways(apiModel.ID, orgUUID)
 }
