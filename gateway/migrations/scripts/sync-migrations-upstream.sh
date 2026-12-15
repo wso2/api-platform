@@ -97,6 +97,15 @@ chain_has() {
   ' "$1"
 }
 
+# The newest release a chain lists - its last entry.
+chain_last() {
+  awk '
+    function trim(x) { gsub(/^[ \t]+|[ \t]+$/, "", x); return x }
+    /^[[:space:]]*-[[:space:]]/ { line = trim($0); sub(/^-[[:space:]]*/, "", line); if (line != "") last = line }
+    END { print last }
+  ' "$1"
+}
+
 has_entries() {
   grep -qE '^[[:space:]]*-?[[:space:]]*(key|from|to):[[:space:]]*[^[:space:]]' "$1"
 }
@@ -118,7 +127,7 @@ has_entries() {
 # anything there that is neither already reset nor exactly what this release
 # promoted is work this repo has never seen, and a human has to resolve it.
 carry_next() {
-  local dest_root="$1" dialect f target_file
+  local previous="$1" dialect f target_file
 
   if [ -d "$repo_root/$NEXT_DIR_REL" ]; then
     mkdir -p "$NEXT_DIR_REL"
@@ -152,8 +161,11 @@ carry_next() {
     fi
   fi
   # The empty changelog the following cycle starts from, byte-identical to what
-  # promote-config-changelog.sh leaves behind, with "previous:" naming the
-  # release being synced rather than whatever this repo has moved on to.
+  # promote-config-changelog.sh leaves behind. "previous:" is the newest
+  # release in the target's chain once this one is placed, which is the release
+  # being synced only when it lands last: a target that already holds a later
+  # release goes on building on that, and stamping this one would tell its next
+  # promotion to follow a release that is not the newest it has.
   if [ -f "$repo_root/$NEXT_CFG_REL" ]; then
     mkdir -p "$(dirname "$NEXT_CFG_REL")"
     cat > "$NEXT_CFG_REL" <<EOF
@@ -167,7 +179,7 @@ carry_next() {
 version: v1
 spec:
   release: next
-  previous: $release
+  previous: $previous
 
   changes: {}
 EOF
@@ -227,12 +239,6 @@ sync_one() {
   if [ -z "$(git status --porcelain)" ] && chain_has "$MANIFEST_REL" "$release"; then
     already=true
   fi
-  if [ "$already" = true ]; then
-    echo "$target already has $release - leaving its next/ alone"
-  elif ! carry_next "$work/repo"; then
-    cd "$repo_root"; rm -rf "$work"; return 1
-  fi
-
   # Place the release in the chain rather than copying the file or blindly
   # appending. The target may list releases this repo does not have, so
   # overwriting would drop them - and appending is only right when the release
@@ -241,6 +247,10 @@ sync_one() {
   #
   # place-release-in-chain.sh stops rather than guessing when the position is
   # not knowable, which is the case a human has to resolve.
+  #
+  # Before carry_next, because the reset next.yaml has to name the newest
+  # release in the RESULTING chain, which is only knowable once this one has
+  # been placed in it.
   if ! placed=$(bash "$repo_root/gateway/migrations/scripts/place-release-in-chain.sh" \
         "$repo_root/$MANIFEST_REL" "$MANIFEST_REL" "$release" 2>&1); then
     echo "$placed" >&2
@@ -248,6 +258,12 @@ sync_one() {
     cd "$repo_root"; rm -rf "$work"; return 1
   fi
   printf '%s\n' "$placed" > "$MANIFEST_REL"
+
+  if [ "$already" = true ]; then
+    echo "$target already has $release - leaving its next/ alone"
+  elif ! carry_next "$(chain_last "$MANIFEST_REL")"; then
+    cd "$repo_root"; rm -rf "$work"; return 1
+  fi
 
   if [ -z "$(git status --porcelain)" ]; then
     echo "$target already has $release - nothing to do"
