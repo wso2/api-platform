@@ -116,13 +116,13 @@ const MOESIF_ADDRESS_PATTERN =
 
 /**
  * Sets `moesif_base_url` in the gateway's config.toml, replacing any earlier value, and leaves
- * the file unchanged when it has no Moesif publisher table. Null when the address is the
- * gateway's default, which needs no edit.
+ * the file unchanged when it has no Moesif publisher table. The first run keeps the original as
+ * config.toml.orig. Null when the address is the gateway's default, which needs no edit.
  */
 export const buildMoesifAddressCommand = (configPath: string, ingestUrl: string): string | null =>
   ingestUrl === DEFAULT_MOESIF_INGEST_URL
     ? null
-    : `grep -q '${MOESIF_TABLE_PATTERN}' ${configPath} && sed -i.bak -e '/${MOESIF_ADDRESS_PATTERN}/d' -e '/${MOESIF_TABLE_PATTERN}/a\\
+    : `grep -q '${MOESIF_TABLE_PATTERN}' ${configPath} && { [ -e ${configPath}.orig ] || cp ${configPath} ${configPath}.orig; } && sed -i.bak -e '/${MOESIF_ADDRESS_PATTERN}/d' -e '/${MOESIF_TABLE_PATTERN}/a\\
 moesif_base_url = "${ingestUrl}"' ${configPath} || echo "No [analytics.publishers.moesif] table in ${configPath}; the address was not set."`;
 
 /** The `MOESIF_KEY` line of an env file, or nothing without Moesif. */

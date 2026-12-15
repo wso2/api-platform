@@ -64,7 +64,9 @@ describe('buildMoesifAddressCommand', () => {
   it('builds one command that checks for the table, then replaces the address', () => {
     const command = buildMoesifAddressCommand('configs/config.toml', 'https://api-dev.moesif.net');
 
-    expect(command).toMatch(/^grep -q '.+' configs\/config\.toml && sed -i\.bak /);
+    expect(command).toMatch(
+      /^grep -q '.+' configs\/config\.toml && \{ \[ -e configs\/config\.toml\.orig \] \|\| cp configs\/config\.toml configs\/config\.toml\.orig; \} && sed -i\.bak /
+    );
     expect(command).toContain(`moesif_base_url = "https://api-dev.moesif.net"' configs/config.toml || echo`);
   });
 
@@ -118,6 +120,13 @@ describe('buildMoesifAddressCommand', () => {
       const { config } = runOn(`${TABLE}\nmoesif_base_url_note = "keep"\n`);
 
       expect(config).toBe(`${TABLE}\n${ADDRESS}\nmoesif_base_url_note = "keep"\n`);
+    });
+
+    it('keeps the original config once, however often the command runs', () => {
+      const original = `${TABLE}\nmoesif_base_url = "https://old.example"\n`;
+      runOn(original);
+
+      expect(readFileSync(join(dir, 'config.toml.orig'), 'utf8')).toBe(original);
     });
 
     it('leaves a config without the table unchanged and says so', () => {
