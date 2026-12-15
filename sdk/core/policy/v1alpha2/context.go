@@ -203,6 +203,14 @@ type SharedContext struct {
 	// AuthContext stores structured authentication information populated by auth policies.
 	// Nil until an auth policy runs. Use Previous for multi-layer auth chains.
 	AuthContext *AuthContext
+
+	// decisions holds the authorization decisions policies recorded with RecordDecision. It is
+	// unexported so a policy can only append; the engine reads it with TakeDecisions after each
+	// policy and stamps the policy's name and version itself.
+	decisions []Decision
+	// decisionsOverLimit counts RecordDecision calls ignored because MaxRecordedDecisions was
+	// reached; the engine reads it with TakeDecisionsOverLimit and counts the loss.
+	decisionsOverLimit int
 }
 
 // ─── Request-phase contexts ──────────────────────────────────────────────────
