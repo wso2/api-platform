@@ -1426,10 +1426,9 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 	// Parse as generic event to extract type
 	var event map[string]interface{}
 	if err := json.Unmarshal(message, &event); err != nil {
-		// The raw message may carry secrets (API keys, subscription tokens); log only its size.
+		// The raw message may carry secrets (API keys, subscription tokens), so it is not logged.
 		c.logger.Error("Failed to parse WebSocket message",
 			slog.Any("error", err),
-			slog.Int("message_length", len(message)),
 		)
 		return
 	}
@@ -1437,9 +1436,7 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 	// Extract event type
 	eventType, ok := event["type"].(string)
 	if !ok {
-		c.logger.Warn("Message missing 'type' field",
-			slog.Int("message_length", len(message)),
-		)
+		c.logger.Warn("Message missing 'type' field")
 		return
 	}
 
