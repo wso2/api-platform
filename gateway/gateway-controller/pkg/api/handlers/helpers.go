@@ -95,9 +95,16 @@ func mapRenderError(w http.ResponseWriter, operation string, err error) bool {
 	metrics.ValidationErrorsTotal.WithLabelValues(operation, "render_failed").Inc()
 	var secretErr *funcs.SecretError
 	if errors.As(renderErr, &secretErr) {
+		message := secretErr.Error()
+		if vault.IsExternalRef(secretErr.Key) {
+			message = "Failed to resolve an external secret."
+			if errors.Is(secretErr, vault.ErrAccessDenied) {
+				message = vault.ErrAccessDenied.Error()
+			}
+		}
 		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
 			Status:  "error",
-			Message: secretErr.Error(),
+			Message: message,
 		})
 		return true
 	}

@@ -58,6 +58,9 @@ func (s *APIServer) CreateLLMProviderTemplate(w http.ResponseWriter, r *http.Req
 	})
 
 	if err != nil {
+		if mapRenderError(w, "create", err) {
+			return
+		}
 		if errors.Is(err, utils.ErrLLMTemplateValidation) {
 			log.Warn("Template configuration invalid", slog.Any("error", err))
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
@@ -161,6 +164,9 @@ func (s *APIServer) UpdateLLMProviderTemplate(w http.ResponseWriter, r *http.Req
 				Status:  "error",
 				Message: fmt.Sprintf("Template with id '%s' not found", id),
 			})
+			return
+		}
+		if mapRenderError(w, "update", err) {
 			return
 		}
 		if errors.Is(err, utils.ErrLLMTemplateValidation) {
