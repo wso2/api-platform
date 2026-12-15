@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -16,13 +16,22 @@
  * under the License.
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Only the pure version check is under test; keep the UI library out of the module graph.
+// Only the pure helpers are under test; keep the UI library out of the module graph.
 vi.mock('@wso2/oxygen-ui', () => ({}));
 vi.mock('@wso2/oxygen-ui-icons-react', () => ({}));
 
-import { isGatewayV12OrAbove } from './GatewaySetupSteps';
+import {
+  buildMoesifAddressCommand,
+  DEFAULT_MOESIF_INGEST_URL,
+  isGatewayV12OrAbove,
+  isShellSafeMoesifKey,
+} from './GatewaySetupSteps';
 
 describe('isGatewayV12OrAbove', () => {
   it('is false for releases before 1.2', () => {
@@ -44,5 +53,77 @@ describe('isGatewayV12OrAbove', () => {
     expect(isGatewayV12OrAbove('latest')).toBe(true);
     expect(isGatewayV12OrAbove('1')).toBe(true);
     expect(isGatewayV12OrAbove('2026.05.13')).toBe(true);
+  });
+});
+
+describe('buildMoesifAddressCommand', () => {
+  it('needs no edit for the gateway default address', () => {
+    expect(buildMoesifAddressCommand('configs/config.toml', DEFAULT_MOESIF_INGEST_URL)).toBeNull();
+  });
+
+  it('builds one command that checks for the table, then replaces the address', () => {
+    const command = buildMoesifAddressCommand('configs/config.toml', 'https://api-dev.moesif.net');
+
+    expect(command).toMatch(/^grep -q '.+' configs\/config\.toml && sed -i\.bak /);
+    expect(command).toContain(`moesif_base_url = "https://api-dev.moesif.net"' configs/config.toml || echo`);
+  });
+
+  describe('run with this machine\'s sh and sed', () => {
+    const TABLE = '[analytics.publishers.moesif]';
+    const ADDRESS = 'moesif_base_url = "https://api-dev.moesif.net"';
+    let dir: string;
+
+    const runOn = (config: string): { config: string; output: string } => {
+      const file = join(dir, 'config.toml');
+      writeFileSync(file, config);
+      const command = buildMoesifAddressCommand(file, 'https://api-dev.moesif.net') ?? '';
+      let output = execFileSync('sh', ['-c', command], { encoding: 'utf8' });
+      output += execFileSync('sh', ['-c', command], { encoding: 'utf8' });
+      return { config: readFileSync(file, 'utf8'), output };
+    };
+
+    beforeEach(() => {
+      dir = mkdtempSync(join(tmpdir(), 'moesif-address-'));
+    });
+
+    afterEach(() => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    it('adds the address once under the table', () => {
+      const { config } = runOn(`[analytics]\nenabled = true\n\n${TABLE}\napplication_id = "x"\n`);
+
+      expect(config).toBe(`[analytics]\nenabled = true\n\n${TABLE}\n${ADDRESS}\napplication_id = "x"\n`);
+    });
+
+    it('accepts a table header with spaces and a comment', () => {
+      const { config } = runOn(`  ${TABLE}   # publisher\napplication_id = "x"\n`);
+
+      expect(config).toBe(`  ${TABLE}   # publisher\n${ADDRESS}\napplication_id = "x"\n`);
+    });
+
+    it('replaces an earlier address written without spaces', () => {
+      const { config } = runOn(`${TABLE}\nmoesif_base_url="https://old.example"\napplication_id = "x"\n`);
+
+      expect(config).toBe(`${TABLE}\n${ADDRESS}\napplication_id = "x"\n`);
+    });
+
+    it('leaves a config without the table unchanged and says so', () => {
+      const original = '[analytics]\nenabled = true\n';
+      const { config, output } = runOn(original);
+
+      expect(config).toBe(original);
+      expect(output).toContain('No [analytics.publishers.moesif] table');
+    });
+  });
+});
+
+describe('isShellSafeMoesifKey', () => {
+  it('accepts a collector key', () => {
+    expect(isShellSafeMoesifKey('eyJhcHAiOiI1MjQ6NzIyIiwidmVyIjoiMi4xIn0.abc-def_123/+=')).toBe(true);
+  });
+
+  it.each(['', 'key with space', "key'quote", 'key$(id)', 'key\nENVFILE', 'key"'])('rejects %j', (key) => {
+    expect(isShellSafeMoesifKey(key)).toBe(false);
   });
 });

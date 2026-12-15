@@ -127,6 +127,23 @@ describe('GatewayOverview Moesif analytics', () => {
     expect(screen.queryByRole('button', { name: 'Copy Analytics address command' })).toBeNull();
   });
 
+  it('holds the Helm install back while the key is loading', async () => {
+    collectorKey.mockReturnValue(new Promise(() => {}));
+    render(overview());
+    fireEvent.click(await screen.findByText('Kubernetes'));
+
+    expect(await screen.findByText('Loading analytics settings…')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Copy Helm install command' })).toBeNull();
+  });
+
+  it('holds the configure command back while the key is loading', async () => {
+    collectorKey.mockReturnValue(new Promise(() => {}));
+    render(overview());
+
+    expect(await screen.findByText('Loading analytics settings…')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Copy Configure command' })).toBeNull();
+  });
+
   it('keeps the plain commands and says so when the key cannot be read', async () => {
     collectorKey.mockRejectedValue(new Error('404'));
     render(overview());

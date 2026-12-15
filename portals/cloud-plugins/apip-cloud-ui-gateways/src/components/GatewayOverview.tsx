@@ -18,7 +18,6 @@
 
 import { useEffect, useRef, useState, type FC, type ReactNode } from 'react';
 import {
-  Alert,
   Box,
   Button,
   Card,
@@ -47,9 +46,9 @@ import {
   GatewaySetupStepsPreV1_2,
   GatewaySetupStepsV1_2Plus,
   isGatewayV12OrAbove,
-  isShellSafeMoesifKey,
+  MoesifUnavailableNote,
   RELEASE_PATH,
-  type MoesifSetup,
+  useMoesifSetup,
   type SetupCommandStep,
 } from './GatewaySetupSteps';
 import { gatewayStatusColor, gatewayStatusLabel, gatewayTypeLabel } from '../utils/gateway';
@@ -205,30 +204,11 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
   const [isReconfigureConfirmOpen, setIsReconfigureConfirmOpen] = useState(false);
   // The first-token check runs once per opened gateway, not again on a re-render.
   const firstTokenCheckedRef = useRef(false);
-  const [moesif, setMoesif] = useState<MoesifSetup | null>(null);
-  const [isMoesifUnavailable, setIsMoesifUnavailable] = useState(false);
-
-  const moesifIngestUrl = moesifAnalytics?.ingestUrl;
-  const readCollectorKey = moesifAnalytics?.collectorKey;
-  useEffect(() => {
-    if (!moesifIngestUrl || !readCollectorKey || gateway.hosting !== 'self-hosted' || !gateway.environmentId) {
-      return;
-    }
-    let cancelled = false;
-    readCollectorKey(gateway.environmentId).then(
-      (key) => {
-        if (cancelled) return;
-        if (isShellSafeMoesifKey(key)) setMoesif({ key, ingestUrl: moesifIngestUrl });
-        else setIsMoesifUnavailable(true);
-      },
-      () => {
-        if (!cancelled) setIsMoesifUnavailable(true);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [gateway.hosting, gateway.environmentId, moesifIngestUrl, readCollectorKey]);
+  const {
+    moesif,
+    moesifLoading: isMoesifLoading,
+    moesifUnavailable: isMoesifUnavailable,
+  } = useMoesifSetup(moesifAnalytics, gateway.hosting === 'self-hosted' ? gateway.environmentId : undefined);
 
   // The catalog entry whose release this gateway was created against. A gateway that
   // reports a version is matched by it, and when the catalog does not list it the setup
@@ -314,6 +294,7 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
     onRegenerateToken: requestReconfigure,
     onCommandCopied: (step: SetupCommandStep) => reportCopy(step),
     moesif,
+    moesifLoading: isMoesifLoading,
   };
 
   const isActive = gateway.status === 'active';
@@ -512,12 +493,7 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
                   ) : null}
                 </PrerequisitesCard>
 
-                {isMoesifUnavailable ? (
-                  <Alert severity="info" sx={{ mb: 3 }}>
-                    Analytics settings could not be loaded, so these commands set up the gateway without
-                    analytics.
-                  </Alert>
-                ) : null}
+                {isMoesifUnavailable ? <MoesifUnavailableNote /> : null}
 
                 {installMethod === 'Kubernetes' ? (
                   <GatewaySetupStepsKubernetes
@@ -530,6 +506,7 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
                     onRegenerateToken={requestReconfigure}
                     onCommandCopied={reportCopy}
                     moesif={moesif}
+                    moesifLoading={isMoesifLoading}
                   />
                 ) : isGatewayV12OrAbove(distVersion) ? (
                   <GatewaySetupStepsV1_2Plus {...setupStepsProps} />

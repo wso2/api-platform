@@ -151,6 +151,12 @@ const API_GATEWAY_TYPES: GatewayType[] = ['regular', 'event'];
  */
 const API_GATEWAY_VERSIONS = runtimeConfig.gatewayVersions;
 
+/** The port with Moesif analytics for self-hosted gateways, when the organization has it. */
+const withMoesifAnalytics = (port: CloudHostPort) => ({
+  ...port,
+  moesifAnalytics: moesifAnalyticsFor(port.orgId, runtimeConfig.platformApiBaseUrl),
+});
+
 /**
  * The API Deploy override. The built-in Deploy page sits inside `AppPage`, which
  * supplies the page padding and breadcrumbs, so the scope picker shown before an
@@ -166,7 +172,7 @@ function CloudDeployPage({ port }: { port: CloudHostPort }) {
       requires="api"
       to={routes.apiDeploy}
     >
-      <DeployFeature port={port} />
+      <DeployFeature port={withMoesifAnalytics(port)} />
     </ScopeGate>
   );
   return isApiScope ? gate : <AppPage>{gate}</AppPage>;
@@ -362,10 +368,9 @@ export const cloudPluginFeatures: CloudPluginFeature<ApiControlPlaneCloudEntry>[
             )}
             // Map the environment-specific gateway host expected by the plugin.
             port={{
-              ...port,
+              ...withMoesifAnalytics(port),
               gatewayVersions: API_GATEWAY_VERSIONS,
               controlPlaneHost: port.gatewayControlPlaneHost,
-              moesifAnalytics: moesifAnalyticsFor(port.orgId, runtimeConfig.platformApiBaseUrl),
             }}
           />
         ),
@@ -412,7 +417,7 @@ export const cloudPluginFeatures: CloudPluginFeature<ApiControlPlaneCloudEntry>[
           <DeployFeature
             artifactHandle={artifactHandle}
             kind="GraphQLApi"
-            port={port}
+            port={withMoesifAnalytics(port)}
           />
         ),
         label: 'Deploy',

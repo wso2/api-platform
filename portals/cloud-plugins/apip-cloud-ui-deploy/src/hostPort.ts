@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -84,6 +84,15 @@ export type CloudHostPort = {
   gatewayVersions?: GatewayVersionEntry[];
   /** `host:port` a self-hosted gateway's controller dials; falls back to this page's own host. */
   gatewayControlPlaneHost?: string;
+  /**
+   * Moesif analytics for self-hosted gateways, when the organization has it: the address
+   * gateways publish to, and a read of an environment's collector key. `collectorKey` must
+   * keep its identity across renders.
+   */
+  moesifAnalytics?: {
+    ingestUrl: string;
+    collectorKey: (environment: string) => Promise<string>;
+  };
   /**
    * Optional: a host whose Port carries no permission check omits it and
    * nothing is gated — every control stays enabled exactly as before, and
