@@ -22,6 +22,7 @@ import (
 	"errors"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -251,4 +252,63 @@ func TestReapplyLLMArtifactsUsingTemplate_ListingFails_PublishesNothing(t *testi
 	assert.ErrorIs(t, err, cause)
 	assert.Zero(t, reapplied)
 	assert.Empty(t, hub.publishedEvents, "nothing is re-applied when the dependents are not known in full")
+}
+
+func TestDeleteControlPlaneTemplate_InUse_Kept(t *testing.T) {
+	svc, db, hub := newDependentsService(t)
+	_, _, err := svc.ApplyControlPlaneLLMProviderTemplate(cpTemplate("$.usage.in", ""))
+	require.NoError(t, err, "precondition: a template fetched from the control plane")
+	saveDependentsProvider(t, db, "p-1", "acme-chat", dependentsTemplate)
+
+	_, err = svc.DeleteControlPlaneLLMProviderTemplate(dependentsTemplate, "corr-delete", nil)
+
+	require.ErrorIs(t, err, ErrLLMTemplateInUse)
+	assert.Contains(t, err.Error(), "LlmProvider/acme-chat")
+	_, err = db.GetLLMProviderTemplateByHandle(dependentsTemplate)
+	assert.NoError(t, err, "a template a provider is built from is kept")
+	assert.Empty(t, templateEvents(hub, "DELETE"))
+}
+
+func TestDeleteControlPlaneTemplate_DependentsUnknown_Kept(t *testing.T) {
+	svc, db, _ := newDependentsService(t)
+	_, _, err := svc.ApplyControlPlaneLLMProviderTemplate(cpTemplate("$.usage.in", ""))
+	require.NoError(t, err, "precondition: a template fetched from the control plane")
+	db.listErr[string(api.LLMProviderConfigurationKindLlmProvider)] = errors.New("database locked")
+
+	_, err = svc.DeleteControlPlaneLLMProviderTemplate(dependentsTemplate, "corr-delete", nil)
+
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, ErrLLMTemplateInUse)
+	_, err = db.GetLLMProviderTemplateByHandle(dependentsTemplate)
+	assert.NoError(t, err, "a template whose dependents cannot be listed is kept")
+}
+
+func TestDeleteControlPlaneTemplate_WaitsForAnInFlightDeploy(t *testing.T) {
+	svc, db, _ := newDependentsService(t)
+	_, _, err := svc.ApplyControlPlaneLLMProviderTemplate(cpTemplate("$.usage.in", ""))
+	require.NoError(t, err, "precondition: a template fetched from the control plane")
+
+	svc.templateUseMu.RLock() // a provider deploy is in flight
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.DeleteControlPlaneLLMProviderTemplate(dependentsTemplate, "corr-delete", nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		svc.templateUseMu.RUnlock()
+		t.Fatalf("the delete finished while a deploy was in flight (err %v)", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	saveDependentsProvider(t, db, "p-1", "acme-chat", dependentsTemplate) // the deploy saves its provider
+	svc.templateUseMu.RUnlock()
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, ErrLLMTemplateInUse, "the delete sees the provider the deploy saved")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the delete did not finish once the deploy did")
+	}
+	_, err = db.GetLLMProviderTemplateByHandle(dependentsTemplate)
+	assert.NoError(t, err, "the provider is never left without its template")
 }

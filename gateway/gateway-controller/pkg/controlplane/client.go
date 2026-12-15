@@ -217,6 +217,10 @@ type Client struct {
 	// template changed. A later delivery of the same template retries them even though the template is unchanged.
 	// It needs no persistence: a restart re-derives every provider from the template it holds.
 	pendingTemplateReapply sync.Map
+	// templateRefreshLocks holds a *sync.Mutex per template handle. The startup sync and template events can
+	// refresh the same template at once; holding its lock for the whole refresh makes them run one after the other,
+	// so an older refresh never clears the pending re-apply a newer one recorded.
+	templateRefreshLocks sync.Map
 }
 
 // NewClient creates a new control plane client

@@ -95,30 +95,16 @@ func (c *Client) handleLLMProviderTemplateDeletedEvent(event map[string]interfac
 		return
 	}
 
-	dependents, err := c.llmDeploymentService.LLMArtifactsUsingTemplate(handle)
-	if err != nil {
-		c.logger.Error("Failed to check whether the deleted LLM provider template is in use; keeping it",
-			slog.String("template_handle", handle),
-			slog.String("correlation_id", correlationID),
-			slog.Any("error", err),
-		)
-		return
-	}
-	if len(dependents) > 0 {
-		names := make([]string, 0, len(dependents))
-		for _, cfg := range dependents {
-			names = append(names, cfg.Kind+"/"+cfg.Handle)
-		}
-		c.logger.Warn("Keeping a deleted LLM provider template that artifacts on this gateway are built from",
-			slog.String("template_handle", handle),
-			slog.Any("used_by", names),
-			slog.String("correlation_id", correlationID),
-		)
-		return
-	}
-
 	if _, err := c.llmDeploymentService.DeleteControlPlaneLLMProviderTemplate(handle, correlationID, c.logger); err != nil {
 		if errors.Is(err, utils.ErrLLMTemplateNotFound) || errors.Is(err, utils.ErrLLMTemplateNotOwned) {
+			return
+		}
+		if errors.Is(err, utils.ErrLLMTemplateInUse) {
+			c.logger.Warn("Keeping a deleted LLM provider template that artifacts on this gateway are built from",
+				slog.String("template_handle", handle),
+				slog.String("correlation_id", correlationID),
+				slog.Any("error", err),
+			)
 			return
 		}
 		c.logger.Error("Failed to delete LLM provider template",

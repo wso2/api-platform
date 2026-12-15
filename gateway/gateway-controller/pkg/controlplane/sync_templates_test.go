@@ -469,3 +469,45 @@ spec:
 	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
 	assert.True(t, storage.IsNotFoundError(err), "a template that fails validation is not saved")
 }
+
+func TestTemplateRefresh_SameHandle_RunsOneAtATime(t *testing.T) {
+	h, _, _ := newTemplateEventsHarness(t)
+	var (
+		mu                sync.Mutex
+		inFlight, maxSeen int
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		inFlight++
+		if inFlight > maxSeen {
+			maxSeen = inFlight
+		}
+		mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		mu.Lock()
+		inFlight--
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(tmplEvtZip(t, "llm-provider-template-"+tmplEvtHandle+".yaml", tmplEvtTemplateYAML(tmplEvtHandle)))
+	}))
+	defer server.Close()
+	h.client.apiUtilsService = utils.NewAPIUtilsService(utils.PlatformAPIConfig{
+		BaseURL: server.URL + "/api/internal/v1",
+		Token:   agentEvtToken,
+	}, testHTTPClient(false), h.client.logger)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.client.refreshLLMProviderTemplate(tmplEvtHandle, "corr-refresh")
+		}()
+	}
+	wg.Wait()
+
+	assert.Equal(t, 1, maxSeen, "refreshes of one template run one after the other")
+	stored, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	require.NoError(t, err)
+	assert.True(t, stored.IsFromControlPlane())
+}

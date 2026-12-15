@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wso2/api-platform/common/eventhub"
@@ -62,6 +63,10 @@ var (
 	// ErrLLMTemplateNotOwned is returned when the control plane deletes a template the gateway holds from another
 	// origin.
 	ErrLLMTemplateNotOwned = errors.New("the LLM provider template did not come from the control plane")
+
+	// ErrLLMTemplateInUse is returned when the control plane deletes a template that LLM providers or proxies on the
+	// gateway are built from.
+	ErrLLMTemplateInUse = errors.New("the LLM provider template is in use")
 
 	// ErrLLMProxyValidation is returned when an LLM proxy configuration fails parsing or validation.
 	ErrLLMProxyValidation = errors.New("proxy configuration invalid")
@@ -109,6 +114,12 @@ type LLMDeploymentService struct {
 
 	// modelsConfig is [controller.models]; see SetModelsConfig.
 	modelsConfig config.ModelsConfig
+
+	// templateUseMu keeps a control-plane template delete from committing while an LLM provider or proxy that may
+	// use the template is being deployed: deploys hold it shared, DeleteControlPlaneLLMProviderTemplate holds it
+	// exclusively across its dependents check and the delete. Like the controller's other locks it covers this
+	// process only.
+	templateUseMu sync.RWMutex
 }
 
 func (s *LLMDeploymentService) SetAuditService(auditService *audit.AuditService) {
@@ -289,6 +300,8 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 	if !models.IsValidOrigin(params.Origin) {
 		return nil, fmt.Errorf("invalid or missing origin: %q", params.Origin)
 	}
+	s.templateUseMu.RLock()
+	defer s.templateUseMu.RUnlock()
 
 	var providerConfig api.LLMProviderConfiguration
 	var apiConfig api.RestAPI
@@ -493,6 +506,8 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 	if !models.IsValidOrigin(params.Origin) {
 		return nil, fmt.Errorf("invalid or missing origin: %q", params.Origin)
 	}
+	s.templateUseMu.RLock()
+	defer s.templateUseMu.RUnlock()
 
 	var proxyConfig api.LLMProxyConfiguration
 	var apiConfig api.RestAPI
@@ -1127,15 +1142,31 @@ func (s *LLMDeploymentService) DeleteLLMProviderTemplate(handle, correlationID, 
 }
 
 // DeleteControlPlaneLLMProviderTemplate deletes a template the gateway fetched from the control plane, when the
-// control plane deletes it. A template of that handle from another origin is not the control plane's to delete, so it
-// is kept and ErrLLMTemplateNotOwned is returned. Checking dependents is the caller's job.
+// control plane deletes it. A template of that handle from another origin is not the control plane's to delete
+// (ErrLLMTemplateNotOwned), and one that LLM providers or proxies are built from is kept (ErrLLMTemplateInUse). No
+// deploy runs between the dependents check and the delete, so a provider saved meanwhile is never left without its
+// template.
 func (s *LLMDeploymentService) DeleteControlPlaneLLMProviderTemplate(handle, correlationID string, logger *slog.Logger) (*models.StoredLLMProviderTemplate, error) {
+	s.templateUseMu.Lock()
+	defer s.templateUseMu.Unlock()
+
 	tmpl, err := s.getLLMProviderTemplateToDelete(handle)
 	if err != nil {
 		return nil, err
 	}
 	if !tmpl.IsFromControlPlane() {
 		return nil, fmt.Errorf("%w: handle=%s", ErrLLMTemplateNotOwned, handle)
+	}
+	dependents, err := s.LLMArtifactsUsingTemplate(handle)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check whether LLM provider template '%s' is in use: %w", handle, err)
+	}
+	if len(dependents) > 0 {
+		names := make([]string, 0, len(dependents))
+		for _, cfg := range dependents {
+			names = append(names, cfg.Kind+"/"+cfg.Handle)
+		}
+		return nil, fmt.Errorf("%w: handle=%s used by %s", ErrLLMTemplateInUse, handle, strings.Join(names, ", "))
 	}
 	return s.deleteLLMProviderTemplate(tmpl, correlationID, "", logger)
 }

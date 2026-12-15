@@ -22,6 +22,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 
@@ -58,6 +59,8 @@ func (c *Client) refreshLLMProviderTemplate(handle, correlationID string) {
 	if c.apiUtilsService == nil || c.llmDeploymentService == nil {
 		return
 	}
+	unlock := c.lockTemplateRefresh(handle)
+	defer unlock()
 
 	existing, err := c.llmDeploymentService.GetLLMProviderTemplateByHandle(handle)
 	if err != nil && !storage.IsNotFoundError(err) {
@@ -186,6 +189,14 @@ func llmProviderTemplateHandle(yamlData []byte) string {
 		return ""
 	}
 	return strings.TrimSpace(provider.Spec.Template)
+}
+
+// lockTemplateRefresh takes the refresh lock of one template handle and returns its unlock.
+func (c *Client) lockTemplateRefresh(handle string) func() {
+	lock, _ := c.templateRefreshLocks.LoadOrStore(handle, &sync.Mutex{})
+	mu := lock.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // reapplyLLMArtifactsUsingTemplate re-applies the LLM providers and proxies built from a template that just changed.
