@@ -215,15 +215,16 @@ func (sm *SnapshotManager) UpdateSnapshot(ctx context.Context) error {
 
 // policyConditions converts a plan's conditions to the policy engine's shape.
 //
-// A condition whose params the xDS resource can't carry (a number past float64, such as 1e400, which
-// a custom condition can hold) is left out with a warning: kept, it would fail the whole snapshot,
-// and with it every other subscription's update.
+// A condition whose params the xDS resource can't carry is left out with a warning: kept, it would
+// fail the whole snapshot, and with it every other subscription's update. The params are checked
+// with the same decoder that builds the resource (protojson, through structpb), which also refuses
+// what encoding/json accepts: a number past float64 such as 1e400, a repeated key, or an unpaired
+// surrogate escape. Conditions from the control plane reach here without the gateway's own checks.
 func policyConditions(conditions []models.SubscriptionPlanCondition, logger *slog.Logger, planID string) []policyenginev1.SubscriptionCondition {
 	out := make([]policyenginev1.SubscriptionCondition, 0, len(conditions))
 	for _, c := range conditions {
 		if len(c.Params) > 0 {
-			var v any
-			if err := json.Unmarshal(c.Params, &v); err != nil {
+			if err := (&structpb.Value{}).UnmarshalJSON(c.Params); err != nil {
 				if logger != nil {
 					logger.Warn("Leaving out a plan condition whose params can't be sent to the policy engine",
 						slog.String("plan_id", planID), slog.String("condition_id", c.ID), slog.Any("error", err))

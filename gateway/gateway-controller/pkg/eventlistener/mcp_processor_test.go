@@ -260,6 +260,28 @@ func TestDeleteSubscriptionsOfRemovedArtifact_ChecksTheArtifactInTheSameStatemen
 	assert.Equal(t, 1, count("mcp-atomic-cp-id"), "its subscription keyed by the control-plane ID stays")
 }
 
+// A removed artifact's control-plane ID that is also another live artifact's local ID doesn't take
+// that artifact's subscriptions with it; with neither artifact present, they go.
+func TestDeleteSubscriptionsOfRemovedArtifact_KeepsAnotherLiveArtifactsSubscriptions(t *testing.T) {
+	db := setupSQLiteDBForEventListenerTests(t)
+	other := testMCPStoredConfig("mcp-shared-id", "other-mcp", "Other MCP", "v1.0.0", models.StateDeployed, nil)
+	require.NoError(t, db.SaveConfig(other))
+	require.NoError(t, db.SaveSubscription(&models.Subscription{
+		ID: "sub-other", APIID: other.UUID, SubscriptionToken: "other-token", Status: models.SubscriptionStatusActive}))
+
+	// The removed artifact "mcp-removed-id" was known to the control plane as "mcp-shared-id".
+	require.NoError(t, db.DeleteSubscriptionsOfRemovedArtifact(other.UUID, "mcp-removed-id"))
+	left, err := db.ListSubscriptionsByAPI(other.UUID, "", nil, nil)
+	require.NoError(t, err)
+	assert.Len(t, left, 1, "the live artifact keeps its subscription")
+
+	require.NoError(t, db.DeleteConfig(other.UUID))
+	require.NoError(t, db.DeleteSubscriptionsOfRemovedArtifact(other.UUID, "mcp-removed-id"))
+	left, err = db.ListSubscriptionsByAPI(other.UUID, "", nil, nil)
+	require.NoError(t, err)
+	assert.Empty(t, left, "with neither artifact present, the subscriptions go")
+}
+
 type failingSnapshotUpdater struct{ calls int }
 
 func (f *failingSnapshotUpdater) UpdateSnapshot(context.Context) error {

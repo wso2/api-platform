@@ -792,13 +792,15 @@ func (m *MockStorage) DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID s
 	return nil
 }
 
-// A condition whose params the xDS resource can't carry (1e400 is past float64) is left out, and
-// the rest of the plan still goes to the policy engine, so one plan can't stop every subscription's
-// update.
+// A condition whose params the xDS resource can't carry (1e400 is past float64; a repeated key and an
+// unpaired surrogate escape pass encoding/json but not protojson) is left out, and the rest of the plan
+// still goes to the policy engine, so one plan can't stop every subscription's update.
 func TestPolicyConditionsLeavesOutUnsendableParams(t *testing.T) {
 	conditions := []models.SubscriptionPlanCondition{
 		{ID: "requests", Type: "request-count", Params: json.RawMessage(`{"limits":[{"count":5,"timeAmount":1,"timeUnit":"MINUTE"}]}`)},
 		{ID: "huge", Type: "custom", Params: json.RawMessage(`{"n":1e400}`)},
+		{ID: "repeated", Type: "custom", Params: json.RawMessage(`{"k":1,"k":2}`)},
+		{ID: "surrogate", Type: "custom", Params: json.RawMessage(`{"s":"\ud800"}`)},
 		{ID: "region", Type: "custom", Params: json.RawMessage(`{"regions":["eu"]}`)},
 	}
 	got := policyConditions(conditions, nil, "plan-1")

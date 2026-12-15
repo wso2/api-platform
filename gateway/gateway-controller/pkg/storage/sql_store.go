@@ -3798,16 +3798,18 @@ func (s *sqlStore) DeleteSubscriptionsForAPINotIn(apiID string, ids []string) er
 }
 
 // DeleteSubscriptionsOfRemovedArtifact removes the subscriptions keyed by apiID unless the artifact
-// artifactUUID exists on this gateway. The check and the delete are one statement, so there is no gap
-// between them: a same-ID redeployment committed first keeps its subscriptions, and subscriptions
-// committed after the statement starts aren't seen by it.
+// artifactUUID, or a local artifact whose ID is apiID, exists on this gateway. The second check keeps
+// the subscriptions of another live artifact when apiID is the removed artifact's control-plane ID and
+// that ID is also another artifact's local ID. The checks and the delete are one statement, so there is
+// no gap between them: a same-ID redeployment committed first keeps its subscriptions, and
+// subscriptions committed after the statement starts aren't seen by it.
 func (s *sqlStore) DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID string) error {
 	if apiID == "" || artifactUUID == "" {
 		return fmt.Errorf("apiID and artifactUUID are required for DeleteSubscriptionsOfRemovedArtifact")
 	}
 	query := `DELETE FROM subscriptions WHERE gateway_id = ? AND api_id = ?
-		AND NOT EXISTS (SELECT 1 FROM artifacts WHERE uuid = ? AND gateway_id = ?)`
-	if _, err := s.exec(query, s.gatewayId, apiID, artifactUUID, s.gatewayId); err != nil {
+		AND NOT EXISTS (SELECT 1 FROM artifacts WHERE uuid IN (?, ?) AND gateway_id = ?)`
+	if _, err := s.exec(query, s.gatewayId, apiID, artifactUUID, apiID, s.gatewayId); err != nil {
 		return fmt.Errorf("failed to delete the subscriptions of a removed artifact: %w", err)
 	}
 	return nil
