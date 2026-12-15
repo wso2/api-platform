@@ -364,3 +364,64 @@ func TestDeleteControlPlaneTemplate_ReferenceCannotBeRendered_Kept(t *testing.T)
 	assert.NoError(t, err, "a template is kept while the gateway cannot tell whether a provider uses it")
 	assert.Empty(t, templateEvents(hub, "DELETE"))
 }
+
+// rejectingHub is the test event hub refusing the events for some entities.
+type rejectingHub struct {
+	*mockLLMEventHub
+	reject map[string]error // entity ID -> error
+}
+
+func (h *rejectingHub) PublishEvent(gatewayID string, event eventhub.Event) error {
+	if err := h.reject[event.EntityID]; err != nil {
+		return err
+	}
+	return h.mockLLMEventHub.PublishEvent(gatewayID, event)
+}
+
+func TestReapplyLLMArtifactsUsingTemplate_UnresolvedReference_KnownMatchesStillReapplied(t *testing.T) {
+	svc, db, hub := newDependentsService(t)
+	saveDependentsProvider(t, db, "p-1", "acme-prod", dependentsTemplate)
+	saveDependentsProvider(t, db, "p-2", "broken", `{{ nosuchfunc }}`)
+	saveDependentsProxy(t, db, "x-1", "via-acme", api.LLMProxyConfigData{Provider: &api.LLMProxyProvider{Id: "acme-prod"}})
+	saveDependentsProxy(t, db, "x-2", "via-broken", api.LLMProxyConfigData{Provider: &api.LLMProxyProvider{Id: "broken"}})
+	saveDependentsProxy(t, db, "x-3", "broken-inbound", api.LLMProxyConfigData{
+		InboundTemplate: strRef(`{{ nosuchfunc }}`),
+		Provider:        &api.LLMProxyProvider{Id: "acme-prod"},
+	})
+
+	reapplied, err := svc.ReapplyLLMArtifactsUsingTemplate(dependentsTemplate, "corr-template", nil)
+
+	require.Error(t, err, "the template stays pending while some artifacts cannot be resolved")
+	for _, name := range []string{"'broken'", "'via-broken'", "'broken-inbound'"} {
+		assert.Contains(t, err.Error(), name)
+	}
+	assert.Equal(t, 2, reapplied)
+	published := map[string]struct{}{}
+	for _, e := range hub.publishedEvents {
+		published[e.event.EntityID] = struct{}{}
+	}
+	assert.Equal(t, map[string]struct{}{"p-1": {}, "x-1": {}}, published, "the artifacts known to use the template are re-applied")
+
+	_, err = svc.LLMArtifactsUsingTemplate(dependentsTemplate)
+	assert.Error(t, err, "a delete still sees the dependents as unknown")
+}
+
+func TestReapplyLLMArtifactsUsingTemplate_PublishFails_CountsOnlyAcceptedAndFails(t *testing.T) {
+	db := &kindFaultDB{testMockDB: newTestMockDB(), listErr: map[string]error{}}
+	cause := errors.New("event hub unavailable")
+	hub := &rejectingHub{mockLLMEventHub: &mockLLMEventHub{}, reject: map[string]error{"p-2": cause}}
+	store := storage.NewConfigStore()
+	routerConfig := &config.RouterConfig{ListenerPort: 8080}
+	apiService := newTestAPIDeploymentServiceWithHub(store, db, nil, nil, routerConfig, hub, testGatewayID)
+	svc := NewLLMDeploymentService(store, db, nil, nil, nil, apiService, routerConfig, nil, nil)
+	saveDependentsProvider(t, db, "p-1", "acme-prod", dependentsTemplate)
+	saveDependentsProvider(t, db, "p-2", "acme-dev", dependentsTemplate)
+	saveDependentsProvider(t, db, "p-3", "acme-test", dependentsTemplate)
+
+	reapplied, err := svc.ReapplyLLMArtifactsUsingTemplate(dependentsTemplate, "corr-template", nil)
+
+	require.ErrorIs(t, err, cause, "a refused publish leaves the template pending")
+	assert.Contains(t, err.Error(), "acme-dev")
+	assert.Equal(t, 2, reapplied, "only the events the hub took are counted")
+	assert.Len(t, hub.publishedEvents, 2, "the other artifacts are still re-applied")
+}

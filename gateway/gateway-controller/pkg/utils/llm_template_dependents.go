@@ -19,10 +19,12 @@
 package utils
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 
+	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
@@ -35,17 +37,34 @@ import (
 // ({{ env "..." }}, {{ secret "..." }}) is matched on the value a deploy renders it to; when one cannot be rendered
 // the dependents are unknown and an error is returned. The stored sources are not changed.
 func (s *LLMDeploymentService) LLMArtifactsUsingTemplate(handle string) ([]*models.StoredConfig, error) {
+	dependents, unresolved, err := s.llmArtifactsUsingTemplate(handle)
+	if err != nil {
+		return nil, err
+	}
+	if len(unresolved) > 0 {
+		return nil, errors.Join(unresolved...)
+	}
+	return dependents, nil
+}
+
+// llmArtifactsUsingTemplate is LLMArtifactsUsingTemplate that also returns the artifacts it found and, separately,
+// one error for each artifact whose reference could not be rendered, so a caller can act on the known matches.
+func (s *LLMDeploymentService) llmArtifactsUsingTemplate(handle string) ([]*models.StoredConfig, []error, error) {
 	handle = strings.TrimSpace(handle)
 	if handle == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	providers, err := s.db.GetAllConfigsByKind(string(api.LLMProviderConfigurationKindLlmProvider))
 	if err != nil {
-		return nil, fmt.Errorf("failed to list LLM providers: %w", err)
+		return nil, nil, fmt.Errorf("failed to list LLM providers: %w", err)
 	}
-	var dependents []*models.StoredConfig
+	var (
+		dependents []*models.StoredConfig
+		unresolved []error
+	)
 	providerHandles := map[string]struct{}{}
+	unresolvedProviders := map[string]struct{}{}
 	for _, cfg := range providers {
 		provider, ok := cfg.SourceConfiguration.(api.LLMProviderConfiguration)
 		if !ok {
@@ -53,7 +72,9 @@ func (s *LLMDeploymentService) LLMArtifactsUsingTemplate(handle string) ([]*mode
 		}
 		template, err := s.renderTemplateReference(provider.Spec.Template)
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve the template of LLM provider '%s': %w", cfg.Handle, err)
+			unresolved = append(unresolved, fmt.Errorf("failed to resolve the template of LLM provider '%s': %w", cfg.Handle, err))
+			unresolvedProviders[cfg.Handle] = struct{}{}
+			continue
 		}
 		if template != handle {
 			continue
@@ -64,7 +85,7 @@ func (s *LLMDeploymentService) LLMArtifactsUsingTemplate(handle string) ([]*mode
 
 	proxies, err := s.db.GetAllConfigsByKind(string(api.LLMProxyConfigurationKindLlmProxy))
 	if err != nil {
-		return nil, fmt.Errorf("failed to list LLM proxies: %w", err)
+		return nil, nil, fmt.Errorf("failed to list LLM proxies: %w", err)
 	}
 	for _, cfg := range proxies {
 		proxy, ok := cfg.SourceConfiguration.(api.LLMProxyConfiguration)
@@ -74,7 +95,8 @@ func (s *LLMDeploymentService) LLMArtifactsUsingTemplate(handle string) ([]*mode
 		if proxy.Spec.InboundTemplate != nil {
 			inbound, err := s.renderTemplateReference(*proxy.Spec.InboundTemplate)
 			if err != nil {
-				return nil, fmt.Errorf("failed to resolve the inbound template of LLM proxy '%s': %w", cfg.Handle, err)
+				unresolved = append(unresolved, fmt.Errorf("failed to resolve the inbound template of LLM proxy '%s': %w", cfg.Handle, err))
+				continue
 			}
 			if inbound != "" {
 				if inbound == handle {
@@ -89,13 +111,18 @@ func (s *LLMDeploymentService) LLMArtifactsUsingTemplate(handle string) ([]*mode
 		}
 		primary, err := s.renderTemplateReference(attachments[0].Id)
 		if err != nil {
-			return nil, fmt.Errorf("failed to resolve the provider of LLM proxy '%s': %w", cfg.Handle, err)
+			unresolved = append(unresolved, fmt.Errorf("failed to resolve the provider of LLM proxy '%s': %w", cfg.Handle, err))
+			continue
+		}
+		if _, unknown := unresolvedProviders[primary]; unknown {
+			unresolved = append(unresolved, fmt.Errorf("the template of LLM proxy '%s' is unknown: its provider '%s' could not be resolved", cfg.Handle, primary))
+			continue
 		}
 		if _, uses := providerHandles[primary]; uses {
 			dependents = append(dependents, cfg)
 		}
 	}
-	return dependents, nil
+	return dependents, unresolved, nil
 }
 
 // renderTemplateReference resolves a reference field of an LLM provider or proxy source the way a deploy does, on a
@@ -113,28 +140,37 @@ func (s *LLMDeploymentService) renderTemplateReference(value string) (string, er
 }
 
 // ReapplyLLMArtifactsUsingTemplate publishes an UPDATE event for every LLM provider and proxy built from the template
-// with this handle.
+// with this handle, and returns how many the event hub took. It re-applies every artifact it knows uses the template
+// even when the reference of another cannot be rendered or another publish fails, and then returns an error, so the
+// caller keeps the template pending and retries.
 func (s *LLMDeploymentService) ReapplyLLMArtifactsUsingTemplate(handle, correlationID string, logger *slog.Logger) (int, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	dependents, err := s.LLMArtifactsUsingTemplate(handle)
+	dependents, unresolved, err := s.llmArtifactsUsingTemplate(handle)
 	if err != nil {
 		return 0, err
 	}
+	failures := unresolved
 	reapplied := 0
 	for _, cfg := range dependents {
+		var eventType eventhub.EventType
+		switch cfg.Kind {
+		case string(api.LLMProviderConfigurationKindLlmProvider):
+			eventType = eventhub.EventTypeLLMProvider
+		case string(api.LLMProxyConfigurationKindLlmProxy):
+			eventType = eventhub.EventTypeLLMProxy
+		default:
+			continue
+		}
 		// Each artifact gets its own event ID: the event hub drops a second event with an ID it has already seen.
 		eventID, err := GenerateUUID()
 		if err != nil {
-			return reapplied, fmt.Errorf("failed to generate an event ID to re-apply %s %s: %w", cfg.Kind, cfg.Handle, err)
+			failures = append(failures, fmt.Errorf("failed to generate an event ID to re-apply %s %s: %w", cfg.Kind, cfg.Handle, err))
+			continue
 		}
-		switch cfg.Kind {
-		case string(api.LLMProviderConfigurationKindLlmProvider):
-			s.publishLLMProviderEvent("UPDATE", cfg.UUID, eventID, logger)
-		case string(api.LLMProxyConfigurationKindLlmProxy):
-			s.publishLLMProxyEvent("UPDATE", cfg.UUID, eventID, logger)
-		default:
+		if err := s.deploymentService.tryPublishEvent(eventType, "UPDATE", cfg.UUID, eventID, logger); err != nil {
+			failures = append(failures, fmt.Errorf("failed to re-apply %s %s: %w", cfg.Kind, cfg.Handle, err))
 			continue
 		}
 		reapplied++
@@ -146,5 +182,5 @@ func (s *LLMDeploymentService) ReapplyLLMArtifactsUsingTemplate(handle, correlat
 			slog.String("event_id", eventID),
 		)
 	}
-	return reapplied, nil
+	return reapplied, errors.Join(failures...)
 }
