@@ -91,29 +91,29 @@ func TestVault_LocalHandleUsesDBAdapter(t *testing.T) {
 
 func TestVault_ExternalRefUsesNamedResolver(t *testing.T) {
 	local := newFakeLocalStore(nil)
-	shared := &fakeAdapter{values: map[string]string{"kv://shared/gw/c1?version=2#api_key": "sk-shared"}}
+	shared := &fakeAdapter{values: map[string]string{"vault://shared/gw/c1?field=api_key&version=2": "sk-shared"}}
 	customer := &fakeAdapter{}
 	v := vault.New(vault.NewDBAdapter(local), map[string]vault.Adapter{"shared": shared, "customer": customer}, nil)
 
-	got, err := v.Resolve("kv://shared/gw/c1?version=2#api_key")
+	got, err := v.Resolve("vault://shared/gw/c1?field=api_key&version=2")
 	require.NoError(t, err)
 	assert.Equal(t, "sk-shared", got)
 	require.Len(t, shared.calls, 1)
-	assert.Equal(t, vault.Ref{Resolver: "shared", Path: "gw/c1", Field: "api_key", Version: 2}, shared.calls[0])
+	assert.Equal(t, vault.Ref{Resolver: "shared", Identifier: "gw/c1", Field: "api_key", Version: "2"}, shared.calls[0])
 	assert.Empty(t, customer.calls)
 	assert.Equal(t, []string{"customer", "shared"}, v.ResolverNames())
 }
 
 func TestVault_UnknownResolver(t *testing.T) {
 	v := vault.New(vault.NewDBAdapter(newFakeLocalStore(nil)), nil, nil)
-	_, err := v.Resolve("kv://missing/a#b")
+	_, err := v.Resolve("vault://missing/a?field=b")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `"missing" is not configured`)
 }
 
 func TestVault_AdapterErrorPropagates(t *testing.T) {
 	v := vault.New(nil, map[string]vault.Adapter{"shared": &fakeAdapter{}}, nil)
-	_, err := v.Resolve("kv://shared/a#b")
+	_, err := v.Resolve("vault://shared/a?field=b")
 	assert.ErrorIs(t, err, vault.ErrNotFound)
 }
 
@@ -137,21 +137,21 @@ func TestVault_UpsertGoesToLocalStoreOnly(t *testing.T) {
 	require.NoError(t, v.UpsertFromPlatform("platform-1-1", "platform-1-1", "sk"))
 	assert.Equal(t, "sk", local.upserted["platform-1-1"])
 
-	err := v.UpsertFromPlatform("kv://shared/a#b", "x", "sk")
+	err := v.UpsertFromPlatform("vault://shared/a?field=b", "x", "sk")
 	assert.Error(t, err, "external references are never copied into the local store")
-	assert.NotContains(t, local.upserted, "kv://shared/a#b")
+	assert.NotContains(t, local.upserted, "vault://shared/a?field=b")
 }
 
 // TestVault_TemplateSecretFunc renders through the real {{ secret }} function,
 // as artifact rendering does, and checks both values are tracked for redaction.
 func TestVault_TemplateSecretFunc(t *testing.T) {
 	local := newFakeLocalStore(map[string]string{"local-key": "sk-local"})
-	shared := &fakeAdapter{values: map[string]string{"kv://shared/gw/c1#value": "sk-shared"}}
+	shared := &fakeAdapter{values: map[string]string{"vault://shared/gw/c1": "sk-shared"}}
 	v := vault.New(vault.NewDBAdapter(local), map[string]vault.Adapter{"shared": shared}, nil)
 
 	tracker := redact.NewSecretTracker()
 	fm := funcs.BuildFuncMap(&funcs.Deps{SecretResolver: v, Tracker: tracker})
-	tmpl, err := template.New("t").Funcs(fm).Parse(`a={{ secret "local-key" }} b={{ secret "kv://shared/gw/c1" }}`)
+	tmpl, err := template.New("t").Funcs(fm).Parse(`a={{ secret "local-key" }} b={{ secret "vault://shared/gw/c1" }}`)
 	require.NoError(t, err)
 
 	var out bytes.Buffer
@@ -159,7 +159,7 @@ func TestVault_TemplateSecretFunc(t *testing.T) {
 	assert.Equal(t, "a=sk-local b=sk-shared", out.String())
 	assert.ElementsMatch(t, []string{"sk-local", "sk-shared"}, tracker.Values())
 
-	err = template.Must(template.New("t").Funcs(fm).Parse(`{{ secret "kv://shared/missing" }}`)).Execute(&out, nil)
+	err = template.Must(template.New("t").Funcs(fm).Parse(`{{ secret "vault://shared/missing" }}`)).Execute(&out, nil)
 	var secretErr *funcs.SecretError
 	require.ErrorAs(t, err, &secretErr)
 	assert.ErrorIs(t, err, vault.ErrNotFound)

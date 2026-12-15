@@ -79,7 +79,7 @@ type AppRoleAuthConfig struct {
 
 // Config holds the settings for one KV resolver.
 type Config struct {
-	Name           string // resolver name used in kv://<name>/... references
+	Name           string // resolver name used in vault://<name>/... references
 	Address        string // base URL, e.g. https://openbao.example:8200
 	Mount          string // KV v2 mount path, default "secret"
 	Namespace      string // optional namespace sent as X-Vault-Namespace
@@ -227,6 +227,7 @@ type kvReadResponse struct {
 	Data struct {
 		Data     map[string]any `json:"data"`
 		Metadata struct {
+			CreatedTime  string `json:"created_time"`
 			Version      int    `json:"version"`
 			DeletionTime string `json:"deletion_time"`
 			Destroyed    bool   `json:"destroyed"`
@@ -234,57 +235,97 @@ type kvReadResponse struct {
 	} `json:"data"`
 }
 
-// Get reads ref.Field from the entry at ref.Path, pinned to ref.Version when set.
+// Get reads a field from the entry at ref.Identifier, pinned to ref.Version when set.
 func (k *KV) Get(ctx context.Context, ref vault.Ref) (string, error) {
-	if ref.Resolver != k.name {
-		return "", fmt.Errorf("reference for resolver %q sent to resolver %q", ref.Resolver, k.name)
+	value, _, err := k.GetWithRevision(ctx, ref)
+	return value, err
+}
+
+// GetWithRevision takes the revision from the same response as the credential.
+func (k *KV) GetWithRevision(ctx context.Context, ref vault.Ref) (string, string, error) {
+	resp, err := k.read(ctx, ref)
+	if err != nil {
+		return "", "", err
 	}
-	if err := vault.ValidatePath(ref.Path); err != nil {
+	field := ref.Field
+	if field == "" {
+		field = "value"
+	}
+	raw, ok := resp.Data.Data[field]
+	if !ok {
+		return "", "", fmt.Errorf("%w: field %q is not in %s", vault.ErrNotFound, field, ref.String())
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return "", "", fmt.Errorf("field %q in %s is not a string", field, ref.String())
+	}
+	return value, resp.revision(), nil
+}
+
+// Revision uses the existing scoped data permission. Reading metadata separately
+// would require additional ACLs. No field value is retained between polls.
+func (k *KV) Revision(ctx context.Context, identifier string) (string, error) {
+	resp, err := k.read(ctx, vault.Ref{Resolver: k.name, Identifier: identifier})
+	if err != nil {
 		return "", err
+	}
+	if resp.Data.Metadata.Version <= 0 {
+		return "", errors.New("missing KV v2 version")
+	}
+	return resp.revision(), nil
+}
+
+func (r *kvReadResponse) revision() string {
+	// A path can be deleted and recreated at version one.
+	return strconv.Itoa(r.Data.Metadata.Version) + "/" + r.Data.Metadata.CreatedTime
+}
+
+func (k *KV) read(ctx context.Context, ref vault.Ref) (*kvReadResponse, error) {
+	if ref.Resolver != k.name {
+		return nil, fmt.Errorf("reference for resolver %q sent to resolver %q", ref.Resolver, k.name)
+	}
+	if err := vault.ValidatePath(ref.Identifier); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, k.timeout)
 	defer cancel()
 
 	var query url.Values
-	if ref.Version > 0 {
-		query = url.Values{"version": []string{strconv.Itoa(ref.Version)}}
+	if ref.Version != "" {
+		version, err := strconv.Atoi(ref.Version)
+		if err != nil || version <= 0 {
+			return nil, fmt.Errorf("OpenBao secret version must be a positive integer")
+		}
+		query = url.Values{"version": []string{strconv.Itoa(version)}}
 	}
 
 	var resp kvReadResponse
-	status, err := k.call(ctx, http.MethodGet, k.mount+"/data/"+ref.Path, query, &resp)
+	status, err := k.call(ctx, http.MethodGet, k.mount+"/data/"+ref.Identifier, query, &resp)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return "", fmt.Errorf("%w: no entry at %s", vault.ErrNotFound, ref.String())
+		return nil, fmt.Errorf("%w: no entry at %s", vault.ErrNotFound, ref.String())
 	case http.StatusForbidden:
-		return "", fmt.Errorf("%w: %s", vault.ErrAccessDenied, ref.String())
+		return nil, fmt.Errorf("%w: %s", vault.ErrAccessDenied, ref.String())
 	case http.StatusTooManyRequests:
-		return "", fmt.Errorf("%w: openbao returned HTTP %d for %s", vault.ErrUnavailable, status, ref.String())
+		return nil, fmt.Errorf("%w: openbao returned HTTP %d for %s", vault.ErrUnavailable, status, ref.String())
 	default:
 		if status >= http.StatusInternalServerError {
-			return "", fmt.Errorf("%w: openbao returned HTTP %d for %s", vault.ErrUnavailable, status, ref.String())
+			return nil, fmt.Errorf("%w: openbao returned HTTP %d for %s", vault.ErrUnavailable, status, ref.String())
 		}
-		return "", fmt.Errorf("openbao returned HTTP %d for %s", status, ref.String())
+		return nil, fmt.Errorf("openbao returned HTTP %d for %s", status, ref.String())
 	}
 
 	// A soft-deleted or destroyed version comes back with no data. A deletion
 	// time alone is not enough: with delete_version_after set, a live version
 	// carries a future deletion time and is still readable until then.
 	if resp.Data.Data == nil || resp.Data.Metadata.Destroyed {
-		return "", fmt.Errorf("%w: %s is deleted", vault.ErrNotFound, ref.String())
+		return nil, fmt.Errorf("%w: %s is deleted", vault.ErrNotFound, ref.String())
 	}
-	raw, ok := resp.Data.Data[ref.Field]
-	if !ok {
-		return "", fmt.Errorf("%w: field %q is not in %s", vault.ErrNotFound, ref.Field, ref.String())
-	}
-	value, ok := raw.(string)
-	if !ok {
-		return "", fmt.Errorf("field %q in %s is not a string", ref.Field, ref.String())
-	}
-	return value, nil
+	return &resp, nil
 }
 
 // call sends one authenticated request. A 403 can mean the token expired, was
@@ -449,6 +490,13 @@ func newHTTPClient(caFile string, skipVerify bool) (*http.Client, error) {
 }
 
 func readCredentialFile(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("expected a regular credential file")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err

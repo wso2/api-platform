@@ -155,7 +155,7 @@ The gateway-controller answers health requests from every client by default (`co
 
 ### 7. Gateway Controller Commands
 
-Commands that operate against a gateway — `apply`, `rest-api` (and `rest-api api-key`), `mcp`, `subscription-plan`, `subscription`, and `image build` — are documented in the **[Gateway CLI Reference](gateway/README.md)**.
+Commands that operate against a gateway — `apply`, `rest-api` (and `rest-api api-key`), `mcp`, `subscription-plan`, `subscription`, `budget`, and `image build` — are documented in the **[Gateway CLI Reference](gateway/README.md)**.
 
 ---
 

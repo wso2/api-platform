@@ -188,7 +188,7 @@ func (c *Client) syncSecretRefsFromYAML(yamlData []byte, correlationID string) {
 	}
 
 	for handle := range seen {
-		// External kv:// references are read from their own resolver at render
+		// External vault:// references are read from their own resolver at render
 		// time and are never fetched from the control plane or stored locally.
 		if vault.IsExternalRef(handle) {
 			continue

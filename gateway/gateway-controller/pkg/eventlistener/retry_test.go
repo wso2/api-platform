@@ -70,7 +70,7 @@ func TestReplica_RetriesUntilSecretStoreRecoversAndAppliesLatestRevision(t *test
 	db := setupSQLiteDBForEventListenerTests(t)
 	cfg := testRestStoredConfig("api-retry-id", "retry-api", "Retry API", "v1.0.0", models.StateDeployed)
 	restAPI := cfg.SourceConfiguration.(api.RestAPI)
-	restAPI.Spec.Upstream.Main.Url = stringPtr(`{{ secret "kv://bao/apps/backend" }}`)
+	restAPI.Spec.Upstream.Main.Url = stringPtr(`{{ secret "vault://bao/apps/backend" }}`)
 	cfg.Configuration, cfg.SourceConfiguration = restAPI, restAPI
 	require.NoError(t, db.SaveConfig(cfg))
 
@@ -140,7 +140,7 @@ func TestRenderRetries_DelayIsBounded(t *testing.T) {
 
 func TestRetryDeferred_WaitsOffLoopForStartupSecret(t *testing.T) {
 	db := setupSQLiteDBForEventListenerTests(t)
-	cfg := retryRESTConfig("startup-retry", "kv://bao/startup")
+	cfg := retryRESTConfig("startup-retry", "vault://bao/startup")
 	require.NoError(t, db.SaveConfig(cfg))
 	resolver := &flakyResolver{}
 	listener := newRetryingListener(t, storage.NewConfigStore(), db, resolver)
@@ -251,15 +251,15 @@ func TestRetry_DatabaseFailureThenLatestRevision(t *testing.T) {
 	db := retryTestStorage{get: func(id string) (*models.StoredConfig, error) {
 		switch loadAttempts.Add(1) {
 		case 1:
-			return retryRESTConfig(id, "kv://bao/old"), nil
+			return retryRESTConfig(id, "vault://bao/old"), nil
 		case 2:
 			return nil, storage.ErrDatabaseUnavailable
 		default:
-			return retryRESTConfig(id, "kv://bao/new"), nil
+			return retryRESTConfig(id, "vault://bao/new"), nil
 		}
 	}}
 	resolver := retryResolverFunc(func(ref string) (string, error) {
-		if ref == "kv://bao/old" {
+		if ref == "vault://bao/old" {
 			return "", vault.ErrUnavailable
 		}
 		return "https://example.com", nil
@@ -272,7 +272,7 @@ func TestRetry_DatabaseFailureThenLatestRevision(t *testing.T) {
 }
 
 func TestRetry_RechecksRevisionChangedDuringProbe(t *testing.T) {
-	const oldRef, newRef = "kv://bao/old", "kv://bao/new"
+	const oldRef, newRef = "vault://bao/old", "vault://bao/new"
 	var latest atomic.Bool
 	var newReads atomic.Int32
 	probing, release := make(chan struct{}), make(chan struct{})
@@ -351,6 +351,29 @@ func TestRetry_LLMProxyHydrationDistinguishesDatabaseErrors(t *testing.T) {
 	}
 }
 
+// A stored MCP row carries only its source form, so the replay check must
+// hydrate it before rendering or an unavailable secret goes unnoticed.
+func TestRetry_MCPReplayChecksSecretsOfStoredSource(t *testing.T) {
+	for _, state := range []models.DesiredState{models.StateDeployed, models.StateUndeployed} {
+		t.Run(string(state), func(t *testing.T) {
+			cfg := testMCPStoredConfig("mcp", "mcp", "MCP", "v1.0", state, nil)
+			source := cfg.SourceConfiguration.(api.MCPProxyConfiguration)
+			source.Spec.Upstream.Url = stringPtr(`{{ secret "vault://bao/mcp" }}`)
+			cfg.SourceConfiguration, cfg.Configuration = source, nil
+			db := retryTestStorage{get: func(string) (*models.StoredConfig, error) { return cfg, nil }}
+			resolver := retryResolverFunc(func(string) (string, error) { return "", vault.ErrUnavailable })
+			listener := newRetryingListener(t, nil, db, resolver)
+
+			_, err := listener.checkReplayDependencies(cfg.UUID)
+			if state == models.StateUndeployed {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, vault.ErrUnavailable)
+			}
+		})
+	}
+}
+
 func TestRetry_StopsWhenWithheldArtifactIsDeletedOrAgentUndeployed(t *testing.T) {
 	for _, tt := range []struct {
 		eventType eventhub.EventType
@@ -362,7 +385,7 @@ func TestRetry_StopsWhenWithheldArtifactIsDeletedOrAgentUndeployed(t *testing.T)
 	} {
 		t.Run(string(tt.eventType)+"/"+tt.action, func(t *testing.T) {
 			db := retryTestStorage{get: func(id string) (*models.StoredConfig, error) {
-				cfg := retryRESTConfig(id, "kv://bao/agent")
+				cfg := retryRESTConfig(id, "vault://bao/agent")
 				cfg.Kind, cfg.DesiredState = models.KindAgent, models.StateUndeployed
 				return cfg, nil
 			}}

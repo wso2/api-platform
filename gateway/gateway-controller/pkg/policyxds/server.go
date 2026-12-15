@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -29,6 +29,7 @@ import (
 
 	"github.com/envoyproxy/go-control-plane/pkg/cache/v3"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/counters"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/subscriptionxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/tlsauth"
@@ -77,6 +78,8 @@ type Server struct {
 	port                     int
 	mtls                     *serverMTLS
 	onFirstConnect           chan struct{}
+	counterStore             counters.Store
+	counterObserver          counters.Observer
 	logger                   *slog.Logger
 }
 
@@ -104,6 +107,21 @@ func WithMTLS(tlsConfig *tls.Config, allowedIdentities []string) ServerOption {
 			tlsConfig:         tlsConfig,
 			allowedIdentities: tlsauth.AllowedSet(allowedIdentities),
 		}
+	}
+}
+
+// WithCounterStore serves the shared counter stream (sdk/core/counters) on this
+// server, backed by store.
+func WithCounterStore(store counters.Store) ServerOption {
+	return func(s *Server) {
+		s.counterStore = store
+	}
+}
+
+// WithCounterObserver is told of every report applied on the counter stream.
+func WithCounterObserver(observer counters.Observer) ServerOption {
+	return func(s *Server) {
+		s.counterObserver = observer
 	}
 }
 
@@ -181,6 +199,11 @@ func NewServer(snapshotManager *SnapshotManager, apiKeySnapshotMgr *apikeyxds.AP
 	// Register ADS (Aggregated Discovery Service) for policy distribution
 	discoverygrpc.RegisterAggregatedDiscoveryServiceServer(grpcServer, xdsServer)
 
+	// The shared counter stream, on the same port and under the same mTLS identity check.
+	if s.counterStore != nil {
+		counters.Register(grpcServer, s.counterStore, allowedIdentities, s.counterObserver, logger)
+	}
+
 	s.grpcServer = grpcServer
 	s.xdsServer = xdsServer
 
@@ -231,7 +254,8 @@ func (cb *serverCallbacks) OnStreamOpen(ctx context.Context, streamID int64, typ
 	if cb.allowedIdentities != nil {
 		if err := tlsauth.VerifyStreamPeer(ctx, cb.allowedIdentities); err != nil {
 			cb.logger.Warn("Policy xDS stream rejected: peer identity not authorized",
-				slog.Int64("stream_id", streamID), slog.Any("error", err))
+				slog.Int64("stream_id", streamID), slog.Any("error", err),
+				slog.String("peer_identity", tlsauth.PeerIdentityForLog(ctx)))
 			return err
 		}
 	}
@@ -298,6 +322,14 @@ func (cb *serverCallbacks) OnStreamResponse(ctx context.Context, streamID int64,
 
 // OnFetchRequest is called when a fetch request is received
 func (cb *serverCallbacks) OnFetchRequest(ctx context.Context, req *discoverygrpc.DiscoveryRequest) error {
+	if cb.allowedIdentities != nil {
+		if err := tlsauth.VerifyStreamPeer(ctx, cb.allowedIdentities); err != nil {
+			cb.logger.Warn("Policy xDS fetch request rejected: peer identity not authorized",
+				slog.String("type_url", req.GetTypeUrl()), slog.Any("error", err),
+				slog.String("peer_identity", tlsauth.PeerIdentityForLog(ctx)))
+			return err
+		}
+	}
 	cb.logger.Debug("Policy xDS fetch request",
 		slog.String("type_url", req.GetTypeUrl()),
 		slog.Any("resource_names", req.GetResourceNames()))
@@ -314,6 +346,14 @@ func (cb *serverCallbacks) OnFetchResponse(req *discoverygrpc.DiscoveryRequest, 
 
 // OnDeltaStreamOpen is called when a delta stream is opened
 func (cb *serverCallbacks) OnDeltaStreamOpen(ctx context.Context, streamID int64, typeURL string) error {
+	if cb.allowedIdentities != nil {
+		if err := tlsauth.VerifyStreamPeer(ctx, cb.allowedIdentities); err != nil {
+			cb.logger.Warn("Policy xDS delta stream rejected: peer identity not authorized",
+				slog.Int64("stream_id", streamID), slog.Any("error", err),
+				slog.String("peer_identity", tlsauth.PeerIdentityForLog(ctx)))
+			return err
+		}
+	}
 	cb.logger.Debug("Policy xDS delta stream opened",
 		slog.Int64("stream_id", streamID),
 		slog.String("type_url", typeURL))

@@ -25,7 +25,6 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 )
 
@@ -88,7 +87,7 @@ func (l *EventListener) handleAgentCreateOrUpdate(event eventhub.Event) {
 	// above already populates both Configuration and SourceConfiguration (see
 	// unmarshalSourceConfig). Only rendering stands between the row and the
 	// stores.
-	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
+	if err := l.renderReplica(storedConfig); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.logger.Warn("Undeploying Agent: refused by the gateway configuration",
 				slog.String("agent_id", entityID),

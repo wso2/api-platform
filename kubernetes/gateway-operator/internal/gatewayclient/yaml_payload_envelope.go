@@ -45,11 +45,17 @@ func BuildEnvelopeYAML(apiVersion, kind string, metadata EnvelopeMetadata, spec 
 		return nil, fmt.Errorf("missing kind")
 	}
 
+	return marshalEnvelopeYAML(apiVersion, kind, metadata, spec)
+}
+
+// marshalEnvelopeYAML is the JSON->map->YAML round-trip shared by BuildEnvelopeYAML and
+// kinds whose metadata is not EnvelopeMetadata (a Budget's labels are a list).
+func marshalEnvelopeYAML(apiVersion, kind string, metadata, spec interface{}) ([]byte, error) {
 	cleanPayload := struct {
-		APIVersion string           `yaml:"apiVersion" json:"apiVersion"`
-		Kind       string           `yaml:"kind" json:"kind"`
-		Metadata   EnvelopeMetadata `yaml:"metadata" json:"metadata"`
-		Spec       interface{}      `yaml:"spec" json:"spec"`
+		APIVersion string      `yaml:"apiVersion" json:"apiVersion"`
+		Kind       string      `yaml:"kind" json:"kind"`
+		Metadata   interface{} `yaml:"metadata" json:"metadata"`
+		Spec       interface{} `yaml:"spec" json:"spec"`
 	}{
 		APIVersion: apiVersion,
 		Kind:       kind,

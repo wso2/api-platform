@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -50,11 +51,15 @@ type authenticator interface {
 	logsIn() bool
 }
 
+var errObsoleteRead = errors.New("obsolete credential read")
+
 // tokenFileAuth caches the token until OpenBao denies a read. The pointer
 // distinguishes the token used for that read from a concurrent refresh.
 type tokenFileAuth struct {
 	readToken func() (string, error)
 	cached    atomic.Pointer[string]
+	mu        sync.Mutex
+	pending   *tokenRead
 }
 
 func (a *tokenFileAuth) token(ctx context.Context) (string, error) {
@@ -66,7 +71,10 @@ func (a *tokenFileAuth) token(ctx context.Context) (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		tok, err := a.readToken()
+		tok, err := a.readWithContext(ctx, cached)
+		if err == errObsoleteRead {
+			continue
+		}
 		if err != nil {
 			return "", err
 		}
@@ -406,4 +414,45 @@ func refreshContext(ctx context.Context) (context.Context, context.CancelFunc) {
 		return context.WithCancel(ctx)
 	}
 	return context.WithTimeout(ctx, time.Until(deadline)/2)
+}
+
+type tokenRead struct {
+	generation *string
+	done       chan struct{}
+	token      string
+	err        error
+}
+
+// Even a regular file can live on a stalled mount. Share the pending read
+// so repeated timeouts cannot accumulate blocked workers. Only a live caller
+// can publish the result to the current cache generation.
+func (a *tokenFileAuth) readWithContext(ctx context.Context, generation *string) (string, error) {
+	if ctx.Done() == nil {
+		return a.readToken()
+	}
+	a.mu.Lock()
+	read := a.pending
+	if read == nil {
+		read = &tokenRead{generation: generation, done: make(chan struct{})}
+		a.pending = read
+		go func() {
+			read.token, read.err = a.readToken()
+			a.mu.Lock()
+			a.pending = nil
+			close(read.done)
+			a.mu.Unlock()
+		}()
+	}
+	a.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-read.done:
+		if read.generation != generation {
+			// A caller that raced invalidation may wait for an older read,
+			// but must never install that read in the new generation.
+			return "", errObsoleteRead
+		}
+		return read.token, read.err
+	}
 }

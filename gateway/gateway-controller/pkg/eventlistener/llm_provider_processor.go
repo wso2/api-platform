@@ -27,7 +27,6 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
@@ -102,7 +101,7 @@ func (l *EventListener) handleLLMProviderCreateOrUpdate(event eventhub.Event) {
 	}
 
 	// Render template expressions in the spec (e.g. {{ secret "..." }}, {{ env "..." }}).
-	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
+	if err := l.renderReplica(storedConfig); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.undeployAfterRefusal(storedConfig, event.EventID, err)
 			return
@@ -154,6 +153,10 @@ func (l *EventListener) handleLLMProviderCreateOrUpdate(event eventhub.Event) {
 
 	l.updateSnapshot(entityID, event.EventID, "Failed to update xDS snapshot after LLM provider replica sync")
 	l.updatePoliciesForAPI(storedConfig, event.EventID)
+	// Models that target the provider are compiled into their endpoints.
+	if !l.refreshEndpointsForProvider(storedConfig.Handle, event.EventID) {
+		l.store.RetrySecretUsers(entityID)
+	}
 
 	l.clearRetry(event)
 	l.logger.Info("Successfully processed LLM provider create/update event",
@@ -203,7 +206,7 @@ func (l *EventListener) handleLLMProxyCreateOrUpdate(event eventhub.Event) {
 	}
 
 	// Render template expressions in the spec (e.g. {{ secret "..." }}, {{ env "..." }}).
-	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
+	if err := l.renderReplica(storedConfig); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.undeployAfterRefusal(storedConfig, event.EventID, err)
 			return
@@ -311,6 +314,9 @@ func (l *EventListener) handleLLMProviderDelete(event eventhub.Event) {
 				slog.String("provider_id", entityID),
 				slog.Any("error", err))
 		}
+	}
+	if existingConfig != nil {
+		l.refreshEndpointsForProvider(existingConfig.Handle, event.EventID)
 	}
 
 	l.clearRetry(event)

@@ -47,7 +47,7 @@ func appRoleKV(t *testing.T, f *fakeKV) (*KV, *appRoleAuth, *time.Time, string) 
 
 func get(t *testing.T, kv *KV) (string, error) {
 	t.Helper()
-	return kv.Get(context.Background(), ref("a", "value", 0))
+	return kv.Get(context.Background(), ref("a", "value", ""))
 }
 
 func TestAppRole_LogsInOnceAndCachesToken(t *testing.T) {
@@ -265,7 +265,7 @@ func TestAppRole_StalledRefreshLeavesTimeForTheRead(t *testing.T) {
 	*clock = start.Add(81 * time.Second)
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
-	got, err := kv.Get(ctx, ref("a", "value", 0))
+	got, err := kv.Get(ctx, ref("a", "value", ""))
 	require.NoError(t, err, "a stalled refresh must not use up the deadline of the read")
 	assert.Equal(t, "sk", got)
 }

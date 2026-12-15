@@ -3170,6 +3170,509 @@ Optional signing configuration for a managed Agent Card. Passthrough cards canno
 |field|string|false|none|Field that failed validation|
 |message|string|false|none|Human-readable error message|
 
+## BudgetRequest
+
+<a id="schemabudgetrequest"></a>
+<a id="schema_BudgetRequest"></a>
+<a id="tocSbudgetrequest"></a>
+<a id="tocsbudgetrequest"></a>
+
+```json
+{
+  "apiVersion": "gateway.choreolabs.com/v1",
+  "kind": "Budget",
+  "metadata": {
+    "name": "research-team-monthly"
+  },
+  "spec": {
+    "limit": {
+      "amount": "500.00",
+      "period": "month",
+      "action": "block",
+      "blockAt": 95
+    },
+    "filters": [
+      {
+        "type": "llmProvider",
+        "id": "openai"
+      },
+      {
+        "type": "attribute",
+        "expression": "'research' in request.Auth.Claims[\"groups\"]"
+      }
+    ]
+  }
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|apiVersion|string|true|none|Budget specification version|
+|kind|string|true|none|Budget kind|
+|metadata|[BudgetMetadata](#schemabudgetmetadata)|true|none|none|
+|spec|[BudgetSpec](#schemabudgetspec)|true|none|none|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|apiVersion|gateway.choreolabs.com/v1|
+|kind|Budget|
+
+## Budget
+
+<a id="schemabudget"></a>
+<a id="schema_Budget"></a>
+<a id="tocSbudget"></a>
+<a id="tocsbudget"></a>
+
+```json
+{
+  "apiVersion": "gateway.choreolabs.com/v1",
+  "kind": "Budget",
+  "metadata": {
+    "name": "research-team-monthly",
+    "labels": [
+      "string"
+    ],
+    "annotations": {
+      "property1": "string",
+      "property2": "string"
+    }
+  },
+  "spec": {
+    "budgetKey": "research-team-2027",
+    "status": "active",
+    "limit": {
+      "amount": "100.00",
+      "period": "day",
+      "action": "block",
+      "blockAt": 100,
+      "splitBy": {
+        "type": "llmProvider",
+        "expression": "string"
+      }
+    },
+    "filters": [
+      {
+        "type": "llmProvider",
+        "id": "string",
+        "project": "string",
+        "expression": "string"
+      }
+    ],
+    "exemptions": [
+      {
+        "type": "attribute",
+        "expression": "string",
+        "id": "string",
+        "project": "string"
+      }
+    ]
+  },
+  "status": {
+    "id": "team-daily",
+    "createdAt": "2026-04-24T07:21:13Z",
+    "updatedAt": "2026-04-24T07:21:13Z",
+    "currentPeriod": {
+      "periodStart": "2026-11-01",
+      "spent": "312.40",
+      "unpricedRequests": 0
+    }
+  }
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|apiVersion|string|true|none|Budget specification version|
+|kind|string|true|none|Budget kind|
+|metadata|[BudgetMetadata](#schemabudgetmetadata)|true|none|none|
+|spec|[BudgetSpec](#schemabudgetspec)|true|none|none|
+|status|[BudgetStatus](#schemabudgetstatus)|false|read-only|Server-managed fields. Populated on responses.|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|apiVersion|gateway.choreolabs.com/v1|
+|kind|Budget|
+
+## BudgetStatus
+
+<a id="schemabudgetstatus"></a>
+<a id="schema_BudgetStatus"></a>
+<a id="tocSbudgetstatus"></a>
+<a id="tocsbudgetstatus"></a>
+
+```json
+{
+  "id": "team-daily",
+  "createdAt": "2026-04-24T07:21:13Z",
+  "updatedAt": "2026-04-24T07:21:13Z",
+  "currentPeriod": {
+    "periodStart": "2026-11-01",
+    "spent": "312.40",
+    "unpricedRequests": 0
+  }
+}
+
+```
+
+Server-managed information for a budget. A budget is not deployed or undeployed: spec.status says whether it is enforced, so there is no state or deployedAt.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|id|string|false|none|Unique identifier assigned by the server (equal to metadata.name)|
+|createdAt|string(date-time)|false|none|Timestamp when the budget was first created (UTC)|
+|updatedAt|string(date-time)|false|none|Timestamp when the budget was last updated (UTC)|
+|currentPeriod|[BudgetCurrentPeriod](#schemabudgetcurrentperiod)|false|none|Spend in the current period, as the control plane shows it: totals include every gateway sharing the counter store.|
+
+## BudgetCurrentPeriod
+
+<a id="schemabudgetcurrentperiod"></a>
+<a id="schema_BudgetCurrentPeriod"></a>
+<a id="tocSbudgetcurrentperiod"></a>
+<a id="tocsbudgetcurrentperiod"></a>
+
+```json
+{
+  "periodStart": "2026-11-01",
+  "spent": "312.40",
+  "unpricedRequests": 0
+}
+
+```
+
+Spend in the current period, as the control plane shows it: totals include every gateway sharing the counter store.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|periodStart|string(date)|true|none|none|
+|spent|string|true|none|USD, total across the budget's usages|
+|unpricedRequests|integer(int64)|true|none|Requests charged $0 this period because they had no price|
+
+## BudgetUsageListResponse
+
+<a id="schemabudgetusagelistresponse"></a>
+<a id="schema_BudgetUsageListResponse"></a>
+<a id="tocSbudgetusagelistresponse"></a>
+<a id="tocsbudgetusagelistresponse"></a>
+
+```json
+{
+  "periodStart": "2019-08-24",
+  "usages": [
+    {
+      "usage": {
+        "property1": "string",
+        "property2": "string"
+      },
+      "spent": "104.21",
+      "unpricedRequests": 0
+    }
+  ],
+  "total": 0,
+  "limit": 0,
+  "offset": 0
+}
+
+```
+
+A page of a budget's usage, one row per usage, in the current period
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|periodStart|string(date)|true|none|none|
+|usages|[[BudgetUsageEntry](#schemabudgetusageentry)]|true|none|[One usage's spend this period]|
+|total|integer|true|none|none|
+|limit|integer|true|none|none|
+|offset|integer|true|none|none|
+
+## BudgetUsageEntry
+
+<a id="schemabudgetusageentry"></a>
+<a id="schema_BudgetUsageEntry"></a>
+<a id="tocSbudgetusageentry"></a>
+<a id="tocsbudgetusageentry"></a>
+
+```json
+{
+  "usage": {
+    "property1": "string",
+    "property2": "string"
+  },
+  "spent": "104.21",
+  "unpricedRequests": 0
+}
+
+```
+
+One usage's spend this period
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|usage|object|true|none|The allocated values, e.g. {"apiKey":"team-red"}; empty when shared|
+|» **additionalProperties**|string|false|none|none|
+|spent|string|true|none|USD|
+|unpricedRequests|integer(int64)|true|none|none|
+
+## BudgetMetadata
+
+<a id="schemabudgetmetadata"></a>
+<a id="schema_BudgetMetadata"></a>
+<a id="tocSbudgetmetadata"></a>
+<a id="tocsbudgetmetadata"></a>
+
+```json
+{
+  "name": "research-team-monthly",
+  "labels": [
+    "string"
+  ],
+  "annotations": {
+    "property1": "string",
+    "property2": "string"
+  }
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|name|string|true|none|The budget's handle, unique on the gateway. Lowercase letters, digits, '-' and '.'.|
+|labels|[string]|false|none|One-word labels to organize and find budgets. Not used to enforce; kept with the budget. At most 10, no repeats; each 1-63 characters of letters, digits, '.', '_' or '-', starting and ending with a letter or digit (no spaces).|
+|annotations|object|false|none|Non-identifying metadata, as on the gateway's other kinds. gateway.api-platform.wso2.com/artifact-id sets the budget's UUID, which cannot change afterwards; without it the gateway assigns one. Other annotations are ignored.|
+|» **additionalProperties**|string|false|none|none|
+
+## BudgetSpec
+
+<a id="schemabudgetspec"></a>
+<a id="schema_BudgetSpec"></a>
+<a id="tocSbudgetspec"></a>
+<a id="tocsbudgetspec"></a>
+
+```json
+{
+  "budgetKey": "research-team-2027",
+  "status": "active",
+  "limit": {
+    "amount": "100.00",
+    "period": "day",
+    "action": "block",
+    "blockAt": 100,
+    "splitBy": {
+      "type": "llmProvider",
+      "expression": "string"
+    }
+  },
+  "filters": [
+    {
+      "type": "llmProvider",
+      "id": "string",
+      "project": "string",
+      "expression": "string"
+    }
+  ],
+  "exemptions": [
+    {
+      "type": "attribute",
+      "expression": "string",
+      "id": "string",
+      "project": "string"
+    }
+  ]
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|budgetKey|string|false|none|What the budget's spend is counted under: 1-64 letters, digits, '.', '_' or '-'. Without it, the budget's name. It cannot change afterwards, and no two budgets of the gateway may count under the same key.|
+|status|string|false|none|An inactive budget is kept but matches no traffic.|
+|limit|[BudgetLimit](#schemabudgetlimit)|true|none|none|
+|filters|[[BudgetFilter](#schemabudgetfilter)]|false|none|Which LLM usage the budget counts. Filters of different types must all match (AND); several of one type are alternatives (OR), except attribute filters, each of which must hold. Empty means all LLM usage.|
+|exemptions|[[BudgetExemption](#schemabudgetexemption)]|false|none|Matching traffic is left out of this budget.|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|status|active|
+|status|inactive|
+
+## BudgetLimit
+
+<a id="schemabudgetlimit"></a>
+<a id="schema_BudgetLimit"></a>
+<a id="tocSbudgetlimit"></a>
+<a id="tocsbudgetlimit"></a>
+
+```json
+{
+  "amount": "100.00",
+  "period": "day",
+  "action": "block",
+  "blockAt": 100,
+  "splitBy": {
+    "type": "llmProvider",
+    "expression": "string"
+  }
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|amount|string|true|none|A positive amount with up to 2 decimal places, such as "100.00".|
+|period|string|true|none|UTC calendar day, ISO week starting Monday, or calendar month.|
+|action|string|true|none|block refuses requests at the block point; allow only counts.|
+|blockAt|integer|false|none|Percentage of the amount at which a block budget refuses requests.|
+|splitBy|[BudgetSplit](#schemabudgetsplit)|false|none|Gives each value of the type its own limit: each LLM provider, project, agent, environment or API key, or each value of an attribute expression. Omitted means one shared limit for all matching usage. Usage with no value of the type (an environment for a request not sent through an agent's LLM proxy, say) is not counted by the budget.|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|period|day|
+|period|week|
+|period|month|
+|action|block|
+|action|allow|
+
+## BudgetSplit
+
+<a id="schemabudgetsplit"></a>
+<a id="schema_BudgetSplit"></a>
+<a id="tocSbudgetsplit"></a>
+<a id="tocsbudgetsplit"></a>
+
+```json
+{
+  "type": "llmProvider",
+  "expression": "string"
+}
+
+```
+
+Gives each value of the type its own limit: each LLM provider, project, agent, environment or API key, or each value of an attribute expression. Omitted means one shared limit for all matching usage. Usage with no value of the type (an environment for a request not sent through an agent's LLM proxy, say) is not counted by the budget.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|type|string|true|none|none|
+|expression|string|false|none|attribute only. CEL over the request returning a string or a list of strings.|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|type|llmProvider|
+|type|project|
+|type|agent|
+|type|environment|
+|type|apiKey|
+|type|attribute|
+
+## BudgetFilter
+
+<a id="schemabudgetfilter"></a>
+<a id="schema_BudgetFilter"></a>
+<a id="tocSbudgetfilter"></a>
+<a id="tocsbudgetfilter"></a>
+
+```json
+{
+  "type": "llmProvider",
+  "id": "string",
+  "project": "string",
+  "expression": "string"
+}
+
+```
+
+One condition on the LLM usage the budget counts. Filters of different types combine with AND; several filters of the same type (not attribute) are alternatives, combined with OR: two project filters count the usage of either project. List a type either once without an id (any value), or once per value it is limited to, never both and never the same value twice; a type with named values cannot be the split. Each attribute filter is its own condition, and all of them must hold (write OR inside the expression). llmProvider is the LLM provider handle; project and agent are the project and agent of an agent's LLM proxy (its project-id and agent-id annotations); environment is the environment of an agent's LLM proxy (its environment-id annotation), named by its id (required for a filter); apiKey is the name of the API key the request authenticated with; attribute is a CEL condition over the request (token claims). A project, agent or apiKey filter without an id matches any one: requests that carry that value at all (an agent filter without an id leaves out requests sent straight to a provider).
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|type|string|true|none|none|
+|id|string|false|none|The LLM provider, project, agent, API key or environment name. Required for llmProvider and environment; omitted for project, agent or apiKey means any one. Not for an attribute.|
+|project|string|false|none|agent only, with id: the agent's project; agent names are unique only per project. Omit both for any agent.|
+|expression|string|false|none|attribute only. CEL condition over the request, returning bool.|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|type|llmProvider|
+|type|project|
+|type|agent|
+|type|apiKey|
+|type|environment|
+|type|attribute|
+
+## BudgetExemption
+
+<a id="schemabudgetexemption"></a>
+<a id="schema_BudgetExemption"></a>
+<a id="tocSbudgetexemption"></a>
+<a id="tocsbudgetexemption"></a>
+
+```json
+{
+  "type": "attribute",
+  "expression": "string",
+  "id": "string",
+  "project": "string"
+}
+
+```
+
+Traffic left out of the budget: an attribute condition (expression), a project (id), an LLM provider, an API key or an environment (id), or an agent (id and its project).
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|type|string|true|none|none|
+|expression|string|false|none|attribute only. CEL condition over the request.|
+|id|string|false|none|The project, agent, LLM provider, API key or environment name.|
+|project|string|false|none|agent only. The agent's project.|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|type|attribute|
+|type|project|
+|type|agent|
+|type|llmProvider|
+|type|apiKey|
+|type|environment|
+
 ## LLMProviderTemplateRequest
 
 <a id="schemallmprovidertemplaterequest"></a>
@@ -4261,6 +4764,7 @@ and
   "context": "/openai",
   "vhost": "api.openai.com",
   "template": "openai",
+  "exposure": "route",
   "upstreamDefinitions": [
     {
       "name": "my-upstream-1",
@@ -4295,7 +4799,8 @@ and
       "policyParams": {},
       "header": "string",
       "value": "string"
-    }
+    },
+    "apiVersion": "2024-10-21"
   },
   "accessControl": {
     "mode": "deny_all",
@@ -4389,6 +4894,7 @@ and
 |context|string|false|none|Base path for all API routes (must start with /, no trailing slash)|
 |vhost|string|false|none|Virtual host name used for routing. Supports standard domain names, subdomains, or wildcard domains. Must follow RFC-compliant hostname rules. Wildcards are only allowed in the left-most label (e.g., *.example.com).|
 |template|string|true|none|Template name to use for this LLM Provider|
+|exposure|string|false|none|Whether the provider is published as a route of its own. `route` (the default) serves the provider at its context, as it always has. `none` publishes no route: the provider is reachable only through the Models that target it, which call its upstream directly with its upstream credential. A provider with `exposure: none` takes no context, vhost, accessControl, policies or fault policies, and issues no API keys.|
 |upstreamDefinitions|[[UpstreamDefinition](#schemaupstreamdefinition)]|false|none|List of reusable upstream definitions with optional timeout configurations. Referenced by upstream.ref.|
 |upstream|any|true|none|none|
 
@@ -4404,11 +4910,17 @@ and
 |---|---|---|---|---|
 |» *anonymous*|[UpstreamAuth](#schemaupstreamauth)|false|none|none|
 
+and
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|» *anonymous*|[LLMUpstreamVersion](#schemallmupstreamversion)|false|none|none|
+
 continued
 
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
-|accessControl|[LLMAccessControl](#schemallmaccesscontrol)|true|none|none|
+|accessControl|[LLMAccessControl](#schemallmaccesscontrol)|false|none|Required when `exposure` is `route`; rejected when it is `none`.|
 |globalPolicies|[[Policy](#schemapolicy)]|false|none|Global (api-level) policies applied across ALL operations as one shared scope, evaluated before operation-level policies.|
 |operationPolicies|[[OperationPolicy](#schemaoperationpolicy)]|false|none|Operation-level policies scoped to specific paths/methods, evaluated after global policies.|
 |policies|[[LLMPolicy](#schemallmpolicy)]|false|none|DEPRECATED - use operationPolicies. Still honoured (treated identically to operationPolicies).|
@@ -4421,6 +4933,8 @@ continued
 
 |Property|Value|
 |---|---|
+|exposure|route|
+|exposure|none|
 |deploymentState|deployed|
 |deploymentState|undeployed|
 
@@ -4465,6 +4979,26 @@ continued
 |type|oauth2|
 |type|other|
 |type|none|
+
+## LLMUpstreamVersion
+
+<a id="schemallmupstreamversion"></a>
+<a id="schema_LLMUpstreamVersion"></a>
+<a id="tocSllmupstreamversion"></a>
+<a id="tocsllmupstreamversion"></a>
+
+```json
+{
+  "apiVersion": "2024-10-21"
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|apiVersion|string|false|none|The provider API version the gateway speaks when it translates a Model request for this provider — the Azure OpenAI `api-version` (required for an Azure OpenAI provider that Models target), the Gemini API version (default `v1beta`), or the Anthropic version header (default `2023-06-01`). Not used by the provider's own route.|
 
 ## LLMUpstreamAuth
 
@@ -5086,6 +5620,482 @@ and
 |---|---|
 |deploymentState|deployed|
 |deploymentState|undeployed|
+
+## ModelEndpointConfigurationRequest
+
+<a id="schemamodelendpointconfigurationrequest"></a>
+<a id="schema_ModelEndpointConfigurationRequest"></a>
+<a id="tocSmodelendpointconfigurationrequest"></a>
+<a id="tocsmodelendpointconfigurationrequest"></a>
+
+```json
+{
+  "apiVersion": "gateway.api-platform.wso2.com/v1",
+  "kind": "ModelEndpoint",
+  "metadata": {
+    "name": "partners"
+  },
+  "spec": {
+    "displayName": "Partner Model Endpoint",
+    "version": "v1.0",
+    "context": "/partners/v1",
+    "policies": [
+      {
+        "name": "api-key-auth",
+        "version": "v1",
+        "params": {
+          "key": "Authorization",
+          "in": "header",
+          "valuePrefix": "Bearer"
+        }
+      }
+    ]
+  }
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|apiVersion|string|true|none|Model endpoint specification version|
+|kind|string|true|none|Model endpoint kind|
+|metadata|[Metadata](#schemametadata)|true|none|none|
+|spec|[ModelEndpointConfigData](#schemamodelendpointconfigdata)|true|none|none|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|apiVersion|gateway.api-platform.wso2.com/v1|
+|kind|ModelEndpoint|
+
+## ModelEndpointConfiguration
+
+<a id="schemamodelendpointconfiguration"></a>
+<a id="schema_ModelEndpointConfiguration"></a>
+<a id="tocSmodelendpointconfiguration"></a>
+<a id="tocsmodelendpointconfiguration"></a>
+
+```json
+{
+  "apiVersion": "gateway.api-platform.wso2.com/v1",
+  "kind": "ModelEndpoint",
+  "metadata": {
+    "name": "partners"
+  },
+  "spec": {
+    "displayName": "Partner Model Endpoint",
+    "version": "v1.0",
+    "context": "/partners/v1",
+    "policies": [
+      {
+        "name": "api-key-auth",
+        "version": "v1",
+        "params": {
+          "key": "Authorization",
+          "in": "header",
+          "valuePrefix": "Bearer"
+        }
+      }
+    ]
+  },
+  "status": {
+    "id": "partners",
+    "state": "deployed",
+    "createdAt": "2026-10-28T09:12:44Z",
+    "updatedAt": "2026-10-28T09:40:02Z",
+    "deployedAt": "2026-10-28T09:40:02Z"
+  }
+}
+
+```
+
+#### Properties
+
+allOf
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|[ModelEndpointConfigurationRequest](#schemamodelendpointconfigurationrequest)|false|none|none|
+
+and
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|object|false|none|none|
+|» status|[ResourceStatus](#schemaresourcestatus)|false|read-only|Server-managed lifecycle fields. Populated on responses.|
+
+## ModelEndpointConfigData
+
+<a id="schemamodelendpointconfigdata"></a>
+<a id="schema_ModelEndpointConfigData"></a>
+<a id="tocSmodelendpointconfigdata"></a>
+<a id="tocsmodelendpointconfigdata"></a>
+
+```json
+{
+  "displayName": "Partner Model Endpoint",
+  "version": "v1.0",
+  "context": "/partners/v1",
+  "vhost": "partners-ai.example.com",
+  "inboundTemplate": "openai",
+  "policies": [
+    {
+      "name": "cors",
+      "version": "v1",
+      "executionCondition": "request.metadata[authenticated] != true",
+      "params": {}
+    }
+  ],
+  "faultPolicies": [
+    {
+      "name": "cors",
+      "version": "v1",
+      "executionCondition": "request.metadata[authenticated] != true",
+      "params": {}
+    }
+  ],
+  "transformers": [
+    {
+      "template": "anthropic",
+      "type": "openai-to-anthropic-transformer",
+      "version": "v1",
+      "params": {},
+      "upstreamPaths": [
+        "/v1/messages"
+      ]
+    }
+  ],
+  "resilience": {
+    "timeout": "15s",
+    "idleTimeout": "0s"
+  },
+  "deploymentState": "deployed"
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|displayName|string|true|none|Human-readable endpoint name, unique among the gateway's model endpoints (API-level rate-limit counters key on it). Only letters, numbers, spaces, hyphens, underscores and dots.|
+|version|string|true|none|Semantic version of the endpoint|
+|context|string|false|none|Base path the endpoint is served at (must start with /, no trailing slash). Required for every endpoint but the provisioned `openai`, whose context is set by `controller.models.endpoint.context`. The context and vhost must not clash with any other artifact on the gateway.|
+|vhost|string|false|none|Virtual host the endpoint is served on; the gateway's default vhost when absent. Wildcards are only allowed in the left-most label.|
+|inboundTemplate|string|false|none|Handle of the provider template describing the wire format clients send, as on an LLM proxy. The model is read where the template's `requestModel` says. `openai` (the default), `anthropic` and `gemini` are accepted: the formats the gateway has an inbound profile for, which fixes the endpoint's operations, catalog and error bodies.|
+|policies|[[Policy](#schemapolicy)]|false|none|Endpoint-wide policies, run first in every Model chain and in the catalog chain. Attached at API level, so an endpoint rate limit is shared by every Model. When omitted, defaults to api-key-auth on `Authorization: Bearer <key>`. An explicit list is used as given, so an empty list serves the endpoint without authentication.|
+|faultPolicies|[[Policy](#schemapolicy)]|false|none|Policies executed when any request on the endpoint fails, over the error response; run after a Model's own fault policies.|
+|transformers|[[ModelEndpointTransformer](#schemamodelendpointtransformer)]|false|none|The transformers that convert this endpoint's inbound format to a provider's. There are no built-in defaults: a provider whose template is the endpoint's inbound template needs none, and any other provider needs an entry here, matched by provider handle first and template second. Saving a deployed Model with a provider no entry matches is refused with 400, and a change to this list that would stop the endpoint serving a deployed Model is refused with 409.|
+|resilience|[Resilience](#schemaresilience)|false|none|Route timeouts for the endpoint's dispatch and catalog operations.|
+|deploymentState|string|false|none|Desired deployment state - 'deployed' (default) or 'undeployed'. An undeployed endpoint serves nothing; its Models and keys are kept, and Models keep serving on their other endpoints.|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|deploymentState|deployed|
+|deploymentState|undeployed|
+
+## ModelEndpointTransformer
+
+<a id="schemamodelendpointtransformer"></a>
+<a id="schema_ModelEndpointTransformer"></a>
+<a id="tocSmodelendpointtransformer"></a>
+<a id="tocsmodelendpointtransformer"></a>
+
+```json
+{
+  "template": "anthropic",
+  "type": "openai-to-anthropic-transformer",
+  "version": "v1",
+  "params": {},
+  "upstreamPaths": [
+    "/v1/messages"
+  ]
+}
+
+```
+
+One transformer entry: the LLM proxy `transformer` fields (`type`, `version`, `params`), plus which providers it applies to and the paths it writes. Exactly one of `provider` or `template` is set.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|provider|string|false|none|LLM provider handle this entry applies to. Wins over a `template` entry.|
+|template|string|false|none|Provider template handle or template group this entry applies to.|
+|type|string|true|none|An installed transformer policy name, or `none` for no transformer (a provider that already speaks the endpoint's format).|
+|version|string|false|none|Major-only policy version, required unless `type` is `none`.|
+|params|object|false|none|Parameters passed to the transformer. `providerId` is injected by the gateway and cannot be set. String values may use `{apiVersion}` or `{apiVersion:<default>}`, filled from the provider's `spec.upstream.apiVersion`.|
+|upstreamPaths|[string]|false|none|The paths the transformer writes upstream, with `{upstreamModel}` (the target's `name`) and `{apiVersion}` placeholders. Used only to check that a provider reached through its own route allows them (accessControl).|
+
+## ModelConfigurationRequest
+
+<a id="schemamodelconfigurationrequest"></a>
+<a id="schema_ModelConfigurationRequest"></a>
+<a id="tocSmodelconfigurationrequest"></a>
+<a id="tocsmodelconfigurationrequest"></a>
+
+```json
+{
+  "apiVersion": "gateway.api-platform.wso2.com/v1",
+  "kind": "Model",
+  "metadata": {
+    "name": "gpt-4o"
+  },
+  "spec": {
+    "displayName": "GPT-4o",
+    "version": "v1.0",
+    "modelName": "gpt-4o",
+    "endpoints": [
+      "openai"
+    ],
+    "targets": [
+      {
+        "name": "gpt-4o",
+        "provider": "wso2-openai-provider",
+        "alias": "openai"
+      }
+    ]
+  }
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|apiVersion|string|true|none|Model specification version|
+|kind|string|true|none|Model kind|
+|metadata|[Metadata](#schemametadata)|true|none|none|
+|spec|[ModelConfigData](#schemamodelconfigdata)|true|none|none|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|apiVersion|gateway.api-platform.wso2.com/v1|
+|kind|Model|
+
+## ModelConfiguration
+
+<a id="schemamodelconfiguration"></a>
+<a id="schema_ModelConfiguration"></a>
+<a id="tocSmodelconfiguration"></a>
+<a id="tocsmodelconfiguration"></a>
+
+```json
+{
+  "apiVersion": "gateway.api-platform.wso2.com/v1",
+  "kind": "Model",
+  "metadata": {
+    "name": "gpt-4o"
+  },
+  "spec": {
+    "displayName": "GPT-4o",
+    "version": "v1.0",
+    "modelName": "gpt-4o",
+    "endpoints": [
+      "openai"
+    ],
+    "targets": [
+      {
+        "name": "gpt-4o",
+        "provider": "wso2-openai-provider",
+        "alias": "openai"
+      }
+    ]
+  },
+  "status": {
+    "id": "gpt-4o",
+    "state": "deployed",
+    "createdAt": "2026-10-21T07:21:13Z",
+    "updatedAt": "2026-10-21T07:21:13Z",
+    "deployedAt": "2026-10-21T07:21:13Z"
+  }
+}
+
+```
+
+#### Properties
+
+allOf
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|[ModelConfigurationRequest](#schemamodelconfigurationrequest)|false|none|none|
+
+and
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|object|false|none|none|
+|» status|[ResourceStatus](#schemaresourcestatus)|false|read-only|Server-managed lifecycle fields. Populated on responses.|
+
+## ModelConfigData
+
+<a id="schemamodelconfigdata"></a>
+<a id="schema_ModelConfigData"></a>
+<a id="tocSmodelconfigdata"></a>
+<a id="tocsmodelconfigdata"></a>
+
+```json
+{
+  "displayName": "GPT-4o",
+  "version": "v1.0",
+  "modelName": "gpt-4o",
+  "endpoints": [
+    "openai"
+  ],
+  "targets": [
+    {
+      "name": "claude-haiku-5-5",
+      "provider": "acme-anthropic",
+      "alias": "claude",
+      "auth": {
+        "type": "api-key",
+        "policyName": "string",
+        "policyVersion": "string",
+        "policyParams": {},
+        "header": "string",
+        "value": "string"
+      }
+    }
+  ],
+  "routing": {
+    "policy": {
+      "name": "model-round-robin",
+      "version": "v1"
+    },
+    "params": {}
+  },
+  "policies": [
+    {
+      "name": "cors",
+      "version": "v1",
+      "executionCondition": "request.metadata[authenticated] != true",
+      "params": {}
+    }
+  ],
+  "faultPolicies": [
+    {
+      "name": "cors",
+      "version": "v1",
+      "executionCondition": "request.metadata[authenticated] != true",
+      "params": {}
+    }
+  ],
+  "deploymentState": "deployed"
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|displayName|string|true|none|Human-readable Model name|
+|version|string|true|none|Semantic version of the Model|
+|modelName|string|true|none|The name clients send for this Model, wherever the endpoint's inbound format carries the model (the `model` field for OpenAI and Anthropic, the path for Gemini). Unique across Models on this gateway. Matched exactly and case-sensitively.|
+|endpoints|[string]|true|none|Handles of the model endpoints that serve this Model. Required, with no implicit default. Each must name a model endpoint on this gateway, deployed or not; a save naming one that does not exist is refused with 400. A Model saved as deployed is also refused with 400 when a named endpoint cannot serve it, for example when it has no transformer for one of the Model's providers.|
+|targets|[[ModelTarget](#schemamodeltarget)]|true|none|The upstream models this Model can be served by. Each target is a pair of a deployed LLM provider and the model name that provider knows it by, and the pair is unique within the Model. With more than one target, `routing` is required to choose between them. The first target is the default: it serves a request the routing policy did not place.|
+|routing|[ModelRouting](#schemamodelrouting)|false|none|The routing policy that chooses a target per request. Any model routing policy can be used (round-robin, weighted round-robin, semantic, cost-based, time-based, intelligent routing, header routing). Its parameters are the policy's own, written as the policy defines them. A parameter that names a model (`model`, `defaultModel`, `modelName`) may give a target's `alias` or its `name`; one that names a provider gives a provider handle. At request time the gateway matches the policy's choice to one of the Model's targets, and a choice that matches none is served by the first target.|
+|policies|[[Policy](#schemapolicy)]|false|none|Policies applied to every request for this Model, after the endpoint's own policies (authentication) and before routing. Policies here see the request and response in each endpoint's inbound format.|
+|faultPolicies|[[Policy](#schemapolicy)]|false|none|Ordered list of policies executed only when a request for this Model fails, over the error response. Run before the endpoint's own fault policies.|
+|deploymentState|string|false|none|Desired deployment state - 'deployed' (default) or 'undeployed'. An undeployed Model stops resolving on every endpoint but its configuration is kept.|
+
+##### Enumerated Values
+
+|Property|Value|
+|---|---|
+|deploymentState|deployed|
+|deploymentState|undeployed|
+
+## ModelTarget
+
+<a id="schemamodeltarget"></a>
+<a id="schema_ModelTarget"></a>
+<a id="tocSmodeltarget"></a>
+<a id="tocsmodeltarget"></a>
+
+```json
+{
+  "name": "claude-haiku-5-5",
+  "provider": "acme-anthropic",
+  "alias": "claude",
+  "auth": {
+    "type": "api-key",
+    "policyName": "string",
+    "policyVersion": "string",
+    "policyParams": {},
+    "header": "string",
+    "value": "string"
+  }
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|name|string|true|none|The model name sent to the provider, as the provider knows it. For an Azure OpenAI provider this is the deployment name. A routing policy's model fields (`model`, `defaultModel`, `modelName`) may name the target by this name or by its `alias`.|
+|provider|string|true|none|Handle of a deployed LLM provider|
+|alias|string|false|none|A short name a routing policy's model fields may use for this target, in place of its `name`. Defaults to `name`, and unique within the Model, so two targets serving the same model through different providers need an alias on at least one of them.|
+|auth|[LLMUpstreamAuth](#schemallmupstreamauth)|false|none|Credential the gateway presents to a provider reached through its own route (`exposure: route`) — the same field, with the same rules, as `auth` on an LLM proxy's provider. Required when that provider's route authenticates with api-key-auth; rejected for a provider with `exposure: none`, which is called directly with the provider's own upstream credential. Write-only values are never returned and are inherited on an update that omits them.|
+
+## ModelRouting
+
+<a id="schemamodelrouting"></a>
+<a id="schema_ModelRouting"></a>
+<a id="tocSmodelrouting"></a>
+<a id="tocsmodelrouting"></a>
+
+```json
+{
+  "policy": {
+    "name": "model-round-robin",
+    "version": "v1"
+  },
+  "params": {}
+}
+
+```
+
+The routing policy that chooses a target per request. Any model routing policy can be used (round-robin, weighted round-robin, semantic, cost-based, time-based, intelligent routing, header routing). Its parameters are the policy's own, written as the policy defines them. A parameter that names a model (`model`, `defaultModel`, `modelName`) may give a target's `alias` or its `name`; one that names a provider gives a provider handle. At request time the gateway matches the policy's choice to one of the Model's targets, and a choice that matches none is served by the first target.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|policy|[ModelRoutingPolicy](#schemamodelroutingpolicy)|true|none|none|
+|params|object|false|none|Parameters for the routing policy, exactly as the policy defines them, and checked against its parameter schema on save.|
+
+## ModelRoutingPolicy
+
+<a id="schemamodelroutingpolicy"></a>
+<a id="schema_ModelRoutingPolicy"></a>
+<a id="tocSmodelroutingpolicy"></a>
+<a id="tocsmodelroutingpolicy"></a>
+
+```json
+{
+  "name": "model-round-robin",
+  "version": "v1"
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|name|string|true|none|Routing policy name|
+|version|string|true|none|Major-only routing policy version|
 
 ## SecretConfigurationRequest
 

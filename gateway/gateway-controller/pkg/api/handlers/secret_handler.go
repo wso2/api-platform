@@ -23,11 +23,13 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/wso2/api-platform/httpkit/httputil"
+	"github.com/wso2/api-platform/common/eventhub"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/handlers/handlerkit"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/secrets"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/httpkit/httputil"
 )
 
 // CreateSecret handles POST /secrets
@@ -252,6 +254,11 @@ func (s *APIServer) UpdateSecret(w http.ResponseWriter, r *http.Request, id stri
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
 		}
 		return
+	}
+
+	if s.eventHub != nil {
+		(&handlerkit.EventPublisher{EventHub: s.eventHub, GatewayID: s.gatewayID}).
+			PublishEvent(eventhub.EventTypeSecret, "UPDATE", secret.Handle, correlationID, log)
 	}
 
 	log.Info("Secret updated successfully",

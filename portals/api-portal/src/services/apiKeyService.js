@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 const crypto = require('crypto');
 const db = require('../db/driver');
 const apiKeyDao = require('../dao/apiKeyDao');
@@ -97,6 +98,24 @@ async function resolveSubscription(orgId, subscriptionId) {
     if (!subscriptionId) return null;
     const sub = await subDao.getById(orgId, subscriptionId);
     if (!sub) return null;
+    return subscriptionEventData(sub);
+}
+
+/**
+ * Validate that a subscription exists, belongs to orgId, was created by actor and is
+ * for apiId. Returns its event data, or null when no subscriptionId was given. Throws
+ * 404 otherwise — the same answer for a foreign subscription as for an unknown one.
+ */
+async function resolveOwnSubscription(orgId, subscriptionId, apiId, actor) {
+    if (!subscriptionId) return null;
+    const sub = await subDao.getById(orgId, subscriptionId);
+    if (!sub || sub.created_by !== actor || sub.api_uuid !== apiId) {
+        throw Object.assign(new Error('Subscription not found'), { status: 404 });
+    }
+    return subscriptionEventData(sub);
+}
+
+function subscriptionEventData(sub) {
     const plan = sub.subscription_plan;
     return {
         ref_id: sub.uuid,
@@ -164,9 +183,9 @@ async function generate({ orgId, apiId, subscriptionId, appId, handle, displayNa
     }
 
     const application = await resolveApp(orgId, appId, actor);
+    const subscription = await resolveOwnSubscription(orgId, subscriptionId, api.id, actor);
 
     let plaintext = generateSecret();
-    const subscription = await resolveSubscription(orgId, subscriptionId);
     let keyId;
     let audit;
 

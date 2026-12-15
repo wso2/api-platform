@@ -1047,6 +1047,10 @@ func (s *GatewayService) RotateToken(gatewayId, orgId, createdBy string) (*api.T
 		return nil, fmt.Errorf("failed to create token: %w", err)
 	}
 
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("CREATE", tokenId, "gateway_token", orgId, createdBy)
+	}
+
 	// 8. Return TokenRotationResponse
 	return tokenRotationModelToAPI(tokenId, plainToken, gatewayToken.CreatedAt), nil
 }
@@ -1074,6 +1078,10 @@ func (s *GatewayService) RevokeToken(gatewayId, tokenId, orgId, revokedBy string
 
 	if err := s.gatewayRepo.RevokeToken(tokenId, revokedBy); err != nil {
 		return fmt.Errorf("failed to revoke token: %w", err)
+	}
+
+	if s.auditRepo != nil && token.IsActive() {
+		_ = s.auditRepo.Record("REVOKE", tokenId, "gateway_token", orgId, revokedBy)
 	}
 
 	return nil
@@ -1130,6 +1138,15 @@ func (s *GatewayService) GetGatewayStatus(orgID string, gatewayId *string) (*api
 // UpdateGatewayActiveStatus updates the active status of a gateway
 func (s *GatewayService) UpdateGatewayActiveStatus(gatewayId string, isActive bool) error {
 	return s.gatewayRepo.UpdateActiveStatus(gatewayId, isActive)
+}
+
+// MarkGatewaysActive sets is_active for the given gateways where it is currently
+// false and returns how many were changed.
+func (s *GatewayService) MarkGatewaysActive(gatewayIDs []string) (int64, error) {
+	if len(gatewayIDs) == 0 {
+		return 0, nil
+	}
+	return s.gatewayRepo.MarkActive(gatewayIDs)
 }
 
 // validateGatewayInput validates gateway registration inputs

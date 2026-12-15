@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package main
 
 import (
@@ -111,6 +129,26 @@ func TestLoadRuntimeConfigsFromExistingAPIConfigurations_LoadsFromDatabase(t *te
 	assert.True(t, ok)
 	_, ok = runtimeStore.Get(storage.Key("UnknownKind", "ignored"))
 	assert.False(t, ok)
+}
+
+// A model endpoint is compiled at startup like any API, so a restarted controller
+// serves it without waiting for an event; a Model has no runtime config of its own.
+func TestLoadRuntimeConfigsFromExistingAPIConfigurations_LoadsModelEndpoints(t *testing.T) {
+	runtimeStore := storage.NewRuntimeConfigStore()
+	transformer := &fakeRuntimeTransformer{}
+
+	configs := []*models.StoredConfig{
+		{UUID: "endpoint-1", Kind: models.KindModelEndpoint, Handle: "openai", DisplayName: "OpenAI", Version: "v1.0"},
+		{UUID: "model-1", Kind: models.KindModel, Handle: "gpt", DisplayName: "GPT", Version: "v1.0"},
+	}
+	loadedCount, err := loadRuntimeConfigsFromExistingAPIConfigurations(configs, runtimeStore, nil, transformer,
+		newDiscardLogger(), false, nil)
+
+	assert.NoError(t, err)
+	assert.Equal(t, 1, loadedCount)
+	assert.Equal(t, []string{storage.Key(models.KindModelEndpoint, "openai")}, transformer.calls)
+	_, ok := runtimeStore.Get(storage.Key(models.KindModelEndpoint, "openai"))
+	assert.True(t, ok)
 }
 
 func TestLoadRuntimeConfigsFromExistingAPIConfigurations_SkipsWebSubAPI(t *testing.T) {
@@ -323,6 +361,45 @@ func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysEnvRefusedArti
 			assert.True(t, ok)
 		})
 	}
+}
+
+// A Model is not loaded on its own at startup, so it gets its own check: a deployed
+// Model that reads a refused variable is undeployed and handed to the callback
+// before its endpoints compile. A Model that reads none, or is already undeployed,
+// is left alone, and no Model gets a runtime config of its own.
+func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysEnvRefusedModel(t *testing.T) {
+	restrictTemplateEnv(t, "BACKEND_URL")
+	t.Setenv("STARTUP_REFUSED_SECRET", "s3cr3t")
+
+	model := func(uuid string, state models.DesiredState, spec map[string]any) *models.StoredConfig {
+		return &models.StoredConfig{
+			UUID: uuid, Kind: models.KindModel, Handle: uuid, DisplayName: uuid, Version: "v1.0",
+			DesiredState: state, SourceConfiguration: configWithTemplateSpec{Spec: spec},
+		}
+	}
+	refused := model("model-refused", models.StateDeployed,
+		map[string]any{"targets": []any{map[string]any{"name": `{{ env "STARTUP_REFUSED_SECRET" }}`}}})
+	plain := model("model-plain", models.StateDeployed, map[string]any{"modelName": "gpt"})
+	alreadyUndeployed := model("model-undeployed", models.StateUndeployed,
+		map[string]any{"modelName": `{{ env "STARTUP_REFUSED_SECRET" }}`})
+
+	runtimeStore := storage.NewRuntimeConfigStore()
+	transformer := &fakeRuntimeTransformer{}
+	var undeployed []string
+	_, err := loadRuntimeConfigsFromExistingAPIConfigurations(
+		[]*models.StoredConfig{refused, plain, alreadyUndeployed},
+		runtimeStore, &fakeSecretResolver{}, transformer, newDiscardLogger(), false,
+		func(cfg *models.StoredConfig) error {
+			undeployed = append(undeployed, cfg.UUID)
+			return nil
+		},
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"model-refused"}, undeployed)
+	assert.Equal(t, models.StateUndeployed, refused.DesiredState)
+	assert.Equal(t, models.StateDeployed, plain.DesiredState)
+	assert.Empty(t, transformer.calls, "a Model has no runtime config of its own")
 }
 
 func TestLoadRuntimeConfigsFromExistingAPIConfigurations_AlreadyUndeployedEnvRefusedArtifactIsLeftAlone(t *testing.T) {
@@ -586,7 +663,7 @@ func TestLoadStartupRuntimeConfigs_ZeroBudgetSkipsExternalSecretIO(t *testing.T)
 	configs := []*models.StoredConfig{
 		{
 			UUID: "rest-1", Kind: models.KindRestApi, Handle: "needs-bao", DisplayName: "Needs Bao", Version: "v1",
-			Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://bao/apps/llm" }}`}},
+			Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "vault://bao/apps/llm" }}`}},
 		},
 		{UUID: "provider-1", Kind: models.KindLlmProvider, Handle: "provider-a", DisplayName: "Provider A", Version: "v1"},
 	}
@@ -624,7 +701,7 @@ func TestStartupSecretResolver_CancelsInFlightExternalRead(t *testing.T) {
 	resolver := startupSecretResolver{ctx: ctx, vault: vault.New(nil, map[string]vault.Adapter{"bao": adapter}, logger)}
 	result := make(chan error, 1)
 	go func() {
-		_, err := resolver.Resolve("kv://bao/backend")
+		_, err := resolver.Resolve("vault://bao/backend")
 		result <- err
 	}()
 
@@ -647,7 +724,7 @@ func TestLoadStartupRuntimeConfigs_HoldsBackUnknownResolver(t *testing.T) {
 	logger := newDiscardLogger()
 	resolver := vault.New(nil, nil, logger)
 	runtimeStore := storage.NewRuntimeConfigStore()
-	unavailable := deferredRestAPI("removed", "removed", "kv://removed/key")
+	unavailable := deferredRestAPI("removed", "removed", "vault://removed/key")
 	healthy := &models.StoredConfig{UUID: "healthy", Kind: models.KindRestApi, Handle: "healthy"}
 	var heldBack []string
 	deferred, err := loadStartupRuntimeConfigs([]*models.StoredConfig{unavailable, healthy}, runtimeStore, resolver,
@@ -663,13 +740,13 @@ func TestLoadStartupRuntimeConfigs_HoldsBackUnknownResolver(t *testing.T) {
 func TestLoadStartupRuntimeConfigs_DoesNotRenderUndeployedArtifacts(t *testing.T) {
 	runtimeStore := storage.NewRuntimeConfigStore()
 	secretResolver := &fakeSecretResolver{errors: map[string]error{
-		"kv://bao/retired": fmt.Errorf("%w: no entry", vault.ErrNotFound),
+		"vault://bao/retired": fmt.Errorf("%w: no entry", vault.ErrNotFound),
 	}}
 	configs := []*models.StoredConfig{
 		{
 			UUID: "rest-off", Kind: models.KindRestApi, Handle: "disabled", DisplayName: "Disabled", Version: "v1",
 			DesiredState:  models.StateUndeployed,
-			Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://bao/retired" }}`}},
+			Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "vault://bao/retired" }}`}},
 		},
 		{UUID: "rest-on", Kind: models.KindRestApi, Handle: "healthy", DisplayName: "Healthy", Version: "v1",
 			DesiredState: models.StateDeployed},
@@ -720,9 +797,9 @@ func deferredRestAPI(uuid, handle, ref string) *models.StoredConfig {
 func TestDeferredStartupWait_LoadsArtifactsOnceTheStoreRecovers(t *testing.T) {
 	runtimeStore := storage.NewRuntimeConfigStore()
 	resolver := &fakeSecretResolver{errors: map[string]error{
-		"kv://bao/a": fmt.Errorf("%w: down", vault.ErrUnavailable),
+		"vault://bao/a": fmt.Errorf("%w: down", vault.ErrUnavailable),
 	}}
-	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "vault://bao/a")}
 	deferred, err := loadStartupRuntimeConfigs(configs, runtimeStore, resolver, &fakeRuntimeTransformer{},
 		&config.RouterConfig{}, false, false, nil, nil, newDiscardLogger())
 	require.NoError(t, err)
@@ -732,7 +809,7 @@ func TestDeferredStartupWait_LoadsArtifactsOnceTheStoreRecovers(t *testing.T) {
 		var still []*models.StoredConfig
 		_, err := loadRuntimeConfigs(c, runtimeStore, resolver, &fakeRuntimeTransformer{}, newDiscardLogger(), false, nil,
 			func(s *models.StoredConfig) { still = append(still, s) }, nil)
-		delete(resolver.errors, "kv://bao/a") // the store comes back after the first retry
+		delete(resolver.errors, "vault://bao/a") // the store comes back after the first retry
 		return still, err
 	})
 	still, err := w.run(deferred)
@@ -745,7 +822,7 @@ func TestDeferredStartupWait_LoadsArtifactsOnceTheStoreRecovers(t *testing.T) {
 }
 
 func TestDeferredStartupWait_GivesUpAfterTheWaitWithBackoff(t *testing.T) {
-	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "vault://bao/a")}
 	w, retries, delays := testDeferredWait(30*time.Second, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
 		return c, nil
 	})
@@ -764,7 +841,7 @@ func TestDeferredStartupWait_NoWaitWithoutDeferredArtifactsOrWhenDisabled(t *tes
 	assert.Empty(t, still)
 	assert.Zero(t, *retries)
 
-	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "vault://bao/a")}
 	w, retries, _ = testDeferredWait(0, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) { return c, nil })
 	still, err = w.run(configs)
 	require.NoError(t, err)
@@ -773,7 +850,7 @@ func TestDeferredStartupWait_NoWaitWithoutDeferredArtifactsOrWhenDisabled(t *tes
 }
 
 func TestDeferredStartupWait_ReturnsALoadFailure(t *testing.T) {
-	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "vault://bao/a")}
 	w, _, _ := testDeferredWait(time.Minute, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
 		return nil, errors.New("render failed")
 	})
@@ -782,7 +859,7 @@ func TestDeferredStartupWait_ReturnsALoadFailure(t *testing.T) {
 }
 
 func TestDeferredStartupWait_StopsOnShutdownSignal(t *testing.T) {
-	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "vault://bao/a")}
 	stop := make(chan os.Signal, 1)
 	stop <- os.Interrupt
 	w := &deferredStartupWait{
@@ -803,13 +880,13 @@ func TestLoadStartupRuntimeConfigs_HoldsBackArtifactsWhoseExternalSecretIsGone(t
 		t.Run(name, func(t *testing.T) {
 			runtimeStore := storage.NewRuntimeConfigStore()
 			secretResolver := &fakeSecretResolver{errors: map[string]error{
-				"kv://shared/tenant/org/secret/old": fmt.Errorf("%w: kv://shared/tenant/org/secret/old#value", cause),
-				"local-missing":                     fmt.Errorf("%w: local-missing", cause),
+				"vault://shared/tenant/org/secret/old": fmt.Errorf("%w: vault://shared/tenant/org/secret/old?field=value", cause),
+				"local-missing":                        fmt.Errorf("%w: local-missing", cause),
 			}}
 			configs := []*models.StoredConfig{
 				{
 					UUID: "rest-1", Kind: models.KindRestApi, Handle: "rotated", DisplayName: "Rotated", Version: "v1",
-					Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://shared/tenant/org/secret/old" }}`}},
+					Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "vault://shared/tenant/org/secret/old" }}`}},
 				},
 				{UUID: "provider-1", Kind: models.KindLlmProvider, Handle: "provider-a", DisplayName: "Provider A", Version: "v1"},
 			}
@@ -838,4 +915,73 @@ func TestLoadStartupRuntimeConfigs_HoldsBackArtifactsWhoseExternalSecretIsGone(t
 			assert.ErrorContains(t, err, "failed to render config for startup rest-2")
 		})
 	}
+}
+
+// A deployed Model whose policy names a URL network access control now refuses is
+// undeployed and handed to the callback before its endpoints compile, like one
+// that reads a refused variable; a Model whose URL is permitted is left alone.
+func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysAccessControlRefusedModel(t *testing.T) {
+	params := map[string]any{"type": "object", "properties": map[string]any{
+		"endpoint": map[string]any{"type": "string", "format": "uri"},
+	}}
+	definitions := map[string]models.PolicyDefinition{
+		"callout|v1.0.0": {Name: "callout", Version: "v1.0.0", Parameters: &params},
+	}
+	policy, err := netguard.GuardConfig{Enabled: true}.Build()
+	require.NoError(t, err)
+	templateengine.SetPostRenderCheck(upstreamguard.New(policy, definitions, newDiscardLogger()).CheckArtifact)
+	t.Cleanup(func() { templateengine.SetPostRenderCheck(nil) })
+
+	model := func(uuid, endpoint string) *models.StoredConfig {
+		return &models.StoredConfig{
+			UUID: uuid, Kind: models.KindModel, Handle: uuid, DisplayName: uuid, Version: "v1.0",
+			DesiredState: models.StateDeployed, SourceConfiguration: configWithTemplateSpec{Spec: map[string]any{
+				"policies": []any{map[string]any{"name": "callout", "version": "v1", "params": map[string]any{"endpoint": endpoint}}},
+			}},
+		}
+	}
+	refused := model("model-metadata", "http://169.254.169.254/latest")
+	permitted := model("model-private", "http://10.0.0.5:8080")
+
+	transformer := &fakeRuntimeTransformer{}
+	var undeployed []string
+	_, err = loadRuntimeConfigsFromExistingAPIConfigurations(
+		[]*models.StoredConfig{refused, permitted},
+		storage.NewRuntimeConfigStore(), &fakeSecretResolver{}, transformer, newDiscardLogger(), false,
+		func(cfg *models.StoredConfig) error {
+			undeployed = append(undeployed, cfg.UUID)
+			return nil
+		},
+	)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"model-metadata"}, undeployed)
+	assert.Equal(t, models.StateUndeployed, refused.DesiredState)
+	assert.Equal(t, models.StateDeployed, permitted.DesiredState, "positive control")
+	assert.Empty(t, transformer.calls, "a Model has no runtime config of its own")
+}
+
+func TestStartupDefersModelWithUnavailableSecret(t *testing.T) {
+	const ref = "vault://bao/model"
+	cfg := &models.StoredConfig{UUID: "model", Handle: "model", Kind: models.KindModel, DesiredState: models.StateDeployed,
+		SourceConfiguration: configWithTemplateSpec{Spec: map[string]any{"credential": `{{ secret "vault://bao/model" }}`}}}
+	resolver := &fakeSecretResolver{errors: map[string]error{ref: vault.ErrUnavailable}}
+	deferred, err := loadStartupRuntimeConfigs([]*models.StoredConfig{cfg}, storage.NewRuntimeConfigStore(), resolver, &fakeRuntimeTransformer{}, nil, false, false, nil, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []*models.StoredConfig{cfg}, deferred)
+}
+
+func TestStartupEndpointsReuseCompiledConfig(t *testing.T) {
+	store := storage.NewRuntimeConfigStore()
+	cfg := &models.StoredConfig{Kind: models.KindModelEndpoint, Handle: "gateway"}
+	compiled := &models.RuntimeDeployConfig{Context: "/model"}
+	store.Set(storage.Key(cfg.Kind, cfg.Handle), compiled)
+	transformer := startupEndpoints{store}
+	got, err := transformer.Transform(cfg)
+	require.NoError(t, err)
+	require.Same(t, compiled, got)
+	cfg.Handle = "skipped"
+	got, err = transformer.Transform(cfg)
+	require.NoError(t, err)
+	require.Empty(t, got.Routes)
 }
