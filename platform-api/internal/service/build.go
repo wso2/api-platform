@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -53,6 +54,7 @@ type BuildService struct {
 	deploymentRepo repository.DeploymentRepository
 	definitions    ArtifactDefinitions
 	identity       *IdentityService
+	auditRepo      repository.AuditRepository
 	cfg            *config.Server
 	slogger        *slog.Logger
 }
@@ -63,6 +65,7 @@ func NewBuildService(
 	deploymentRepo repository.DeploymentRepository,
 	definitions ArtifactDefinitions,
 	identity *IdentityService,
+	auditRepo repository.AuditRepository,
 	cfg *config.Server,
 	slogger *slog.Logger,
 ) *BuildService {
@@ -71,6 +74,7 @@ func NewBuildService(
 		deploymentRepo: deploymentRepo,
 		definitions:    definitions,
 		identity:       identity,
+		auditRepo:      auditRepo,
 		cfg:            cfg,
 		slogger:        slogger,
 	}
@@ -170,6 +174,9 @@ func (s *BuildService) Create(artifactUUID, orgUUID, kind, createdBy, descriptio
 		return nil, s.LimitError(err)
 	}
 	s.slogger.Debug("Build created", "buildID", build.BuildID, "artifactUUID", artifactUUID)
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("CREATE", build.UUID, "build", orgUUID, createdBy)
+	}
 	resp := toAPIBuildResponse(build)
 	resp.CreatedBy = creator
 	return resp, nil
@@ -223,9 +230,17 @@ func (s *BuildService) List(artifactUUID, orgUUID, kind string, limit int) (*api
 // it would leave the deployment with nothing to trace back to or promote onward,
 // and the definition as it stood cannot be rendered again. Which deployment to give
 // up is the caller's decision, so the conflict is reported rather than resolved.
-func (s *BuildService) Delete(artifactUUID, buildID, orgUUID, kind string) error {
+func (s *BuildService) Delete(artifactUUID, buildID, orgUUID, kind, actor string) error {
 	if _, _, err := s.resolve(artifactUUID, orgUUID, kind); err != nil {
 		return err
+	}
+	// The build's UUID identifies it in the audit record; buildID is unique only per artifact.
+	build, err := s.deploymentRepo.GetBuild(buildID, artifactUUID, orgUUID)
+	if err != nil {
+		return err
+	}
+	if build == nil {
+		return apperror.BuildNotFound.New()
 	}
 	if err := s.deploymentRepo.DeleteBuild(buildID, artifactUUID, orgUUID); err != nil {
 		switch {
@@ -237,6 +252,9 @@ func (s *BuildService) Delete(artifactUUID, buildID, orgUUID, kind string) error
 		return err
 	}
 	s.slogger.Debug("Build deleted", "buildID", buildID, "artifactUUID", artifactUUID)
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DELETE", build.UUID, "build", orgUUID, actor)
+	}
 	return nil
 }
 
@@ -335,4 +353,12 @@ func (s *BuildService) SourceForDeploy(artifactUUID, orgUUID, kind, createdBy, b
 		DataVersion: newBuild.DataVersion,
 		NewBuild:    newBuild,
 	}, nil
+}
+
+// recordDeploymentAudit records a deployment lifecycle action once it succeeded.
+func recordDeploymentAudit(auditRepo repository.AuditRepository, action string, resp *api.DeploymentResponse, orgUUID, actor string) {
+	if auditRepo == nil || resp == nil {
+		return
+	}
+	_ = auditRepo.Record(action, resp.DeploymentId.String(), "deployment", orgUUID, actor)
 }

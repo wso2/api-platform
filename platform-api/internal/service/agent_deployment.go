@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -14,7 +14,6 @@
  * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
- *
  */
 
 package service
@@ -52,8 +51,15 @@ type AgentDeploymentService struct {
 	cfg                  *config.Server
 	// builds is the shared build store every artifact kind uses; a deploy from
 	// `current` renders through it so the snapshot commits with the deployment.
-	builds  *BuildService
-	slogger *slog.Logger
+	builds    *BuildService
+	auditRepo repository.AuditRepository
+	slogger   *slog.Logger
+}
+
+// SetAuditRepository injects the audit repository used for deployment and build records.
+func (s *AgentDeploymentService) SetAuditRepository(repo repository.AuditRepository) {
+	s.auditRepo = repo
+	s.builds.auditRepo = repo
 }
 
 // NewAgentDeploymentService creates a new AgentDeploymentService.
@@ -68,7 +74,7 @@ func NewAgentDeploymentService(agentRepo repository.AgentProxyRepository, deploy
 		apiKeyRepo:           apiKeyRepo,
 		gatewayEventsService: gatewayEventsService,
 		cfg:                  cfg,
-		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, cfg, slogger),
+		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, nil, cfg, slogger),
 		slogger:              slogger,
 	}
 }
@@ -107,18 +113,27 @@ func (s *AgentDeploymentService) GetBuildsByHandle(handle, orgUUID string, limit
 }
 
 // DeleteBuildByHandle removes one of an Agent proxy's builds.
-func (s *AgentDeploymentService) DeleteBuildByHandle(handle, buildID, orgUUID string) error {
+func (s *AgentDeploymentService) DeleteBuildByHandle(handle, buildID, orgUUID, actor string) error {
 	proxy, err := s.resolveAgentProxy(handle, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.builds.Delete(proxy.UUID, buildID, orgUUID, constants.AgentProxy)
+	return s.builds.Delete(proxy.UUID, buildID, orgUUID, constants.AgentProxy, actor)
 }
 
 // DeployByHandle creates an immutable deployment of an Agent proxy on one
 // gateway. The returned deployment is DEPLOYING: the record exists, the gateway
 // has not yet acknowledged it.
 func (s *AgentDeploymentService) DeployByHandle(handle string, req *api.DeployRequest, orgUUID, createdBy string) (*api.DeploymentResponse, error) {
+	resp, err := s.deployByHandle(handle, req, orgUUID, createdBy)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "DEPLOY", resp, orgUUID, createdBy)
+	return resp, nil
+}
+
+func (s *AgentDeploymentService) deployByHandle(handle string, req *api.DeployRequest, orgUUID, createdBy string) (*api.DeploymentResponse, error) {
 	if req == nil {
 		return nil, apperror.AgentProxyDeploymentValidationFailed.New("A request body is required.")
 	}
@@ -319,7 +334,16 @@ func (s *AgentDeploymentService) translateForGateway(gatewayKind string, definit
 
 // UndeployByHandle begins undeploying a deployment from its bound gateway. The
 // gatewayHandle must name that gateway; the returned deployment is UNDEPLOYING.
-func (s *AgentDeploymentService) UndeployByHandle(handle, deploymentID, gatewayHandle, orgUUID string) (*api.DeploymentResponse, error) {
+func (s *AgentDeploymentService) UndeployByHandle(handle, deploymentID, gatewayHandle, orgUUID, actor string) (*api.DeploymentResponse, error) {
+	resp, err := s.undeployByHandle(handle, deploymentID, gatewayHandle, orgUUID)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "UNDEPLOY", resp, orgUUID, actor)
+	return resp, nil
+}
+
+func (s *AgentDeploymentService) undeployByHandle(handle, deploymentID, gatewayHandle, orgUUID string) (*api.DeploymentResponse, error) {
 	proxy, err := s.resolveAgentProxy(handle, orgUUID)
 	if err != nil {
 		return nil, err
@@ -392,7 +416,16 @@ func (s *AgentDeploymentService) UndeployByHandle(handle, deploymentID, gatewayH
 // The stored snapshot is shipped as it is — never re-rendered or re-translated —
 // so a restore puts back exactly what was deployed. The returned deployment is
 // DEPLOYING.
-func (s *AgentDeploymentService) RestoreByHandle(handle, deploymentID, gatewayHandle, orgUUID string) (*api.DeploymentResponse, error) {
+func (s *AgentDeploymentService) RestoreByHandle(handle, deploymentID, gatewayHandle, orgUUID, actor string) (*api.DeploymentResponse, error) {
+	resp, err := s.restoreByHandle(handle, deploymentID, gatewayHandle, orgUUID)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "RESTORE", resp, orgUUID, actor)
+	return resp, nil
+}
+
+func (s *AgentDeploymentService) restoreByHandle(handle, deploymentID, gatewayHandle, orgUUID string) (*api.DeploymentResponse, error) {
 	proxy, err := s.resolveAgentProxy(handle, orgUUID)
 	if err != nil {
 		return nil, err
@@ -481,7 +514,7 @@ func (s *AgentDeploymentService) RestoreByHandle(handle, deploymentID, gatewayHa
 // DeleteByHandle deletes one deployment record. Only an UNDEPLOYED deployment is
 // deletable. This removes a record, not the Agent proxy, so no gateway is
 // notified.
-func (s *AgentDeploymentService) DeleteByHandle(handle, deploymentID, orgUUID string) error {
+func (s *AgentDeploymentService) DeleteByHandle(handle, deploymentID, orgUUID, actor string) error {
 	proxy, err := s.resolveAgentProxy(handle, orgUUID)
 	if err != nil {
 		return err
@@ -506,6 +539,9 @@ func (s *AgentDeploymentService) DeleteByHandle(handle, deploymentID, orgUUID st
 
 	if err := s.deploymentRepo.Delete(deploymentID, proxyUUID, orgUUID); err != nil {
 		return fmt.Errorf("failed to delete deployment: %w", err)
+	}
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DELETE", deploymentID, "deployment", orgUUID, actor)
 	}
 	return nil
 }
