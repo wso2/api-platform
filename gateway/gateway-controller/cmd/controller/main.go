@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package main
 
 import (
@@ -45,8 +63,10 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/restapi"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault/vaultsetup"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/version"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
 	"github.com/wso2/api-platform/httpkit/httpclient"
@@ -365,6 +385,14 @@ func main() {
 	}
 	log.Info("Loaded encryption providers")
 
+	// The vault resolves every {{ secret "..." }} placeholder: plain handles from the
+	// encrypted database (as before) and vault:// references from configured resolvers.
+	secretVault, err := vaultsetup.Build(cfg.Controller.Vault, secretsService, log)
+	if err != nil {
+		log.Error("Failed to initialize the gateway secret vault", slog.Any("error", err))
+		os.Exit(1)
+	}
+
 	// Load policy definitions from files before any startup hydration or policy derivation.
 	policyLoader := utils.NewPolicyLoader(log)
 	policyDir := cfg.Controller.Policies.DefinitionsPath
@@ -500,9 +528,11 @@ func main() {
 	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer)
 	// Each model endpoint is compiled from itself and the Models naming it; the
 	// secret resolver renders the credentials of the providers they target.
-	transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(
-		transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
-			llmTransformer.ProviderTransformer(), secretsService)))
+	setModelCompiler := func(resolver funcs.SecretResolver) {
+		transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(
+			transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
+				llmTransformer.ProviderTransformer(), resolver)))
+	}
 
 	// Wire the transformer into the Envoy xDS translator so Envoy routes are built from the
 	// RuntimeDeployConfig (RDC) path — identical to how the policy engine's RouteConfig/PolicyChain
@@ -542,12 +572,16 @@ func main() {
 	// The path is reserved only while the gateway actually serves it.
 	config.SetGatewayJWKSPathReserved(gatewayJWKSEnabled)
 
+	runtimeStore := storage.NewRuntimeConfigStore()
+	envoyTransformers := make(map[string]models.ConfigTransformer)
 	if translator != nil {
 		translator.SetGatewayJWKSRoute(gatewayJWKSEnabled)
-		envoyTransformers := make(map[string]models.ConfigTransformer)
 		for _, kind := range transform.EnvoyTranslatorKinds() {
 			envoyTransformers[kind] = transformerRegistry
 		}
+		// The initial router snapshot must use the same endpoint compilations
+		// as policy xDS, even if the startup budget has since expired.
+		envoyTransformers[models.KindModelEndpoint] = startupEndpoints{runtimeStore}
 		translator.SetTransformers(envoyTransformers)
 	}
 
@@ -558,13 +592,62 @@ func main() {
 	// undeployed here, so the first snapshot the router receives never routes it.
 	// We write directly to runtimeStore to avoid triggering N separate snapshot updates;
 	// the initial snapshots below cover all of them.
-	runtimeStore := storage.NewRuntimeConfigStore()
 	log.Info("Loading runtime configs from existing API configurations")
-	if err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, secretsService, transformerRegistry,
+	// An artifact whose vault:// secret is gone or no longer readable is held out
+	// of memory, with no wait and no retry: the control plane's sync replaces
+	// it with a current revision once the controller connects.
+	holdBack := func(c *models.StoredConfig) {
+		if err := configStore.Delete(c.UUID); err != nil && !storage.IsNotFoundError(err) {
+			log.Warn("Failed to hold back artifact", slog.String("api_id", c.UUID), slog.Any("error", err))
+		}
+	}
+	startupWait := cfg.Controller.Vault.StartupWait
+	startupDeadline := time.Now().Add(startupWait)
+	startupSignals, stopStartupSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	startupSecretCtx, cancelStartupSecrets := context.WithDeadline(startupSignals, startupDeadline)
+	startupResolver := startupSecretResolver{ctx: startupSecretCtx, vault: secretVault}
+	setModelCompiler(startupResolver)
+	deferredConfigs, err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, startupResolver, transformerRegistry,
 		&cfg.Router, gatewayJWKSEnabled, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
-		utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log), log); err != nil {
-		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
-		os.Exit(1)
+		utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log), holdBack, log)
+	// Before serving xDS, give an unavailable secret store controller.vault.startup_wait
+	// to recover, so a router still holding the deferred routes keeps them meanwhile.
+	deferredWait := &deferredStartupWait{
+		wait:  time.Until(startupDeadline),
+		stop:  quit,
+		log:   log,
+		now:   time.Now,
+		after: time.After,
+		retry: func(configs []*models.StoredConfig) ([]*models.StoredConfig, error) {
+			var still []*models.StoredConfig
+			_, err := loadRuntimeConfigs(configs, runtimeStore, startupResolver, transformerRegistry, log,
+				cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
+				utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log),
+				func(c *models.StoredConfig) { still = append(still, c) }, holdBack)
+			return still, err
+		},
+	}
+	if err == nil && startupSignals.Err() == nil {
+		deferredConfigs, err = deferredWait.run(deferredConfigs)
+	}
+	if startupSignals.Err() != nil {
+		err = errStartupInterrupted
+	}
+	cancelStartupSecrets()
+	stopStartupSignals()
+	if err != nil {
+		if !errors.Is(err, errStartupInterrupted) {
+			log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
+		}
+		os.Exit(endStartupWithoutDatabase(err, controllerAdminServer, cfg.Controller.Server.ShutdownTimeout, log, db))
+	}
+	// An artifact whose secrets could not be read is held out of memory, so the
+	// first snapshot gives it no route, and the event listener applies it once
+	// the secret store recovers. The stored row is untouched.
+	for _, c := range deferredConfigs {
+		if err := configStore.Delete(c.UUID); err != nil && !storage.IsNotFoundError(err) {
+			log.Warn("Failed to hold back deferred artifact", slog.String("api_id", c.UUID), slog.Any("error", err))
+		}
 	}
 
 	// Generate initial xDS snapshot
@@ -574,6 +657,11 @@ func main() {
 		log.Warn("Failed to generate initial xDS snapshot", slog.Any("error", err))
 	}
 	cancel()
+
+	// Switch to live reads only after the initial snapshot and before
+	// starting any server or retry worker that could use the registry.
+	setModelCompiler(secretVault)
+	envoyTransformers[models.KindModelEndpoint] = transformerRegistry
 
 	// Create channels to detect when router and policy engine first connect
 	routerConnected := make(chan struct{})
@@ -734,8 +822,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	apiSvc := utils.NewAPIDeploymentService(configStore, db, snapshotManager, validator, &cfg.Router, eventHubInstance, gatewayID, secretsService, sharedHTTPClient)
-	mcpSvc := utils.NewMCPDeploymentService(configStore, db, snapshotManager, policyManager, policyValidator, eventHubInstance, gatewayID, secretsService, policyVersionResolver)
+	apiSvc := utils.NewAPIDeploymentService(configStore, db, snapshotManager, validator, &cfg.Router, eventHubInstance, gatewayID, secretVault, sharedHTTPClient)
+	mcpSvc := utils.NewMCPDeploymentService(configStore, db, snapshotManager, policyManager, policyValidator, eventHubInstance, gatewayID, secretVault, policyVersionResolver)
 	llmSvc := utils.NewLLMDeploymentService(configStore, db, snapshotManager, lazyResourceXDSManager, templateDefinitions,
 		apiSvc, &cfg.Router, policyVersionResolver, policyValidator)
 	llmSvc.SetModelsConfig(cfg.Controller.Models)
@@ -755,7 +843,7 @@ func main() {
 		templateDefinitions,
 		subscriptionSnapshotManager,
 		eventHubInstance,
-		secretsService,
+		secretVault,
 		webhooksecret.GetStoreInstance(),
 		nil,
 		sharedHTTPClient,
@@ -787,14 +875,14 @@ func main() {
 		apiSvc, apiKeyXDSManager,
 		cpClient, &cfg.Router, cfg,
 		sharedHTTPClient, config.NewParser(), validator, log,
-		eventHubInstance, secretsService,
+		eventHubInstance, secretVault,
 	)
 	agentSvc := agent.NewAgentService(
 		configStore, db, config.NewParser(),
 		config.NewAgentValidator().
 			WithPolicyValidator(config.NewPolicyValidator(policyDefinitions, nil)).
 			WithUpstreamTLSValidator(upstreamTLSValidator),
-		log, eventHubInstance, secretsService, cfg.Controller.Server.GatewayID,
+		log, eventHubInstance, secretVault, cfg.Controller.Server.GatewayID,
 	)
 	agentSvc.SetControlPlanePusher(cpClient, cfg.Controller.ControlPlane.DeploymentSyncEnabled)
 
@@ -826,7 +914,7 @@ func main() {
 		log,
 		cfg,
 		policyDefinitions,
-		secretsService,
+		secretVault,
 		policyVersionResolver,
 	)
 	if budgetUsage != nil {
@@ -837,6 +925,7 @@ func main() {
 		os.Exit(1)
 	}
 	log.Info("EventListener started for multi-replica sync")
+	evtListener.RetryDeferred(deferredConfigs)
 
 	// Provision the default model endpoint once the event listener is consuming
 	// events, so its write reaches this replica's store and snapshots the same way
@@ -869,6 +958,7 @@ func main() {
 		eventHubInstance,
 		subscriptionSnapshotManager,
 		secretsService,
+		secretVault,
 		restAPIService,
 		sharedHTTPClient,
 		agentSvc,

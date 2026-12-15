@@ -122,8 +122,72 @@ spec:
             the policy engine is unavailable, where they failed before. Attaching a
             policy to a route sends it back through the engine.
 
+        - keys:
+            - key: controller.vault.resolvers
+              type: list
+              default: '[]'
+            - key: controller.vault.poll_interval
+              type: duration
+              default: '"30s"'
+            - key: controller.vault.startup_wait
+              type: duration
+              default: '"60s"'
+          action: |
+            set - only to enable OpenBao KV v2 references in the gateway or Event Gateway.
+            Give the resolver a read-only token scoped to its assigned KV paths.
+
+              [[controller.vault.resolvers]]
+              name = "customer"
+              type = "openbao"
+              address = "https://openbao.example:8200"
+
+              [controller.vault.resolvers.auth]
+              token_file = "/var/run/secrets/openbao/token"
+
+            Helm: supply only the vault TOML fragment through gateway.config_toml and
+            mount the token file in the controller.
+          detail: >-
+            Before upgrading, check Platform API secret IDs for the prefixes
+            "vault://" and "kv://". These now select an external resolver even if
+            the resolver list is empty. An old handle with either prefix could
+            select a different credential or leave a route unavailable. For each
+            match, provision the credential under an ordinary handle, update the
+            affected references and deploy them on the old gateway. Verify each
+            gateway and check revisions intended for rollback before retiring the
+            old handle. Do not put secret values in artifacts. The gateway never
+            falls back to a local value on an external read failure.
+
+            Ordinary handles keep using the encrypted database. External values
+            are read at render time and only the reference is stored. Use a
+            reachable active or forwarding endpoint because the gateway refuses
+            redirects. Set startup_wait to zero to defer external secret reads
+            until after startup. Each core controller checks unpinned entries
+            every 30 seconds. Set poll_interval to "0s" to disable external polling.
+            Management API updates refresh dependent artifacts through EventHub.
+
       # A gateway that does nothing behaves exactly as before.
       compatible:
+        - keys:
+            - key: controller.vault.resolvers.auth.approle
+              type: map
+              default: '{}'
+            - key: controller.vault.resolvers.auth.kubernetes
+              type: map
+              default: '{}'
+          action: |
+            set - only if a resolver should log in with AppRole or Kubernetes.
+            Configure one auth method for the resolver. Use a scoped read policy
+            and keep the token's default self-lookup permission. AppRole also
+            needs self-renewal permission for renewable tokens.
+
+              [controller.vault.resolvers.auth.approle]
+              role_id = "gateway-role-id"
+              secret_id_file = "/run/secrets/openbao-secret-id"
+
+            For Kubernetes, set auth.kubernetes.role and mount the projected
+            service-account token when it differs from jwt_file's default path.
+            Helm: provide the resolver through gateway.config_toml and mount the
+            Secret ID or projected token in the controller.
         - keys:
             - key: controller.server.network_security.access_control.mode
               type: string

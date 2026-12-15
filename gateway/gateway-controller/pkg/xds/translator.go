@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -73,6 +74,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 	"google.golang.org/protobuf/proto"
 	anypb "google.golang.org/protobuf/types/known/anypb"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
@@ -1073,6 +1075,11 @@ func (t *Translator) TranslateConfigs(
 		}
 		if ok {
 			rdc, transformErr := transformer.Transform(cfg)
+			if errors.Is(transformErr, vault.ErrUnavailable) {
+				// The legacy path cannot represent a model endpoint. Preserve
+				// the previous snapshot instead of dropping its routes.
+				return nil, fmt.Errorf("temporary credential failure on %s: %w", cfg.UUID, transformErr)
+			}
 			if transformErr != nil {
 				log.Error("Failed to transform config via RuntimeDeployConfig, falling back to legacy path; tls settings and the default identity are not applied on that path",
 					slog.String("id", cfg.UUID),

@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
@@ -76,6 +77,8 @@ type EventListener struct {
 	secretResolver        funcs.SecretResolver
 	policyVersionResolver utils.PolicyVersionResolver
 	webhookSecretHandler  WebhookSecretEventHandler
+	retries               *renderRetries
+	rotations             chan secretChange
 	budgetResender        BudgetResender
 
 	eventCh <-chan eventhub.Event
@@ -150,6 +153,7 @@ func NewEventListener(
 		policyValidator:       config.NewPolicyValidator(policyDefinitions, nil),
 		secretResolver:        secretResolver,
 		policyVersionResolver: policyVersionResolver,
+		retries:               newRenderRetries(),
 		ctx:                   ctx,
 		cancel:                cancel,
 	}
@@ -182,6 +186,17 @@ func (l *EventListener) Start() error {
 	}
 	l.eventCh = ch
 
+	if l.store != nil {
+		l.store.RebuildSecretUsers()
+		l.rotations = make(chan secretChange)
+		go l.watchSecrets(time.Minute, l.reconcileLocalSecrets)
+		if interval := l.systemConfig.Controller.Vault.PollInterval; interval > 0 {
+			go l.watchSecrets(interval, l.pollExternalSecrets)
+		}
+	}
+	if l.snapshotManager != nil {
+		go l.snapshotManager.RetrySecretFailures(l.ctx)
+	}
 	// Start processing goroutine
 	go l.processEvents()
 
@@ -207,6 +222,13 @@ func (l *EventListener) Stop() {
 
 // processEvents handles incoming events from the EventHub subscription
 func (l *EventListener) processEvents() {
+	// Replays share this loop with hub events, so the two never interleave. A
+	// replay is queued only once its secret store answers again (see
+	// fireRetry), so an outage keeps its reads off this loop.
+	var replays <-chan eventhub.Event
+	if l.retries != nil {
+		replays = l.retries.ch
+	}
 	for {
 		select {
 		case <-l.ctx.Done():
@@ -216,6 +238,10 @@ func (l *EventListener) processEvents() {
 				l.logger.Info("Event channel closed, stopping event processing")
 				return
 			}
+			l.processEventSafely(event)
+		case change := <-l.rotations:
+			l.refreshSecret(change)
+		case event := <-replays:
 			l.processEventSafely(event)
 		}
 	}
@@ -276,6 +302,10 @@ func (l *EventListener) handleEvent(event eventhub.Event) {
 		l.processModelEvent(event)
 	case eventhub.EventTypeModelEndpoint:
 		l.processModelEndpointEvent(event)
+	case eventhub.EventTypeSecret:
+		if event.Action == "UPDATE" && l.store != nil {
+			l.refreshSecret(secretChange{key: event.EntityID})
+		}
 	case eventhub.EventTypeWebhookSecret:
 		if l.webhookSecretHandler != nil {
 			l.webhookSecretHandler.HandleEvent(event)

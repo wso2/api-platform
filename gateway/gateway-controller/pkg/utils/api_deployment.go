@@ -43,16 +43,17 @@ import (
 
 // APIDeploymentParams contains parameters for API deployment operations
 type APIDeploymentParams struct {
-	Data          []byte        // Raw configuration data (YAML/JSON)
-	ContentType   string        // Content type for parsing
-	Kind          string        // API kind: "RestApi" or "WebSubApi"
-	APIID         string        // API ID (if provided, used for updates; if empty, generates new UUID)
-	DeploymentID  string        // Platform deployment ID (empty for gateway-api origin)
-	Origin        models.Origin // Origin of the deployment: "control_plane" or "gateway_api"
-	DeployedAt    *time.Time    // Deployment timestamp from platform event (nil for gateway-api origin)
-	CorrelationID string        // Correlation ID for tracking
-	Logger        *slog.Logger  // Logger instance
-	Actor         string        // Authenticated user, recorded in the audit log
+	Context       context.Context // Optional control-plane retry budget.
+	Data          []byte          // Raw configuration data (YAML/JSON)
+	ContentType   string          // Content type for parsing
+	Kind          string          // API kind: "RestApi" or "WebSubApi"
+	APIID         string          // API ID (if provided, used for updates; if empty, generates new UUID)
+	DeploymentID  string          // Platform deployment ID (empty for gateway-api origin)
+	Origin        models.Origin   // Origin of the deployment: "control_plane" or "gateway_api"
+	DeployedAt    *time.Time      // Deployment timestamp from platform event (nil for gateway-api origin)
+	CorrelationID string          // Correlation ID for tracking
+	Logger        *slog.Logger    // Logger instance
+	Actor         string          // Authenticated user, recorded in the audit log
 }
 
 var auditResourceTypes = map[models.ArtifactKind]string{
@@ -329,7 +330,7 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 	// Render template expressions ({{ secret "..." }}, {{ env "..." }}, {{ default ... }}, etc.)
 	// BEFORE validation so the validator sees resolved values, not raw template syntax.
 	// Configuration becomes the rendered version; SourceConfiguration stays unrendered.
-	if err := templateengine.RenderSpec(storedCfg, s.secretResolver, params.Logger); err != nil {
+	if err := templateengine.RenderSpecContext(params.Context, storedCfg, s.secretResolver, params.Logger); err != nil {
 		return nil, err
 	}
 
@@ -381,6 +382,9 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 	// Try to save/update the configuration using timestamp-guarded upsert.
 	// affected=true means the row was actually inserted or updated in the DB.
 	// affected=false means a newer version already exists (stale event — no-op).
+	if params.Context != nil && params.Context.Err() != nil {
+		return nil, params.Context.Err()
+	}
 	action := "CREATE"
 	if isUpdate {
 		action = "UPDATE"

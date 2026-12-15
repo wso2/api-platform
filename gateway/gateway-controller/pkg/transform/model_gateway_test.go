@@ -41,6 +41,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/policyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
 )
 
@@ -767,10 +768,16 @@ func TestModelGateway_ModelWithUnbuildableClusterIsLeftOut(t *testing.T) {
 }
 
 // countingSecretResolver counts how often each secret is read.
-type countingSecretResolver struct{ calls map[string]int }
+type countingSecretResolver struct {
+	calls map[string]int
+	err   error
+}
 
 func (r *countingSecretResolver) Resolve(handle string) (string, error) {
 	r.calls[handle]++
+	if r.err != nil {
+		return "", r.err
+	}
 	return "sk-" + handle, nil
 }
 
@@ -816,4 +823,8 @@ func TestModelGateway_ProviderRenderedOncePerCompile(t *testing.T) {
 	_, _, err = f.compiler.Compile(f.endpoint)
 	require.NoError(t, err)
 	assert.Equal(t, 2, resolver.calls["openai-key"], "nothing is kept between compiles")
+	resolver.err = fmt.Errorf("temporary database read error")
+	partial, _, err := f.compiler.Compile(f.endpoint)
+	require.ErrorIs(t, err, vault.ErrUnavailable)
+	require.Nil(t, partial, "a transient failure must not publish an empty catalog")
 }

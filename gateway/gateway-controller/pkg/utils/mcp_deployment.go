@@ -19,6 +19,7 @@
 package utils
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -47,6 +48,7 @@ var ErrMCPDeploymentIDMismatch = errors.New("mcp proxy deployment id mismatch")
 var ErrMCPUndeployStale = errors.New("mcp proxy undeploy skipped: newer version exists")
 
 type MCPDeploymentParams struct {
+	Context       context.Context     // Optional control-plane retry budget.
 	Data          []byte              // Raw configuration data (YAML/JSON)
 	ContentType   string              // Content type for parsing
 	ID            string              // ID (if provided, used for updates; if empty, generates new UUID)
@@ -286,6 +288,9 @@ func (s *MCPDeploymentService) DeployMCPConfiguration(params MCPDeploymentParams
 	// Save or update using timestamp-guarded upsert.
 	// affected=true means the DB row was actually inserted or updated.
 	// affected=false means a newer version already exists (stale event — no-op).
+	if params.Context != nil && params.Context.Err() != nil {
+		return nil, params.Context.Err()
+	}
 	action := "CREATE"
 	if isUpdate {
 		action = "UPDATE"
@@ -369,8 +374,8 @@ func (s *MCPDeploymentService) parseValidateAndTransform(params MCPDeploymentPar
 	// BEFORE validation so the validator sees resolved values, not raw template syntax.
 	// We render in a temp StoredConfig then cast back. The original mcpConfig (unrendered)
 	// is what callers persist as SourceConfiguration; each replica re-renders on consumption.
-	renderHolder := &models.StoredConfig{Configuration: mcpConfig}
-	if err := templateengine.RenderSpec(renderHolder, s.secretResolver, params.Logger); err != nil {
+	renderHolder := &models.StoredConfig{Configuration: mcpConfig, DesiredState: params.DesiredState}
+	if err := templateengine.RenderSpecContext(params.Context, renderHolder, s.secretResolver, params.Logger); err != nil {
 		return nil, nil, err
 	}
 	renderedMCP, ok := renderHolder.Configuration.(api.MCPProxyConfiguration)

@@ -95,9 +95,10 @@ const (
 // Publishing to the EventHub persists the event to the shared DB so any platform-api
 // replica can pick it up and deliver it to the gateway WebSocket it holds.
 type GatewayEventsService struct {
-	hub      eventhub.EventHub
-	identity *IdentityService
-	slogger  *slog.Logger
+	deploymentAckTimeout time.Duration
+	hub                  eventhub.EventHub
+	identity             *IdentityService
+	slogger              *slog.Logger
 }
 
 // NewGatewayEventsService creates a new gateway events service backed by the EventHub.
@@ -109,9 +110,24 @@ func NewGatewayEventsService(hub eventhub.EventHub, identity *IdentityService, s
 	}
 }
 
+// WithDeploymentAckTimeout includes the configured acknowledgement deadline in
+// deployment events when acknowledgement timeouts are enabled.
+func (s *GatewayEventsService) WithDeploymentAckTimeout(timeout time.Duration) *GatewayEventsService {
+	s.deploymentAckTimeout = timeout
+	return s
+}
+
+func (s *GatewayEventsService) broadcastDeployment(gatewayID, eventType string, payload any, performedAt time.Time) error {
+	var deadline string
+	if s.deploymentAckTimeout > 0 && !performedAt.IsZero() {
+		deadline = performedAt.Add(s.deploymentAckTimeout).Format(time.RFC3339Nano)
+	}
+	return s.broadcastGatewayEvent(gatewayID, "", eventType, payload, deadline)
+}
+
 // BroadcastDeploymentEvent sends an API deployment event to target gateway.
 func (s *GatewayEventsService) BroadcastDeploymentEvent(gatewayID string, deployment *model.DeploymentEvent) error {
-	return s.broadcastEvent(gatewayID, EventTypeAPIDeployed, deployment)
+	return s.broadcastDeployment(gatewayID, EventTypeAPIDeployed, deployment, deployment.PerformedAt)
 }
 
 // BroadcastUndeploymentEvent sends an API undeployment event to target gateway.
@@ -126,7 +142,10 @@ func (s *GatewayEventsService) BroadcastAPIDeletionEvent(gatewayID string, delet
 
 // BroadcastLLMProviderDeploymentEvent sends an LLM provider deployment event to target gateway.
 func (s *GatewayEventsService) BroadcastLLMProviderDeploymentEvent(gatewayID string, deployment *model.LLMProviderDeploymentEvent) error {
-	return s.broadcastEvent(gatewayID, EventTypeLLMProviderDeployed, deployment)
+	if deployment == nil {
+		return s.broadcastEvent(gatewayID, EventTypeLLMProviderDeployed, deployment)
+	}
+	return s.broadcastDeployment(gatewayID, EventTypeLLMProviderDeployed, deployment, deployment.PerformedAt)
 }
 
 // BroadcastLLMProviderUndeploymentEvent sends an LLM provider undeployment event to target gateway.
@@ -136,7 +155,10 @@ func (s *GatewayEventsService) BroadcastLLMProviderUndeploymentEvent(gatewayID s
 
 // BroadcastLLMProxyDeploymentEvent sends an LLM proxy deployment event to target gateway.
 func (s *GatewayEventsService) BroadcastLLMProxyDeploymentEvent(gatewayID string, deployment *model.LLMProxyDeploymentEvent) error {
-	return s.broadcastEvent(gatewayID, EventTypeLLMProxyDeployed, deployment)
+	if deployment == nil {
+		return s.broadcastEvent(gatewayID, EventTypeLLMProxyDeployed, deployment)
+	}
+	return s.broadcastDeployment(gatewayID, EventTypeLLMProxyDeployed, deployment, deployment.PerformedAt)
 }
 
 // BroadcastLLMProxyUndeploymentEvent sends an LLM proxy undeployment event to target gateway.
@@ -146,7 +168,10 @@ func (s *GatewayEventsService) BroadcastLLMProxyUndeploymentEvent(gatewayID stri
 
 // BroadcastMCPProxyDeploymentEvent sends an MCP proxy deployment event to target gateway.
 func (s *GatewayEventsService) BroadcastMCPProxyDeploymentEvent(gatewayID string, deployment *model.MCPProxyDeploymentEvent) error {
-	return s.broadcastEvent(gatewayID, EventTypeMCPProxyDeployed, deployment)
+	if deployment == nil {
+		return s.broadcastEvent(gatewayID, EventTypeMCPProxyDeployed, deployment)
+	}
+	return s.broadcastDeployment(gatewayID, EventTypeMCPProxyDeployed, deployment, deployment.PerformedAt)
 }
 
 // BroadcastMCPProxyUndeploymentEvent sends an MCP proxy undeployment event to target gateway.
@@ -162,7 +187,10 @@ func (s *GatewayEventsService) BroadcastMCPProxyDeletionEvent(gatewayID string, 
 // BroadcastAgentDeploymentEvent sends an Agent proxy deployment event to target gateway.
 // Restoring a deployment sends the same event.
 func (s *GatewayEventsService) BroadcastAgentDeploymentEvent(gatewayID string, deployment *model.AgentDeploymentEvent) error {
-	return s.broadcastEvent(gatewayID, EventTypeAgentDeployed, deployment)
+	if deployment == nil {
+		return s.broadcastEvent(gatewayID, EventTypeAgentDeployed, deployment)
+	}
+	return s.broadcastDeployment(gatewayID, EventTypeAgentDeployed, deployment, deployment.PerformedAt)
 }
 
 // BroadcastAgentUndeploymentEvent sends an Agent proxy undeployment event to target gateway.
@@ -207,7 +235,10 @@ func (s *GatewayEventsService) BroadcastWebBrokerAPIDeletionEvent(gatewayID stri
 
 // BroadcastGraphQLAPIDeploymentEvent sends a GraphQL API deployment event to target gateway.
 func (s *GatewayEventsService) BroadcastGraphQLAPIDeploymentEvent(gatewayID string, deployment *model.GraphQLAPIDeploymentEvent) error {
-	return s.broadcastEvent(gatewayID, EventTypeGraphQLAPIDeployed, deployment)
+	if deployment == nil {
+		return s.broadcastEvent(gatewayID, EventTypeGraphQLAPIDeployed, deployment)
+	}
+	return s.broadcastDeployment(gatewayID, EventTypeGraphQLAPIDeployed, deployment, deployment.PerformedAt)
 }
 
 // BroadcastGraphQLAPIUndeploymentEvent sends a GraphQL API undeployment event to target gateway.
@@ -359,6 +390,10 @@ func (s *GatewayEventsService) broadcastEvent(gatewayID, eventType string, paylo
 // never reach the data plane. An empty userId is left empty (no actor to resolve), not
 // turned into constants.DeletedUser.
 func (s *GatewayEventsService) broadcastEventWithUserID(gatewayID, userId, eventType string, payload interface{}) error {
+	return s.broadcastGatewayEvent(gatewayID, userId, eventType, payload, "")
+}
+
+func (s *GatewayEventsService) broadcastGatewayEvent(gatewayID, userId, eventType string, payload any, ackDeadline string) error {
 	correlationID := uuid.New().String()
 
 	if payload == nil {
@@ -387,6 +422,7 @@ func (s *GatewayEventsService) broadcastEventWithUserID(gatewayID, userId, event
 		Timestamp:     time.Now().Format(time.RFC3339),
 		CorrelationID: correlationID,
 		UserId:        resolvedUserId,
+		AckDeadline:   ackDeadline,
 	}
 
 	eventJSON, err := json.Marshal(eventDTO)

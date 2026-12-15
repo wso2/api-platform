@@ -19,6 +19,7 @@
 package templateengine
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -30,6 +31,7 @@ import (
 	"github.com/wso2/api-platform/common/redact"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
 // RenderResult holds the rendered config and the tracker with resolved secret values.
@@ -77,6 +79,70 @@ func SetPostRenderCheck(check PostRenderCheck) {
 	postRenderCheck.Store(&check)
 }
 
+type scopedSecretResolver struct {
+	ctx context.Context
+	get func(context.Context, string) (string, error)
+}
+
+func (r scopedSecretResolver) Resolve(reference string) (string, error) {
+	return r.get(r.ctx, reference)
+}
+
+// RenderSpecContext bounds secret reads by the deployment's context when the
+// resolver supports contextual reads.
+func RenderSpecContext(ctx context.Context, cfg *models.StoredConfig, resolver funcs.SecretResolver, logger *slog.Logger) error {
+	if ctx == nil {
+		return RenderSpec(cfg, resolver, logger)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if tracked, ok := resolver.(interface {
+		GetTracked(context.Context, string) (string, string, string, error)
+	}); ok {
+		resolver = scopedTrackedResolver{SecretResolver: resolver, ctx: ctx, get: tracked.GetTracked}
+	} else if contextual, ok := resolver.(interface {
+		Get(context.Context, string) (string, error)
+	}); ok {
+		resolver = scopedSecretResolver{ctx: ctx, get: contextual.Get}
+	}
+	return RenderSpec(cfg, resolver, logger)
+}
+
+type scopedTrackedResolver struct {
+	funcs.SecretResolver
+	ctx context.Context
+	get func(context.Context, string) (string, string, string, error)
+}
+
+func (r scopedTrackedResolver) ResolveTracked(reference string) (string, string, string, error) {
+	return r.get(r.ctx, reference)
+}
+
+type trackedResolver interface {
+	ResolveTracked(string) (value, key, revision string, err error)
+}
+
+type renderDependencies struct {
+	resolver  trackedResolver
+	revisions map[string]string
+}
+
+func (d *renderDependencies) Resolve(reference string) (string, error) {
+	value, key, revision, err := d.resolver.ResolveTracked(reference)
+	if err == nil && key != "" {
+		if d.revisions == nil {
+			d.revisions = make(map[string]string)
+		}
+		if previous, ok := d.revisions[key]; ok && previous != revision {
+			// Never publish two fields from different revisions of one entry.
+			return "", fmt.Errorf("%w: secret changed during rendering", vault.ErrUnavailable)
+		}
+		d.revisions[key] = revision
+	}
+	return value, err
+}
+
 // RenderSpec renders template expressions in the spec of a StoredConfig.
 // It renders cfg.Configuration in place, leaving cfg.SourceConfiguration untouched (as stored in DB).
 // cfg.SensitiveValues is populated with tracked resolved secret values for redaction.
@@ -91,17 +157,33 @@ func RenderSpec(cfg *models.StoredConfig, secretResolver funcs.SecretResolver, l
 		return nil
 	}
 
+	// An artifact being taken offline gets no route, so it needs no secret
+	// values. Reading them anyway would make undeploying depend on the secret
+	// store being reachable and the secret still existing.
+	if cfg.DesiredState == models.StateUndeployed {
+		secretResolver = &undeployedSecretResolver{}
+	}
+
+	var deps renderDependencies
+	if resolver, ok := secretResolver.(trackedResolver); ok {
+		deps.resolver = resolver
+		secretResolver = &deps
+	}
 	renderResult, err := renderSpec(cfg.Configuration, secretResolver, logger)
 	if err != nil {
 		return &RenderError{Cause: fmt.Errorf("failed to render config %q (kind=%s): %w", cfg.Handle, cfg.Kind, err)}
 	}
 
-	if check := postRenderCheck.Load(); check != nil {
+	// The post-render check guards destinations a route will dial. An
+	// undeployed artifact gets no route, and its secret-derived fields hold
+	// only the placeholder.
+	if check := postRenderCheck.Load(); check != nil && cfg.DesiredState != models.StateUndeployed {
 		if err := (*check)(cfg.Kind, renderResult.Config); err != nil {
 			return &RenderError{Cause: fmt.Errorf("config %q (kind=%s) was refused: %w", cfg.Handle, cfg.Kind, err)}
 		}
 	}
 
+	cfg.SecretRevisions = deps.revisions
 	cfg.Configuration = renderResult.Config
 	cfg.SensitiveValues = renderResult.Tracker.Values()
 	return nil
@@ -144,7 +226,8 @@ func renderSpec(config any, secretResolver funcs.SecretResolver, logger *slog.Lo
 	funcMap := funcs.BuildFuncMap(deps)
 
 	// Walk the spec value recursively, rendering template expressions in string values.
-	renderedSpec, err := renderValue(specVal, funcMap)
+	undeployed, _ := secretResolver.(*undeployedSecretResolver)
+	renderedSpec, err := renderValue(specVal, funcMap, undeployed)
 	if err != nil {
 		return nil, fmt.Errorf("failed to render spec templates: %w", err)
 	}
@@ -179,7 +262,7 @@ func renderSpec(config any, secretResolver funcs.SecretResolver, logger *slog.Lo
 // render would require every template function to JSON-escape its output,
 // which breaks function chaining (e.g. {{ secret "X" | upper }}) because
 // intermediate functions would double-escape already-escaped input.
-func renderValue(val any, funcMap template.FuncMap) (any, error) {
+func renderValue(val any, funcMap template.FuncMap, undeployed *undeployedSecretResolver) (any, error) {
 	switch v := val.(type) {
 	case string:
 		if !strings.Contains(v, "{{") {
@@ -194,9 +277,28 @@ func renderValue(val any, funcMap template.FuncMap) (any, error) {
 	case map[string]any:
 		result := make(map[string]any, len(v))
 		for key, child := range v {
-			rendered, err := renderValue(child, funcMap)
+			reads := 0
+			if undeployed != nil {
+				reads = undeployed.reads
+			}
+			rendered, err := renderValue(child, funcMap, undeployed)
 			if err != nil {
 				return nil, fmt.Errorf("field %q: %w", key, err)
+			}
+			// On undeploy, replace the whole secret-dependent URL. Inserting
+			// a placeholder into a fragment such as the port can make a
+			// previously valid URL fail validation and block undeploying.
+			if _, isString := child.(string); isString && undeployed != nil && undeployed.reads > reads {
+				// Validate the structure of an inactive artifact without
+				// interpreting a URL placeholder as a context or version.
+				switch key {
+				case "url":
+					rendered = UndeployedSecretPlaceholder
+				case "context":
+					rendered = "/undeployed"
+				case "version":
+					rendered = "v1.0.0"
+				}
 			}
 			result[key] = rendered
 		}
@@ -205,7 +307,7 @@ func renderValue(val any, funcMap template.FuncMap) (any, error) {
 	case []any:
 		result := make([]any, len(v))
 		for i, child := range v {
-			rendered, err := renderValue(child, funcMap)
+			rendered, err := renderValue(child, funcMap, undeployed)
 			if err != nil {
 				return nil, fmt.Errorf("index %d: %w", i, err)
 			}
@@ -217,4 +319,17 @@ func renderValue(val any, funcMap template.FuncMap) (any, error) {
 		// Numbers, booleans, nil — return as-is.
 		return val, nil
 	}
+}
+
+// UndeployedSecretPlaceholder stands in for every {{ secret }} value while an
+// artifact is rendered in the undeployed state. It is an http URL on the
+// reserved .invalid domain, so an undeployed artifact whose upstream URL comes
+// from a secret still passes the scheme and host checks of the validators.
+const UndeployedSecretPlaceholder = "http://undeployed-secret-not-resolved.invalid"
+
+type undeployedSecretResolver struct{ reads int }
+
+func (r *undeployedSecretResolver) Resolve(string) (string, error) {
+	r.reads++
+	return UndeployedSecretPlaceholder, nil
 }
