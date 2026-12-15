@@ -38,7 +38,7 @@
 //
 // # Kinds of data
 //
-// Every State offers three kinds of data:
+// Every State offers four kinds of data:
 //
 //   - The object cache (State.Objects) holds live Go values in replica memory,
 //     never serialized and never sent outside the replica. GetOrLoad runs one load
@@ -48,9 +48,14 @@
 //     offers SetIfAbsent for exclusive leases. It keeps its own copy of every value
 //     it stores and returns a copy on every read. In redis mode it is shared by
 //     every replica of the gateway.
-//   - Counters (State.Counters) count within fixed windows aligned with
-//     time.Truncate, either strictly (every increment applied at once) or batched
-//     (increments accumulated locally and flushed at a fixed interval).
+//   - Counters (State.Counters) count whole amounts within a window: a fixed
+//     window aligned with time.Truncate (Window{Size: d}) or a calendar day, week,
+//     month or year in UTC or an IANA time zone (Calendar). They count either
+//     strictly (every increment applied at once) or batched (increments accumulated
+//     locally and flushed at a fixed interval), and IncrByIfBelow adds only while
+//     the total stays within a limit.
+//   - Float counters (State.FloatCounters) do the same for fractional amounts,
+//     such as an estimated spend, in floating point.
 //
 // Keys are made of parts (NewKey). Each part is encoded on its own, so parts never
 // run into each other and no key can reach another state's data. Every error is,

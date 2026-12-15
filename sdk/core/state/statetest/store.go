@@ -26,6 +26,7 @@ package statetest
 import (
 	"context"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"strconv"
 	"strings"
@@ -53,16 +54,22 @@ const (
 
 // operations are the names WithError accepts: one method of one interface each.
 var operations = map[string]bool{
-	"Objects.Get":       true,
-	"Objects.Set":       true,
-	"Objects.Delete":    true,
-	"Objects.GetOrLoad": true,
-	"KV.Get":            true,
-	"KV.Set":            true,
-	"KV.Delete":         true,
-	"KV.SetIfAbsent":    true,
-	"Counters.IncrBy":   true,
-	"Counters.Get":      true,
+	"Objects.Get":                 true,
+	"Objects.Set":                 true,
+	"Objects.Delete":              true,
+	"Objects.GetOrLoad":           true,
+	"KV.Get":                      true,
+	"KV.Set":                      true,
+	"KV.Delete":                   true,
+	"KV.SetIfAbsent":              true,
+	"Counters.IncrBy":             true,
+	"Counters.Get":                true,
+	"Counters.IncrByIfBelow":      true,
+	"Counters.Reset":              true,
+	"FloatCounters.IncrBy":        true,
+	"FloatCounters.Get":           true,
+	"FloatCounters.IncrByIfBelow": true,
+	"FloatCounters.Reset":         true,
 }
 
 // Option configures a test store.
@@ -71,6 +78,7 @@ type Option func(*options)
 type options struct {
 	errs          map[string]error
 	loaderTimeout time.Duration
+	now           func() time.Time
 }
 
 // withLoaderTimeout shortens the loader timeout, so this package's tests can check
@@ -79,12 +87,20 @@ func withLoaderTimeout(d time.Duration) Option {
 	return func(o *options) { o.loaderTimeout = d }
 }
 
+// withClock makes the store read the time from now, so this package's tests can move
+// a counter across a window boundary.
+func withClock(now func() time.Time) Option {
+	return func(o *options) { o.now = now }
+}
+
 // WithError makes every call to the named operation return err, so a policy can test
 // how it handles errors the test store never produces on its own, such as
 // state.ErrFull, state.ErrEvictionLimit or state.ErrUnavailable. op names one method
 // of one interface, so a test can fail KV().Get without failing Objects().Get:
 // "Objects.Get", "Objects.Set", "Objects.Delete", "Objects.GetOrLoad", "KV.Get",
-// "KV.Set", "KV.Delete", "KV.SetIfAbsent", "Counters.IncrBy" or "Counters.Get". It
+// "KV.Set", "KV.Delete", "KV.SetIfAbsent", "Counters.IncrBy", "Counters.Get",
+// "Counters.IncrByIfBelow", "Counters.Reset", "FloatCounters.IncrBy",
+// "FloatCounters.Get", "FloatCounters.IncrByIfBelow" or "FloatCounters.Reset". It
 // applies in every state of the store. NewTestStore panics on any other name, so a
 // typo fails the test instead of injecting nothing. A later WithError for the same
 // op replaces an earlier one, and a nil err removes it.
@@ -102,7 +118,7 @@ func WithError(op string, err error) Option {
 }
 
 // NewTestStore returns an in-memory store: key-value with TTL and set-if-absent,
-// counters, and an object cache with coalesced GetOrLoad. It has no shards, quotas,
+// whole-amount and float counters, and an object cache with coalesced GetOrLoad. It has no shards, quotas,
 // eviction, Redis or metrics, so it never returns state.ErrFull or
 // state.ErrEvictionLimit by itself. Every shared state is granted read-write, and
 // Degraded is always false. It follows the real store's copy rules: KV Set and
@@ -111,16 +127,17 @@ func WithError(op string, err error) Option {
 // store does, and applies the Policy Engine's default limits: a TTL <= 0 means 1
 // hour, a TTL above 24 hours is clamped to 24 hours, a value above 64 KB returns
 // state.ErrValueTooLarge, and a loader that runs past 5 seconds gives
-// state.ErrLoadTimeout. Expired entries are removed when they are next read or
-// written.
+// state.ErrLoadTimeout. Counters follow the real store's window, identity and amount
+// rules, through state.Window's Validate, Identity and Bounds; Strict and Batched
+// behave the same. Expired entries are removed when they are next read or written.
 func NewTestStore(opts ...Option) state.Store {
-	o := options{errs: make(map[string]error), loaderTimeout: defaultLoaderTimeout}
+	o := options{errs: make(map[string]error), loaderTimeout: defaultLoaderTimeout, now: time.Now}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&o)
 		}
 	}
-	s := &store{errs: o.errs, loaderTimeout: o.loaderTimeout, shared: make(map[string]*testState)}
+	s := &store{errs: o.errs, loaderTimeout: o.loaderTimeout, now: o.now, shared: make(map[string]*testState)}
 	s.private = newTestState(s)
 	return s
 }
@@ -129,6 +146,7 @@ func NewTestStore(opts ...Option) state.Store {
 type store struct {
 	errs          map[string]error // read-only after NewTestStore
 	loaderTimeout time.Duration
+	now           func() time.Time
 
 	mu      sync.Mutex
 	private *testState
@@ -165,8 +183,12 @@ type objEntry struct {
 	expires time.Time
 }
 
+// counterEntry is one counter's window. A whole-amount counter uses total and a float
+// counter ftotal; the amount kind is part of the map key, so one entry never holds
+// both.
 type counterEntry struct {
 	total   int64
+	ftotal  float64
 	expires time.Time
 }
 
@@ -200,6 +222,9 @@ func newTestState(s *store) *testState {
 func (t *testState) Objects() state.ObjectCache { return (*objectCache)(t) }
 func (t *testState) KV() state.KeyValue         { return (*keyValue)(t) }
 func (t *testState) Counters() state.Counters   { return (*counters)(t) }
+func (t *testState) FloatCounters() state.FloatCounters {
+	return (*floatCounters)(t)
+}
 
 // encode validates key and returns a map key that keeps its parts apart: each part
 // is length-prefixed, so no two different keys share an encoding.
@@ -218,7 +243,7 @@ func encode(key state.Key) (string, error) {
 
 // expiry returns when an entry written now with opts expires: a TTL <= 0 gets
 // defaultTTL, one above maxTTL is clamped, then a random 0..jitter is added.
-func expiry(opts []state.EntryOption) time.Time {
+func (s *store) expiry(opts []state.EntryOption) time.Time {
 	o := state.ResolveOptions(opts...)
 	ttl := o.TTL
 	if ttl <= 0 {
@@ -228,10 +253,10 @@ func expiry(opts []state.EntryOption) time.Time {
 	if o.Jitter > 0 {
 		ttl += rand.N(o.Jitter + 1)
 	}
-	return time.Now().Add(ttl)
+	return s.now().Add(ttl)
 }
 
-func live(expires time.Time) bool { return time.Now().Before(expires) }
+func (s *store) live(expires time.Time) bool { return s.now().Before(expires) }
 
 // objectCache is a testState's state.ObjectCache.
 type objectCache testState
@@ -250,7 +275,7 @@ func (c *objectCache) Get(_ context.Context, key state.Key) (any, bool, error) {
 	if !ok {
 		return nil, false, nil
 	}
-	if !live(e.expires) {
+	if !c.s.live(e.expires) {
 		delete(c.objects, k)
 		return nil, false, nil
 	}
@@ -267,7 +292,7 @@ func (c *objectCache) Set(_ context.Context, key state.Key, value any, opts ...s
 	}
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
-	c.objects[k] = objEntry{value: value, expires: expiry(opts)}
+	c.objects[k] = objEntry{value: value, expires: c.s.expiry(opts)}
 	return nil
 }
 
@@ -301,7 +326,7 @@ func (c *objectCache) GetOrLoad(ctx context.Context, key state.Key, fn state.Loa
 	}
 	c.s.mu.Lock()
 	if e, ok := c.objects[k]; ok {
-		if live(e.expires) {
+		if c.s.live(e.expires) {
 			c.s.mu.Unlock()
 			return e.value, nil
 		}
@@ -368,7 +393,7 @@ func (c *objectCache) run(k string, ld *load, fn state.Loader, opts []state.Entr
 		if r.ttl != 0 {
 			opts = append(opts[:len(opts):len(opts)], state.WithTTL(r.ttl))
 		}
-		c.objects[k] = objEntry{value: r.val, expires: expiry(opts)}
+		c.objects[k] = objEntry{value: r.val, expires: c.s.expiry(opts)}
 	}
 	delete(c.loads, k)
 	c.s.mu.Unlock()
@@ -392,7 +417,7 @@ func (kv *keyValue) Get(_ context.Context, key state.Key) ([]byte, bool, error) 
 	if !ok {
 		return nil, false, nil
 	}
-	if !live(e.expires) {
+	if !kv.s.live(e.expires) {
 		delete(kv.kv, k)
 		return nil, false, nil
 	}
@@ -440,71 +465,206 @@ func (kv *keyValue) write(key state.Key, value []byte, opts []state.EntryOption,
 	kv.s.mu.Lock()
 	defer kv.s.mu.Unlock()
 	if onlyIfAbsent {
-		if e, ok := kv.kv[k]; ok && live(e.expires) {
+		if e, ok := kv.kv[k]; ok && kv.s.live(e.expires) {
 			return false, nil
 		}
 	}
-	kv.kv[k] = kvEntry{value: append([]byte{}, value...), expires: expiry(opts)}
+	kv.kv[k] = kvEntry{value: append([]byte{}, value...), expires: kv.s.expiry(opts)}
 	return true, nil
 }
+
+// Amount kinds, as in a counter's key part (data-model.md, Counter identity).
+const (
+	amountWhole = 'i'
+	amountFloat = 'f'
+)
+
+// slot is one counter's window: its map key, and when the entry for it expires.
+type slot struct {
+	key     string
+	expires time.Time
+}
+
+// counterSlot validates key and w and returns the slot of the window that contains
+// now. The map key follows the real store's layout: the key, a NUL byte, the amount
+// kind, w.Identity(), ':' and the window start, so a counter is told apart by its key,
+// window and amount kind, and never shares a map key with another counter. The rules
+// are state.Window's, never the test store's own.
+func counterSlot(key state.Key, w state.Window, amount byte, now time.Time) (slot, error) {
+	k, err := encode(key)
+	if err != nil {
+		return slot{}, err
+	}
+	if err := w.Validate(); err != nil {
+		return slot{}, err
+	}
+	start, end := w.Bounds(now)
+	return slot{
+		key: k + "\x00" + string(amount) + w.Identity() + ":" + strconv.FormatInt(start.UnixNano(), 10),
+		// A counter lives until its window ends plus a random 0 to 5 seconds,
+		// whatever maxTTL is.
+		expires: end.Add(rand.N(counterGrace + 1)),
+	}, nil
+}
+
+// entry returns the live counter for sl, or a new one when there is none. The caller
+// holds the store's mutex and stores the entry back if it changes it.
+func (t *testState) entry(sl slot, now time.Time) counterEntry {
+	e, ok := t.counters[sl.key]
+	if !ok || !now.Before(e.expires) {
+		return counterEntry{expires: sl.expires}
+	}
+	return e
+}
+
+// read returns the live counter for the window of w that contains now, or a zero
+// entry when there is none, removing it when it has expired.
+func (t *testState) read(op string, key state.Key, w state.Window, amount byte) (counterEntry, error) {
+	if err := t.s.injected(op); err != nil {
+		return counterEntry{}, err
+	}
+	now := t.s.now()
+	sl, err := counterSlot(key, w, amount, now)
+	if err != nil {
+		return counterEntry{}, err
+	}
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	e, ok := t.counters[sl.key]
+	if ok && !now.Before(e.expires) {
+		delete(t.counters, sl.key)
+		return counterEntry{}, nil
+	}
+	return e, nil
+}
+
+// update runs change on the counter for the window of w that contains now, under the
+// store's mutex, and stores the result when change reports that it changed it.
+func (t *testState) update(op string, key state.Key, w state.Window, amount byte, change func(e *counterEntry) (bool, error)) (counterEntry, error) {
+	if err := t.s.injected(op); err != nil {
+		return counterEntry{}, err
+	}
+	now := t.s.now()
+	sl, err := counterSlot(key, w, amount, now)
+	if err != nil {
+		return counterEntry{}, err
+	}
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	e := t.entry(sl, now)
+	changed, err := change(&e)
+	if err != nil {
+		return counterEntry{}, err
+	}
+	if changed {
+		t.counters[sl.key] = e
+	}
+	return e, nil
+}
+
+// reset removes the counter for the window of w that contains now.
+func (t *testState) reset(op string, key state.Key, w state.Window, amount byte) error {
+	if err := t.s.injected(op); err != nil {
+		return err
+	}
+	sl, err := counterSlot(key, w, amount, t.s.now())
+	if err != nil {
+		return err
+	}
+	t.s.mu.Lock()
+	defer t.s.mu.Unlock()
+	delete(t.counters, sl.key)
+	return nil
+}
+
+// addInt returns a + b, or false when the sum is outside the int64 range.
+func addInt(a, b int64) (int64, bool) {
+	sum := a + b
+	if (b > 0 && sum < a) || (b < 0 && sum > a) {
+		return 0, false
+	}
+	return sum, true
+}
+
+func finite(f float64) bool { return !math.IsNaN(f) && !math.IsInf(f, 0) }
 
 // counters is a testState's state.Counters. Strict and Batched behave the same.
 type counters testState
 
-// windowKey returns the counter's key for the window of size w that contains now,
-// aligned with time.Truncate as the real store aligns it.
-func windowKey(key state.Key, w state.Window, now time.Time) (string, time.Time, error) {
-	k, err := encode(key)
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	if w.Size <= 0 {
-		return "", time.Time{}, fmt.Errorf("%w: the counter window must be positive", state.ErrInvalidKey)
-	}
-	start := now.Truncate(w.Size)
-	return k + "\x00" + strconv.FormatInt(start.UnixNano(), 10), start, nil
-}
-
 func (c *counters) IncrBy(_ context.Context, key state.Key, w state.Window, n int64, _ state.Consistency) (int64, error) {
-	if err := c.s.injected("Counters.IncrBy"); err != nil {
-		return 0, err
-	}
-	now := time.Now()
-	k, start, err := windowKey(key, w, now)
-	if err != nil {
-		return 0, err
-	}
-	c.s.mu.Lock()
-	defer c.s.mu.Unlock()
-	e, ok := c.counters[k]
-	if !ok || !now.Before(e.expires) {
-		// A counter lives until its window ends plus a random 0 to 5 seconds,
-		// whatever maxTTL is.
-		e = counterEntry{expires: start.Add(w.Size + rand.N(counterGrace+1))}
-	}
-	e.total += n
-	c.counters[k] = e
-	return e.total, nil
+	e, err := (*testState)(c).update("Counters.IncrBy", key, w, amountWhole, func(e *counterEntry) (bool, error) {
+		sum, ok := addInt(e.total, n)
+		if !ok {
+			return false, state.ErrOverflow
+		}
+		e.total = sum
+		return true, nil
+	})
+	return e.total, err
 }
 
 func (c *counters) Get(_ context.Context, key state.Key, w state.Window, _ state.Consistency) (int64, error) {
-	if err := c.s.injected("Counters.Get"); err != nil {
-		return 0, err
-	}
-	now := time.Now()
-	k, _, err := windowKey(key, w, now)
-	if err != nil {
-		return 0, err
-	}
-	c.s.mu.Lock()
-	defer c.s.mu.Unlock()
-	e, ok := c.counters[k]
-	if !ok {
-		return 0, nil
-	}
-	if !now.Before(e.expires) {
-		delete(c.counters, k)
-		return 0, nil
-	}
-	return e.total, nil
+	e, err := (*testState)(c).read("Counters.Get", key, w, amountWhole)
+	return e.total, err
+}
+
+func (c *counters) IncrByIfBelow(_ context.Context, key state.Key, w state.Window, n, limit int64) (int64, bool, error) {
+	added := false
+	e, err := (*testState)(c).update("Counters.IncrByIfBelow", key, w, amountWhole, func(e *counterEntry) (bool, error) {
+		if n <= 0 {
+			return false, fmt.Errorf("%w: the amount must be greater than zero", state.ErrInvalidAmount)
+		}
+		// A sum past the int64 range is past every limit.
+		if sum, ok := addInt(e.total, n); ok && sum <= limit {
+			e.total, added = sum, true
+		}
+		return added, nil
+	})
+	return e.total, added, err
+}
+
+func (c *counters) Reset(_ context.Context, key state.Key, w state.Window) error {
+	return (*testState)(c).reset("Counters.Reset", key, w, amountWhole)
+}
+
+// floatCounters is a testState's state.FloatCounters. Strict and Batched behave the
+// same.
+type floatCounters testState
+
+func (c *floatCounters) IncrBy(_ context.Context, key state.Key, w state.Window, n float64, _ state.Consistency) (float64, error) {
+	e, err := (*testState)(c).update("FloatCounters.IncrBy", key, w, amountFloat, func(e *counterEntry) (bool, error) {
+		if !finite(n) {
+			return false, fmt.Errorf("%w: the amount must be a finite number", state.ErrInvalidAmount)
+		}
+		sum := e.ftotal + n
+		if !finite(sum) {
+			return false, fmt.Errorf("%w: the total would not be a finite number", state.ErrInvalidAmount)
+		}
+		e.ftotal = sum
+		return true, nil
+	})
+	return e.ftotal, err
+}
+
+func (c *floatCounters) Get(_ context.Context, key state.Key, w state.Window, _ state.Consistency) (float64, error) {
+	e, err := (*testState)(c).read("FloatCounters.Get", key, w, amountFloat)
+	return e.ftotal, err
+}
+
+func (c *floatCounters) IncrByIfBelow(_ context.Context, key state.Key, w state.Window, n, limit float64) (float64, bool, error) {
+	added := false
+	e, err := (*testState)(c).update("FloatCounters.IncrByIfBelow", key, w, amountFloat, func(e *counterEntry) (bool, error) {
+		if !finite(n) || n <= 0 || !finite(limit) {
+			return false, fmt.Errorf("%w: the amount must be a finite number greater than zero and the limit finite", state.ErrInvalidAmount)
+		}
+		if sum := e.ftotal + n; finite(sum) && sum <= limit {
+			e.ftotal, added = sum, true
+		}
+		return added, nil
+	})
+	return e.ftotal, added, err
+}
+
+func (c *floatCounters) Reset(_ context.Context, key state.Key, w state.Window) error {
+	return (*testState)(c).reset("FloatCounters.Reset", key, w, amountFloat)
 }

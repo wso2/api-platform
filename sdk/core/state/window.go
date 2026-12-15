@@ -1,0 +1,204 @@
+/*
+ *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ *
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
+ *
+ *  http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ *
+ */
+
+package state
+
+import (
+	"fmt"
+	"strconv"
+	"time"
+)
+
+// Window is the period a counter covers. Window{Size: d} is a fixed window, aligned
+// with time.Truncate: windows start at whole multiples of d counted from 00:00 UTC on
+// 1 January of year 1. A size that divides a day therefore starts at a multiple of
+// the size after midnight UTC (a one-minute window on the minute, a 90-second window
+// at 00:00:00, 00:01:30 and so on), and a 168-hour window starts on Monday at 00:00
+// UTC. Calendar returns a calendar window. The zero Window is invalid.
+type Window struct {
+	// Size is a fixed window's length. It must be zero in a calendar window.
+	Size time.Duration
+
+	// period is a calendar window's period; zero in a fixed window.
+	period Period
+	// zone is the name of a calendar window's zone, and loc the zone the store loaded
+	// by that name, never the caller's location. loc is nil when Calendar refused it.
+	zone string
+	loc  *time.Location
+}
+
+// Period is a calendar period for Calendar.
+type Period int
+
+const (
+	// Day starts at midnight.
+	Day Period = iota + 1
+	// Week starts on Monday at midnight, as in ISO 8601.
+	Week
+	// Month starts at midnight on the 1st.
+	Month
+	// Year starts at midnight on 1 January.
+	Year
+)
+
+// letter returns the period's letter in a window's identity, or 0 for an unknown
+// period.
+func (p Period) letter() byte {
+	switch p {
+	case Day:
+		return 'd'
+	case Week:
+		return 'w'
+	case Month:
+		return 'm'
+	case Year:
+		return 'y'
+	}
+	return 0
+}
+
+// Calendar returns a window that starts at the beginning of each calendar period in
+// loc (nil means UTC): midnight for a day, Monday midnight for a week, the 1st for a
+// month, 1 January for a year. Its length follows the calendar, including months of
+// 28 to 31 days and days of 23 or 25 hours when daylight saving time changes.
+//
+// loc must be nil, time.UTC, or a zone named in the IANA time zone database, such as
+// time.LoadLocation("Asia/Colombo"). The store uses only loc's name and looks the
+// zone up again by that name with time.LoadLocation, from the zone data built into
+// the Policy Engine, so every replica computes the same window. time.Local is
+// refused, because its meaning depends on each machine's configuration, and so is any
+// name the database doesn't hold, including a time.FixedZone name and an empty name
+// on any location but time.UTC. Calendar resolves the name when it is called; a
+// window it couldn't resolve fails Validate, and a counter call with it returns
+// ErrInvalidWindow.
+func Calendar(p Period, loc *time.Location) Window {
+	w := Window{period: p}
+	if loc == nil || loc == time.UTC {
+		w.zone, w.loc = "UTC", time.UTC
+		return w
+	}
+	w.zone = loc.String()
+	if loc == time.Local || w.zone == "" || w.zone == "Local" {
+		return w // refused: loc stays nil
+	}
+	resolved, err := time.LoadLocation(w.zone)
+	if err != nil || resolved == time.Local {
+		return w
+	}
+	w.loc = resolved
+	return w
+}
+
+// Validate reports whether w is a usable window, returning an error matching
+// ErrInvalidWindow if it is the zero Window, a fixed window whose size is zero or
+// negative, a calendar window with an unknown period or with a non-zero Size, or a
+// calendar window whose zone Calendar refused. Every implementation (the store's
+// tiers and statetest) calls it, so the rules live in one place. The error names
+// neither the zone nor any key.
+func (w Window) Validate() error {
+	if w.period == 0 {
+		if w.Size <= 0 {
+			return fmt.Errorf("%w: a fixed window's size must be positive", ErrInvalidWindow)
+		}
+		return nil
+	}
+	if w.period.letter() == 0 {
+		return fmt.Errorf("%w: unknown calendar period", ErrInvalidWindow)
+	}
+	if w.Size != 0 {
+		return fmt.Errorf("%w: a calendar window has no size", ErrInvalidWindow)
+	}
+	if w.loc == nil {
+		return fmt.Errorf("%w: the calendar window's time zone must be UTC or an IANA zone name, not the machine's local zone", ErrInvalidWindow)
+	}
+	return nil
+}
+
+// Identity returns the window's identity, the part of a counter's key that tells two
+// windows on one key apart (data-model.md, Counter identity): "F" and the size in
+// nanoseconds for a fixed window, or "C", the period letter (d, w, m, y) and the zone
+// name for a calendar window, for example "F60000000000" or "CmAsia/Colombo". It is
+// "" for a window that fails Validate. The format is part of the stored key layout:
+// it changes only together with the key format version, with the upgrade path stated
+// in the release notes, because replicas that disagree on it would count one counter
+// under two keys during a rolling upgrade.
+func (w Window) Identity() string {
+	if w.Validate() != nil {
+		return ""
+	}
+	if w.period == 0 {
+		return "F" + strconv.FormatInt(int64(w.Size), 10)
+	}
+	return "C" + string(w.period.letter()) + w.zone
+}
+
+// Bounds returns the start and end of the window that contains t, computed in the
+// zone Calendar resolved: start <= t < end. For a window that fails Validate it
+// returns two zero times.
+func (w Window) Bounds(t time.Time) (start, end time.Time) {
+	if w.Validate() != nil {
+		return time.Time{}, time.Time{}
+	}
+	if w.period == 0 {
+		start = t.Truncate(w.Size)
+		return start, start.Add(w.Size)
+	}
+
+	// The period's first day, in the zone's calendar, then the start of that period
+	// and of the next. Both come from time.Date in the zone, so a period's end is
+	// always the next period's start, whatever daylight saving time does.
+	lt := t.In(w.loc)
+	y, m, d := lt.Date()
+	switch w.period {
+	case Day:
+	case Week:
+		d -= (int(lt.Weekday()) + 6) % 7 // days since Monday
+	case Month:
+		d = 1
+	case Year:
+		m, d = time.January, 1
+	}
+	at := func(n int) time.Time { return w.periodStart(y, m, d, n) }
+	start, end = at(0), at(1)
+
+	// Where a zone's clocks go back at midnight, time.Date may choose the later of two
+	// midnights, after t. Where they skip midnight, it may choose a time before the
+	// day. Step to the period that holds t.
+	for i := -1; t.Before(start); i-- {
+		start, end = at(i), start
+	}
+	for i := 2; !t.Before(end); i++ {
+		start, end = end, at(i)
+	}
+	return start, end
+}
+
+// periodStart returns the start of the nth period after the one starting on day
+// (y, m, d) in the window's zone.
+func (w Window) periodStart(y int, m time.Month, d, n int) time.Time {
+	switch w.period {
+	case Day:
+		d += n
+	case Week:
+		d += 7 * n
+	case Month:
+		m += time.Month(n)
+	case Year:
+		y += n
+	}
+	return time.Date(y, m, d, 0, 0, 0, 0, w.loc)
+}

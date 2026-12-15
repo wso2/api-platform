@@ -31,8 +31,8 @@ var (
 	ErrValueTooLarge = errors.New("state: value too large")
 
 	// ErrPermission means the policy neither owns nor lists the shared state it asked
-	// for, or it tried to write, delete, set-if-absent, increment or call the object
-	// cache's GetOrLoad where it has read-only access.
+	// for, or it tried to write, delete, set-if-absent, increment, reset a counter or
+	// call the object cache's GetOrLoad where it has read-only access.
 	ErrPermission = errors.New("state: permission denied")
 
 	// ErrFull means a single entry is larger than its state's quota or the global
@@ -58,4 +58,19 @@ var (
 	// ErrUnavailable means the distributed store is degraded and the operator chose
 	// the fail_closed failure mode. The policy decides how to respond.
 	ErrUnavailable = errors.New("state: store unavailable")
+
+	// ErrInvalidWindow means a counter's window is unusable: the zero Window, a fixed
+	// window whose size is zero or negative, an unknown calendar period, or a calendar
+	// window whose zone is time.Local or a name the IANA time zone database doesn't
+	// hold. Window.Validate returns it.
+	ErrInvalidWindow = errors.New("state: invalid counter window")
+
+	// ErrInvalidAmount means IncrByIfBelow was given an amount of zero or less, or a
+	// float counter was given an amount, or would reach a total, that isn't a finite
+	// number. Nothing changes.
+	ErrInvalidAmount = errors.New("state: invalid counter amount")
+
+	// ErrOverflow means an increment would take a whole-amount counter's total past
+	// the int64 range. Nothing changes.
+	ErrOverflow = errors.New("state: counter total out of range")
 )

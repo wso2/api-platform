@@ -47,8 +47,11 @@ type State interface {
 	Objects() ObjectCache
 	// KV returns the state's key-value store.
 	KV() KeyValue
-	// Counters returns the state's window counters.
+	// Counters returns the state's window counters of whole amounts.
 	Counters() Counters
+	// FloatCounters returns the state's window counters of fractional amounts, such
+	// as currency.
+	FloatCounters() FloatCounters
 }
 
 // ObjectCache holds live Go values in replica memory. Objects are
@@ -123,21 +126,72 @@ const (
 	Batched
 )
 
-// Window is a fixed counting window. Windows are aligned with time.Truncate, counted
-// from 00:00 UTC on 1 January of year 1: a size that divides a day starts on the
-// minute, hour or midnight UTC, and a 168-hour window starts on Monday at 00:00 UTC.
-type Window struct {
-	Size time.Duration
-}
-
-// Counters count within fixed windows. A counter lives until its
-// window ends plus a random 0 to 5 seconds, whatever the operator's maximum TTL.
+// Counters count whole amounts within windows. A counter is identified by its key,
+// its window (the size of a fixed window, or the period and time zone of a calendar
+// window) and the kind of amount it holds, so a one-minute and a one-hour window on
+// the same key never share a total, and a FloatCounters counter never shares one with
+// a Counters counter. A counter lives until its window ends plus a random 0 to 5
+// seconds, whatever the operator's maximum TTL. A policy chooses Strict or Batched on
+// each call, and both reach the same counter.
+//
+// Every method returns ErrInvalidWindow for a window that fails Window.Validate, and
+// ErrInvalidKey for a key that fails Key.Validate.
+//
+// This interface may gain methods in later releases. Only the store and statetest
+// implement it; a policy that needs a fake uses statetest.
 type Counters interface {
 	// IncrBy adds n to the counter for the window that contains now, and returns the
-	// window total as this replica knows it: exact for Strict; the last flushed total
-	// plus this replica's pending increments for Batched.
+	// window total as this replica knows it: exact for Strict; for Batched, the last
+	// flushed total plus this replica's unflushed increments. An increment that would
+	// take the total past the int64 range returns ErrOverflow and changes nothing.
 	IncrBy(ctx context.Context, key Key, w Window, n int64, c Consistency) (total int64, err error)
 
-	// Get returns the current window total, on the same basis as IncrBy.
+	// Get returns the current window total, on the same basis as IncrBy. A Strict
+	// read of a counter that is also incremented in Batched mode returns the total in
+	// the distributed store, which lacks other replicas' unflushed increments.
 	Get(ctx context.Context, key Key, w Window, c Consistency) (total int64, err error)
+
+	// IncrByIfBelow adds n only if the window total afterwards is at or below limit,
+	// as one atomic step, and reports whether it added. It is always Strict. n must be
+	// greater than zero (ErrInvalidAmount otherwise); give an amount back with IncrBy.
+	// When it doesn't add, total is the unchanged window total.
+	IncrByIfBelow(ctx context.Context, key Key, w Window, n, limit int64) (total int64, added bool, err error)
+
+	// Reset sets the current window's total to zero. It is exact for a counter used
+	// only in Strict mode. In redis mode, increments other replicas made in Batched
+	// mode up to one flush interval before the reset may still be added after it.
+	Reset(ctx context.Context, key Key, w Window) error
+}
+
+// FloatCounters has the same operations as Counters for fractional amounts. A float
+// counter and a whole-amount counter with the same key and window are two counters.
+// An amount that isn't a finite number, or an increment whose total would no longer
+// be finite, returns ErrInvalidAmount and changes nothing.
+//
+// Float counters add in floating point, so a total can differ from the exact decimal
+// sum in its last digits, and replicas that add in a different order can differ in
+// the same way. They suit totals that are estimates, such as spend checked against a
+// soft budget; count amounts that must reconcile exactly in whole sub-units with
+// Counters.
+//
+// This interface may gain methods in later releases. Only the store and statetest
+// implement it.
+type FloatCounters interface {
+	// IncrBy adds n to the counter for the window that contains now and returns the
+	// window total, on the same basis as Counters.IncrBy.
+	IncrBy(ctx context.Context, key Key, w Window, n float64, c Consistency) (total float64, err error)
+
+	// Get returns the current window total, on the same basis as Counters.Get.
+	Get(ctx context.Context, key Key, w Window, c Consistency) (total float64, err error)
+
+	// IncrByIfBelow adds n only if the window total afterwards is at or below limit,
+	// as one atomic step, and reports whether it added. It is always Strict. n must be
+	// a finite number greater than zero, and limit a finite number
+	// (ErrInvalidAmount otherwise). When it doesn't add, total is the unchanged window
+	// total.
+	IncrByIfBelow(ctx context.Context, key Key, w Window, n, limit float64) (total float64, added bool, err error)
+
+	// Reset sets the current window's total to zero, on the same terms as
+	// Counters.Reset.
+	Reset(ctx context.Context, key Key, w Window) error
 }
