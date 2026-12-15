@@ -138,17 +138,16 @@ func TestAuditServiceRecordsToTableAndOutput(t *testing.T) {
 				t.Fatalf("output line is not one JSON object: %v: %q", err, out)
 			}
 			want := map[string]any{
-				"time":           row.performedAt.Format(time.RFC3339Nano),
-				"msg":            "AUDIT",
-				"logger":         "audit",
-				"eventId":        row.id,
-				"action":         "CREATE",
-				"status":         "success",
-				"resourceType":   "rest_api",
-				"resourceId":     "res-1",
-				"actorId":        "alice-sub",
-				"orgId":          "idp-org-1",
-				"organizationId": "org-1",
+				"time":         row.performedAt.Format(time.RFC3339Nano),
+				"msg":          "AUDIT",
+				"logger":       "audit",
+				"eventId":      row.id,
+				"action":       "CREATE",
+				"status":       "success",
+				"resourceType": "rest_api",
+				"resourceId":   "res-1",
+				"actorId":      "alice-sub",
+				"orgId":        "idp-org-1",
 			}
 			if len(line) != len(want) {
 				t.Errorf("line = %v, want exactly %v", line, want)
@@ -394,8 +393,8 @@ func TestAuditServiceResolvesTheOrgReference(t *testing.T) {
 			t.Fatalf("lines = %d, want 3", len(lines))
 		}
 		for _, line := range lines {
-			if line["orgId"] != "idp-org-1" || line["organizationId"] != "org-1" {
-				t.Errorf("orgId = %v, organizationId = %v; want idp-org-1, org-1", line["orgId"], line["organizationId"])
+			if line["orgId"] != "idp-org-1" {
+				t.Errorf("orgId = %v, want idp-org-1", line["orgId"])
 			}
 		}
 		if orgs.calls != 1 {
@@ -423,9 +422,6 @@ func TestAuditServiceResolvesTheOrgReference(t *testing.T) {
 			}
 			if _, ok := lines[0]["orgId"]; ok {
 				t.Errorf("orgId = %v, want it left out", lines[0]["orgId"])
-			}
-			if lines[0]["organizationId"] != "org-1" {
-				t.Errorf("organizationId = %v, want org-1", lines[0]["organizationId"])
 			}
 			if tc.wantLog != "" && !strings.Contains(logs.String(), tc.wantLog) {
 				t.Errorf("log lacks %q:\n%s", tc.wantLog, logs)
@@ -501,15 +497,14 @@ func TestAuditServiceRecordsAccessDenied(t *testing.T) {
 		t.Errorf("time = %q is not RFC 3339: %v", ts, err)
 	}
 	want := map[string]any{
-		"msg":            "AUDIT",
-		"logger":         "audit",
-		"action":         "ACCESS_DENIED",
-		"status":         "denied",
-		"method":         "DELETE",
-		"route":          "/api/v0.9/gateways/{gatewayId}",
-		"actorId":        "alice-sub",
-		"orgId":          "idp-org-1",
-		"organizationId": "org-1",
+		"msg":     "AUDIT",
+		"logger":  "audit",
+		"action":  "ACCESS_DENIED",
+		"status":  "denied",
+		"method":  "DELETE",
+		"route":   "/api/v0.9/gateways/{gatewayId}",
+		"actorId": "alice-sub",
+		"orgId":   "idp-org-1",
 	}
 	for key, value := range want {
 		if first[key] != value {
@@ -525,10 +520,8 @@ func TestAuditServiceRecordsAccessDenied(t *testing.T) {
 	if len(lines[1]) != len(lines[0]) {
 		t.Errorf("line with a display-name claim = %v, want the same fields as one without", lines[1])
 	}
-	for _, key := range []string{"orgId", "organizationId"} {
-		if _, ok := lines[2][key]; ok {
-			t.Errorf("%s = %v, want it left out for an organization that did not resolve", key, lines[2][key])
-		}
+	if _, ok := lines[2]["orgId"]; ok {
+		t.Errorf("orgId = %v, want it left out for an organization that did not resolve", lines[2]["orgId"])
 	}
 }
 

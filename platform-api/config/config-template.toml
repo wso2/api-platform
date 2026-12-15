@@ -133,8 +133,8 @@ mask_sensitive_fields = false
 # Outputs are additive and order is irrelevant. Each line carries the standard
 # structured audit fields log collectors and SIEMs filter on: "msg":"AUDIT",
 # "logger":"audit", time, eventId (the table row's id), action, status, actorId
-# (left out when unknown), orgId (the identity provider's organization id, left
-# out when unknown) and organizationId (the platform's organization id), plus
+# (left out when unknown) and orgId (the identity provider's organization id;
+# with file-based auth, the organization's own id; left out when unknown), plus
 # resourceType and resourceId. A change is written with status "success". A
 # request the scope check refuses (the route's required scopes are missing) is
 # written with action "ACCESS_DENIED", status "denied", its method and route

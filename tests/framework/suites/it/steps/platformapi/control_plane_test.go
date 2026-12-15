@@ -2008,7 +2008,7 @@ func TestAuditExpectationMatchComparesTheListedFieldsInAnyOrder(t *testing.T) {
 func TestAuditLogRecordsKeepOnlyAuditLines(t *testing.T) {
 	logs := "───── platform-api ─────\n" +
 		`{"time":"t","level":"INFO","msg":"Platform API started"}` + "\n" +
-		`platform-api-1  | {"time":"t","msg":"AUDIT","logger":"audit","eventId":"e-1","action":"CREATE","status":"success","resourceType":"gateway_token","resourceId":"token-1","actorId":"admin","orgId":"idp-org-1","organizationId":"org-1"}` + "\n" +
+		`platform-api-1  | {"time":"t","msg":"AUDIT","logger":"audit","eventId":"e-1","action":"CREATE","status":"success","resourceType":"gateway_token","resourceId":"token-1","actorId":"admin","orgId":"idp-org-1"}` + "\n" +
 		`{"time":"t","msg":"AUDIT","logger":"other","action":"CREATE","resourceId":"token-1"}` + "\n" +
 		`{"msg":"AUDIT","logger":"audit","action":` + "\n"
 
@@ -2017,7 +2017,7 @@ func TestAuditLogRecordsKeepOnlyAuditLines(t *testing.T) {
 	require.Len(t, records, 1)
 	require.Equal(t, map[string]string{
 		"action": "CREATE", "status": "success", "resourceType": "gateway_token", "resourceId": "token-1",
-		"orgId": "idp-org-1", "organizationId": "org-1", "actorId": "admin",
+		"orgId": "idp-org-1", "actorId": "admin",
 	}, records[0])
 }
 

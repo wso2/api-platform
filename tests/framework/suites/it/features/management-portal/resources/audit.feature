@@ -37,17 +37,17 @@ Feature: Audit records of control-plane changes
       | CREATE | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 |
       | REVOKE | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 |
     And the platform-api log should have exactly these audit records for "${CTX:token}":
-      | action | status  | resourceType  | orgId                                | organizationId                       | actorId |
-      | CREATE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
-      | REVOKE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
+      | action | status  | resourceType  | orgId                                | actorId |
+      | CREATE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
+      | REVOKE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
     And the platform-api audit file should have exactly these audit records for "${CTX:token}":
-      | action | status  | resourceType  | orgId                                | organizationId                       | actorId |
-      | CREATE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
-      | REVOKE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
+      | action | status  | resourceType  | orgId                                | actorId |
+      | CREATE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
+      | REVOKE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
     And the platform-api audit receiver should have exactly these audit records for "${CTX:token}":
-      | action | status  | resourceType  | orgId                                | organizationId                       | actorId |
-      | CREATE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
-      | REVOKE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
+      | action | status  | resourceType  | orgId                                | actorId |
+      | CREATE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
+      | REVOKE | success | gateway_token | 8f3c2a1e-6d4b-4e7a-9c1f-2b5d7e9a0c31 | admin   |
 
   Scenario: Reads and rejected requests are not recorded
     Given I generate a unique resource name from "audit-gw" and store it as "gateway"

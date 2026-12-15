@@ -47,8 +47,9 @@ const (
 
 // auditFields maps each record field to the audit table column that holds it; an empty column
 // marks a field only the output lines carry. The table keeps the internal user id in
-// performed_by, which never leaves the process; the output lines show the user's subject
-// instead.
+// performed_by and the platform's organization id in organization_uuid; neither leaves the
+// process, so organizationId is read from the table only, and the output lines show the
+// user's subject and the organization reference instead.
 var auditFields = []struct{ field, column string }{
 	{"action", "action"},
 	{"status", ""},

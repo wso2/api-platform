@@ -65,22 +65,21 @@ const (
 )
 
 // auditRecordJSON is one output line. actorId is the identity provider's
-// subject. orgId is the identity provider's organization reference;
-// organizationId is the platform's own organization id.
+// subject and orgId its organization reference; the platform's own ids stay
+// in the audit table.
 type auditRecordJSON struct {
-	Time           time.Time `json:"time"`
-	Msg            string    `json:"msg"`
-	Logger         string    `json:"logger"`
-	EventID        string    `json:"eventId"`
-	Action         string    `json:"action"`
-	Status         string    `json:"status"`
-	ResourceType   string    `json:"resourceType,omitempty"`
-	ResourceID     string    `json:"resourceId,omitempty"`
-	Method         string    `json:"method,omitempty"`
-	Route          string    `json:"route,omitempty"`
-	ActorID        string    `json:"actorId,omitempty"`
-	OrgID          string    `json:"orgId,omitempty"`
-	OrganizationID string    `json:"organizationId,omitempty"`
+	Time         time.Time `json:"time"`
+	Msg          string    `json:"msg"`
+	Logger       string    `json:"logger"`
+	EventID      string    `json:"eventId"`
+	Action       string    `json:"action"`
+	Status       string    `json:"status"`
+	ResourceType string    `json:"resourceType,omitempty"`
+	ResourceID   string    `json:"resourceId,omitempty"`
+	Method       string    `json:"method,omitempty"`
+	Route        string    `json:"route,omitempty"`
+	ActorID      string    `json:"actorId,omitempty"`
+	OrgID        string    `json:"orgId,omitempty"`
 }
 
 // auditSensitiveFields are the record fields that identify a person;
@@ -203,15 +202,14 @@ func (s *AuditService) Record(action, resourceUUID, resourceType, orgUUID, perfo
 	orgRef, _ := s.idpOrgRef(orgUUID)
 	actorID := s.actorID(performedBy)
 	s.write(auditRecordJSON{
-		Time:           performedAt,
-		EventID:        id,
-		Action:         action,
-		Status:         auditStatusSuccess,
-		ResourceType:   resourceType,
-		ResourceID:     resourceUUID,
-		ActorID:        actorID,
-		OrgID:          orgRef,
-		OrganizationID: orgUUID,
+		Time:         performedAt,
+		EventID:      id,
+		Action:       action,
+		Status:       auditStatusSuccess,
+		ResourceType: resourceType,
+		ResourceID:   resourceUUID,
+		ActorID:      actorID,
+		OrgID:        orgRef,
 	})
 	return err
 }
@@ -237,11 +235,10 @@ func (s *AuditService) RecordAccessDenied(r *http.Request, route string) {
 		ActorID: actorID,
 	}
 	// The context holds the platform id once the organization resolved, else
-	// the raw claim, which is neither id and is left out.
+	// the raw claim, which is not a platform id and is left out.
 	if orgUUID, ok := middleware.GetOrganizationFromRequest(r); ok {
 		if orgRef, found := s.idpOrgRef(orgUUID); found {
 			record.OrgID = orgRef
-			record.OrganizationID = orgUUID
 		}
 	}
 	s.write(record)
