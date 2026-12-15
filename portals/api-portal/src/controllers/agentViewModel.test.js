@@ -362,6 +362,25 @@ test('AsyncAPI channels that are not maps are skipped, and message $refs resolve
     assert.deepEqual(names(v3), [['orders', ['M']]]);
 });
 
+test('AsyncAPI 3 operations that name a channel directly stay on it, even through a long $ref chain', () => {
+    const chain = {};
+    for (let i = 1; i < 7; i++) {
+        chain[`c${i}`] = { $ref: `#/components/channels/c${i + 1}` };
+    }
+    chain.c7 = { address: 'deep' };
+    const summary = asyncApiSummary({ asyncapi: '3.0.0', components: { channels: chain },
+        channels: { deep: { $ref: '#/components/channels/c1' }, flat: { address: 'flat' } },
+        operations: {
+            first: { action: 'send', summary: 'first', channel: { $ref: '#/channels/deep' } },
+            other: { action: 'send', summary: 'other', channel: { $ref: '#/channels/flat' } },
+            second: { action: 'receive', summary: 'second', channel: { $ref: '#/channels/deep' } },
+        } });
+    assert.deepEqual(summary.channels.map((c) => [c.address, c.operations.map((o) => [o.summary, o.direction])]), [
+        ['deep', [['first', 'You receive'], ['second', 'You send']]],
+        ['flat', [['other', 'You receive']]],
+    ]);
+});
+
 test('OpenID Connect shows its discovery URL, and an OAuth flow that is not a map is skipped', () => {
     const vm = buildAgentViewModel(restAgent(), openApiDef({ openapi: '3.1.0', info: { title: 't', version: '1' }, paths: {},
         components: { securitySchemes: {

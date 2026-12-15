@@ -113,15 +113,27 @@ function asyncApiSummary(doc) {
     const channels = [];
     const rawChannels = isPlainObject(doc.channels) ? doc.channels : {};
     if (v3) {
-        // Each operation is resolved once and indexed by the channel it names.
+        // Each operation is resolved once and indexed both by its literal channel $ref and by the
+        // channel it resolves to, so a long $ref chain still matches through the literal ref.
         const operationsByChannel = new Map();
-        for (const [opId, op] of Object.entries(isPlainObject(doc.operations) ? doc.operations : {})) {
-            if (!isPlainObject(op)) continue;
+        const index = (key, entry) => {
+            if (!operationsByChannel.has(key)) operationsByChannel.set(key, []);
+            operationsByChannel.get(key).push(entry);
+        };
+        Object.entries(isPlainObject(doc.operations) ? doc.operations : {}).forEach(([opId, op], order) => {
+            if (!isPlainObject(op)) return;
+            const entry = [opId, op, order];
+            if (typeof op.channel?.$ref === 'string') index(op.channel.$ref, entry);
             const target = resolveRef(doc, op.channel);
-            if (!isPlainObject(target)) continue;
-            if (!operationsByChannel.has(target)) operationsByChannel.set(target, []);
-            operationsByChannel.get(target).push([opId, op]);
-        }
+            if (isPlainObject(target)) index(target, entry);
+        });
+        const operationsFor = (key, channel) => {
+            const found = new Set([
+                ...(operationsByChannel.get(`#/channels/${key}`) || []),
+                ...(operationsByChannel.get(channel) || []),
+            ]);
+            return [...found].sort((a, b) => a[2] - b[2]);
+        };
         for (const [key, rawChannel] of Object.entries(rawChannels)) {
             const channel = resolveRef(doc, rawChannel);
             if (!isPlainObject(channel)) {
@@ -129,7 +141,7 @@ function asyncApiSummary(doc) {
             }
             const channelMessages = Object.entries(isPlainObject(channel.messages) ? channel.messages : {})
                 .map(([name, m]) => messageItem(doc, m, name)).filter(Boolean);
-            const ops = (operationsByChannel.get(channel) || []).map(([opId, op]) => {
+            const ops = operationsFor(key, channel).map(([opId, op]) => {
                 const msgs = asArray(op.messages).map((m) => messageItem(doc, m)).filter(Boolean);
                 return {
                     direction: op.action === 'receive' ? 'You send' : 'You receive',
