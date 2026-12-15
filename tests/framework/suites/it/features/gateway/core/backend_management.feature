@@ -430,6 +430,17 @@ Feature: Global backend management
     Then the response status code should be 201
     And the JSON response field "spec.endpoints[0].url" should be "http://env-{env}.testbench:3000"
 
+    # The template that a gateway with network access control refuses for its blocked domain
+    # (GWBE-009) is saved here, where no such rule applies: only access control refuses it.
+    Given I generate a unique resource name from "ep-open" and store it as "openName"
+    When I create Backend from "resources/templates/backend.yaml" with values:
+      | apiVersion           | ${CTX:backendSpecVersion}                     |
+      | name                 | ${CTX:openName}                               |
+      | spec.endpoints       | [{"url":"http://api-{key}.blocked.example"}]  |
+    Then the response status code should be 201
+    When I delete the Backend "${CTX:openName}"
+    Then the response status code should be 200
+
     # Only a custom policy can supply the key a templated Backend's host needs. An API whose own
     # upstream names it deploys with a warning, and its requests get the gateway's generic 503.
     When I create API from "resources/templates/rest-api.yaml" with values:

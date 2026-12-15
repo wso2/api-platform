@@ -32,7 +32,8 @@ Feature: Network access control for Backends
     And I generate a unique resource name from "ep-private" and store it as "backendName"
     And I generate a unique resource name from "ep-fixed" and store it as "fixedName"
 
-    # The template's fixed domain is denied by name.
+    # The template's fixed domain is denied by name. GWBE-008 saves the same template with 201 on a
+    # gateway without network access control, so only this rule refuses it here.
     When I create Backend from "resources/templates/backend.yaml" with values:
       | apiVersion           | ${CTX:backendSpecVersion}                     |
       | name                 | ${CTX:blockedName}                           |
