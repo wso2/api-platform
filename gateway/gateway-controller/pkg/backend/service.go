@@ -272,6 +272,19 @@ func (s *Service) hostRule() map[string]interface{} {
 	return s.syncer.publisher.HostRule()
 }
 
+// CatalogSize returns the encoded size of the stored Backends' records, each templated one with
+// the access control's hostname rule on it as published, and the budget writes are held to.
+// Writes never take the records over that budget, but a restart with a longer hostname rule grows
+// every templated record without one, so startup checks it again.
+func (s *Syncer) CatalogSize() (size, budget int, err error) {
+	all, err := s.db.GetAllBackends()
+	if err != nil {
+		return 0, maxBackendCatalogBytes, fmt.Errorf("reading backends to check the catalog size: %w", err)
+	}
+	size, err = catalogBytes(all, s.publisher.HostRule())
+	return size, maxBackendCatalogBytes, err
+}
+
 // catalogBytes is the encoded size of the Backends' records as the lazy-resource response carries
 // them: JSON turned into a protobuf Struct.
 func catalogBytes(backends []*models.StoredBackend, hostRule map[string]interface{}) (int, error) {

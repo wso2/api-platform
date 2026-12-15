@@ -2693,13 +2693,13 @@ func (ec *PolicyExecutionContext) noteBackendRedirect(info policyenginev1.Upstre
 	}
 }
 
-// noteHeaderBackendChoice shows a bodyless request's body policies the Backend its header
-// policies routed it to. Those body policies run inline, before the header phase is translated,
-// so without this they would still see the route's own upstream, while the body policies of a
-// request with a body see the Backend (TranslateRequestHeaderActions). An upstream definition a
-// header policy chose is already shown, by the redirect hook. A Backend that does not resolve
-// changes nothing: a body policy may still choose another target, and translation then fails
-// closed if none does.
+// noteHeaderBackendChoice shows the body policies of a bodyless request, and of a chain bound at
+// the body callback, the Backend its header policies routed it to. Those body policies run before
+// the header phase is translated, so without this they would still see the route's own upstream,
+// while the body policies of any other request with a body see the Backend
+// (TranslateRequestHeaderActions). An upstream definition a header policy chose is already shown,
+// by the redirect hook. A Backend that does not resolve changes nothing: a body policy may still
+// choose another target, and translation then fails closed if none does.
 func (ec *PolicyExecutionContext) noteHeaderBackendChoice(result *executor.RequestHeaderExecutionResult) {
 	var directive upstreamRedirectDirective
 	for _, pr := range result.Results {
