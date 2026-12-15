@@ -1,0 +1,57 @@
+name: Enforce Feature Checklist on Close
+
+# A feature issue closed as "completed" while steps in its "Steps to Verify"
+# checklist are not done (see .github/scripts/feature-checklist.js) is reopened,
+# with a comment listing what is left. This also catches the automatic close
+# when a pull request that says "Resolves #N" merges: merging the code is not
+# the end of a feature, Documentation Review and Peer Review still follow.
+#
+# Closing as "not planned" (abandoned or duplicate features) is not affected.
+on:
+  issues:
+    types: [closed]
+
+jobs:
+  enforce-checklist:
+    if: github.event.issue.state_reason == 'completed'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Reopen if verification steps are not done
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { evaluate } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/feature-checklist.js`);
+            const { owner, repo } = context.repo;
+            const issue_number = context.payload.issue.number;
+
+            const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number });
+            const result = evaluate(issue.body);
+            if (!result.hasChecklist) {
+              console.log(`#${issue_number} has no "Steps to Verify" checklist. Nothing to do.`);
+              return;
+            }
+            if (result.notDone.length === 0) {
+              console.log(`#${issue_number} has every verification step done.`);
+              return;
+            }
+
+            await github.rest.issues.update({ owner, repo, issue_number, state: 'open' });
+            await github.rest.issues.createComment({
+              owner, repo, issue_number,
+              body: [
+                'This feature was reopened because it was closed as completed while these verification steps are not done:',
+                '',
+                ...result.notDone.map(s => `- **${s.title}**${s.checked ? ` (ticked, but needs ${s.missing.join(', ')} first)` : ''}`),
+                '',
+                'Finish and tick them, then close the issue again. If the feature was dropped, close it as **not planned** instead.',
+              ].join('\n'),
+            });
+            console.log(`#${issue_number} reopened: ${result.notDone.map(s => s.title).join(', ')} not done.`);
