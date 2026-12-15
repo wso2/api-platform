@@ -262,8 +262,7 @@ func loadRuntimeConfigs(
 					if log != nil {
 						log.Warn("An external secret the stored artifact names is gone or no longer readable; holding the artifact back until the control plane sends a current revision",
 							slog.String("api_id", apiConfig.UUID),
-							slog.String("kind", apiConfig.Kind),
-							slog.Any("error", err))
+							slog.String("kind", apiConfig.Kind))
 					}
 					onHeldBack(apiConfig)
 					continue
@@ -272,8 +271,7 @@ func loadRuntimeConfigs(
 					if log != nil {
 						log.Warn("Secret store unavailable during startup load; deferring the artifact until it recovers",
 							slog.String("api_id", apiConfig.UUID),
-							slog.String("kind", apiConfig.Kind),
-							slog.Any("error", err))
+							slog.String("kind", apiConfig.Kind))
 					}
 					onUnavailable(apiConfig)
 					continue

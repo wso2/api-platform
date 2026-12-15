@@ -293,6 +293,9 @@ func (l *EventListener) applyUndeployed(cfg *models.StoredConfig, eventID string
 	}
 
 	l.updateSnapshot(cfg.UUID, eventID, "Failed to update xDS snapshot after undeploying artifact")
+	if cfg.Kind == models.KindLlmProvider {
+		l.refreshEndpointsForProvider(cfg.Handle, eventID)
+	}
 
 	if l.policyManager != nil {
 		if err := l.policyManager.DeleteAPIConfig(cfg.Kind, cfg.Handle); err != nil {

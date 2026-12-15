@@ -511,7 +511,7 @@ func main() {
 	// secret resolver renders the credentials of the providers they target.
 	transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(
 		transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
-			llmTransformer.ProviderTransformer(), secretsService)))
+			llmTransformer.ProviderTransformer(), secretVault)))
 
 	// Wire the transformer into the Envoy xDS translator so Envoy routes are built from the
 	// RuntimeDeployConfig (RDC) path — identical to how the policy engine's RouteConfig/PolicyChain

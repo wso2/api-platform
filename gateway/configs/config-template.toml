@@ -573,12 +573,11 @@ max_idle_conns = 2
 conn_max_lifetime = "30m"
 conn_max_idle_time = "5m"
 
-# No external resolver is configured by default. Configure a named resolver to use
-# a reference such as {{ secret "vault://customer/apps/openai?field=api_key" }}.
-# The resolver interprets the identifier and optional field and version parameters.
-# OpenBao reads the latest KV v2 version unless pinned with version=N. If field is
-# omitted, OpenBao reads "value". The gateway stores the reference and resolves it
-# at render time. Use a scoped read token and an active or forwarding HTTPS endpoint.
+# No external resolver is configured by default. Example reference:
+# {{ secret "vault://customer/apps/openai?field=api_key" }}.
+# OpenBao reads the latest KV v2 version unless pinned with version=N.
+# The default field is "value". The gateway stores only the reference.
+# Use a scoped read token and an active or forwarding HTTPS endpoint.
 [controller.vault]
 # Maximum startup window for external secret reads and recovery. When it expires,
 # affected artifacts are held back and retried in the background. Zero defers
