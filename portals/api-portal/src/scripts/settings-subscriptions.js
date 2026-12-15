@@ -99,20 +99,24 @@
       : '<span class="cfg-status-badge cfg-status-draft"><span class="cfg-status-dot"></span>Suspended</span>';
   }
 
+  // One kebab per row, like Manage APIs; its menu names each action in the colours of the
+  // subscriber's own buttons (Switch plan, Suspend / Resume, Unsubscribe).
   function actionsCell(s) {
     var id = esc(s.subscriptionId);
     var paidNote = 'A paid subscription is changed by its subscriber through checkout; you can unsubscribe it.';
-    var planBtn = '<button type="button" class="cfg-icon-btn cfg-sub-plan-btn" data-id="' + id + '"'
-      + (s.paid ? ' disabled title="' + esc(paidNote) + '"' : ' title="Change plan"')
-      + ' aria-label="Change plan"><i class="bi bi-arrow-left-right"></i></button>';
     var suspend = s.status === 'ACTIVE';
-    var statusBtn = '<button type="button" class="cfg-icon-btn cfg-sub-status-btn" data-id="' + id + '"'
-      + (s.paid ? ' disabled title="A paid subscription can\'t be suspended; unsubscribe it to stop it."'
-                : ' title="' + (suspend ? 'Suspend' : 'Resume') + '"')
-      + ' aria-label="' + (suspend ? 'Suspend' : 'Resume') + '"><i class="bi ' + (suspend ? 'bi-pause-circle' : 'bi-play-circle') + '"></i></button>';
-    var delBtn = s.endsAt ? '' : '<button type="button" class="cfg-icon-btn cfg-icon-btn--danger cfg-sub-delete-btn" data-id="' + id + '"'
-      + ' title="Unsubscribe" aria-label="Unsubscribe"><i class="bi bi-trash"></i></button>';
-    return '<div class="cfg-row-actions">' + planBtn + statusBtn + delBtn + '</div>';
+    var planItem = '<button type="button" role="menuitem" class="cfg-dropdown-item cfg-subs-menu-item--switch cfg-sub-plan-btn" data-id="' + id + '"'
+      + (s.paid ? ' disabled title="' + esc(paidNote) + '"' : '') + '><i class="bi bi-arrow-left-right"></i> Switch plan</button>';
+    var statusItem = '<button type="button" role="menuitem" class="cfg-dropdown-item cfg-sub-status-btn '
+      + (suspend ? 'cfg-subs-menu-item--suspend' : 'cfg-subs-menu-item--resume') + '" data-id="' + id + '"'
+      + (s.paid ? ' disabled title="A paid subscription can\'t be suspended; unsubscribe it to stop it."' : '')
+      + '><i class="bi ' + (suspend ? 'bi-pause-circle' : 'bi-play-circle') + '"></i> ' + (suspend ? 'Suspend' : 'Resume') + '</button>';
+    var delItem = s.endsAt ? '' : '<div class="cfg-dropdown-divider"></div>'
+      + '<button type="button" role="menuitem" class="cfg-dropdown-item cfg-dropdown-item--danger cfg-sub-delete-btn" data-id="' + id + '">'
+      + '<i class="bi bi-trash"></i> Unsubscribe</button>';
+    return '<button type="button" class="cfg-action-btn cfg-subs-menu-trigger" aria-label="Subscription actions"'
+      + ' aria-haspopup="menu" aria-expanded="false"><i class="bi bi-three-dots-vertical"></i></button>'
+      + '<div class="cfg-dropdown cfg-subs-menu" role="menu">' + planItem + statusItem + delItem + '</div>';
   }
 
   function row(s) {
@@ -127,11 +131,12 @@
       + '<td><div class="cfg-subs-plan">' + plan + '</div></td>'
       + '<td>' + statusCell(s) + '</td>'
       + '<td>' + esc(dateText(s.createdAt)) + '</td>'
-      + '<td>' + actionsCell(s) + '</td>'
+      + '<td class="cfg-cell-actions">' + actionsCell(s) + '</td>'
       + '</tr>';
   }
 
   function render() {
+    closeMenu();
     var shown = subs.filter(matches);
     if (loadError) {
       tbody.innerHTML = '<tr><td colspan="7" class="cfg-tbl-empty">The subscriptions couldn\'t be loaded. '
@@ -443,12 +448,54 @@
     open('cfg-sub-delete-modal');
   }
 
+  // The menu is placed against the window (position: fixed), so the table's sideways scroll
+  // cannot clip it on the last rows. It opens above the trigger when there is no room below.
+  var openMenu = null;
+  function closeMenu() {
+    if (!openMenu) return;
+    openMenu.menu.style.display = 'none';
+    openMenu.trigger.setAttribute('aria-expanded', 'false');
+    openMenu = null;
+  }
+  function toggleMenu(trigger) {
+    var menu = trigger.parentElement.querySelector('.cfg-subs-menu');
+    var wasOpen = openMenu && openMenu.menu === menu;
+    closeMenu();
+    if (wasOpen || !menu) return;
+    menu.style.display = 'flex';
+    var r = trigger.getBoundingClientRect();
+    var h = menu.offsetHeight;
+    var below = r.bottom + 4 + h <= window.innerHeight;
+    menu.style.top = (below ? r.bottom + 4 : Math.max(8, r.top - 4 - h)) + 'px';
+    menu.style.left = Math.max(8, r.right - menu.offsetWidth) + 'px';
+    trigger.setAttribute('aria-expanded', 'true');
+    openMenu = { menu: menu, trigger: trigger };
+    var first = menu.querySelector('.cfg-dropdown-item:not(:disabled)');
+    if (first) first.focus({ preventScroll: true });
+  }
+  document.addEventListener('click', function (e) {
+    if (openMenu && !openMenu.menu.contains(e.target) && !openMenu.trigger.contains(e.target)) closeMenu();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && openMenu) { var t = openMenu.trigger; closeMenu(); t.focus(); }
+  });
+  window.addEventListener('resize', closeMenu);
+  window.addEventListener('scroll', closeMenu, true);
+
   tbody.addEventListener('click', function (e) {
+    var trigger = e.target.closest('.cfg-subs-menu-trigger');
+    if (trigger) {
+      // Kept from the page-wide handler in settings-apis.js, which closes every .cfg-dropdown.
+      e.stopPropagation();
+      if (!busy) toggleMenu(trigger);
+      return;
+    }
     // No new action while one is in flight, or while its success message and reload, or its
     // error message, are showing.
     if (busy) return;
     var btn = e.target.closest('button[data-id]');
     if (!btn || btn.disabled) return;
+    closeMenu();
     var s = byId[btn.dataset.id];
     if (!s) return;
     if (btn.classList.contains('cfg-sub-plan-btn')) openPlanModal(s);
