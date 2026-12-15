@@ -51,13 +51,7 @@ from .policy import (
     StreamingResponsePolicy,
 )
 from .types import (
-    ActorInfo,
     AuthContext,
-    CallerContext,
-    CallerType,
-    Delegation,
-    caller_layer,
-    resolve_caller,
     Body,
     BodyProcessingMode,
     DownstreamContext,
@@ -83,13 +77,7 @@ from .types import (
 )
 
 __all__ = [
-    "ActorInfo",
     "AuthContext",
-    "CallerContext",
-    "CallerType",
-    "Delegation",
-    "caller_layer",
-    "resolve_caller",
     "Body",
     "BodyProcessingMode",
     "DownstreamContext",
