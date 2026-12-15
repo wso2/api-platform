@@ -391,6 +391,29 @@ func TestTemplateUpdatedEvent_DependentsUnknown_TemplateStillApplied(t *testing.
 		"no provider is re-applied when the gateway cannot tell which ones use the template")
 }
 
+func TestTemplateUpdatedEvent_DependentsUnknown_RetriedOnNextDelivery(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	deployTemplateProvider(t, h, cp)
+	fault := &templateStorageFault{listErr: errors.New("database locked")}
+	withTemplateStorageFault(h, fault)
+	updatesBefore := len(publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE"))
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAMLWith(tmplEvtHandle, "$.usage.input_tokens"))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
+	require.Len(t, publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE"), updatesBefore,
+		"precondition: the dependents could not be listed, so nothing was re-applied")
+
+	fault.listErr = nil
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
+
+	assert.Len(t, publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE"), updatesBefore+1,
+		"the next delivery of the unchanged template re-applies the provider the failed attempt missed")
+
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
+
+	assert.Len(t, publishedLLMEvents(h.hub, eventhub.EventTypeLLMProvider, "UPDATE"), updatesBefore+1,
+		"once the re-apply succeeds, an unchanged template re-applies nothing")
+}
+
 func TestTemplateDeletedEvent_LookupFails_Kept(t *testing.T) {
 	h, cp, _ := newTemplateEventsHarness(t)
 	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))

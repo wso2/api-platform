@@ -151,6 +151,20 @@ func (c *Client) refreshLLMProviderTemplate(handle, correlationID string) {
 		if result == utils.ControlPlaneTemplateUpdated {
 			c.reapplyLLMArtifactsUsingTemplate(handle, correlationID)
 		}
+	case utils.ControlPlaneTemplateUnchanged:
+		if _, pending := c.pendingTemplateReapply.Load(handle); !pending {
+			c.logger.Debug("LLM provider template from the control plane needed no change",
+				slog.String("template_handle", handle),
+				slog.String("result", string(result)),
+				slog.String("correlation_id", correlationID),
+			)
+			return
+		}
+		c.logger.Info("Retrying the re-apply of LLM artifacts built from an unchanged template",
+			slog.String("template_handle", handle),
+			slog.String("correlation_id", correlationID),
+		)
+		c.reapplyLLMArtifactsUsingTemplate(handle, correlationID)
 	default:
 		c.logger.Debug("LLM provider template from the control plane needed no change",
 			slog.String("template_handle", handle),
@@ -175,10 +189,13 @@ func llmProviderTemplateHandle(yamlData []byte) string {
 }
 
 // reapplyLLMArtifactsUsingTemplate re-applies the LLM providers and proxies built from a template that just changed.
+// When that fails the handle stays pending, so the next delivery of the template retries it; re-applying an artifact
+// again is harmless, so a retry re-applies all of them.
 func (c *Client) reapplyLLMArtifactsUsingTemplate(handle, correlationID string) {
 	reapplied, err := c.llmDeploymentService.ReapplyLLMArtifactsUsingTemplate(handle, correlationID, c.logger)
 	if err != nil {
-		c.logger.Error("Failed to re-apply the LLM artifacts built from a changed template; redeploy them to pick it up",
+		c.pendingTemplateReapply.Store(handle, struct{}{})
+		c.logger.Error("Failed to re-apply the LLM artifacts built from a changed template; the next delivery of the template retries",
 			slog.String("template_handle", handle),
 			slog.String("correlation_id", correlationID),
 			slog.Int("reapplied", reapplied),
@@ -186,6 +203,7 @@ func (c *Client) reapplyLLMArtifactsUsingTemplate(handle, correlationID string) 
 		)
 		return
 	}
+	c.pendingTemplateReapply.Delete(handle)
 	if reapplied > 0 {
 		c.logger.Info("Re-applied the LLM artifacts built from a changed template",
 			slog.String("template_handle", handle),

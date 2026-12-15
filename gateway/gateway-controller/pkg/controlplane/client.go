@@ -212,6 +212,11 @@ type Client struct {
 	// old id, undeploy) is not safe to interleave. A run takes it per API, not for the whole run,
 	// so a delete waits for the API in progress and not for the rest of the run.
 	bottomUpSyncMu fairMutex
+
+	// pendingTemplateReapply holds the handles of templates whose dependents could not be re-applied after the
+	// template changed. A later delivery of the same template retries them even though the template is unchanged.
+	// It needs no persistence: a restart re-derives every provider from the template it holds.
+	pendingTemplateReapply sync.Map
 }
 
 // NewClient creates a new control plane client

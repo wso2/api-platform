@@ -321,3 +321,50 @@ func TestUpdateTemplate_FromControlPlane_ReadOnly(t *testing.T) {
 	assert.Equal(t, "$.from.control.plane", held.Configuration.Spec.PromptTokens.Identifier)
 	assert.Empty(t, templateEvents(hub, "UPDATE"))
 }
+
+func TestDeleteTemplate_FromControlPlane_ReadOnly(t *testing.T) {
+	svc, db, hub := newControlPlaneTemplateService(t)
+	_, _, err := svc.ApplyControlPlaneLLMProviderTemplate(cpTemplate("$.from.control.plane", ""))
+	require.NoError(t, err, "precondition: a template fetched from the control plane")
+
+	_, err = svc.DeleteLLMProviderTemplate("acme-llm", "corr-delete", "admin", nil)
+
+	require.ErrorIs(t, err, ErrLLMTemplateReadOnly)
+	_, err = db.GetLLMProviderTemplateByHandle("acme-llm")
+	assert.NoError(t, err, "the management API cannot delete a template the control plane manages")
+	assert.Empty(t, templateEvents(hub, "DELETE"))
+}
+
+func TestDeleteControlPlaneTemplate_DeletesTheControlPlaneCopy(t *testing.T) {
+	svc, db, hub := newControlPlaneTemplateService(t)
+	_, _, err := svc.ApplyControlPlaneLLMProviderTemplate(cpTemplate("$.from.control.plane", ""))
+	require.NoError(t, err, "precondition: a template fetched from the control plane")
+
+	_, err = svc.DeleteControlPlaneLLMProviderTemplate("acme-llm", "corr-delete", nil)
+
+	require.NoError(t, err)
+	_, err = db.GetLLMProviderTemplateByHandle("acme-llm")
+	assert.True(t, storage.IsNotFoundError(err), "the template is deleted (got %v)", err)
+	assert.Len(t, templateEvents(hub, "DELETE"), 1)
+}
+
+func TestDeleteControlPlaneTemplate_TemplateFromAnotherOrigin_Kept(t *testing.T) {
+	svc, db, hub := newControlPlaneTemplateService(t)
+	_, err := svc.CreateLLMProviderTemplate(cpTemplate("$.hand.applied", ""))
+	require.NoError(t, err, "precondition: a template applied through the management API")
+
+	_, err = svc.DeleteControlPlaneLLMProviderTemplate("acme-llm", "corr-delete", nil)
+
+	require.ErrorIs(t, err, ErrLLMTemplateNotOwned)
+	_, err = db.GetLLMProviderTemplateByHandle("acme-llm")
+	assert.NoError(t, err, "the control plane cannot delete a template it did not send")
+	assert.Empty(t, templateEvents(hub, "DELETE"))
+}
+
+func TestDeleteControlPlaneTemplate_NotHeld(t *testing.T) {
+	svc, _, _ := newControlPlaneTemplateService(t)
+
+	_, err := svc.DeleteControlPlaneLLMProviderTemplate("acme-llm", "corr-delete", nil)
+
+	require.ErrorIs(t, err, ErrLLMTemplateNotFound)
+}

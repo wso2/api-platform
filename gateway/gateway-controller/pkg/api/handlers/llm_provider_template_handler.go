@@ -209,6 +209,13 @@ func (s *APIServer) DeleteLLMProviderTemplate(w http.ResponseWriter, r *http.Req
 			})
 			return
 		}
+		if errors.Is(err, utils.ErrLLMTemplateReadOnly) {
+			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{
+				Status:  "error",
+				Message: utils.ErrLLMTemplateReadOnly.Error(),
+			})
+			return
+		}
 		log.Error("Failed to delete LLM provider template", slog.String("id", id), slog.Any("error", err))
 		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
 			Status:  "error",

@@ -117,8 +117,8 @@ func (c *Client) handleLLMProviderTemplateDeletedEvent(event map[string]interfac
 		return
 	}
 
-	if _, err := c.llmDeploymentService.DeleteLLMProviderTemplate(handle, correlationID, "", c.logger); err != nil {
-		if errors.Is(err, utils.ErrLLMTemplateNotFound) {
+	if _, err := c.llmDeploymentService.DeleteControlPlaneLLMProviderTemplate(handle, correlationID, c.logger); err != nil {
+		if errors.Is(err, utils.ErrLLMTemplateNotFound) || errors.Is(err, utils.ErrLLMTemplateNotOwned) {
 			return
 		}
 		c.logger.Error("Failed to delete LLM provider template",

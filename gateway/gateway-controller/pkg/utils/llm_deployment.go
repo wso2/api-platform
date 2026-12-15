@@ -59,6 +59,10 @@ var (
 	// control plane. The control plane manages it, so it is read-only here.
 	ErrLLMTemplateReadOnly = errors.New("the LLM provider template comes from the control plane and is read-only here")
 
+	// ErrLLMTemplateNotOwned is returned when the control plane deletes a template the gateway holds from another
+	// origin.
+	ErrLLMTemplateNotOwned = errors.New("the LLM provider template did not come from the control plane")
+
 	// ErrLLMProxyValidation is returned when an LLM proxy configuration fails parsing or validation.
 	ErrLLMProxyValidation = errors.New("proxy configuration invalid")
 )
@@ -1108,8 +1112,35 @@ func (s *LLMDeploymentService) UpdateLLMProviderTemplate(handle string, params L
 	return updated, nil
 }
 
-// DeleteLLMProviderTemplate deletes a template by name
+// DeleteLLMProviderTemplate deletes a template by name for the management API. A template the gateway fetched from
+// the control plane is read-only here (ErrLLMTemplateReadOnly); the control plane deletes it through
+// DeleteControlPlaneLLMProviderTemplate.
 func (s *LLMDeploymentService) DeleteLLMProviderTemplate(handle, correlationID, actor string, logger *slog.Logger) (*models.StoredLLMProviderTemplate, error) {
+	tmpl, err := s.getLLMProviderTemplateToDelete(handle)
+	if err != nil {
+		return nil, err
+	}
+	if tmpl.IsFromControlPlane() {
+		return nil, fmt.Errorf("%w: handle=%s", ErrLLMTemplateReadOnly, handle)
+	}
+	return s.deleteLLMProviderTemplate(tmpl, correlationID, actor, logger)
+}
+
+// DeleteControlPlaneLLMProviderTemplate deletes a template the gateway fetched from the control plane, when the
+// control plane deletes it. A template of that handle from another origin is not the control plane's to delete, so it
+// is kept and ErrLLMTemplateNotOwned is returned. Checking dependents is the caller's job.
+func (s *LLMDeploymentService) DeleteControlPlaneLLMProviderTemplate(handle, correlationID string, logger *slog.Logger) (*models.StoredLLMProviderTemplate, error) {
+	tmpl, err := s.getLLMProviderTemplateToDelete(handle)
+	if err != nil {
+		return nil, err
+	}
+	if !tmpl.IsFromControlPlane() {
+		return nil, fmt.Errorf("%w: handle=%s", ErrLLMTemplateNotOwned, handle)
+	}
+	return s.deleteLLMProviderTemplate(tmpl, correlationID, "", logger)
+}
+
+func (s *LLMDeploymentService) getLLMProviderTemplateToDelete(handle string) (*models.StoredLLMProviderTemplate, error) {
 	tmpl, err := s.GetLLMProviderTemplateByHandle(handle)
 	if err != nil {
 		if storage.IsNotFoundError(err) {
@@ -1117,7 +1148,10 @@ func (s *LLMDeploymentService) DeleteLLMProviderTemplate(handle, correlationID, 
 		}
 		return nil, fmt.Errorf("failed to get LLM provider template by handle '%s': %w", handle, err)
 	}
+	return tmpl, nil
+}
 
+func (s *LLMDeploymentService) deleteLLMProviderTemplate(tmpl *models.StoredLLMProviderTemplate, correlationID, actor string, logger *slog.Logger) (*models.StoredLLMProviderTemplate, error) {
 	if err := s.db.DeleteLLMProviderTemplate(tmpl.UUID); err != nil {
 		if !storage.IsNotFoundError(err) {
 			s.auditService.Record("DELETE", tmpl.UUID, tmpl.GetHandle(), "llm_provider_template", audit.OutcomeFailed, actor, correlationID)
