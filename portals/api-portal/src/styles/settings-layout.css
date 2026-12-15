@@ -3278,11 +3278,11 @@
    columns add up to more than the table on a narrow screen, so the browser shrank the fixed ones
    too. Below the table's min-width the wrapper scrolls sideways instead. */
 .cfg-subs-table-wrap { overflow-x: auto; }
-.cfg-subs-table { table-layout: fixed; width: 100%; min-width: 980px; }
+.cfg-subs-table { table-layout: fixed; width: 100%; min-width: 900px; }
 .cfg-subs-col-type { width: 124px; }
 .cfg-subs-col-status { width: 148px; }
 .cfg-subs-col-since { width: 144px; }
-.cfg-subs-col-actions { width: 160px; }
+.cfg-subs-col-actions { width: 64px; }
 .cfg-subs-table th { white-space: nowrap; }
 .cfg-subs-table td:nth-child(1),
 .cfg-subs-table td:nth-child(2),
@@ -3296,8 +3296,20 @@
 .cfg-subs-filter-combo .cfg-view-combo-list { max-height: 356px; }
 .cfg-subs-filter-combo .cfg-view-combo-option[hidden] { display: none; }
 .cfg-subs-table td:nth-child(6) { white-space: nowrap; font-size: 0.8125rem; color: var(--text-muted); }
-.cfg-subs-table .cfg-row-actions { flex-wrap: nowrap; }
-.cfg-subs-table .cfg-icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+/* Row actions: a kebab menu like Manage APIs. The menu is fixed to the window (placed by
+   settings-subscriptions.js) so the table's sideways scroll cannot clip it, and its items use
+   the colours of the subscriber's own buttons: Switch plan primary, Suspend warning, Resume
+   success, Unsubscribe danger. A disabled item still shows its reason on hover. */
+.cfg-subs-table .cfg-cell-actions { text-align: right; }
+.cfg-subs-menu { position: fixed; top: 0; left: 0; right: auto; width: 172px; z-index: 1060; }
+.cfg-subs-menu .cfg-dropdown-item i { font-size: 0.95rem; }
+.cfg-subs-menu .cfg-subs-menu-item--switch { color: var(--primary); }
+.cfg-subs-menu .cfg-subs-menu-item--switch:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 7%, var(--surface)); }
+.cfg-subs-menu .cfg-subs-menu-item--suspend { color: var(--warning); }
+.cfg-subs-menu .cfg-subs-menu-item--suspend:hover:not(:disabled) { background: color-mix(in srgb, var(--warning) 9%, var(--surface)); }
+.cfg-subs-menu .cfg-subs-menu-item--resume { color: var(--success); }
+.cfg-subs-menu .cfg-subs-menu-item--resume:hover:not(:disabled) { background: color-mix(in srgb, var(--success) 9%, var(--surface)); }
+.cfg-subs-menu .cfg-dropdown-item:disabled { pointer-events: auto; cursor: not-allowed; }
 @media (max-width: 720px) {
   .cfg-subs-controls .cfg-revenue-search,
   .cfg-subs-controls .cfg-revenue-search .form-control,
