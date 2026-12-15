@@ -166,6 +166,7 @@ type kvReadResponse struct {
 	Data struct {
 		Data     map[string]any `json:"data"`
 		Metadata struct {
+			CreatedTime  string `json:"created_time"`
 			Version      int    `json:"version"`
 			DeletionTime string `json:"deletion_time"`
 			Destroyed    bool   `json:"destroyed"`
@@ -175,11 +176,55 @@ type kvReadResponse struct {
 
 // Get reads a field from the entry at ref.Identifier, pinned to ref.Version when set.
 func (k *KV) Get(ctx context.Context, ref vault.Ref) (string, error) {
+	value, _, err := k.GetWithRevision(ctx, ref)
+	return value, err
+}
+
+// GetWithRevision takes the revision from the same response as the credential.
+func (k *KV) GetWithRevision(ctx context.Context, ref vault.Ref) (string, string, error) {
+	resp, err := k.read(ctx, ref)
+	if err != nil {
+		return "", "", err
+	}
+	field := ref.Field
+	if field == "" {
+		field = "value"
+	}
+	raw, ok := resp.Data.Data[field]
+	if !ok {
+		return "", "", fmt.Errorf("%w: field %q is not in %s", vault.ErrNotFound, field, ref.String())
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return "", "", fmt.Errorf("field %q in %s is not a string", field, ref.String())
+	}
+	return value, resp.revision(), nil
+}
+
+// Revision uses the existing scoped data permission. Reading metadata separately
+// would require additional ACLs. No field value is retained between polls.
+func (k *KV) Revision(ctx context.Context, identifier string) (string, error) {
+	resp, err := k.read(ctx, vault.Ref{Resolver: k.name, Identifier: identifier})
+	if err != nil {
+		return "", err
+	}
+	if resp.Data.Metadata.Version <= 0 {
+		return "", errors.New("missing KV v2 version")
+	}
+	return resp.revision(), nil
+}
+
+func (r *kvReadResponse) revision() string {
+	// A path can be deleted and recreated at version one.
+	return strconv.Itoa(r.Data.Metadata.Version) + "/" + r.Data.Metadata.CreatedTime
+}
+
+func (k *KV) read(ctx context.Context, ref vault.Ref) (*kvReadResponse, error) {
 	if ref.Resolver != k.name {
-		return "", fmt.Errorf("reference for resolver %q sent to resolver %q", ref.Resolver, k.name)
+		return nil, fmt.Errorf("reference for resolver %q sent to resolver %q", ref.Resolver, k.name)
 	}
 	if err := vault.ValidatePath(ref.Identifier); err != nil {
-		return "", err
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, k.timeout)
 	defer cancel()
@@ -188,7 +233,7 @@ func (k *KV) Get(ctx context.Context, ref vault.Ref) (string, error) {
 	if ref.Version != "" {
 		version, err := strconv.Atoi(ref.Version)
 		if err != nil || version <= 0 {
-			return "", fmt.Errorf("OpenBao secret version must be a positive integer")
+			return nil, fmt.Errorf("OpenBao secret version must be a positive integer")
 		}
 		query = url.Values{"version": []string{strconv.Itoa(version)}}
 	}
@@ -196,42 +241,30 @@ func (k *KV) Get(ctx context.Context, ref vault.Ref) (string, error) {
 	var resp kvReadResponse
 	status, err := k.call(ctx, k.mount+"/data/"+ref.Identifier, query, &resp)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		return "", fmt.Errorf("%w: no entry at %s", vault.ErrNotFound, ref.String())
+		return nil, fmt.Errorf("%w: no entry at %s", vault.ErrNotFound, ref.String())
 	case http.StatusForbidden:
-		return "", fmt.Errorf("%w: %s", vault.ErrAccessDenied, ref.String())
+		return nil, fmt.Errorf("%w: %s", vault.ErrAccessDenied, ref.String())
 	case http.StatusTooManyRequests:
-		return "", fmt.Errorf("%w: openbao returned HTTP %d for %s", vault.ErrUnavailable, status, ref.String())
+		return nil, fmt.Errorf("%w: openbao returned HTTP %d for %s", vault.ErrUnavailable, status, ref.String())
 	default:
 		if status >= http.StatusInternalServerError {
-			return "", fmt.Errorf("%w: openbao returned HTTP %d for %s", vault.ErrUnavailable, status, ref.String())
+			return nil, fmt.Errorf("%w: openbao returned HTTP %d for %s", vault.ErrUnavailable, status, ref.String())
 		}
-		return "", fmt.Errorf("openbao returned HTTP %d for %s", status, ref.String())
+		return nil, fmt.Errorf("openbao returned HTTP %d for %s", status, ref.String())
 	}
 
 	// A soft-deleted or destroyed version comes back with no data. A deletion
 	// time alone is not enough: with delete_version_after set, a live version
 	// carries a future deletion time and is still readable until then.
 	if resp.Data.Data == nil || resp.Data.Metadata.Destroyed {
-		return "", fmt.Errorf("%w: %s is deleted", vault.ErrNotFound, ref.String())
+		return nil, fmt.Errorf("%w: %s is deleted", vault.ErrNotFound, ref.String())
 	}
-	field := ref.Field
-	if field == "" {
-		field = "value"
-	}
-	raw, ok := resp.Data.Data[field]
-	if !ok {
-		return "", fmt.Errorf("%w: field %q is not in %s", vault.ErrNotFound, field, ref.String())
-	}
-	value, ok := raw.(string)
-	if !ok {
-		return "", fmt.Errorf("field %q in %s is not a string", field, ref.String())
-	}
-	return value, nil
+	return &resp, nil
 }
 
 // call repeats a denied read once after re-reading the token file.

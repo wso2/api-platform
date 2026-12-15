@@ -32,6 +32,7 @@ type ConfigStore struct {
 	configs      map[string]*models.StoredConfig // Key: config ID
 	nameVersion  map[string]string               // Key: "name:version" → Value: config ID
 	handle       map[string]string               // Key: "handle" → Value: config ID
+	secretUsers  map[string]map[string]string    // entry -> active artifact ID -> rendered revision
 	snapVersion  int64                           // Current xDS snapshot version
 	TopicManager *TopicManager
 
@@ -58,6 +59,7 @@ func NewConfigStore() *ConfigStore {
 		configs:            make(map[string]*models.StoredConfig),
 		nameVersion:        make(map[string]string),
 		handle:             make(map[string]string),
+		secretUsers:        make(map[string]map[string]string),
 		snapVersion:        0,
 		TopicManager:       NewTopicManager(),
 		templates:          make(map[string]*models.StoredLLMProviderTemplate),
@@ -83,6 +85,7 @@ func (cs *ConfigStore) Add(cfg *models.StoredConfig) error {
 			ErrConflict, cfg.DisplayName, cfg.Version, existingID)
 	}
 
+	cs.replaceSecretUsers(cs.configs[cfg.UUID], cfg)
 	cs.configs[cfg.UUID] = cfg
 	cs.handle[handleKey] = cfg.UUID
 	cs.nameVersion[key] = cfg.UUID
@@ -152,6 +155,7 @@ func (cs *ConfigStore) Update(cfg *models.StoredConfig) error {
 		}
 	}
 
+	cs.replaceSecretUsers(existing, cfg)
 	cs.configs[cfg.UUID] = cfg
 
 	// Store labels with new handle
@@ -201,6 +205,7 @@ func (cs *ConfigStore) Delete(id string) error {
 	}
 	delete(cs.handle, cfg.Kind+":"+cfg.Handle)
 	delete(cs.nameVersion, cfg.GetCompositeKey())
+	cs.replaceSecretUsers(cfg, nil)
 	delete(cs.configs, id)
 	// Remove from labels map
 	delete(cs.labelsByAPI, cfg.Handle)

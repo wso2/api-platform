@@ -132,6 +132,20 @@ func TestIntegration_KVResolverWithScopedToken(t *testing.T) {
 	_, err = v.Resolve(ref("/gw1/openai?version=7&field=api_key"))
 	assert.ErrorIs(t, err, vault.ErrNotFound, "missing version")
 
+	// A token scoped to data can also detect rotations, including a write
+	// between the initial render and the first poll.
+	_, key, before, err := v.ResolveTracked(ref("/gw1/expiring?field=api_key"))
+	require.NoError(t, err)
+	require.Equal(t, ref("/gw1/expiring"), key)
+	write(base+"/gw1/expiring", map[string]any{"api_key": "rotated"})
+	current, err := v.Revision(t.Context(), key)
+	require.NoError(t, err)
+	require.NotEqual(t, before, current)
+	got, _, after, err := v.ResolveTracked(ref("/gw1/expiring?field=api_key"))
+	require.NoError(t, err)
+	require.Equal(t, "rotated", got)
+	require.Equal(t, current, after)
+
 	// The owner soft-deletes the latest version; the pinned older one still reads.
 	status, _ = bao(t, addr, root, http.MethodPost, "secret/delete/"+base+"/gw1/openai", map[string]any{"versions": []int{2}})
 	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, status)

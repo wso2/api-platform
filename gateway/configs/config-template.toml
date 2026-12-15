@@ -584,6 +584,10 @@ conn_max_idle_time = "5m"
 # affected artifacts are held back and retried in the background. Zero defers
 # external secret reads to the background immediately.
 startup_wait = "60s"
+# Each core controller checks active, unpinned OpenBao paths once per interval.
+# A check reads the KV v2 data response using the same scoped token as rendering.
+# Set to "0s" to disable external polling. Minimum nonzero interval is "1s".
+poll_interval = "30s"
 
 # [[controller.vault.resolvers]]
 # name = "customer"

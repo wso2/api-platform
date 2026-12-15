@@ -107,10 +107,15 @@ type startupSecretResolver struct {
 }
 
 func (r startupSecretResolver) Resolve(reference string) (string, error) {
+	value, _, _, err := r.ResolveTracked(reference)
+	return value, err
+}
+
+func (r startupSecretResolver) ResolveTracked(reference string) (string, string, string, error) {
 	if vault.IsExternalRef(reference) && r.ctx.Err() != nil {
-		return "", fmt.Errorf("%w: startup secret read: %w", vault.ErrUnavailable, r.ctx.Err())
+		return "", "", "", fmt.Errorf("%w: startup secret read: %w", vault.ErrUnavailable, r.ctx.Err())
 	}
-	return r.vault.Get(r.ctx, reference)
+	return r.vault.GetTracked(r.ctx, reference)
 }
 
 // loadStartupRuntimeConfigs loads the stored artifacts into runtimeStore at
@@ -349,6 +354,8 @@ func undeployRefusedModels(configs []*models.StoredConfig, secretResolver funcs.
 		holder := &models.StoredConfig{UUID: cfg.UUID, Kind: cfg.Kind, Handle: cfg.Handle, Configuration: source}
 		if err := templateengine.RenderSpec(holder, secretResolver, nil); err != nil && upstreamguard.IsArtifactRefusal(err) {
 			utils.UndeployRefusedAtStartup(cfg, onRefused, upstreamguard.RefusalReason(err), log)
+		} else if err == nil {
+			cfg.SecretRevisions = holder.SecretRevisions
 		}
 	}
 }

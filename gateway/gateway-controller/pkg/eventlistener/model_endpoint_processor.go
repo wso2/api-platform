@@ -25,7 +25,6 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
@@ -65,7 +64,7 @@ func (l *EventListener) handleModelEndpointCreateOrUpdate(event eventhub.Event) 
 	// policy parameters and has the secrets they produced for redaction. An endpoint
 	// the gateway configuration refuses (a refused environment variable or URL) is
 	// applied as undeployed instead.
-	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
+	if err := l.renderReplica(storedConfig); err != nil {
 		if !upstreamguard.IsArtifactRefusal(err) {
 			l.logger.Error("Failed to render model endpoint templates",
 				slog.String("endpoint_id", entityID), slog.String("event_id", event.EventID), slog.Any("error", err))
@@ -103,6 +102,7 @@ func (l *EventListener) handleModelEndpointCreateOrUpdate(event eventhub.Event) 
 	if l.policyManager != nil {
 		if storedConfig.DesiredState == models.StateDeployed {
 			if err := l.policyManager.UpsertAPIConfig(storedConfig); err != nil {
+				l.store.RetrySecretUsers(entityID)
 				l.logger.Error("Failed to compile model endpoint",
 					slog.String("endpoint_id", entityID), slog.String("event_id", event.EventID), slog.Any("error", err))
 			}

@@ -1212,7 +1212,9 @@ type ProviderConfig struct {
 // references can read. Plain {{ secret "handle" }} placeholders keep reading the
 // encrypted database and need no entry here.
 type VaultConfig struct {
-	Resolvers []VaultResolverConfig `koanf:"resolvers"`
+	// PollInterval controls external revision probes. Zero disables polling.
+	PollInterval time.Duration         `koanf:"poll_interval"`
+	Resolvers    []VaultResolverConfig `koanf:"resolvers"`
 	// StartupWait bounds how long startup waits for an unavailable resolver
 	// before it serves xDS without the artifacts that need it. While it waits,
 	// a connected router and policy engine keep their last configuration, so a
@@ -1449,7 +1451,7 @@ func textAccessLogStartsWithComponentTag(textFormat string) bool {
 func defaultConfig() *Config {
 	return &Config{
 		Controller: Controller{
-			Vault: VaultConfig{StartupWait: DefaultVaultStartupWait},
+			Vault: VaultConfig{StartupWait: DefaultVaultStartupWait, PollInterval: 30 * time.Second},
 			Server: ServerConfig{
 				// Outbound access control for artifact URLs. On by default with
 				// private and in-cluster destinations reachable; only link-local
@@ -2337,6 +2339,9 @@ const DefaultVaultStartupWait = 60 * time.Second
 // validateVaultConfig checks every external secret resolver. Adapters repeat
 // the path checks when they are built; this reports mistakes at load time.
 func (c *Config) validateVaultConfig() error {
+	if interval := c.Controller.Vault.PollInterval; interval != 0 && interval < time.Second {
+		return fmt.Errorf("controller.vault.poll_interval must be zero or at least 1s")
+	}
 	if c.Controller.Vault.StartupWait < 0 {
 		return fmt.Errorf("controller.vault.startup_wait must not be negative")
 	}

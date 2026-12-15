@@ -27,7 +27,6 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 )
 
@@ -54,6 +53,9 @@ func (l *EventListener) updateSnapshot(entityID, correlationID, failureMessage s
 	defer cancel()
 
 	if err := l.snapshotManager.UpdateSnapshot(ctx, correlationID); err != nil {
+		if l.store != nil {
+			l.store.RetrySecretUsers(entityID)
+		}
 		l.logger.Error(failureMessage,
 			slog.String("entity_id", entityID),
 			slog.Any("error", err))
@@ -88,7 +90,7 @@ func (l *EventListener) handleAPICreateOrUpdate(event eventhub.Event) {
 
 	// Render template expressions in the spec (e.g. {{ secret "..." }}, {{ env "..." }}).
 	// storedConfig.Configuration is set to the resolved version; SourceConfiguration stays unrendered.
-	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
+	if err := l.renderReplica(storedConfig); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.undeployAfterRefusal(storedConfig, event.EventID, err)
 			return
@@ -322,6 +324,9 @@ func (l *EventListener) updatePoliciesForAPI(cfg *models.StoredConfig, correlati
 	}
 
 	if err := l.policyManager.UpsertAPIConfig(cfg); err != nil {
+		if l.store != nil {
+			l.store.RetrySecretUsers(cfg.UUID)
+		}
 		l.logger.Error("Failed to upsert runtime config from replica sync",
 			slog.String("api_id", cfg.UUID),
 			slog.String("correlation_id", correlationID),

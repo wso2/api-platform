@@ -128,6 +128,9 @@ spec:
             - key: controller.vault.resolvers
               type: list
               default: '[]'
+            - key: controller.vault.poll_interval
+              type: duration
+              default: '"30s"'
             - key: controller.vault.startup_wait
               type: duration
               default: '"60s"'
@@ -150,7 +153,9 @@ spec:
             are read at render time and only the reference is stored. Use a
             reachable active or forwarding endpoint because the gateway refuses
             redirects. Set startup_wait to zero to defer external secret reads
-            until after startup.
+            until after startup. Each core controller checks unpinned entries
+            every 30 seconds. Set poll_interval to "0s" to disable external polling.
+            Management API updates refresh dependent artifacts through EventHub.
         - keys:
             - key: controller.server.network_security.access_control.mode
               type: string

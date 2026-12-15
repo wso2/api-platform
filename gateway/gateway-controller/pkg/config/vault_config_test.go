@@ -127,6 +127,26 @@ address = "https://openbao:8200"
 	assert.Contains(t, err.Error(), "controller.vault.resolvers[0].auth")
 }
 
+func TestVaultPollInterval(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	for _, tc := range []struct {
+		input string
+		want  time.Duration
+	}{
+		{"", 30 * time.Second}, {"poll_interval = '0s'", 0}, {"poll_interval = '2m'", 2 * time.Minute},
+	} {
+		require.NoError(t, os.WriteFile(path, []byte("[controller.vault]\n"+tc.input), 0600))
+		cfg, err := LoadConfig(path)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, cfg.Controller.Vault.PollInterval)
+	}
+	for _, bad := range []time.Duration{-1, time.Millisecond} {
+		cfg := &Config{}
+		cfg.Controller.Vault.PollInterval = bad
+		require.ErrorContains(t, cfg.validateVaultConfig(), "poll_interval")
+	}
+}
+
 func TestLoadConfig_VaultStartupWait(t *testing.T) {
 	dir := t.TempDir()
 	empty := filepath.Join(dir, "empty.toml")

@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
@@ -77,6 +78,7 @@ type EventListener struct {
 	policyVersionResolver utils.PolicyVersionResolver
 	webhookSecretHandler  WebhookSecretEventHandler
 	retries               *renderRetries
+	rotations             chan secretChange
 	budgetResender        BudgetResender
 
 	eventCh <-chan eventhub.Event
@@ -184,6 +186,14 @@ func (l *EventListener) Start() error {
 	}
 	l.eventCh = ch
 
+	if l.store != nil {
+		l.store.RebuildSecretUsers()
+		l.rotations = make(chan secretChange)
+		go l.watchSecrets(time.Minute, l.reconcileLocalSecrets)
+		if interval := l.systemConfig.Controller.Vault.PollInterval; interval > 0 {
+			go l.watchSecrets(interval, l.pollExternalSecrets)
+		}
+	}
 	// Start processing goroutine
 	go l.processEvents()
 
@@ -226,6 +236,8 @@ func (l *EventListener) processEvents() {
 				return
 			}
 			l.processEventSafely(event)
+		case change := <-l.rotations:
+			l.refreshSecret(change)
 		case event := <-replays:
 			l.processEventSafely(event)
 		}
@@ -287,6 +299,10 @@ func (l *EventListener) handleEvent(event eventhub.Event) {
 		l.processModelEvent(event)
 	case eventhub.EventTypeModelEndpoint:
 		l.processModelEndpointEvent(event)
+	case eventhub.EventTypeSecret:
+		if event.Action == "UPDATE" && l.store != nil {
+			l.refreshSecret(secretChange{key: event.EntityID})
+		}
 	case eventhub.EventTypeWebhookSecret:
 		if l.webhookSecretHandler != nil {
 			l.webhookSecretHandler.HandleEvent(event)

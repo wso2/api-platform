@@ -293,3 +293,24 @@ func TestRenderSpec_UndeployedSkipsPostRenderCheck(t *testing.T) {
 		"an undeployed artifact gets no route, so nothing is checked")
 	assert.Zero(t, calls)
 }
+
+type changingRevision struct{ reads int }
+
+func (r *changingRevision) ResolveTracked(string) (string, string, string, error) {
+	r.reads++
+	return "temporary", "entry", fmt.Sprint(r.reads), nil
+}
+
+func (r *changingRevision) Resolve(string) (string, error) {
+	return "temporary", nil
+}
+
+func TestRenderSpecRejectsMixedRevisions(t *testing.T) {
+	key := `{{ secret "a" }}{{ secret "b" }}`
+	source := testConfig{Spec: testSpec{Upstream: testUpstream{APIKey: &key}}}
+	cfg := &models.StoredConfig{Configuration: source, DesiredState: models.StateDeployed}
+	err := RenderSpec(cfg, &changingRevision{}, nil)
+	require.ErrorContains(t, err, "secret changed during rendering")
+	require.Equal(t, source, cfg.Configuration)
+	require.Empty(t, cfg.SecretRevisions)
+}

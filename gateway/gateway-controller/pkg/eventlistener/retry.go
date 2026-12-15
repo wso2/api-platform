@@ -271,6 +271,10 @@ func eventTypeForKind(kind string) (eventhub.EventType, bool) {
 		return eventhub.EventTypeLLMProvider, true
 	case models.KindLlmProxy:
 		return eventhub.EventTypeLLMProxy, true
+	case models.KindModel:
+		return eventhub.EventTypeModel, true
+	case models.KindModelEndpoint:
+		return eventhub.EventTypeModelEndpoint, true
 	case models.KindAgent:
 		return eventhub.EventTypeAgent, true
 	default:
