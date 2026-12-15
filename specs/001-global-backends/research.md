@@ -109,10 +109,10 @@ Each entry follows the plan template: Decision, Rationale, Alternatives consider
   - The route's own upstream names a Backend.
   Routes of an API with upstream definitions or a sandbox already divert, so they are unchanged.
   Exception: a GraphQL API's routes, and an Agent's routes when it has no upstream definitions,
-  keep their fixed cluster in every case, a sandbox included. A result that names both an
-  upstream definition and a Backend (`dynamic-endpoint`'s `targetUpstream`) is ignored there, so
-  the request reaches the API's own upstream; a result that names only a Backend fails closed
-  with 503 (`fixed_route`).
+  keep their fixed cluster in every case, a sandbox included. There a directive that sets both
+  `UpstreamName` and `BackendName`, as `dynamic-endpoint` does with `targetUpstream`, keeps the
+  request on the API's own upstream, whether the name matches an upstream definition, a Backend
+  or nothing. A directive that sets only `BackendName` fails closed with 503 (`fixed_route`).
 - **Rationale**: Routes that name no Backend keep their fixed cluster, with byte-identical
   configuration.
 - **Alternatives considered**: Hard-code dynamic-endpoint in the controller; divert every route.
