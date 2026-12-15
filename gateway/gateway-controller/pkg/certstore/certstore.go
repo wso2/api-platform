@@ -344,6 +344,23 @@ func (cs *CertStore) GetCombinedCertificates() []byte {
 	return result
 }
 
+// HasSystemCertificates reports whether the configured system CA file supplies
+// at least one certificate. It reads and parses the file on every call rather
+// than reporting the state of the last load, so a caller sees what the next
+// reload would: a file that has been removed, emptied or reduced to comments
+// reports false, and one that holds a certificate reports true.
+func (cs *CertStore) HasSystemCertificates() bool {
+	if cs.systemCertPath == "" {
+		return false
+	}
+	systemCerts, err := os.ReadFile(cs.systemCertPath)
+	if err != nil {
+		return false
+	}
+	count, err := cs.validateCertificateData("system", systemCerts)
+	return err == nil && count > 0
+}
+
 // GetClientCABundle returns the concatenated PEM bundle of every usage:
 // downstream certificate, in store order. It returns (nil, nil) for an empty
 // pool or a store with no database; deploy-time validation keeps mtls-auth

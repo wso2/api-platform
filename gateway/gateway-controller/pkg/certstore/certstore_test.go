@@ -104,6 +104,48 @@ func TestCertStore_GetCombinedCertificates_BeforeLoad(t *testing.T) {
 	assert.Nil(t, cs.GetCombinedCertificates())
 }
 
+// HasSystemCertificates answers for the file as it is now, not as it was at
+// load time, because the delete guard asks it what the next reload would see.
+func TestCertStore_HasSystemCertificates(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
+
+	systemPath := filepath.Join(t.TempDir(), "system.pem")
+	if err := os.WriteFile(systemPath, []byte(validCertPEM), 0o600); err != nil {
+		t.Fatalf("write system cert: %v", err)
+	}
+
+	withSystem := NewCertStore(logger, nil, "", systemPath)
+	if _, err := withSystem.LoadCertificates(); err != nil {
+		t.Fatalf("load certificates: %v", err)
+	}
+	assert.True(t, withSystem.HasSystemCertificates())
+	assert.NotEmpty(t, withSystem.GetCombinedCertificates())
+
+	// A file that only holds comments carries no certificate.
+	commentPath := filepath.Join(t.TempDir(), "comments.pem")
+	if err := os.WriteFile(commentPath, []byte("# managed CA bundle\n"), 0o600); err != nil {
+		t.Fatalf("write comment file: %v", err)
+	}
+	commentOnly := NewCertStore(logger, nil, "", commentPath)
+	if _, err := commentOnly.LoadCertificates(); err != nil {
+		t.Fatalf("load certificates: %v", err)
+	}
+	assert.False(t, commentOnly.HasSystemCertificates())
+
+	// A file that disappears after the load no longer supplies trust, which is
+	// what the next reload would publish.
+	if err := os.Remove(systemPath); err != nil {
+		t.Fatalf("remove system cert: %v", err)
+	}
+	assert.False(t, withSystem.HasSystemCertificates())
+
+	withoutSystem := NewCertStore(logger, nil, "", "")
+	if _, err := withoutSystem.LoadCertificates(); err != nil {
+		t.Fatalf("load certificates: %v", err)
+	}
+	assert.False(t, withoutSystem.HasSystemCertificates())
+}
+
 func TestCertStore_ValidateCertificateData(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
 	cs := NewCertStore(logger, nil, "", "")

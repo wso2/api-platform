@@ -1176,7 +1176,9 @@ func (s *APIServer) checkClientAuthorityDeletable(cert *models.StoredCertificate
 
 // checkUpstreamCertificateDeletable reports whether a usage: upstream
 // certificate can be removed. It refuses while a deployed API names it in
-// upstreamDefinitions[].tls.trustedCAs, and refuses with a 500 on a failed read.
+// upstreamDefinitions[].tls.trustedCAs, and refuses while removing it would
+// empty the CA bundle that the OTLP collector cluster reads over SDS. A failed
+// read refuses with a 500.
 func (s *APIServer) checkUpstreamCertificateDeletable(cert *models.StoredCertificate) (api.ErrorResponse, int, bool) {
 	deployed, err := s.deployedUpstreamTLSConfigs()
 	if err != nil {
@@ -1194,20 +1196,49 @@ func (s *APIServer) checkUpstreamCertificateDeletable(cert *models.StoredCertifi
 		}
 		refs = append(refs, clientAuthorityReference{apiHandle: cfg.Handle, fieldPath: paths[0]})
 	}
-	if len(refs) == 0 {
-		return api.ErrorResponse{}, 0, false
+	if len(refs) > 0 {
+		errs := make([]api.ValidationError, len(refs))
+		for i, ref := range refs {
+			errs[i] = api.ValidationError{
+				Field:   stringPtr(ref.fieldPath),
+				Message: stringPtr(fmt.Sprintf("referenced by API '%s'", ref.apiHandle)),
+			}
+		}
+		message := fmt.Sprintf("certificate '%s' is named by %s; remove those references first",
+			cert.Name, pluralDeployedAPIs(len(refs)))
+		return api.ErrorResponse{Status: "error", Message: message, Errors: &errs}, http.StatusConflict, true
 	}
 
-	errs := make([]api.ValidationError, len(refs))
-	for i, ref := range refs {
-		errs[i] = api.ValidationError{
-			Field:   stringPtr(ref.fieldPath),
-			Message: stringPtr(fmt.Sprintf("referenced by API '%s'", ref.apiHandle)),
+	// With tracing enabled and TLS on, the OTLP collector cluster references the
+	// upstream CA bundle over SDS. An empty store makes the SDS layer omit that
+	// secret, and Envoy keeps the last bundle it was delivered, so the collector
+	// would go on trusting a CA the operator has just deleted. Refuse to empty
+	// the bundle; a replacement can be uploaded first and the old CA removed after.
+	if s.systemConfig != nil && s.systemConfig.TracingConfig.Enabled && !s.systemConfig.TracingConfig.Insecure {
+		// Count the way the store builds the bundle, through EffectiveUsage, so a row
+		// with no usage recorded still counts as trust that stays behind.
+		certs, err := s.db.ListCertificates()
+		if err != nil {
+			s.logger.Error("Failed to list certificates for the last-CA check",
+				slog.String("certificate", cert.Name), slog.Any("error", err))
+			return api.ErrorResponse{Status: "error", Message: "Failed to verify certificate references"},
+				http.StatusInternalServerError, true
+		}
+		remaining := 0
+		for _, c := range certs {
+			if c.UUID != cert.UUID && c.EffectiveUsage() == models.CertificateUsageUpstream {
+				remaining++
+			}
+		}
+		store := s.snapshotManager.GetTranslator().GetCertStore()
+		if remaining == 0 && (store == nil || !store.HasSystemCertificates()) {
+			return api.ErrorResponse{Status: "error", Message: "cannot remove the last upstream CA while the OTLP collector is reached over TLS " +
+					"(tracing.insecure = false); upload a replacement CA first or set tracing.insecure = true"},
+				http.StatusConflict, true
 		}
 	}
-	message := fmt.Sprintf("certificate '%s' is named by %s; remove those references first",
-		cert.Name, pluralDeployedAPIs(len(refs)))
-	return api.ErrorResponse{Status: "error", Message: message, Errors: &errs}, http.StatusConflict, true
+
+	return api.ErrorResponse{}, 0, false
 }
 
 // countGatewayIdentityReferences counts the deployed configurations whose
