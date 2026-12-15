@@ -33,8 +33,10 @@ type Window struct {
 	// Size is a fixed window's length. It must be zero in a calendar window.
 	Size time.Duration
 
-	// period is a calendar window's period; zero in a fixed window.
-	period Period
+	// calendar marks a window Calendar returned, and period is its period. A fixed
+	// window has neither.
+	calendar bool
+	period   Period
 	// zone is the name of a calendar window's zone, and loc the zone the store loaded
 	// by that name, never the caller's location. loc is nil when Calendar refused it.
 	zone string
@@ -74,7 +76,9 @@ func (p Period) letter() byte {
 // Calendar returns a window that starts at the beginning of each calendar period in
 // loc (nil means UTC): midnight for a day, Monday midnight for a week, the 1st for a
 // month, 1 January for a year. Its length follows the calendar, including months of
-// 28 to 31 days and days of 23 or 25 hours when daylight saving time changes.
+// 28 to 31 days and days of 23 or 25 hours when daylight saving time changes. Where a
+// zone's clocks skip or repeat midnight, a period starts at the first instant of its
+// first date.
 //
 // loc must be nil, time.UTC, or a zone named in the IANA time zone database, such as
 // time.LoadLocation("Asia/Colombo"). The store uses only loc's name and looks the
@@ -88,7 +92,7 @@ func (p Period) letter() byte {
 // window it couldn't resolve fails Validate, and a counter call with it returns
 // ErrInvalidWindow.
 func Calendar(p Period, loc *time.Location) Window {
-	w := Window{period: p}
+	w := Window{calendar: true, period: p}
 	if loc == nil || loc == time.UTC {
 		w.zone, w.loc = "UTC", time.UTC
 		return w
@@ -112,7 +116,7 @@ func Calendar(p Period, loc *time.Location) Window {
 // tiers and statetest) calls it, so the rules live in one place. The error names
 // neither the zone nor any key.
 func (w Window) Validate() error {
-	if w.period == 0 {
+	if !w.calendar {
 		if w.Size <= 0 {
 			return fmt.Errorf("%w: a fixed window's size must be positive", ErrInvalidWindow)
 		}
@@ -142,7 +146,7 @@ func (w Window) Identity() string {
 	if w.Validate() != nil {
 		return ""
 	}
-	if w.period == 0 {
+	if !w.calendar {
 		return "F" + strconv.FormatInt(int64(w.Size), 10)
 	}
 	return "C" + string(w.period.letter()) + w.zone
@@ -155,14 +159,14 @@ func (w Window) Bounds(t time.Time) (start, end time.Time) {
 	if w.Validate() != nil {
 		return time.Time{}, time.Time{}
 	}
-	if w.period == 0 {
+	if !w.calendar {
 		start = t.Truncate(w.Size)
 		return start, start.Add(w.Size)
 	}
 
 	// The period's first day, in the zone's calendar, then the start of that period
-	// and of the next. Both come from time.Date in the zone, so a period's end is
-	// always the next period's start, whatever daylight saving time does.
+	// and of the next. Both come from dayStart, so a period's end is always the next
+	// period's start, whatever daylight saving time does.
 	lt := t.In(w.loc)
 	y, m, d := lt.Date()
 	switch w.period {
@@ -177,9 +181,8 @@ func (w Window) Bounds(t time.Time) (start, end time.Time) {
 	at := func(n int) time.Time { return w.periodStart(y, m, d, n) }
 	start, end = at(0), at(1)
 
-	// Where a zone's clocks go back at midnight, time.Date may choose the later of two
-	// midnights, after t. Where they skip midnight, it may choose a time before the
-	// day. Step to the period that holds t.
+	// Where a zone's clocks go back across midnight, an instant late on one date can
+	// come after the next date has begun. Step to the period that holds t.
 	for i := -1; t.Before(start); i-- {
 		start, end = at(i), start
 	}
@@ -190,7 +193,7 @@ func (w Window) Bounds(t time.Time) (start, end time.Time) {
 }
 
 // periodStart returns the start of the nth period after the one starting on day
-// (y, m, d) in the window's zone.
+// (y, m, d) in the window's zone: the first instant of that period's first day.
 func (w Window) periodStart(y int, m time.Month, d, n int) time.Time {
 	switch w.period {
 	case Day:
@@ -202,5 +205,49 @@ func (w Window) periodStart(y int, m time.Month, d, n int) time.Time {
 	case Year:
 		y += n
 	}
-	return time.Date(y, m, d, 0, 0, 0, 0, w.loc)
+	return dayStart(y, m, d, w.loc)
+}
+
+// dayStart returns the first instant whose date in loc is the day (y, m, d), which
+// time.Date normalizes. That is midnight on most days, but not where the zone's
+// clocks skip or repeat midnight, which time.Date resolves to the evening before or
+// to the second midnight. Where a whole day is skipped (Pacific/Apia, 30 December
+// 2011), it is the first instant of the next day.
+func dayStart(y int, m time.Month, d int, loc *time.Location) time.Time {
+	day := time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
+	onOrAfterDay := func(t time.Time) bool {
+		ty, tm, td := t.Date()
+		return !time.Date(ty, tm, td, 0, 0, 0, 0, time.UTC).Before(day)
+	}
+	s := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	// Each step moves s across one zone transition; a day spans at most a few.
+	for range 4 {
+		if !onOrAfterDay(s) {
+			// Midnight was skipped and s is the evening before: the day starts when
+			// the zone in effect at s ends.
+			_, end := s.ZoneBounds()
+			if end.IsZero() {
+				return s
+			}
+			s = end
+			continue
+		}
+		zoneStart, _ := s.ZoneBounds()
+		if zoneStart.IsZero() {
+			return s
+		}
+		prev := zoneStart.Add(-time.Nanosecond)
+		if !onOrAfterDay(prev) {
+			return s
+		}
+		// The day had already begun before the zone in effect at s, as when midnight
+		// comes twice: it starts at midnight in the previous zone's offset, or where
+		// that zone starts, whichever is later.
+		_, offset := prev.Zone()
+		s = time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, time.FixedZone("", offset)).In(loc)
+		if prevStart, _ := prev.ZoneBounds(); !prevStart.IsZero() && s.Before(prevStart) {
+			s = prevStart
+		}
+	}
+	return s
 }

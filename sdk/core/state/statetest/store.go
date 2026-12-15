@@ -661,7 +661,11 @@ func (c *floatCounters) IncrByIfBelow(_ context.Context, key state.Key, w state.
 		if !finite(n) || n <= 0 || !finite(limit) {
 			return false, fmt.Errorf("%w: the amount must be a finite number greater than zero and the limit finite", state.ErrInvalidAmount)
 		}
-		if sum := e.ftotal + n; finite(sum) && sum <= limit {
+		sum := e.ftotal + n
+		if !finite(sum) {
+			return false, fmt.Errorf("%w: the total would not be a finite number", state.ErrInvalidAmount)
+		}
+		if sum <= limit {
 			e.ftotal, added = sum, true
 		}
 		return added, nil

@@ -763,6 +763,9 @@ func TestFloatCounters(t *testing.T) {
 	if _, err := c.IncrBy(ctx, huge, w, math.MaxFloat64, state.Strict); !errors.Is(err, state.ErrInvalidAmount) {
 		t.Errorf("an infinite total = %v, want ErrInvalidAmount", err)
 	}
+	if _, _, err := c.IncrByIfBelow(ctx, huge, w, math.MaxFloat64, math.MaxFloat64); !errors.Is(err, state.ErrInvalidAmount) {
+		t.Errorf("IncrByIfBelow to an infinite total = %v, want ErrInvalidAmount", err)
+	}
 	if got := getFloat(t, c, huge, w); got != math.MaxFloat64 {
 		t.Errorf("the total changed to %v", got)
 	}

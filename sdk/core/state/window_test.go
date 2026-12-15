@@ -239,6 +239,8 @@ func TestRefusedWindows(t *testing.T) {
 		"zero":                          {},
 		"negative size":                 {Size: -time.Second},
 		"unknown period":                Calendar(Period(9), nil),
+		"period zero":                   Calendar(Period(0), nil),
+		"period zero with a size":       periodZeroWithSize(),
 		"time.Local":                    Calendar(Day, time.Local),
 		"a fixed zone's name":           Calendar(Day, time.FixedZone("IST", 19800)),
 		"a fixed zone without a name":   Calendar(Month, time.FixedZone("", 3600)),
@@ -288,4 +290,80 @@ func TestInvalidWindowErrorsAreSentinels(t *testing.T) {
 	if errors.Is(ErrInvalidWindow, ErrInvalidKey) || errors.Is(ErrInvalidAmount, ErrOverflow) {
 		t.Error("the counter sentinels must be distinct")
 	}
+}
+
+// periodZeroWithSize is a calendar window with no valid period and a Size, which
+// must not pass as the fixed window it resembles.
+func periodZeroWithSize() Window {
+	w := Calendar(Period(0), nil)
+	w.Size = time.Hour
+	return w
+}
+
+// Where a zone's clocks skip midnight, the day starts at the first instant that is
+// on that date, not at the evening before, which time.Date returns for the missing
+// midnight. America/Sao_Paulo went from 00:00 -03 to 01:00 -02 on 4 November 2018,
+// so that day lasted 23 hours.
+func TestCalendarDayWhereMidnightIsSkipped(t *testing.T) {
+	sp := mustZone(t, "America/Sao_Paulo")
+	w := Calendar(Day, sp)
+	first := time.Date(2018, 11, 4, 1, 0, 0, 0, sp) // 01:00 -02, 03:00 UTC
+	next := time.Date(2018, 11, 5, 0, 0, 0, 0, sp)
+	checkBounds(t, w, time.Date(2018, 11, 4, 12, 0, 0, 0, sp), first, next)
+	if got := next.Sub(first); got != 23*time.Hour {
+		t.Errorf("4 November 2018 lasts %s, want 23h", got)
+	}
+	// 23:30 on 3 November belongs to 3 November.
+	checkBounds(t, w, time.Date(2018, 11, 3, 23, 30, 0, 0, sp), time.Date(2018, 11, 3, 0, 0, 0, 0, sp), first)
+	// The month and the week that start that day start at the same instant.
+	checkBounds(t, Calendar(Month, sp), time.Date(2018, 11, 20, 0, 0, 0, 0, sp), time.Date(2018, 11, 1, 0, 0, 0, 0, sp), time.Date(2018, 12, 1, 0, 0, 0, 0, sp))
+}
+
+// Where a zone's clocks go back from 01:00 to midnight, midnight comes twice and the
+// day starts at the first one; time.Date returns the second. Africa/Tunis did this on
+// 24 September 1977, so that day lasted 25 hours.
+func TestCalendarDayWhereMidnightComesTwice(t *testing.T) {
+	tunis := mustZone(t, "Africa/Tunis")
+	w := Calendar(Day, tunis)
+	first := time.Date(1977, 9, 23, 22, 0, 0, 0, time.UTC) // 00:00 +02
+	next := time.Date(1977, 9, 25, 0, 0, 0, 0, tunis)
+	checkBounds(t, w, time.Date(1977, 9, 23, 22, 30, 0, 0, time.UTC), first, next) // 00:30 +02, the first 00:30
+	checkBounds(t, w, time.Date(1977, 9, 24, 12, 0, 0, 0, tunis), first, next)
+	if got := next.Sub(first); got != 25*time.Hour {
+		t.Errorf("24 September 1977 lasts %s, want 25h", got)
+	}
+}
+
+// Every day's window starts at the first instant on that date and ends where the next
+// day's starts, in zones whose clocks skip or repeat midnight, skip a whole day
+// (Pacific/Apia, 30 December 2011) or shift by fractions of an hour, from 1970 to
+// 2037.
+func TestCalendarDaysStartAtTheFirstInstantOfTheDate(t *testing.T) {
+	for _, zone := range []string{
+		"America/Sao_Paulo", "Africa/Tunis", "Antarctica/Casey", "America/Havana",
+		"Asia/Beirut", "Africa/Monrovia", "Pacific/Apia", "Australia/Lord_Howe",
+		"America/New_York", "Asia/Kathmandu", "Asia/Tehran", "America/Santiago",
+	} {
+		loc := mustZone(t, zone)
+		w := Calendar(Day, loc)
+		for day := time.Date(1970, 1, 1, 12, 0, 0, 0, loc); day.Year() < 2038; day = day.AddDate(0, 0, 1) {
+			start, end := w.Bounds(day)
+			if !start.Before(end) || day.Before(start) || !day.Before(end) {
+				t.Fatalf("%s: noon %s lies outside its window [%s, %s)", zone, day.Format(time.DateOnly), start, end)
+			}
+			if before := start.Add(-time.Nanosecond); !dateBefore(before, start) {
+				t.Fatalf("%s: the window for %s starts at %s, but %s is already that date", zone, day.Format(time.DateOnly), start, before)
+			}
+			if next, _ := w.Bounds(end); !next.Equal(end) {
+				t.Fatalf("%s: the day after %s starts at %s, not where it ended (%s)", zone, day.Format(time.DateOnly), next, end)
+			}
+		}
+	}
+}
+
+// dateBefore reports whether a's date in its zone is before b's date in its zone.
+func dateBefore(a, b time.Time) bool {
+	ay, am, ad := a.Date()
+	by, bm, bd := b.Date()
+	return time.Date(ay, am, ad, 0, 0, 0, 0, time.UTC).Before(time.Date(by, bm, bd, 0, 0, 0, 0, time.UTC))
 }
