@@ -110,6 +110,10 @@ export const isShellSafeMoesifKey = (key: string): boolean => SHELL_SAFE_MOESIF_
 
 const MOESIF_TABLE_PATTERN = '^[[:space:]]*\\[analytics\\.publishers\\.moesif\\][[:space:]]*\\(#.*\\)*$';
 
+/** `moesif_base_url`, bare or quoted, at the start of an assignment. */
+const MOESIF_ADDRESS_PATTERN =
+  '^[[:space:]]*[^[:alnum:]_=[:space:]]\\{0,1\\}moesif_base_url[^[:alnum:]_=[:space:]]\\{0,1\\}[[:space:]]*=';
+
 /**
  * Sets `moesif_base_url` in the gateway's config.toml, replacing any earlier value, and leaves
  * the file unchanged when it has no Moesif publisher table. Null when the address is the
@@ -118,7 +122,7 @@ const MOESIF_TABLE_PATTERN = '^[[:space:]]*\\[analytics\\.publishers\\.moesif\\]
 export const buildMoesifAddressCommand = (configPath: string, ingestUrl: string): string | null =>
   ingestUrl === DEFAULT_MOESIF_INGEST_URL
     ? null
-    : `grep -q '${MOESIF_TABLE_PATTERN}' ${configPath} && sed -i.bak -e '/^[[:space:]]*moesif_base_url[[:space:]]*=/d' -e '/${MOESIF_TABLE_PATTERN}/a\\
+    : `grep -q '${MOESIF_TABLE_PATTERN}' ${configPath} && sed -i.bak -e '/${MOESIF_ADDRESS_PATTERN}/d' -e '/${MOESIF_TABLE_PATTERN}/a\\
 moesif_base_url = "${ingestUrl}"' ${configPath} || echo "No [analytics.publishers.moesif] table in ${configPath}; the address was not set."`;
 
 /** The `MOESIF_KEY` line of an env file, or nothing without Moesif. */

@@ -108,6 +108,18 @@ describe('buildMoesifAddressCommand', () => {
       expect(config).toBe(`${TABLE}\n${ADDRESS}\napplication_id = "x"\n`);
     });
 
+    it.each(['"moesif_base_url"', "'moesif_base_url'"])('replaces an earlier address written as %s', (key) => {
+      const { config } = runOn(`${TABLE}\n${key} = "https://old.example"\napplication_id = "x"\n`);
+
+      expect(config).toBe(`${TABLE}\n${ADDRESS}\napplication_id = "x"\n`);
+    });
+
+    it('keeps a different key that starts with the same name', () => {
+      const { config } = runOn(`${TABLE}\nmoesif_base_url_note = "keep"\n`);
+
+      expect(config).toBe(`${TABLE}\n${ADDRESS}\nmoesif_base_url_note = "keep"\n`);
+    });
+
     it('leaves a config without the table unchanged and says so', () => {
       const original = '[analytics]\nenabled = true\n';
       const { config, output } = runOn(original);
