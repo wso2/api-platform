@@ -22,6 +22,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/wso2/api-platform/platform-api/internal/constants"
 	"github.com/wso2/api-platform/platform-api/internal/model"
 	"github.com/wso2/api-platform/platform-api/internal/repository"
 )
@@ -207,5 +208,83 @@ func TestMCPDeployment_DeleteRecordsAudit(t *testing.T) {
 	want := []auditRecord{{"DELETE", "dep-3", "deployment", deployAuditOrg, "deleter"}}
 	if !reflect.DeepEqual(audit.records, want) {
 		t.Errorf("audit records = %+v, want %+v", audit.records, want)
+	}
+}
+
+type missingProviderRepo struct {
+	repository.LLMProviderRepository
+}
+
+func (missingProviderRepo) GetByID(string, string) (*model.LLMProvider, error) { return nil, nil }
+
+type missingProxyRepo struct{ repository.LLMProxyRepository }
+
+func (missingProxyRepo) GetByID(string, string) (*model.LLMProxy, error) { return nil, nil }
+
+type missingArtifactRepo struct{ repository.ArtifactRepository }
+
+func (missingArtifactRepo) GetAPIMetadataByHandleAndKind(string, string, string) (*model.APIMetadata, error) {
+	return nil, nil
+}
+
+// Each kind's undeploy, restore and build delete, reached by kind, refuses an artifact
+// that does not exist and records nothing.
+func TestDeploymentsByKind_RefusedChangesRecordNoAudit(t *testing.T) {
+	env := depTSetup(t)
+	audit := &mockAPIPortalAuditRepository{}
+	env.svc.SetAuditRepository(audit)
+	kinds := NewDeploymentsByKind(nil,
+		&MCPDeploymentService{artifactRepo: missingArtifactRepo{}, auditRepo: audit},
+		&LLMProxyDeploymentService{proxyRepo: missingProxyRepo{}, auditRepo: audit},
+		&LLMProviderDeploymentService{providerRepo: missingProviderRepo{}, auditRepo: audit},
+		env.svc, nil)
+
+	for _, kind := range []string{constants.MCPProxy, constants.LLMProxy, constants.LLMProvider, constants.AgentProxy} {
+		t.Run(kind, func(t *testing.T) {
+			if _, err := kinds.UndeployDeploymentByHandle("missing", kind, "dep-1", "gw1", importTestOrgID, "alice"); err == nil {
+				t.Error("undeploy of a missing artifact succeeded")
+			}
+			if _, err := kinds.RestoreDeploymentByHandle("missing", kind, "dep-1", "gw1", importTestOrgID, "alice"); err == nil {
+				t.Error("restore of a missing artifact succeeded")
+			}
+			if err := kinds.DeleteBuildByHandle("missing", kind, "build-1", importTestOrgID, "alice"); err == nil {
+				t.Error("build delete of a missing artifact succeeded")
+			}
+		})
+	}
+	if err := kinds.DeleteBuildByHandle("missing", "no-such-kind", "build-1", importTestOrgID, "alice"); err == nil {
+		t.Error("build delete of an unknown kind succeeded")
+	}
+	if len(audit.records) != 0 {
+		t.Errorf("audit records = %+v, want none", audit.records)
+	}
+}
+
+// dpOriginArtifactRepo serves an MCP proxy that came from a gateway, so the control
+// plane may not change its deployments.
+type dpOriginArtifactRepo struct{ deployAuditArtifactRepo }
+
+func (dpOriginArtifactRepo) GetByUUID(uuid, orgUUID string) (*model.Artifact, error) {
+	return &model.Artifact{UUID: uuid, OrganizationUUID: orgUUID, Origin: constants.OriginDP}, nil
+}
+
+// A refused change to a gateway-owned MCP proxy records nothing.
+func TestMCPDeployment_RefusedChangesRecordNoAudit(t *testing.T) {
+	audit := &mockAPIPortalAuditRepository{}
+	svc := &MCPDeploymentService{artifactRepo: dpOriginArtifactRepo{}, mcpRepo: deployAuditMCPRepo{},
+		gatewayRepo: &mockGatewayRepository{getByNameResult: &model.Gateway{ID: "gw-uuid", Handle: "gw1", OrganizationID: deployAuditOrg}},
+		auditRepo:   audit}
+
+	if _, err := svc.DeployMCPProxyByHandle("weather", nil, deployAuditOrg, "alice"); err == nil {
+		t.Error("deploy without a request succeeded")
+	}
+	if _, err := svc.RestoreMCPDeploymentByHandle("weather", "dep-1", "gw1", deployAuditOrg, "alice"); err == nil {
+		t.Error("restore of a gateway-owned proxy succeeded")
+	}
+	if _, err := svc.UndeployDeploymentByHandle("weather", "dep-1", "gw1", deployAuditOrg, "alice"); err == nil {
+		t.Error("undeploy of a gateway-owned proxy succeeded")
+	}
+	if len(audit.records) != 0 {
+		t.Errorf("audit records = %+v, want none", audit.records)
 	}
 }
