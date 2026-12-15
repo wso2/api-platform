@@ -267,10 +267,6 @@ html {
   transform: translateY(-0.25rem);
   box-shadow: 0 0.875rem 2rem color-mix(in srgb, var(--primary) 20%, transparent);
 }
-.lgn-apicard--subscribed {
-  box-shadow: 0 0 0 1.5px var(--primary),
-              0 0.5rem 1.5rem color-mix(in srgb, var(--primary) 16%, transparent);
-}
 .lgn-apicard-click { display: flex; flex-direction: column; flex: 1; }
 
 .lgn-apicard-cover {
@@ -281,15 +277,7 @@ html {
   justify-content: space-between;
   background: var(--surface-dark);
 }
-.lgn-apicard-sub {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  color: var(--white);
-}
-/* Pin the type chip to the top-right of the cover, with or without the sub flag. */
+/* Pin the type chip to the top-right of the cover. */
 .lgn-apicard-type { margin-left: auto; }
 
 .lgn-apicard-avatar {
@@ -343,7 +331,8 @@ html {
   border-top: 1px solid var(--border);
   background: var(--surface-sunken);
 }
-.lgn-apicard-plans { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.75rem; color: var(--text-muted); }
+.lgn-apicard-plans { display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.75rem; color: var(--text-muted); text-decoration: none; }
+a.lgn-apicard-plans:hover { color: var(--primary); }
 .lgn-apicard-cta {
   display: inline-flex;
   align-items: center;
@@ -356,4 +345,6 @@ html {
   color: var(--primary);
 }
 .lgn-apicard-cta--primary { background: var(--cta-gradient); color: var(--white); }
-.lgn-apicard-cta.is-disabled { opacity: 0.5; pointer-events: none; }
+/* Subscribe is a button when it opens the plan dialog; the CTA keeps the right edge with no plan count beside it. */
+button.lgn-apicard-cta { border: 0; cursor: pointer; font-family: inherit; line-height: inherit; }
+.lgn-apicard-foot .lgn-apicard-cta { margin-left: auto; }
