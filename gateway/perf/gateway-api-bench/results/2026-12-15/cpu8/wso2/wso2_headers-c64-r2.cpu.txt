@@ -1,0 +1,8 @@
+1797320096 wso2-gw-gateway-controller-5cd89f866-l5j87         gateway-controller   1m      22Mi    
+1797320096 wso2-gw-gateway-gateway-runtime-77d54465d6-7tj54   gateway-runtime      6109m   111Mi   
+1797320101 wso2-gw-gateway-controller-5cd89f866-l5j87         gateway-controller   1m      22Mi    
+1797320101 wso2-gw-gateway-gateway-runtime-77d54465d6-7tj54   gateway-runtime      6109m   111Mi   
+1797320106 wso2-gw-gateway-controller-5cd89f866-l5j87         gateway-controller   1m      22Mi    
+1797320106 wso2-gw-gateway-gateway-runtime-77d54465d6-7tj54   gateway-runtime      6632m   110Mi   
+1797320111 wso2-gw-gateway-controller-5cd89f866-l5j87         gateway-controller   1m      22Mi    
+1797320111 wso2-gw-gateway-gateway-runtime-77d54465d6-7tj54   gateway-runtime      6632m   110Mi   

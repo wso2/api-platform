@@ -1,0 +1,14 @@
+start 1797320957500 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g python3 17
+start 1797320957500 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g envoy 9821
+start 1797320957500 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g tini 0
+start 1797320957500 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g docker-entrypoi 0
+start 1797320957500 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g awk 0
+start 1797320957500 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g policy-engine 6
+start 1797320957500 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g sh 0
+end 1797320977895 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g python3 19
+end 1797320977895 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g envoy 18303
+end 1797320977895 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g tini 0
+end 1797320977895 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g docker-entrypoi 0
+end 1797320977895 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g awk 0
+end 1797320977895 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g policy-engine 7
+end 1797320977895 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g sh 0

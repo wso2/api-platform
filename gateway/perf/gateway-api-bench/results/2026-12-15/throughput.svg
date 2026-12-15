@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="884" height="406" viewBox="0 0 884 406" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+<rect width="884" height="406" fill="#ffffff"/>
+<text x="16.0" y="30.0" font-size="18" fill="#191919" text-anchor="start" font-weight="600">WSO2 API Platform Gateway throughput by connection count</text>
+<text x="16.0" y="52.0" font-size="12" fill="#666666" text-anchor="start" font-weight="normal">Requests per second, median of the runs at each point, with the gateway pinned to the vCPUs on each line. Each chart has its own scale.</text>
+<text x="16.0" y="90.0" font-size="13" fill="#191919" text-anchor="start" font-weight="600">Route /: no policy, skips the policy engine</text>
+<line x1="64" y1="346.0" x2="334" y2="346.0" stroke="#b3b3b3" stroke-width="1"/>
+<text x="56.0" y="350.0" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">0</text>
+<line x1="64" y1="300.0" x2="334" y2="300.0" stroke="#e5e5e5" stroke-width="1"/>
+<text x="56.0" y="304.0" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">50K</text>
+<line x1="64" y1="254.0" x2="334" y2="254.0" stroke="#e5e5e5" stroke-width="1"/>
+<text x="56.0" y="258.0" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">100K</text>
+<line x1="64" y1="208.0" x2="334" y2="208.0" stroke="#e5e5e5" stroke-width="1"/>
+<text x="56.0" y="212.0" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">150K</text>
+<line x1="64" y1="162.0" x2="334" y2="162.0" stroke="#e5e5e5" stroke-width="1"/>
+<text x="56.0" y="166.0" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">200K</text>
+<line x1="64" y1="116.0" x2="334" y2="116.0" stroke="#e5e5e5" stroke-width="1"/>
+<text x="56.0" y="120.0" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">250K</text>
+<text x="74.0" y="364.0" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">16</text>
+<text x="157.3" y="364.0" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">64</text>
+<text x="240.7" y="364.0" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">256</text>
+<text x="324.0" y="364.0" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">512</text>
+<text x="199.0" y="388.0" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">Concurrent connections</text>
+<polyline points="74.0,326.7 157.3,297.4 240.7,294.1 324.0,294.1" fill="none" stroke="#257de0" stroke-opacity="0.30" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="74.0" cy="326.7" r="4" fill="#257de0" fill-opacity="0.30"/>
+<circle cx="157.3" cy="297.4" r="4" fill="#257de0" fill-opacity="0.30"/>
+<circle cx="240.7" cy="294.1" r="4" fill="#257de0" fill-opacity="0.30"/>
+<circle cx="324.0" cy="294.1" r="4" fill="#257de0" fill-opacity="0.30"/>
+<text x="333.0" y="298.1" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">4 vCPU · 56K</text>
+<polyline points="74.0,325.3 157.3,279.5 240.7,247.0 324.0,245.5" fill="none" stroke="#257de0" stroke-opacity="0.65" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="74.0" cy="325.3" r="4" fill="#257de0" fill-opacity="0.65"/>
+<circle cx="157.3" cy="279.5" r="4" fill="#257de0" fill-opacity="0.65"/>
+<circle cx="240.7" cy="247.0" r="4" fill="#257de0" fill-opacity="0.65"/>
+<circle cx="324.0" cy="245.5" r="4" fill="#257de0" fill-opacity="0.65"/>
+<text x="333.0" y="249.5" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">8 vCPU · 109K</text>
+<polyline points="74.0,324.5 157.3,268.8 240.7,169.8 324.0,159.0" fill="none" stroke="#257de0" stroke-opacity="1.00" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="74.0" cy="324.5" r="4" fill="#257de0" fill-opacity="1.00"/>
+<circle cx="157.3" cy="268.8" r="4" fill="#257de0" fill-opacity="1.00"/>
+<circle cx="240.7" cy="169.8" r="4" fill="#257de0" fill-opacity="1.00"/>
+<circle cx="324.0" cy="159.0" r="4" fill="#257de0" fill-opacity="1.00"/>
+<text x="333.0" y="163.0" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">16 vCPU · 203K</text>
+<text x="456.0" y="90.0" font-size="13" fill="#191919" text-anchor="start" font-weight="600">Route /headers: one header policy, in the policy engine</text>
+<line x1="504" y1="346.0" x2="774" y2="346.0" stroke="#b3b3b3" stroke-width="1"/>
+<text x="496.0" y="350.0" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">0</text>
+<line x1="504" y1="288.5" x2="774" y2="288.5" stroke="#e5e5e5" stroke-width="1"/>
+<text x="496.0" y="292.5" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">10K</text>
+<line x1="504" y1="231.0" x2="774" y2="231.0" stroke="#e5e5e5" stroke-width="1"/>
+<text x="496.0" y="235.0" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">20K</text>
+<line x1="504" y1="173.5" x2="774" y2="173.5" stroke="#e5e5e5" stroke-width="1"/>
+<text x="496.0" y="177.5" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">30K</text>
+<line x1="504" y1="116.0" x2="774" y2="116.0" stroke="#e5e5e5" stroke-width="1"/>
+<text x="496.0" y="120.0" font-size="11" fill="#666666" text-anchor="end" font-weight="normal">40K</text>
+<text x="514.0" y="364.0" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">16</text>
+<text x="597.3" y="364.0" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">64</text>
+<text x="680.7" y="364.0" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">256</text>
+<text x="764.0" y="364.0" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">512</text>
+<text x="639.0" y="388.0" font-size="11" fill="#666666" text-anchor="middle" font-weight="normal">Concurrent connections</text>
+<polyline points="514.0,307.7 597.3,292.0 680.7,284.1 764.0,284.8" fill="none" stroke="#257de0" stroke-opacity="0.30" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="514.0" cy="307.7" r="4" fill="#257de0" fill-opacity="0.30"/>
+<circle cx="597.3" cy="292.0" r="4" fill="#257de0" fill-opacity="0.30"/>
+<circle cx="680.7" cy="284.1" r="4" fill="#257de0" fill-opacity="0.30"/>
+<circle cx="764.0" cy="284.8" r="4" fill="#257de0" fill-opacity="0.30"/>
+<text x="773.0" y="288.8" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">4 vCPU · 11K</text>
+<polyline points="514.0,288.1 597.3,254.5 680.7,233.0 764.0,228.7" fill="none" stroke="#257de0" stroke-opacity="0.65" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="514.0" cy="288.1" r="4" fill="#257de0" fill-opacity="0.65"/>
+<circle cx="597.3" cy="254.5" r="4" fill="#257de0" fill-opacity="0.65"/>
+<circle cx="680.7" cy="233.0" r="4" fill="#257de0" fill-opacity="0.65"/>
+<circle cx="764.0" cy="228.7" r="4" fill="#257de0" fill-opacity="0.65"/>
+<text x="773.0" y="232.7" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">8 vCPU · 20K</text>
+<polyline points="514.0,268.9 597.3,204.3 680.7,157.0 764.0,141.9" fill="none" stroke="#257de0" stroke-opacity="1.00" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="514.0" cy="268.9" r="4" fill="#257de0" fill-opacity="1.00"/>
+<circle cx="597.3" cy="204.3" r="4" fill="#257de0" fill-opacity="1.00"/>
+<circle cx="680.7" cy="157.0" r="4" fill="#257de0" fill-opacity="1.00"/>
+<circle cx="764.0" cy="141.9" r="4" fill="#257de0" fill-opacity="1.00"/>
+<text x="773.0" y="145.9" font-size="11" fill="#191919" text-anchor="start" font-weight="normal">16 vCPU · 35K</text>
+</svg>

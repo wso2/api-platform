@@ -1,0 +1,10 @@
+1797321143 wso2-gw-gateway-controller-796dcb44cf-rns4j       gateway-controller   1m       22Mi   
+1797321143 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g   gateway-runtime      13397m   90Mi   
+1797321148 wso2-gw-gateway-controller-796dcb44cf-rns4j       gateway-controller   1m       22Mi   
+1797321148 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g   gateway-runtime      13397m   90Mi   
+1797321153 wso2-gw-gateway-controller-796dcb44cf-rns4j       gateway-controller   1m       22Mi    
+1797321153 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g   gateway-runtime      14553m   104Mi   
+1797321158 wso2-gw-gateway-controller-796dcb44cf-rns4j       gateway-controller   1m       22Mi    
+1797321158 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g   gateway-runtime      14553m   104Mi   
+1797321163 wso2-gw-gateway-controller-796dcb44cf-rns4j       gateway-controller   1m       22Mi    
+1797321163 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g   gateway-runtime      14553m   104Mi   

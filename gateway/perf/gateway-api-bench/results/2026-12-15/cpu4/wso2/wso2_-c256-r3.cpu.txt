@@ -1,0 +1,8 @@
+1797318708 wso2-gw-gateway-controller-64ff5c5876-fbc5g        gateway-controller   1m      23Mi   
+1797318708 wso2-gw-gateway-gateway-runtime-798db49b6d-99xgj   gateway-runtime      3708m   79Mi   
+1797318714 wso2-gw-gateway-controller-64ff5c5876-fbc5g        gateway-controller   1m      23Mi   
+1797318714 wso2-gw-gateway-gateway-runtime-798db49b6d-99xgj   gateway-runtime      3708m   79Mi   
+1797318719 wso2-gw-gateway-controller-64ff5c5876-fbc5g        gateway-controller   1m      23Mi   
+1797318719 wso2-gw-gateway-gateway-runtime-798db49b6d-99xgj   gateway-runtime      3708m   79Mi   
+1797318724 wso2-gw-gateway-controller-64ff5c5876-fbc5g        gateway-controller   1m      23Mi   
+1797318724 wso2-gw-gateway-gateway-runtime-798db49b6d-99xgj   gateway-runtime      3594m   80Mi   
