@@ -52,10 +52,25 @@ function plansByHandle() {
     const file = path.isAbsolute(plansPath) ? plansPath : path.join(process.cwd(), plansPath);
     try {
         const plans = require('./yaml').load(fs.readFileSync(file, constants.CHARSET_UTF8));
-        return Array.isArray(plans) ? Object.fromEntries(plans.map((p) => [p.handle, p])) : {};
+        // Plans files name each plan by planName; handle is accepted too.
+        return Array.isArray(plans)
+            ? Object.fromEntries(plans.filter((p) => p && typeof p === 'object').map((p) => [p.planName ?? p.handle, p]))
+            : {};
     } catch (_) {
         return {};
     }
+}
+
+// A plan's limits; requestCount and eventCount become a per-minute limit, as for sample APIs.
+function planLimits(plan) {
+    if (Array.isArray(plan?.limits)) return plan.limits;
+    if (plan?.requestCount != null) {
+        return [{ limitType: 'REQUEST_COUNT', timeUnit: 'MINUTE', timeAmount: 1, limitCount: plan.requestCount }];
+    }
+    if (plan?.eventCount != null) {
+        return [{ limitType: 'EVENT_COUNT', timeUnit: 'MINUTE', timeAmount: 1, limitCount: plan.eventCount }];
+    }
+    return [];
 }
 
 function docsOf(dir) {
@@ -79,7 +94,7 @@ function docsOf(dir) {
 function parseSample(dir) {
     // Required lazily: these pull in the services, which need the loaded config.
     const apiMetadataService = require('../services/apiMetadataService');
-    const { prepareAgentArtifact, publicAgentView } = require('../services/agentIntake');
+    const { prepareAgentArtifact, publicAgentView, assertAgentMarkdownSize } = require('../services/agentIntake');
     const yamlFile = path.join(dir, 'agent.yaml');
     if (!fs.existsSync(yamlFile)) return null;
     try {
@@ -112,13 +127,16 @@ function parseSample(dir) {
                 handle: id,
                 displayName: plans[id]?.displayName ?? id,
                 description: plans[id]?.description ?? '',
-                limits: Array.isArray(plans[id]?.limits) ? plans[id].limits : [],
+                limits: planLimits(plans[id]),
             })),
         };
+        const docs = docsOf(dir);
+        // The same Markdown limit as an uploaded agent's documents.
+        assertAgentMarkdownSize(docs.map((doc) => ({ fileName: doc.name, content: fs.readFileSync(doc.file) })));
         return {
             metadata,
             definitions: Object.fromEntries(definitions.map((d) => [d.docType, { type: d.docType, content: d.buffer }])),
-            docs: docsOf(dir),
+            docs,
         };
     } catch (error) {
         logger.warn('Design mode: sample agent left out', { dir: path.basename(dir), error: error.message });

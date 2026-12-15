@@ -421,8 +421,15 @@ test('the REST example request follows the OpenAPI security and fills path param
         openapi: '3.0.3', info: { title: 'x', version: '1' }, paths: { '/items/{id}': { get: { summary: 'Get' } } },
         ...doc,
     })).tabs[0].snippet;
-    const apiKey = { components: { securitySchemes: { k: { type: 'apiKey', in: 'header', name: 'X-Key' } } } };
+    const schemes = { components: { securitySchemes: { k: { type: 'apiKey', in: 'header', name: 'X-Key' } } } };
+    // A scheme that no requirement names is not needed.
+    assert.ok(!snippet(schemes).includes('X-Key'), snippet(schemes));
+    const apiKey = { ...schemes, security: [{ k: [] }] };
     assert.ok(snippet(apiKey).includes('-H "X-Key: <your-key>"'));
+    // The operation's own requirements replace the document's, both ways.
+    const op = (security) => ({ paths: { '/items/{id}': { get: { summary: 'Get', security } } } });
+    assert.ok(snippet({ ...schemes, security: [], ...op([{ k: [] }]) }).includes('-H "X-Key: <your-key>"'));
+    assert.ok(!snippet({ ...apiKey, ...op([]) }).includes('X-Key'));
     // security: [] (or a first requirement of {}) means no credential is needed.
     assert.ok(!snippet({ ...apiKey, security: [] }).includes('X-Key'));
     assert.ok(!snippet({ ...apiKey, security: [{}] }).includes('X-Key'));
@@ -431,11 +438,11 @@ test('the REST example request follows the OpenAPI security and fills path param
     // Swagger 2.0 basic is HTTP basic; an HTTP scheme the portal can't spell gets no header.
     const swagger = (type) => buildAgentViewModel(restAgent(), openApiDef({
         swagger: '2.0', info: { title: 'x', version: '1' }, paths: { '/x': { get: {} } },
-        securityDefinitions: { s: type },
+        securityDefinitions: { s: type }, security: [{ s: [] }],
     })).tabs[0].snippet;
     assert.ok(swagger({ type: 'basic' }).includes('-u "<user>:<password>"'));
     assert.ok(!swagger({ type: 'basic' }).includes('Bearer'));
-    const digest = snippet({ components: { securitySchemes: { d: { type: 'http', scheme: 'digest' } } } });
+    const digest = snippet({ components: { securitySchemes: { d: { type: 'http', scheme: 'digest' } } }, security: [{ d: [] }] });
     assert.ok(!digest.includes('Authorization'), digest);
 });
 

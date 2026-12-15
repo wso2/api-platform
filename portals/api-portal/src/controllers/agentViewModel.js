@@ -113,7 +113,15 @@ function asyncApiSummary(doc) {
     const channels = [];
     const rawChannels = isPlainObject(doc.channels) ? doc.channels : {};
     if (v3) {
-        const operations = Object.entries(isPlainObject(doc.operations) ? doc.operations : {}).filter(([, v]) => isPlainObject(v));
+        // Each operation is resolved once and indexed by the channel it names.
+        const operationsByChannel = new Map();
+        for (const [opId, op] of Object.entries(isPlainObject(doc.operations) ? doc.operations : {})) {
+            if (!isPlainObject(op)) continue;
+            const target = resolveRef(doc, op.channel);
+            if (!isPlainObject(target)) continue;
+            if (!operationsByChannel.has(target)) operationsByChannel.set(target, []);
+            operationsByChannel.get(target).push([opId, op]);
+        }
         for (const [key, rawChannel] of Object.entries(rawChannels)) {
             const channel = resolveRef(doc, rawChannel);
             if (!isPlainObject(channel)) {
@@ -121,8 +129,7 @@ function asyncApiSummary(doc) {
             }
             const channelMessages = Object.entries(isPlainObject(channel.messages) ? channel.messages : {})
                 .map(([name, m]) => messageItem(doc, m, name)).filter(Boolean);
-            const ops = operations.filter(([, op]) => op.channel?.$ref === `#/channels/${key}`
-                || resolveRef(doc, op.channel) === channel).map(([opId, op]) => {
+            const ops = (operationsByChannel.get(channel) || []).map(([opId, op]) => {
                 const msgs = asArray(op.messages).map((m) => messageItem(doc, m)).filter(Boolean);
                 return {
                     direction: op.action === 'receive' ? 'You send' : 'You receive',
@@ -307,6 +314,8 @@ function openApiResources(document) {
                     path,
                     summary: asString(operation.summary) || asString(operation.operationId) || '',
                     description: asString(operation.description) || '',
+                    // An operation's own requirements replace the document's.
+                    security: Array.isArray(operation.security) ? operation.security : undefined,
                 });
             }
         }
@@ -330,13 +339,24 @@ const shellQuoted = (value) => `"${String(value).replace(/[\\"$`]/g, '\\$&')}"`;
 
 const BEARER_LABELS = new Set(['HTTP bearer', 'OAuth 2.0', 'OpenID Connect']);
 
+// The auth for one operation: its own requirements when it has them, else the document's.
+function withRequirements(auth, requirements) {
+    if (!auth || !Array.isArray(requirements)) {
+        return auth;
+    }
+    const requirementList = requirements.filter(isPlainObject);
+    const firstRequirement = requirementSchemeNames(requirementList[0]);
+    return { ...auth, firstRequirement, noneRequired: !firstRequirement.length };
+}
+
 function authHeader(auth) {
     if (auth?.noneRequired) {
         return '';
     }
     const schemes = auth?.schemes || [];
     const named = (auth?.firstRequirement || []).map((name) => schemes.find((s) => s.name === name)).filter(Boolean);
-    const chosen = named.length ? named : schemes.slice(0, 1);
+    // OpenAPI: a scheme that no requirement names is not needed. A card keeps its first scheme.
+    const chosen = named.length || auth?.source === 'openapi' ? named : schemes.slice(0, 1);
     const several = chosen.length > 1;
     const lines = [];
     for (const scheme of chosen) {
@@ -433,7 +453,7 @@ function withPublicUrls(card, productionUrl, sandboxUrl) {
 // Auth comes only from the agent's own definition; the portal's subscription token is
 // shown once you subscribe, as for MCP servers.
 function exampleRequest(entry, transports, productionUrl, protocolVersion, resources, auth) {
-    const header = authHeader(auth);
+    const header = authHeader(entry.type === A2A ? auth : withRequirements(auth, resources?.[0]?.security));
     if (entry.type === A2A) {
         const preferred = transports.find((t) => t.binding === 'JSONRPC' || t.binding === 'HTTP+JSON');
         if (!preferred || !preferred.url) {

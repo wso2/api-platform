@@ -32,8 +32,9 @@ sections.
 ## Agent Documentation
 
 Click **Documentation** to open the agent's definition files under **Specification**, each with a **Download** button,
-followed by the agent's documents. As on an API's docs page, the Agent Card and the OpenAPI document show the agent's
-public address in place of any backend address they name; an AsyncAPI document keeps its broker addresses.
+followed by the agent's documents. As on an API's docs page, the Agent Card shows the agent's public address in its
+interfaces, and the OpenAPI document shows it in its top-level `servers`; servers set on a path or an operation are
+shown as written. An AsyncAPI document keeps its broker addresses.
 
 ## Related
 

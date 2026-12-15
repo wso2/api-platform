@@ -328,7 +328,8 @@ document.addEventListener("DOMContentLoaded", function () {
             const agentLink = document.getElementById('agents');
             agentLink?.classList.add('active', 'has-active-submenu');
             document.getElementById('agent-submenu')?.classList.add('show');
-            const handle = currentPath.match(/\/agent\/([^/]+)/);
+            // Read after the view's base path, so a view named "agent" is not taken for the handle.
+            const handle = rest.match(/^\/*agent\/([^/]+)/);
             const overview = document.getElementById('agent-overview');
             if (handle && overview) overview.href = `${basePath}/agent/${handle[1]}`;
             // Documentation always shown, as for MCP servers: the agent's docs home.

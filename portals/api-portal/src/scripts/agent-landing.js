@@ -84,8 +84,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 event.preventDefault();
                 const params = new URLSearchParams();
                 if (query.value) params.set('query', query.value);
-                new URLSearchParams(window.location.search).getAll('type')
-                    .forEach((type) => params.append('type', type));
+                // The ticked boxes, including a choice not yet applied.
+                boxes.filter((b) => b.checked).forEach((b) => params.append('type', b.value));
                 const search = params.toString();
                 window.location.href = `${window.location.pathname}${search ? `?${search}` : ''}`;
             }, true);

@@ -43,7 +43,8 @@ test('every bundled agent sample loads in design mode, shaped for the agent page
                 handles: all.map((s) => s.metadata.handle).sort(),
                 folders: require('fs').readdirSync(${JSON.stringify(path.join(ROOT, 'samples/agents'))}).length,
                 one: one && { type: one.metadata.type, kinds: one.metadata.agent.types,
-                    definitions: Object.keys(one.definitions), docs: one.docs.map((d) => d.name) },
+                    definitions: Object.keys(one.definitions), docs: one.docs.map((d) => d.name),
+                    plans: one.metadata.subscriptionPlans },
                 traversal: loader.loadOne('../apis'),
                 missing: loader.loadOne('no-such-agent'),
             }) + '\\n');
@@ -62,8 +63,45 @@ test('every bundled agent sample loads in design mode, shaped for the agent page
         assert.deepEqual(out.one.kinds, ['API']);
         assert.deepEqual(out.one.definitions, ['AGENT_CARD']);
         assert.ok(out.one.docs.length > 0);
+        // Plan details come from the plans file, by planName; requestCount becomes a per-minute limit.
+        const gold = out.one.plans.find((p) => p.handle === 'Gold');
+        assert.equal(gold.description, 'High-volume access with priority support.');
+        assert.deepEqual(gold.limits, [{ limitType: 'REQUEST_COUNT', timeUnit: 'MINUTE', timeAmount: 1, limitCount: 10000 }]);
         assert.equal(out.traversal, null);
         assert.equal(out.missing, null);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('a sample whose document is over the Markdown limit is left out; one within it loads', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-sal-md-'));
+    try {
+        const samples = path.join(dir, 'agents');
+        const source = path.join(ROOT, 'samples/agents/invoice-triage-agent-v1.2.0');
+        for (const [folder, handle, bytes] of [['small', 'small-agent', 102400], ['large', 'large-agent', 102401]]) {
+            const target = path.join(samples, folder);
+            fs.cpSync(source, target, { recursive: true });
+            const yamlFile = path.join(target, 'agent.yaml');
+            fs.writeFileSync(yamlFile, fs.readFileSync(yamlFile, 'utf8').replace(/^(\s*name:\s*).*$/m, `$1${handle}`));
+            fs.writeFileSync(path.join(target, 'docs', 'big.md'), 'a'.repeat(bytes));
+        }
+        const cfg = path.join(dir, 'config.toml');
+        fs.writeFileSync(cfg, '[api_portal.artifacts]\nenabled_types = ["apis", "agents"]\n\n'
+            + `[api_portal.design_mode]\nenabled = true\nagent_samples_path = ${JSON.stringify(samples)}\n`);
+        const probe = path.join(dir, 'probe.js');
+        fs.writeFileSync(probe, `
+            const loader = require(${JSON.stringify(path.join(ROOT, 'src/utils/sampleAgentLoader'))});
+            process.stdout.write('PROBE_JSON:' + JSON.stringify(loader.loadAll().map((s) => s.metadata.handle)) + '\\n');
+            process.exit(0);
+        `);
+        const run = spawnSync(process.execPath, [probe, '--config', cfg], {
+            cwd: ROOT, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME },
+        });
+        assert.equal(run.status, 0, run.stderr);
+        const line = run.stdout.split('\n').find((l) => l.startsWith('PROBE_JSON:'));
+        assert.ok(line, run.stdout + run.stderr);
+        assert.deepEqual(JSON.parse(line.slice('PROBE_JSON:'.length)), ['small-agent']);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }
