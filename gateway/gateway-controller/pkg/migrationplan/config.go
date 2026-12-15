@@ -294,8 +294,13 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 		if from == to {
 			continue
 		}
-		if _, gone := removed[identity(to)]; gone {
-			continue // renamed, then deleted: the net effect is a removal
+		// Only the latest state of the destination decides this. A removal
+		// that a later release undoes leaves the destination standing, and the
+		// operator still holds `from` and still has to move.
+		if removedAt, gone := removed[identity(to)]; gone {
+			if addedAt, back := added[identity(to)]; !back || addedAt <= removedAt {
+				continue // renamed, then deleted: the net effect is a removal
+			}
 		}
 		if vanished[identity(to)] || vanished[identity(from)] {
 			continue // the identity came and went inside the span

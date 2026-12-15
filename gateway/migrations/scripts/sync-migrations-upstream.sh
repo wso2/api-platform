@@ -55,15 +55,27 @@ has_sql() {
        END { exit !found }' "$1"
 }
 
-# A changelog's entries, with everything the promotion rewrites removed: the
-# leading comment block, and the release/previous lines it stamps. Without
-# that a target holding exactly what was promoted still compares different -
-# its next.yaml says "release: next" where the promoted file says the version.
+# A step file's leading comment block, which is what a reset next/ slot holds.
+# Same awk promote-migrations.sh resets with, so a slot this script writes and
+# one the promotion wrote are the same file.
+header_of() {
+  awk '/^--/ { print; next } { exit }' "$1"
+}
+
+# A changelog's entries, with everything the promotion rewrites removed: every
+# column-zero comment, and the release/previous lines it stamps. Without that a
+# target holding exactly what was promoted still compares different - its
+# next.yaml says "release: next" where the promoted file says the version.
+#
+# All column-zero comments, not just the leading block, because that is what
+# promote-config-changelog.sh does ("sed -e '/^#/d'"). A comment written at
+# column zero between two sections is dropped from the promoted file but kept
+# here, and the two then compare different for a target that holds exactly what
+# was promoted. Comments inside an entry are indented and survive on both
+# sides, as does any "#" within a value.
 body_of() {
   awk '
-    BEGIN { started = 0 }
-    /^[^#]/ { started = 1 }
-    !started { next }
+    /^#/ { next }
     /^[[:space:]]*(release|previous):[[:space:]]/ { next }
     { print }
   ' "$1"
@@ -89,9 +101,18 @@ has_entries() {
   grep -qE '^[[:space:]]*-?[[:space:]]*(key|from|to):[[:space:]]*[^[:space:]]' "$1"
 }
 
-# Replace the target's next/ slots with ours, which the promotion has just
-# reset. Without this the target keeps the statements that were promoted into
-# <release>/ and promotes them a second time under the next release name.
+# Reset the target's next/ slots for this release. Without this the target
+# keeps the statements that were promoted into <release>/ and promotes them a
+# second time under the next release name.
+#
+# The reset is GENERATED for $release rather than copied from this repo's
+# next/. Copying is right only in the moment after a promotion, which is not
+# the only way this runs: the release workflow can be told not to promote and
+# the promote workflow dispatched by hand later, and a failed target is
+# retried by rerunning it. By then this repo's next/ can hold statements and a
+# changelog entry belonging to the FOLLOWING release, and copying would push
+# that unreleased work into every target's PR - and stamp the target's
+# next.yaml with a "previous:" that is not the release being synced.
 #
 # It is a replacement, so it has to be sure the target holds nothing else:
 # anything there that is neither already reset nor exactly what this release
@@ -113,7 +134,8 @@ carry_next() {
           return 1
         fi
       fi
-      cp "$f" "$target_file"
+      # Header only, whatever this repo's next/ holds right now.
+      header_of "$f" > "$target_file"
     done
   fi
 
@@ -129,7 +151,27 @@ carry_next() {
       fi
     fi
   fi
-  [ -f "$repo_root/$NEXT_CFG_REL" ] && cp "$repo_root/$NEXT_CFG_REL" "$NEXT_CFG_REL"
+  # The empty changelog the following cycle starts from, byte-identical to what
+  # promote-config-changelog.sh leaves behind, with "previous:" naming the
+  # release being synced rather than whatever this repo has moved on to.
+  if [ -f "$repo_root/$NEXT_CFG_REL" ]; then
+    mkdir -p "$(dirname "$NEXT_CFG_REL")"
+    cat > "$NEXT_CFG_REL" <<EOF
+# Config changes for the release being built. Promoted to <release>.yaml when
+# that release is cut; see ../README.md for the schema and the skill
+# \`changing-gateway-config\` for how to add to it.
+#
+# A release that changed no config leaves this file holding only its header -
+# that is how "nothing to do" is expressed, and it is why the file is never
+# deleted.
+version: v1
+spec:
+  release: next
+  previous: $release
+
+  changes: {}
+EOF
+  fi
   return 0
 }
 

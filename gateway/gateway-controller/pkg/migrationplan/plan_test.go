@@ -357,3 +357,16 @@ func TestARetypedKeyShowsThePreviousType(t *testing.T) {
 	assert.Assert(t, strings.Contains(md, "Was type"), "no previous-type column")
 	assert.Assert(t, strings.Contains(md, "`int`"), "the previous type is not shown")
 }
+
+func TestRenameSurvivesADestinationThatIsRemovedThenRestored(t *testing.T) {
+	// x.a -> x.b, x.b removed, then x.b added back. The latest state leaves
+	// the destination standing, and the operator's file still holds x.a, so
+	// the move is still work they have to do.
+	all := []ConfigChange{
+		{Release: "1.1.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.a", To: "x.b"}}},
+		{Release: "1.2.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "x.b"}}},
+		{Release: "2026.10.0", Change: ChangeAdded, Impact: ImpactCompatible, Keys: []Key{{Key: "x.b"}}},
+	}
+	got := collapse(all, []string{"1.1.0", "1.2.0", "2026.10.0"})
+	assert.DeepEqual(t, got.Renames, []Rename{{From: "x.a", To: "x.b"}})
+}
