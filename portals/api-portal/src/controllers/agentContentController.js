@@ -419,7 +419,8 @@ const loadAgent = async (req, res, next) => {
 };
 
 const loadAgentDocument = async (req, res, next) => {
-    const { orgName, viewName, apiHandle, docType, docName } = req.params;
+    const { orgName, viewName, apiHandle, docType } = req.params;
+    const docName = util.docNameParam(req);
     try {
         const orgId = (await orgDao.get(orgName)).uuid;
         if (DEFINITION_DOC_TYPES.has(docType)) {
@@ -602,7 +603,8 @@ const loadAgentDocsHomeDesign = (req, res, next) => {
 
 const loadAgentDocumentDesign = (req, res, next) => {
     try {
-        const { viewName, apiHandle, docType, docName } = req.params;
+        const { viewName, apiHandle, docType } = req.params;
+        const docName = util.docNameParam(req);
         const sample = sampleAgentLoader.loadOne(apiHandle);
         if (!sample) throw notFound();
         const baseUrl = designBaseUrl(viewName);

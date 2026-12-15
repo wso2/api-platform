@@ -249,7 +249,8 @@ async function registerAPILandingContent(req, orgId, partialObject) {
 
 async function registerDocsPageContent(req, orgId, partialObject) {
 
-  const { orgName, apiHandle, viewName, docType, docName } = req.params;
+  const { orgName, apiHandle, viewName, docType } = req.params;
+  const docName = util.docNameParam(req);
   const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName, { excludeType: constants.API_TYPE.AGENT });
   if (apiId === undefined || apiId === null) {
     throw new Error("API not found");

@@ -32,7 +32,7 @@
       <div class="adoc-nav-group-title">{{type}}</div>
       <div class="adoc-nav-items">
         {{#names}}
-        <a href="{{../../baseDocUrl}}/docs/{{../type}}/{{stripMdExtension this}}"
+        <a href="{{../../baseDocUrl}}/docs/{{urlEncode ../type}}/{{urlEncode (stripMdExtension this)}}"
           class="adoc-nav-item doc-link{{#if (eq ../../currentDocName (stripMdExtension this))}} adoc-nav-item--active{{/if}}">
           <i class="bi bi-file-text"></i>
           <span>{{beforeSeparator this "."}}</span>

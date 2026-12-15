@@ -1043,6 +1043,14 @@ const validateRequestParameters = () => {
     return validations;
 }
 
+// validateRequestParameters HTML-escapes every route parameter. A document is looked up by
+// the name it was stored under, so its name is read back without that escaping.
+const PARAM_ESCAPES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#x27;': "'", '&#x2F;': '/', '&#x5C;': '\\', '&#96;': '`' };
+const docNameParam = (req) => {
+    const value = req.params?.docName;
+    return typeof value === 'string' ? value.replace(/&(?:amp|lt|gt|quot|#x27|#x2F|#x5C|#96);/g, (m) => PARAM_ESCAPES[m]) : value;
+};
+
 const rejectExtraProperties = (allowedKeys, payload) => {
 
     const extraKeys = Object.keys(payload).filter(
@@ -1619,6 +1627,7 @@ module.exports = {
     validateOrganization,
     getErrors,
     validateRequestParameters,
+    docNameParam,
     rejectExtraProperties,
     readFilesInDirectory,
     validateTemplateExpressions,
