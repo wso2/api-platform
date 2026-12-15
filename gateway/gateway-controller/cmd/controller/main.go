@@ -29,6 +29,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/handlers"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/certmetrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
@@ -418,12 +419,10 @@ func main() {
 	}
 
 	// The default model endpoint is provisioned only where it takes over nothing an
-	// operator already owns: another artifact at the context it is about to take is a
-	// startup failure rather than something it silently shadows.
-	if err := utils.CheckModelEndpointStartup(configStore, cfg.Controller.Models, log); err != nil {
-		log.Error("Refusing to start", slog.Any("error", err))
-		os.Exit(1)
-	}
+	// operator already owns: when another artifact serves the context it is about to
+	// take, the check logs a warning and the endpoint is neither provisioned nor moved,
+	// rather than shadowing the artifact or keeping the gateway from starting.
+	provisionDefaultModelEndpoint := utils.CheckModelEndpointStartup(configStore, cfg.Controller.Models, log)
 
 	// A stored mtls-auth API that can never authenticate a caller is a
 	// startup failure.
@@ -847,9 +846,12 @@ func main() {
 	// events, so its write reaches this replica's store and snapshots the same way
 	// every other write does. An endpoint that cannot be provisioned — api-key-auth
 	// missing, most likely — is a startup failure rather than an endpoint served open.
-	if err := llmSvc.ProvisionModelEndpoint(log); err != nil {
-		log.Error("Refusing to start: the default model endpoint could not be provisioned", slog.Any("error", err))
-		os.Exit(1)
+	// Skipped when its context is taken; CheckModelEndpointStartup logged why.
+	if provisionDefaultModelEndpoint {
+		if err := llmSvc.ProvisionModelEndpoint(log); err != nil {
+			log.Error("Refusing to start: the default model endpoint could not be provisioned", slog.Any("error", err))
+			os.Exit(1)
+		}
 	}
 
 	// Initialize API server with the configured validator and API key manager
@@ -888,6 +890,22 @@ func main() {
 			reported = budgetUsage
 		}
 		apiServer.SetBudgetSpend(counterStore, reported)
+	}
+
+	// Only changes users make through the management API are audited: the
+	// control-plane client builds its own services, which never get the audit
+	// service. An immutable gateway rejects every API change, and its boot
+	// loader shares restAPIService and agentSvc, so nothing is audited there.
+	var auditService *audit.AuditService
+	if !cfg.ImmutableGateway.Enabled {
+		auditService, err = audit.NewAuditService(gatewayID, cfg.Controller.Audit, log)
+		if err != nil {
+			log.Error("Failed to initialize audit outputs", slog.Any("error", err))
+			os.Exit(1)
+		}
+		restAPIService.SetAuditService(auditService)
+		agentSvc.SetAuditService(auditService)
+		apiServer.SetAuditService(auditService)
 	}
 
 	// Recompute certificate metrics and expiry warnings at startup and then
@@ -1104,6 +1122,14 @@ func main() {
 			log.Error("REST API TLS server forced to shutdown", slog.Any("error", err))
 		}
 	}
+
+	// After the API servers, so records from requests that just finished are
+	// flushed. Its own bound: the servers may have used the whole budget above.
+	auditCtx, auditCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := auditService.Close(auditCtx); err != nil {
+		log.Warn("Failed to close audit outputs cleanly", slog.Any("error", err))
+	}
+	auditCancel()
 
 	xdsServer.Stop()
 
@@ -1438,13 +1464,13 @@ func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *cou
 	var shared counters.Store
 	var inRedis func() *counterstore.Redis
 	var memory *counters.Memory
-	if !cfg.Counters.Redis.Enabled {
+	if !cfg.Redis.Enabled {
 		log.Info("Counters are kept in memory: shared by this controller's policy engines only and lost on restart")
 		memory = counters.NewMemory(counters.DefaultRetention)
 		shared = memory
 	} else {
-		log.Info("Counters are kept in Redis", slog.String("address", cfg.Counters.Redis.Address))
-		redisStore := counters.NewRedisStore(cfg.Counters.Redis, counters.DefaultRetention, log)
+		log.Info("Counters are kept in Redis", slog.String("address", cfg.Redis.Address))
+		redisStore := counters.NewRedisStore(cfg.Redis, counters.DefaultRetention, log)
 		shared, inRedis = redisStore, redisStore.Redis
 	}
 	if !cfg.AICost.Tracking.Enabled {

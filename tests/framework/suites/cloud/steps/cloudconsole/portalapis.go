@@ -123,9 +123,13 @@ func (s *Steps) assertPortalAPIListing(ctx context.Context, actor, verdict, id s
 	if err != nil {
 		return err
 	}
-	items, _, err := listPages(ctx, browser.apiRequest, "/apis", nil)
+	items, found, err := listPages(ctx, browser.apiRequest, "/apis", nil)
 	if err != nil {
 		return fmt.Errorf("listing the portal APIs: %w", err)
+	}
+	if !found {
+		// A listing that answered 404 lists nothing, which is not the same as not listing the API.
+		return errors.New("listing the portal APIs: the portal answered 404")
 	}
 	listed := false
 	for _, item := range items {

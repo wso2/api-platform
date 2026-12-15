@@ -54,27 +54,30 @@ func ModelEndpointSeedTransformers() ([]api.ModelEndpointTransformer, error) {
 	return seed.Transformers, nil
 }
 
-// CheckModelEndpointStartup verifies, before anything is served, that provisioning
-// the default endpoint takes over nothing an operator already owns.
+// CheckModelEndpointStartup reports, before anything is served, whether the default
+// endpoint may be provisioned at its configured context, so that provisioning takes
+// over nothing an operator already owns.
 //
-// It fails closed for that one case: when provisioning would put `openai` at a
-// context it does not serve today — on first start, or after
-// controller.models.endpoint.context changed — and another artifact already serves that
-// context, startup is refused, naming the artifact (GO-AUTH-011: verified locally,
-// on the store as loaded from the database).
+// When provisioning would put `openai` at a context it does not serve today — on
+// first start, after an upgrade, or after controller.models.endpoint.context changed —
+// and another artifact already serves that context, it returns false and logs a
+// warning naming the artifact. The gateway then starts without provisioning or moving
+// the default endpoint: the artifact keeps serving its context, and an endpoint
+// already provisioned elsewhere stays where it is. This is checked on the store as
+// loaded from the database.
 //
 // An endpoint already serving its context was checked when it was written. Another
 // artifact written at that context since, through an API that does not check model
-// endpoints, is logged as a conflict for the operator to resolve, never a reason
-// to refuse a restart: otherwise one write could leave the gateway unable to start.
-func CheckModelEndpointStartup(store *storage.ConfigStore, cfg config.ModelsConfig, logger *slog.Logger) error {
+// endpoints, is logged as a conflict for the operator to resolve.
+func CheckModelEndpointStartup(store *storage.ConfigStore, cfg config.ModelsConfig, logger *slog.Logger) bool {
 	if store == nil {
-		return nil
+		return true
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
 	all := store.GetAll()
+	provision := true
 
 	if cfg.ProvisionsDefaultEndpoint() {
 		context := cfg.EffectiveContext()
@@ -90,10 +93,11 @@ func CheckModelEndpointStartup(store *storage.ConfigStore, cfg config.ModelsConf
 		}
 		if other := conflictingArtifact(all, defaultUUID, context, vhost); other != nil {
 			if served == "" || normalizedContext(served) != normalizedContext(context) {
-				return fmt.Errorf("controller.models.endpoint.context '%s' is already used by %s '%s'; choose another context "+
-					"for the default model endpoint", context, other.Kind, other.Handle)
+				provision = false
+				warnDefaultModelEndpointNotProvisioned(logger, context, served, other)
+			} else {
+				warnModelEndpointContextShared(logger, models.DefaultModelEndpointHandle, context, other)
 			}
-			warnModelEndpointContextShared(logger, models.DefaultModelEndpointHandle, context, other)
 		}
 	}
 
@@ -112,7 +116,26 @@ func CheckModelEndpointStartup(store *storage.ConfigStore, cfg config.ModelsConf
 			warnModelEndpointContextShared(logger, existing.Handle, strings.TrimSpace(*ep.Spec.Context), other)
 		}
 	}
-	return nil
+	return provision
+}
+
+// warnDefaultModelEndpointNotProvisioned reports that the default endpoint is not
+// provisioned at the configured context because another artifact serves it. served is
+// the context the endpoint already serves, or "" when it has not been provisioned.
+func warnDefaultModelEndpointNotProvisioned(logger *slog.Logger, context, served string, other *models.StoredConfig) {
+	attrs := []any{
+		slog.String("model_endpoint", models.DefaultModelEndpointHandle), slog.String("context", context),
+		slog.String("other_kind", other.Kind), slog.String("other", other.Handle),
+	}
+	if served == "" {
+		logger.Warn("The default model endpoint is not provisioned: another artifact already serves the configured "+
+			"context, and keeps serving it. Set controller.models.endpoint.context to a free context, move the artifact, "+
+			"or set controller.models.endpoint.provision = false", attrs...)
+		return
+	}
+	logger.Warn("The default model endpoint is not moved to the configured context: another artifact already serves "+
+		"it, and keeps serving it. The endpoint stays at its current context. Set controller.models.endpoint.context to "+
+		"a free context, or move the artifact", append(attrs, slog.String("current_context", served))...)
 }
 
 // warnModelEndpointContextShared reports a model endpoint whose context another
