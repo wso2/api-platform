@@ -20,6 +20,7 @@ package xds
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
 func makeRestAPI(uuid, name, ctx string) *models.StoredConfig {
@@ -233,4 +235,56 @@ func TestUpdateSnapshotNotifiesWatchAfterCallerDeadline(t *testing.T) {
 		}
 		cancelWatch()
 	}
+}
+
+type unavailableEndpoint struct{}
+
+func (unavailableEndpoint) Transform(*models.StoredConfig) (*models.RuntimeDeployConfig, error) {
+	return nil, vault.ErrUnavailable
+}
+
+func TestTemporarySecretFailureRetainsRouterSnapshotAndRetries(t *testing.T) {
+	metrics.Init()
+	store := storage.NewConfigStore()
+	if err := store.Add(makeRestAPI("one", "one", "/one")); err != nil {
+		t.Fatal(err)
+	}
+	sm, err := NewSnapshotManager(store, createTestLogger(), testRouterConfig(), nil, testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.UpdateSnapshot(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	first := store.GetSnapshotVersion()
+	sm.translator.SetTransformers(map[string]models.ConfigTransformer{models.KindModelEndpoint: unavailableEndpoint{}})
+	endpoint := &models.StoredConfig{Kind: models.KindModelEndpoint, UUID: "endpoint", Handle: "model-endpoint", DesiredState: models.StateDeployed}
+	if err := store.Add(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.UpdateSnapshot(t.Context(), ""); !errors.Is(err, vault.ErrUnavailable) {
+		t.Fatalf("unexpected result %v", err)
+	}
+	if store.GetSnapshotVersion() != first {
+		t.Fatal("published a partial snapshot")
+	}
+	assertSnapshotContainsAPIs(t, sm, []string{"/one"})
+	// Recovery must use the current store even if the error predated listener startup.
+	if err := store.Delete(endpoint.UUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(makeRestAPI("two", "two", "/two")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); sm.RetrySecretFailures(ctx) }()
+	defer func() { cancel(); <-done }()
+	deadline := time.Now().Add(4 * time.Second)
+	for store.GetSnapshotVersion() == first && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	assertSnapshotContainsAPIs(t, sm, []string{"/one", "/two"})
 }

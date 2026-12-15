@@ -20,9 +20,12 @@ package openbao
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 )
+
+var errObsoleteRead = errors.New("obsolete credential read")
 
 // tokenFileAuth caches the token until OpenBao denies a read. The pointer
 // distinguishes the token used for that read from a concurrent refresh.
@@ -42,7 +45,10 @@ func (a *tokenFileAuth) token(ctx context.Context) (*string, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		tok, err := a.readWithContext(ctx)
+		tok, err := a.readWithContext(ctx, cached)
+		if err == errObsoleteRead {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -60,22 +66,23 @@ func (a *tokenFileAuth) invalidate(tok *string) {
 }
 
 type tokenRead struct {
-	done  chan struct{}
-	token string
-	err   error
+	generation *string
+	done       chan struct{}
+	token      string
+	err        error
 }
 
 // Even a regular file can live on a stalled mount. Share the pending read
 // so repeated timeouts cannot accumulate blocked workers. Only a live caller
 // can publish the result to the current cache generation.
-func (a *tokenFileAuth) readWithContext(ctx context.Context) (string, error) {
+func (a *tokenFileAuth) readWithContext(ctx context.Context, generation *string) (string, error) {
 	if ctx.Done() == nil {
 		return a.readToken()
 	}
 	a.mu.Lock()
 	read := a.pending
 	if read == nil {
-		read = &tokenRead{done: make(chan struct{})}
+		read = &tokenRead{generation: generation, done: make(chan struct{})}
 		a.pending = read
 		go func() {
 			read.token, read.err = a.readToken()
@@ -90,6 +97,11 @@ func (a *tokenFileAuth) readWithContext(ctx context.Context) (string, error) {
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case <-read.done:
+		if read.generation != generation {
+			// A caller that raced invalidation may wait for an older read,
+			// but must never install that read in the new generation.
+			return "", errObsoleteRead
+		}
 		return read.token, read.err
 	}
 }

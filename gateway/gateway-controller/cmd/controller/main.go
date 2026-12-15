@@ -554,12 +554,16 @@ func main() {
 	// The path is reserved only while the gateway actually serves it.
 	config.SetGatewayJWKSPathReserved(gatewayJWKSEnabled)
 
+	runtimeStore := storage.NewRuntimeConfigStore()
+	envoyTransformers := make(map[string]models.ConfigTransformer)
 	if translator != nil {
 		translator.SetGatewayJWKSRoute(gatewayJWKSEnabled)
-		envoyTransformers := make(map[string]models.ConfigTransformer)
 		for _, kind := range transform.EnvoyTranslatorKinds() {
 			envoyTransformers[kind] = transformerRegistry
 		}
+		// The initial router snapshot must use the same endpoint compilations
+		// as policy xDS, even if the startup budget has since expired.
+		envoyTransformers[models.KindModelEndpoint] = startupEndpoints{runtimeStore}
 		translator.SetTransformers(envoyTransformers)
 	}
 
@@ -570,7 +574,6 @@ func main() {
 	// undeployed here, so the first snapshot the router receives never routes it.
 	// We write directly to runtimeStore to avoid triggering N separate snapshot updates;
 	// the initial snapshots below cover all of them.
-	runtimeStore := storage.NewRuntimeConfigStore()
 	log.Info("Loading runtime configs from existing API configurations")
 	// An artifact whose vault:// secret is gone or no longer readable is held out
 	// of memory, with no wait and no retry: the control plane's sync replaces
@@ -612,7 +615,6 @@ func main() {
 	if startupSignals.Err() != nil {
 		err = errStartupInterrupted
 	}
-	setModelCompiler(secretVault)
 	cancelStartupSecrets()
 	stopStartupSignals()
 	if err != nil {
@@ -637,6 +639,11 @@ func main() {
 		log.Warn("Failed to generate initial xDS snapshot", slog.Any("error", err))
 	}
 	cancel()
+
+	// Switch to live reads only after the initial snapshot and before
+	// starting any server or retry worker that could use the registry.
+	setModelCompiler(secretVault)
+	envoyTransformers[models.KindModelEndpoint] = transformerRegistry
 
 	// Create channels to detect when router and policy engine first connect
 	routerConnected := make(chan struct{})

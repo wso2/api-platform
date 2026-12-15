@@ -210,6 +210,10 @@ func (l *EventListener) refreshModelEndpoints(handles []string, correlationID st
 		}
 		if err := l.policyManager.UpsertAPIConfig(endpoint); err != nil {
 			success = false
+			// The triggering Model may already have been deleted. Retry the
+			// endpoint itself so the old association is never needed again.
+			l.retryIfUnavailable(eventhub.Event{EventType: eventhub.EventTypeModelEndpoint,
+				EntityID: endpoint.UUID, Action: "UPDATE", EventID: correlationID}, err)
 			l.logger.Error("Failed to recompile model endpoint",
 				slog.String("endpoint", handle),
 				slog.String("correlation_id", correlationID), slog.Any("error", err))

@@ -100,6 +100,16 @@ func hydrateConfigsByKindForStartup(
 	return nil
 }
 
+type startupEndpoints struct{ store *storage.RuntimeConfigStore }
+
+func (s startupEndpoints) Transform(cfg *models.StoredConfig) (*models.RuntimeDeployConfig, error) {
+	if rdc, ok := s.store.Get(storage.Key(cfg.Kind, cfg.Handle)); ok {
+		return rdc, nil
+	}
+	// A skipped invalid endpoint must have no routes in the first snapshot.
+	return &models.RuntimeDeployConfig{}, nil
+}
+
 // startupSecretResolver binds external reads to the startup budget.
 type startupSecretResolver struct {
 	ctx   context.Context

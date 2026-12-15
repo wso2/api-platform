@@ -952,3 +952,18 @@ func TestStartupDefersModelWithUnavailableSecret(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []*models.StoredConfig{cfg}, deferred)
 }
+
+func TestStartupEndpointsReuseCompiledConfig(t *testing.T) {
+	store := storage.NewRuntimeConfigStore()
+	cfg := &models.StoredConfig{Kind: models.KindModelEndpoint, Handle: "gateway"}
+	compiled := &models.RuntimeDeployConfig{Context: "/model"}
+	store.Set(storage.Key(cfg.Kind, cfg.Handle), compiled)
+	transformer := startupEndpoints{store}
+	got, err := transformer.Transform(cfg)
+	require.NoError(t, err)
+	require.Same(t, compiled, got)
+	cfg.Handle = "skipped"
+	got, err = transformer.Transform(cfg)
+	require.NoError(t, err)
+	require.Empty(t, got.Routes)
+}

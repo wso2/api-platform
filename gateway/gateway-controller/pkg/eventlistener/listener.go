@@ -194,6 +194,9 @@ func (l *EventListener) Start() error {
 			go l.watchSecrets(interval, l.pollExternalSecrets)
 		}
 	}
+	if l.snapshotManager != nil {
+		go l.snapshotManager.RetrySecretFailures(l.ctx)
+	}
 	// Start processing goroutine
 	go l.processEvents()
 

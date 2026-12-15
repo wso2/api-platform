@@ -469,3 +469,36 @@ func TestCredentialReadCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Nil(t, auth.cached.Load())
 }
+
+func TestPendingReadCannotCrossInvalidation(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	auth := tokenFileAuth{readToken: func() (string, error) {
+		if reads.Add(1) == 1 {
+			close(started)
+			<-release
+			return "stale", nil
+		}
+		return "current", nil
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	first := make(chan error, 1)
+	go func() { _, err := auth.readWithContext(ctx, nil); first <- err }()
+	<-started
+	previous := "stale"
+	auth.cached.Store(&previous)
+	auth.invalidate(&previous)
+	// A caller arriving now can only join the old generation until it exits.
+	generation := auth.cached.Load()
+	auth.mu.Lock()
+	pending := auth.pending
+	auth.mu.Unlock()
+	require.NotSame(t, pending.generation, generation)
+	close(release)
+	tok, err := auth.token(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "current", *tok)
+	require.NoError(t, <-first)
+	require.EqualValues(t, 2, reads.Load())
+}
