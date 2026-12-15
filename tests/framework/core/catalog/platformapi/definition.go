@@ -157,17 +157,21 @@ func adminEnvironment() map[string]string {
 	narrowHash := passwordHash("APIP_CP_NARROW_PASSWORD_HASH", narrow.Password, "narrow")
 	viewer := actor.Viewer()
 	viewerHash := passwordHash("APIP_CP_VIEWER_PASSWORD_HASH", viewer.Password, "viewer")
+	apiWriter := actor.APIWriter()
+	apiWriterHash := passwordHash("APIP_CP_API_WRITER_PASSWORD_HASH", apiWriter.Password, "API writer")
 	return map[string]string{
-		"APIP_CP_ADMIN_USERNAME":          admin.Username,
-		"APIP_CP_ADMIN_PASSWORD_HASH":     adminHash,
-		"APIP_CP_DEVELOPER_USERNAME":      developer.Username,
-		"APIP_CP_DEVELOPER_PASSWORD_HASH": developerHash,
-		"APIP_CP_PUBLISHER_USERNAME":      publisher.Username,
-		"APIP_CP_PUBLISHER_PASSWORD_HASH": publisherHash,
-		"APIP_CP_NARROW_USERNAME":         narrow.Username,
-		"APIP_CP_NARROW_PASSWORD_HASH":    narrowHash,
-		"APIP_CP_VIEWER_USERNAME":         viewer.Username,
-		"APIP_CP_VIEWER_PASSWORD_HASH":    viewerHash,
+		"APIP_CP_ADMIN_USERNAME":           admin.Username,
+		"APIP_CP_ADMIN_PASSWORD_HASH":      adminHash,
+		"APIP_CP_DEVELOPER_USERNAME":       developer.Username,
+		"APIP_CP_DEVELOPER_PASSWORD_HASH":  developerHash,
+		"APIP_CP_PUBLISHER_USERNAME":       publisher.Username,
+		"APIP_CP_PUBLISHER_PASSWORD_HASH":  publisherHash,
+		"APIP_CP_NARROW_USERNAME":          narrow.Username,
+		"APIP_CP_NARROW_PASSWORD_HASH":     narrowHash,
+		"APIP_CP_VIEWER_USERNAME":          viewer.Username,
+		"APIP_CP_VIEWER_PASSWORD_HASH":     viewerHash,
+		"APIP_CP_API_WRITER_USERNAME":      apiWriter.Username,
+		"APIP_CP_API_WRITER_PASSWORD_HASH": apiWriterHash,
 	}
 }
 

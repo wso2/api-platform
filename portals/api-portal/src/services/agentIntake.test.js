@@ -24,7 +24,11 @@ const os = require('node:os');
 const path = require('node:path');
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-agent-intake-'));
-test.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+// Importing the module opens the configured database, so point it at one in tmpDir and close it at the end.
+test.after(async () => {
+    await require('../db/driver').close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+});
 const cfgFile = path.join(tmpDir, 'config.toml');
 fs.writeFileSync(cfgFile, `
 [api_portal.security]
@@ -34,6 +38,10 @@ session_secret = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba98765432
 [api_portal.organization]
 handle = "default"
 portal_id = "test-portal"
+
+[api_portal.database]
+type = "sqlite"
+path = ${JSON.stringify(path.join(tmpDir, 'portal.db'))}
 `);
 process.argv.push('--config', cfgFile);
 
@@ -106,6 +114,42 @@ test('a card name or version too long for the listing is refused, naming the YAM
             ["Field 'spec.displayName' is too long.", "Field 'spec.version' is too long."]);
         return true;
     });
+});
+
+test('card name and version length errors come with the other problems, in one response', () => {
+    const badEndpoint = {
+        agentSpec: { types: ['API'], interfaces: [{ type: 'A2A', endpoints: { productionUrl: 'ftp://agents.example.com/a' } }] },
+    };
+    assert.throws(() => prepare(badEndpoint, { ...CARD, name: 'n'.repeat(256), version: '1'.repeat(31) }), (err) => {
+        const messages = err.errors.map((entry) => entry.message);
+        assert.ok(messages.some((message) => message.includes("'spec.interfaces[0].endpoints.productionUrl'")), messages.join(' | '));
+        assert.ok(messages.includes("Field 'spec.displayName' is too long."), messages.join(' | '));
+        assert.ok(messages.includes("Field 'spec.version' is too long."), messages.join(' | '));
+        return true;
+    });
+    // A name and version given in the spec win, so the card's long ones are not checked.
+    const named = {
+        agentSpec: { types: ['API'], displayName: 'Invoice agent', version: '2.0.0',
+            interfaces: [{ type: 'A2A', endpoints: { productionUrl: URL } }] },
+    };
+    assert.equal(prepare(named, { ...CARD, name: 'n'.repeat(256), version: '1'.repeat(31) }).name, 'Invoice agent');
+});
+
+test('an empty object or list in a text field is stored as absent, not as "{}" or "[]"', () => {
+    for (const existing of [null, { definitions: {}, skillIds: {} }]) {
+        const meta = prepare({
+            agentSpec: { types: ['API'], referenceId: {}, status: [],
+                businessInformation: { businessOwner: [], businessOwnerEmail: {}, technicalOwner: 'Tech' },
+                interfaces: [{ type: 'A2A', endpoints: { productionUrl: URL } }] },
+            referenceId: {}, status: [],
+            owners: { businessOwner: [], businessOwnerEmail: {}, technicalOwner: 'Tech', technicalOwnerEmail: undefined },
+        }, CARD, existing);
+        assert.equal(meta.referenceId, undefined);
+        assert.equal(meta.status, undefined);
+        assert.equal(meta.owners.businessOwner, undefined);
+        assert.equal(meta.owners.businessOwnerEmail, undefined);
+        assert.equal(meta.owners.technicalOwner, 'Tech');
+    }
 });
 
 test('a card description too long for the listing is shortened, not refused', () => {

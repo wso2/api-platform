@@ -15,8 +15,8 @@
   },
   "securityRequirements": [ { "schemes": { "oauth": { "list": [] }, "subscription": { "list": [] } } } ],
   "skills": [
-    { "id": "triage", "name": "Triage an invoice", "description": "Checks amount, PO and payee details and says approve or hold.", "examples": ["Invoice INV-9 for $1,200 against PO-778"] },
-    { "id": "route", "name": "Route for approval", "description": "Sends an invoice to the right approver based on amount and cost centre." },
-    { "id": "status", "name": "Explain an invoice's status", "description": "Says where an invoice is in the approval flow and why." }
+    { "id": "triage", "name": "Triage an invoice", "description": "Checks amount, PO and payee details and says approve or hold.", "tags": ["invoices", "triage"], "examples": ["Invoice INV-9 for $1,200 against PO-778"] },
+    { "id": "route", "name": "Route for approval", "description": "Sends an invoice to the right approver based on amount and cost centre.", "tags": ["invoices", "approvals"] },
+    { "id": "status", "name": "Explain an invoice's status", "description": "Says where an invoice is in the approval flow and why.", "tags": ["invoices", "status"] }
   ]
 }

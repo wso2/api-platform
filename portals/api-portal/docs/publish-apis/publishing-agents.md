@@ -67,7 +67,9 @@ Rules that apply everywhere:
 - Unknown fields are rejected. Use `metadata.annotations` for anything extra.
 - Problems in the document are reported together, in the `errors` list of the `400` response. A request that
   cannot be read as an agent (for example, unknown `agent` keys in the flat JSON form) is refused first, on its own.
-- An empty list, an empty object or an empty string counts as absent.
+- An empty list, an empty object or an empty string counts as absent, except on an update: there an empty `labels`
+  or `subscriptionPlans` list removes them all, and an empty `referenceId` clears it. Leaving `labels` out keeps
+  them; leaving plans out keeps them only in flat JSON (see [Uploading](#uploading)).
 - Errors name the field and say what to do, never the field's value.
 - URLs are `http` or `https`, at most 255 characters, with no user name or password in them.
 - Quote a version that looks like a number (`version: "1.0"`): YAML reads `1.0` as the number 1, as for APIs and MCP servers.

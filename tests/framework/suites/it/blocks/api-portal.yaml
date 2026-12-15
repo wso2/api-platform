@@ -131,6 +131,10 @@ blocks:
     components:
       - name: platform-api
         db: postgres
+        # Adds the api-writer user, which manages APIs but only reads agents.
+        overlay: tests/framework/core/catalog/overlays/platform-api-auth-users.toml
+        stagedFiles:
+          role-to-scope-mapping.yaml: tests/framework/core/catalog/platformapi/resources/api-portal-auth-roles.yaml
       - name: api-portal
         db: postgres
         dependsOn: [platform-api]

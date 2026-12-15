@@ -150,10 +150,13 @@ function pruneEmpty(value) {
 class Problems {
     constructor() {
         this.list = [];
+        // A set beside the list: a document with many unknown fields must not make each add scan them all.
+        this.seen = new Set();
     }
 
     add(message) {
-        if (!this.list.includes(message)) {
+        if (!this.seen.has(message)) {
+            this.seen.add(message);
             this.list.push(message);
         }
     }
@@ -651,10 +654,16 @@ function validateAgentArtifact(metadataIn, specIn, uploads, { maxDefinitionBytes
         }
     }
 
-    const fromCard = { displayName: 'name', version: 'version' };
-    for (const [key, cardKey] of Object.entries(fromCard)) {
-        if (!isPresent(spec[key]) && !(card && isNonEmptyString(card[cardKey]))) {
+    // A name or version the spec leaves out comes from the card, under the same length limits.
+    const fromCard = { displayName: ['name', LIMITS.displayName], version: ['version', LIMITS.version] };
+    for (const [key, [cardKey, limit]] of Object.entries(fromCard)) {
+        if (isPresent(spec[key])) {
+            continue;
+        }
+        if (!(card && isNonEmptyString(card[cardKey]))) {
             problems.required(`spec.${key}`);
+        } else if (card[cardKey].trim().length > limit) {
+            problems.tooLong(`spec.${key}`);
         }
     }
 

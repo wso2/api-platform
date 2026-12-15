@@ -34,7 +34,7 @@ Feature: Agents are managed through the API Portal's /agents API
     Given I generate a unique resource name from "portal-agent" and store it as "agentId"
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in <form> form with files "<files>" with values:
       | name                   | ${CTX:agentId}       |
-      | displayName            | Agent ${CTX:agentId} |
+      | spec.displayName       | Agent ${CTX:agentId} |
       | spec.version           | v1.0                 |
       | types                  | <types>              |
       | spec.subscriptionPlans | <plans>              |
@@ -47,29 +47,31 @@ Feature: Agents are managed through the API Portal's /agents API
     And the JSON response field "name" should be "Agent ${CTX:agentId}"
     And the JSON response field "type" should be "Agent"
     And the JSON response field "agent.types" should be "<typesText>"
+    And the JSON response field "<firstInterface>" should be "<firstInterfaceType>"
+    And the JSON response field "<middleInterface>" should be "<middleInterfaceType>"
     And the JSON response field "<lastInterface>" should be "<lastInterfaceType>"
     And the JSON response field "<noInterface>" should not exist
 
     Examples:
-      | shape    | form | types                   | typesText         | plans    | skills                                                                 | interfaces                                                                                                                                                                                                            | files                                                                                             | lastInterface            | lastInterfaceType | noInterface         |
-      | A2A      | JSON | ["API"]                 | [API]             | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card                                                                                | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
-      | A2A      | YAML | ["API"]                 | [API]             | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card                                                                                | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
-      | A2A      | ZIP  | ["API"]                 | [API]             | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card                                                                                | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
-      | A2A 0.3  | JSON | ["API"]                 | [API]             | null     | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card 0.3                                                                            | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
-      | A2A 0.3  | YAML | ["API"]                 | [API]             | null     | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card 0.3                                                                            | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
-      | A2A 0.3  | ZIP  | ["API"]                 | [API]             | null     | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card 0.3                                                                            | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
-      | REST     | JSON | ["API"]                 | [API]             | ["Gold"] | [{"id":"draft","name":"Draft a reply","description":"Writes a reply"}] | [{"type":"REST","protocol":"OPENAI_RESPONSES","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}]                                                                                                   | restDefinition=openapi responses                                                                  | agent.interfaces[0].type | REST              | agent.interfaces[1] |
-      | REST     | YAML | ["API"]                 | [API]             | ["Gold"] | [{"id":"draft","name":"Draft a reply","description":"Writes a reply"}] | [{"type":"REST","protocol":"OPENAI_RESPONSES","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}]                                                                                                   | restDefinition=openapi responses                                                                  | agent.interfaces[0].type | REST              | agent.interfaces[1] |
-      | REST     | ZIP  | ["API"]                 | [API]             | ["Gold"] | [{"id":"draft","name":"Draft a reply","description":"Writes a reply"}] | [{"type":"REST","protocol":"OPENAI_RESPONSES","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}]                                                                                                   | restDefinition=openapi responses                                                                  | agent.interfaces[0].type | REST              | agent.interfaces[1] |
-      | EVENT    | JSON | ["EVENT"]               | [EVENT]           | null     | null                                                                   | [{"type":"EVENT"}]                                                                                                                                                                                                    | eventDefinition=asyncapi                                                                          | agent.interfaces[0].type | EVENT             | agent.interfaces[1] |
-      | EVENT    | YAML | ["EVENT"]               | [EVENT]           | null     | null                                                                   | [{"type":"EVENT"}]                                                                                                                                                                                                    | eventDefinition=asyncapi                                                                          | agent.interfaces[0].type | EVENT             | agent.interfaces[1] |
-      | EVENT    | ZIP  | ["EVENT"]               | [EVENT]           | null     | null                                                                   | [{"type":"EVENT"}]                                                                                                                                                                                                    | eventDefinition=asyncapi                                                                          | agent.interfaces[0].type | EVENT             | agent.interfaces[1] |
-      | multiple | JSON | ["API","EVENT","LOCAL"] | [API EVENT LOCAL] | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}},{"type":"REST","protocol":"OPENAI_CHAT","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}},{"type":"EVENT"}] | a2aDefinition=card, restDefinition=openapi, eventDefinition=asyncapi, localDefinition=run locally | agent.interfaces[2].type | EVENT             | agent.interfaces[3] |
-      | multiple | YAML | ["API","EVENT","LOCAL"] | [API EVENT LOCAL] | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}},{"type":"REST","protocol":"OPENAI_CHAT","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}},{"type":"EVENT"}] | a2aDefinition=card, restDefinition=openapi, eventDefinition=asyncapi, localDefinition=run locally | agent.interfaces[2].type | EVENT             | agent.interfaces[3] |
-      | multiple | ZIP  | ["API","EVENT","LOCAL"] | [API EVENT LOCAL] | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}},{"type":"REST","protocol":"OPENAI_CHAT","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}},{"type":"EVENT"}] | a2aDefinition=card, restDefinition=openapi, eventDefinition=asyncapi, localDefinition=run locally | agent.interfaces[2].type | EVENT             | agent.interfaces[3] |
-      | LOCAL    | JSON | ["LOCAL"]               | [LOCAL]           | null     | null                                                                   | null                                                                                                                                                                                                                  | localDefinition=run locally                                                                       | agent.types[0]           | LOCAL             | agent.interfaces    |
-      | LOCAL    | YAML | ["LOCAL"]               | [LOCAL]           | null     | null                                                                   | null                                                                                                                                                                                                                  | localDefinition=run locally                                                                       | agent.types[0]           | LOCAL             | agent.interfaces    |
-      | LOCAL    | ZIP  | ["LOCAL"]               | [LOCAL]           | null     | null                                                                   | null                                                                                                                                                                                                                  | localDefinition=run locally                                                                       | agent.types[0]           | LOCAL             | agent.interfaces    |
+      | shape    | form | types                   | typesText         | plans    | skills                                                                 | interfaces                                                                                                                                                                                                            | files                                                                                             | firstInterface           | firstInterfaceType | middleInterface          | middleInterfaceType | lastInterface            | lastInterfaceType | noInterface         |
+      | A2A      | JSON | ["API"]                 | [API]             | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card                                                                                | agent.interfaces[0].type | A2A                | agent.interfaces[0].type | A2A                 | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
+      | A2A      | YAML | ["API"]                 | [API]             | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card                                                                                | agent.interfaces[0].type | A2A                | agent.interfaces[0].type | A2A                 | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
+      | A2A      | ZIP  | ["API"]                 | [API]             | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card                                                                                | agent.interfaces[0].type | A2A                | agent.interfaces[0].type | A2A                 | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
+      | A2A 0.3  | JSON | ["API"]                 | [API]             | null     | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card 0.3                                                                            | agent.interfaces[0].type | A2A                | agent.interfaces[0].type | A2A                 | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
+      | A2A 0.3  | YAML | ["API"]                 | [API]             | null     | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card 0.3                                                                            | agent.interfaces[0].type | A2A                | agent.interfaces[0].type | A2A                 | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
+      | A2A 0.3  | ZIP  | ["API"]                 | [API]             | null     | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]                                                                                                                               | a2aDefinition=card 0.3                                                                            | agent.interfaces[0].type | A2A                | agent.interfaces[0].type | A2A                 | agent.interfaces[0].type | A2A               | agent.interfaces[1] |
+      | REST     | JSON | ["API"]                 | [API]             | ["Gold"] | [{"id":"draft","name":"Draft a reply","description":"Writes a reply"}] | [{"type":"REST","protocol":"OPENAI_RESPONSES","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}]                                                                                                   | restDefinition=openapi responses                                                                  | agent.interfaces[0].type | REST               | agent.interfaces[0].type | REST                | agent.interfaces[0].type | REST              | agent.interfaces[1] |
+      | REST     | YAML | ["API"]                 | [API]             | ["Gold"] | [{"id":"draft","name":"Draft a reply","description":"Writes a reply"}] | [{"type":"REST","protocol":"OPENAI_RESPONSES","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}]                                                                                                   | restDefinition=openapi responses                                                                  | agent.interfaces[0].type | REST               | agent.interfaces[0].type | REST                | agent.interfaces[0].type | REST              | agent.interfaces[1] |
+      | REST     | ZIP  | ["API"]                 | [API]             | ["Gold"] | [{"id":"draft","name":"Draft a reply","description":"Writes a reply"}] | [{"type":"REST","protocol":"OPENAI_RESPONSES","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}]                                                                                                   | restDefinition=openapi responses                                                                  | agent.interfaces[0].type | REST               | agent.interfaces[0].type | REST                | agent.interfaces[0].type | REST              | agent.interfaces[1] |
+      | EVENT    | JSON | ["EVENT"]               | [EVENT]           | null     | null                                                                   | [{"type":"EVENT"}]                                                                                                                                                                                                    | eventDefinition=asyncapi                                                                          | agent.interfaces[0].type | EVENT              | agent.interfaces[0].type | EVENT               | agent.interfaces[0].type | EVENT             | agent.interfaces[1] |
+      | EVENT    | YAML | ["EVENT"]               | [EVENT]           | null     | null                                                                   | [{"type":"EVENT"}]                                                                                                                                                                                                    | eventDefinition=asyncapi                                                                          | agent.interfaces[0].type | EVENT              | agent.interfaces[0].type | EVENT               | agent.interfaces[0].type | EVENT             | agent.interfaces[1] |
+      | EVENT    | ZIP  | ["EVENT"]               | [EVENT]           | null     | null                                                                   | [{"type":"EVENT"}]                                                                                                                                                                                                    | eventDefinition=asyncapi                                                                          | agent.interfaces[0].type | EVENT              | agent.interfaces[0].type | EVENT               | agent.interfaces[0].type | EVENT             | agent.interfaces[1] |
+      | multiple | JSON | ["API","EVENT","LOCAL"] | [API EVENT LOCAL] | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}},{"type":"REST","protocol":"OPENAI_CHAT","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}},{"type":"EVENT"}] | a2aDefinition=card, restDefinition=openapi, eventDefinition=asyncapi, localDefinition=run locally | agent.interfaces[0].type | A2A                | agent.interfaces[1].type | REST                | agent.interfaces[2].type | EVENT             | agent.interfaces[3] |
+      | multiple | YAML | ["API","EVENT","LOCAL"] | [API EVENT LOCAL] | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}},{"type":"REST","protocol":"OPENAI_CHAT","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}},{"type":"EVENT"}] | a2aDefinition=card, restDefinition=openapi, eventDefinition=asyncapi, localDefinition=run locally | agent.interfaces[0].type | A2A                | agent.interfaces[1].type | REST                | agent.interfaces[2].type | EVENT             | agent.interfaces[3] |
+      | multiple | ZIP  | ["API","EVENT","LOCAL"] | [API EVENT LOCAL] | ["Gold"] | null                                                                   | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}},{"type":"REST","protocol":"OPENAI_CHAT","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}},{"type":"EVENT"}] | a2aDefinition=card, restDefinition=openapi, eventDefinition=asyncapi, localDefinition=run locally | agent.interfaces[0].type | A2A                | agent.interfaces[1].type | REST                | agent.interfaces[2].type | EVENT             | agent.interfaces[3] |
+      | LOCAL    | JSON | ["LOCAL"]               | [LOCAL]           | null     | null                                                                   | null                                                                                                                                                                                                                  | localDefinition=run locally                                                                       | agent.types[0]           | LOCAL              | agent.types[0]           | LOCAL               | agent.types[0]           | LOCAL             | agent.interfaces    |
+      | LOCAL    | YAML | ["LOCAL"]               | [LOCAL]           | null     | null                                                                   | null                                                                                                                                                                                                                  | localDefinition=run locally                                                                       | agent.types[0]           | LOCAL              | agent.types[0]           | LOCAL               | agent.types[0]           | LOCAL             | agent.interfaces    |
+      | LOCAL    | ZIP  | ["LOCAL"]               | [LOCAL]           | null     | null                                                                   | null                                                                                                                                                                                                                  | localDefinition=run locally                                                                       | agent.types[0]           | LOCAL              | agent.types[0]           | LOCAL               | agent.types[0]           | LOCAL             | agent.interfaces    |
 
   @APIP-057
   Scenario: An agent's definition files are stored byte for byte, follow every update, and go with the agent
@@ -77,7 +79,7 @@ Feature: Agents are managed through the API Portal's /agents API
     Given I generate a unique resource name from "portal-agent-files" and store it as "agentId"
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form with files "a2aDefinition=card, restDefinition=openapi, eventDefinition=asyncapi, localDefinition=run locally" with values:
       | name                   | ${CTX:agentId}          |
-      | displayName            | Agent ${CTX:agentId}    |
+      | spec.displayName       | Agent ${CTX:agentId}    |
       | spec.version           | v1.0                    |
       | types                  | ["API","EVENT","LOCAL"] |
       | spec.subscriptionPlans | ["Gold"]                |
@@ -112,11 +114,11 @@ Feature: Agents are managed through the API Portal's /agents API
     # A ZIP stores the same files from its fixed names
     Given I generate a unique resource name from "portal-agent-zip" and store it as "zipAgentId"
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in ZIP form with files "a2aDefinition=card, localDefinition=run locally" with values:
-      | name            | ${CTX:zipAgentId}       |
-      | displayName     | Agent ${CTX:zipAgentId} |
-      | spec.version    | v1.0                    |
-      | types           | ["API","LOCAL"]         |
-      | spec.interfaces | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
+      | name             | ${CTX:zipAgentId}       |
+      | spec.displayName | Agent ${CTX:zipAgentId} |
+      | spec.version     | v1.0                    |
+      | types            | ["API","LOCAL"]         |
+      | spec.interfaces  | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
     Then the response status code should be 201
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:zipAgentId}/assets?type=AGENT_CARD" as "publisher"
     Then the response body should equal the API Portal agent file "card"
@@ -126,7 +128,7 @@ Feature: Agents are managed through the API Portal's /agents API
     # Replacing only the OpenAPI keeps every other stored file
     When I update the API Portal agent "${CTX:agentId}" from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form with files "restDefinition=openapi v2" with values:
       | name                   | ${CTX:agentId}          |
-      | displayName            | Agent ${CTX:agentId}    |
+      | spec.displayName       | Agent ${CTX:agentId}    |
       | spec.version           | v1.0                    |
       | spec.description       | Changed.                |
       | types                  | ["API","EVENT","LOCAL"] |
@@ -141,10 +143,18 @@ Feature: Agents are managed through the API Portal's /agents API
     Then the response body should equal the API Portal agent file "card"
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=AGENT_EVENT_DEFINITION" as "publisher"
     Then the response body should equal the API Portal agent file "asyncapi"
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=AGENT_LOCAL_DEFINITION" as "publisher"
+    Then the response body should equal the API Portal agent file "run locally"
 
     # Replacing the agent's content keeps its definition files and interfaces
     When I PUT API Portal content "guide" for agent "${CTX:agentId}" as "publisher"
     Then the response status code should be 201
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=AGENT_CARD" as "publisher"
+    Then the response body should equal the API Portal agent file "card"
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=API_DEFINITION" as "publisher"
+    Then the response body should equal the API Portal agent file "openapi v2"
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=AGENT_EVENT_DEFINITION" as "publisher"
+    Then the response body should equal the API Portal agent file "asyncapi"
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=AGENT_LOCAL_DEFINITION" as "publisher"
     Then the response body should equal the API Portal agent file "run locally"
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}" as "publisher"
@@ -155,7 +165,7 @@ Feature: Agents are managed through the API Portal's /agents API
     # Removing the REST interface or the LOCAL type removes its file
     When I update the API Portal agent "${CTX:agentId}" from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with values:
       | name                   | ${CTX:agentId}       |
-      | displayName            | Agent ${CTX:agentId} |
+      | spec.displayName       | Agent ${CTX:agentId} |
       | spec.version           | v1.0                 |
       | types                  | ["API","EVENT"]      |
       | spec.subscriptionPlans | ["Gold"]             |
@@ -171,6 +181,8 @@ Feature: Agents are managed through the API Portal's /agents API
     Then the response status code should be 404
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=AGENT_CARD" as "publisher"
     Then the response body should equal the API Portal agent file "card"
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=AGENT_EVENT_DEFINITION" as "publisher"
+    Then the response body should equal the API Portal agent file "asyncapi"
 
     # Deleting the agent removes it and its files
     When I send an authenticated API Portal "DELETE" request to "/agents/${CTX:agentId}" as "publisher"
@@ -187,7 +199,7 @@ Feature: Agents are managed through the API Portal's /agents API
     Given I generate a unique resource name from "portal-agent-trip" and store it as "agentId"
     And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form with files "restDefinition=openapi responses" with values:
       | name                   | ${CTX:agentId}                                                        |
-      | displayName            | Agent ${CTX:agentId}                                                  |
+      | spec.displayName       | Agent ${CTX:agentId}                                                  |
       | spec.version           | v1.0                                                                  |
       | types                  | ["API"]                                                               |
       | spec.subscriptionPlans | ["Gold"]                                                              |
@@ -212,7 +224,7 @@ Feature: Agents are managed through the API Portal's /agents API
     And I store the JSON response field "subscriptionPlans" as "agentPlans"
     When I update the API Portal agent "${CTX:agentId}" from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form with values:
       | name                   | ${CTX:agentId}                                                        |
-      | displayName            | Agent ${CTX:agentId}                                                  |
+      | spec.displayName       | Agent ${CTX:agentId}                                                  |
       | spec.version           | v1.0                                                                  |
       | types                  | ["API"]                                                               |
       | spec.subscriptionPlans | ["Gold"]                                                              |
@@ -242,7 +254,7 @@ Feature: Agents are managed through the API Portal's /agents API
     # A new skill is added after the one already there
     When I update the API Portal agent "${CTX:agentId}" from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with values:
       | name                   | ${CTX:agentId}       |
-      | displayName            | Agent ${CTX:agentId} |
+      | spec.displayName       | Agent ${CTX:agentId} |
       | spec.version           | v1.0                 |
       | types                  | ["API"]              |
       | spec.subscriptionPlans | ["Gold"]             |
@@ -256,20 +268,19 @@ Feature: Agents are managed through the API Portal's /agents API
 
     # A PUT whose metadata.name names another agent is refused
     When I update the API Portal agent "${CTX:agentId}" from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with values:
-      | name         | ${CTX:agentId}-other |
-      | displayName  | Agent ${CTX:agentId} |
-      | spec.version | v1.0                 |
-      | types        | ["LOCAL"]            |
+      | name             | ${CTX:agentId}-other |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["LOCAL"]            |
     Then the response status code should be 400
     And the response body should contain "Field 'metadata.name' must match the agent being updated."
 
     # displayName, version and description come from the card when the document leaves them out
     Given I generate a unique resource name from "portal-agent-card" and store it as "cardAgentId"
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form with files "a2aDefinition=card" with values:
-      | name             | ${CTX:cardAgentId} |
-      | displayName      | null               |
-      | types            | ["API"]            |
-      | spec.interfaces  | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
+      | name            | ${CTX:cardAgentId} |
+      | types           | ["API"]            |
+      | spec.interfaces | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
     Then the response status code should be 201
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:cardAgentId}" as "publisher"
     Then the JSON response field "name" should be "Invoice Triage Agent"
@@ -281,7 +292,7 @@ Feature: Agents are managed through the API Portal's /agents API
     Given I generate a unique resource name from "portal-agent-nodesc" and store it as "noDescAgentId"
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "restDefinition=openapi responses" with values:
       | name             | ${CTX:noDescAgentId}       |
-      | displayName      | Agent ${CTX:noDescAgentId} |
+      | spec.displayName | Agent ${CTX:noDescAgentId} |
       | spec.version     | v1.0                       |
       | types            | ["API"]                    |
       | spec.interfaces  | [{"type":"REST","protocol":"OPENAI_RESPONSES","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
@@ -294,11 +305,11 @@ Feature: Agents are managed through the API Portal's /agents API
     # The reference id comes only from spec.referenceId, and an unknown protocol label is accepted
     Given I generate a unique resource name from "portal-agent-ref" and store it as "refAgentId"
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
-      | name               | ${CTX:refAgentId}       |
-      | displayName        | Agent ${CTX:refAgentId} |
-      | spec.version       | v1.0                    |
-      | types              | ["LOCAL"]               |
-      | spec.referenceId   | proxy-${CTX:refAgentId} |
+      | name             | ${CTX:refAgentId}       |
+      | spec.displayName | Agent ${CTX:refAgentId} |
+      | spec.version     | v1.0                    |
+      | types            | ["LOCAL"]               |
+      | spec.referenceId | proxy-${CTX:refAgentId} |
     Then the response status code should be 201
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:refAgentId}" as "publisher"
     Then the JSON response field "refId" should be "proxy-${CTX:refAgentId}"
@@ -306,11 +317,11 @@ Feature: Agents are managed through the API Portal's /agents API
     Then the JSON response field "refId" should be null
     Given I generate a unique resource name from "portal-agent-proto" and store it as "protoAgentId"
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "restDefinition=openapi responses" with values:
-      | name            | ${CTX:protoAgentId}       |
-      | displayName     | Agent ${CTX:protoAgentId} |
-      | spec.version    | v1.0                      |
-      | types           | ["API"]                   |
-      | spec.interfaces | [{"type":"REST","protocol":"MY_HOMEGROWN_PROTOCOL","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
+      | name             | ${CTX:protoAgentId}       |
+      | spec.displayName | Agent ${CTX:protoAgentId} |
+      | spec.version     | v1.0                      |
+      | types            | ["API"]                   |
+      | spec.interfaces  | [{"type":"REST","protocol":"MY_HOMEGROWN_PROTOCOL","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
     Then the response status code should be 201
 
   @APIP-059
@@ -318,26 +329,34 @@ Feature: Agents are managed through the API Portal's /agents API
     Given I generate a unique resource name from "portal-agent-list-rest" and store it as "restId"
     And I generate a unique resource name from "portal-agent-list-local" and store it as "localId"
     And I generate a unique resource name from "portal-agent-list-a2a" and store it as "a2aId"
+    And I generate a unique resource name from "portal-agent-list-chat" and store it as "chatId"
     And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "restDefinition=openapi responses" with values:
-      | name            | ${CTX:restId}       |
-      | displayName     | Agent ${CTX:restId} |
-      | spec.version    | v1.0                |
-      | types           | ["API"]             |
-      | spec.skills     | [{"id":"draft","name":"Draft a reply","description":"Writes a reply"}] |
-      | spec.interfaces | [{"type":"REST","protocol":"OPENAI_RESPONSES","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
+      | name             | ${CTX:restId}       |
+      | spec.displayName | Agent ${CTX:restId} |
+      | spec.version     | v1.0                |
+      | types            | ["API"]             |
+      | spec.skills      | [{"id":"draft","name":"Draft a reply","description":"Writes a reply"}] |
+      | spec.interfaces  | [{"type":"REST","protocol":"OPENAI_RESPONSES","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
+    And the response status code should be 201
+    And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "restDefinition=openapi" with values:
+      | name             | ${CTX:chatId}       |
+      | spec.displayName | Agent ${CTX:chatId} |
+      | spec.version     | v1.0                |
+      | types            | ["API"]             |
+      | spec.interfaces  | [{"type":"REST","protocol":"OPENAI_CHAT","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
     And the response status code should be 201
     And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
-      | name         | ${CTX:localId}       |
-      | displayName  | Agent ${CTX:localId} |
-      | spec.version | v1.0                 |
-      | types        | ["LOCAL"]            |
+      | name             | ${CTX:localId}       |
+      | spec.displayName | Agent ${CTX:localId} |
+      | spec.version     | v1.0                 |
+      | types            | ["LOCAL"]            |
     And the response status code should be 201
     And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "a2aDefinition=card 0.3" with values:
-      | name            | ${CTX:a2aId}       |
-      | displayName     | Agent ${CTX:a2aId} |
-      | spec.version    | v1.0               |
-      | types           | ["API"]            |
-      | spec.interfaces | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
+      | name             | ${CTX:a2aId}       |
+      | spec.displayName | Agent ${CTX:a2aId} |
+      | spec.version     | v1.0               |
+      | types            | ["API"]            |
+      | spec.interfaces  | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
     And the response status code should be 201
 
     When I send an authenticated API Portal "GET" request to "/agents?limit=100" as "publisher"
@@ -355,18 +374,22 @@ Feature: Agents are managed through the API Portal's /agents API
     When I send an authenticated API Portal "GET" request to "/agents?type=A2A&limit=100" as "publisher"
     Then the JSON response array "list" should contain an item with "id" equal to "${CTX:a2aId}"
     And the JSON response array "list" should not contain an item with "id" equal to "${CTX:restId}"
+    When I send an authenticated API Portal "GET" request to "/agents?type=REST&limit=100" as "publisher"
+    Then the JSON response array "list" should contain an item with "id" equal to "${CTX:restId}"
+    And the JSON response array "list" should contain an item with "id" equal to "${CTX:chatId}"
     When I send an authenticated API Portal "GET" request to "/agents?protocol=openai_responses&limit=100" as "publisher"
     Then the JSON response array "list" should contain an item with "id" equal to "${CTX:restId}"
+    And the JSON response array "list" should not contain an item with "id" equal to "${CTX:chatId}"
     And the JSON response array "list" should not contain an item with "id" equal to "${CTX:localId}"
 
   @APIP-060
   Scenario: Documents named in docsToRemove are removed when an agent is updated
     Given I generate a unique resource name from "portal-agent-docs" and store it as "agentId"
     And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in ZIP form with files "localDefinition=run locally" with values:
-      | name         | ${CTX:agentId}       |
-      | displayName  | Agent ${CTX:agentId} |
-      | spec.version | v1.0                 |
-      | types        | ["LOCAL"]            |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["LOCAL"]            |
     And the response status code should be 201
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=DOC_Other&fileName=overview.md" as "publisher"
     Then the response status code should be 200
@@ -388,11 +411,11 @@ Feature: Agents are managed through the API Portal's /agents API
     # An unknown field is named, never its value, and nothing is stored
     Given I generate a unique resource name from "portal-agent-bad" and store it as "agentId"
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
-      | name         | ${CTX:agentId}                         |
-      | displayName  | Agent ${CTX:agentId}                   |
-      | spec.version | v1.0                                   |
-      | types        | ["LOCAL"]                              |
-      | spec.colour  | https://leak-marker.example.invalid    |
+      | name             | ${CTX:agentId}                         |
+      | spec.displayName | Agent ${CTX:agentId}                   |
+      | spec.version     | v1.0                                   |
+      | types            | ["LOCAL"]                              |
+      | spec.colour      | https://leak-marker.example.invalid    |
     Then the response status code should be 400
     And the response body should contain "Field 'spec.colour' is not allowed. Remove it."
     And the response body should not contain "leak-marker"
@@ -402,11 +425,11 @@ Feature: Agents are managed through the API Portal's /agents API
 
     # Every problem is listed at once
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "restDefinition=openapi responses" with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | types           | ["API"]              |
-      | spec.colour     | blue                 |
-      | spec.interfaces | [{"type":"REST","protocolBinding":"JSONRPC","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | types            | ["API"]              |
+      | spec.colour      | blue                 |
+      | spec.interfaces  | [{"type":"REST","protocolBinding":"JSONRPC","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
     Then the response status code should be 400
     And the response body should contain "Field 'spec.colour' is not allowed. Remove it."
     And the response body should contain "Field 'spec.version' is required."
@@ -414,30 +437,30 @@ Feature: Agents are managed through the API Portal's /agents API
 
     # Another apiVersion, a missing types and plans without API are refused
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
-      | name         | ${CTX:agentId}                      |
-      | apiVersion   | api-portal.api-platform.wso2.com/v1 |
-      | displayName  | Agent ${CTX:agentId}                |
-      | spec.version | v1.0                                |
-      | types        | ["LOCAL"]                           |
+      | name             | ${CTX:agentId}                      |
+      | apiVersion       | api-portal.api-platform.wso2.com/v1 |
+      | spec.displayName | Agent ${CTX:agentId}                |
+      | spec.version     | v1.0                                |
+      | types            | ["LOCAL"]                           |
     Then the response status code should be 400
     And the response body should contain "Field 'apiVersion' is invalid."
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
-      | name         | ${CTX:agentId}       |
-      | displayName  | Agent ${CTX:agentId} |
-      | spec.version | v1.0                 |
-      | types        | null                 |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | null                 |
     Then the response status code should be 400
     And the response body should contain "Field 'spec.types' is required."
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
-      | name         | ${CTX:agentId}       |
-      | displayName  | Agent ${CTX:agentId} |
-      | spec.version | v1.0                 |
-      | types        | ["API","LOCAL"]      |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["API","LOCAL"]      |
     Then the response status code should be 400
     And the response body should contain "Field 'spec.types' includes API, so an A2A or REST interface is required. Add one to spec.interfaces, or remove API."
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
       | name                   | ${CTX:agentId}       |
-      | displayName            | Agent ${CTX:agentId} |
+      | spec.displayName       | Agent ${CTX:agentId} |
       | spec.version           | v1.0                 |
       | types                  | ["LOCAL"]            |
       | spec.subscriptionPlans | ["Gold"]             |
@@ -446,103 +469,103 @@ Feature: Agents are managed through the API Portal's /agents API
 
     # Skills beside a card, and transports, auth or operations in the document are refused
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form with files "a2aDefinition=card" with values:
-      | name            | ${CTX:agentId}                             |
-      | displayName     | Agent ${CTX:agentId}                       |
-      | spec.version    | v1.0                                       |
-      | types           | ["API"]                                    |
-      | spec.skills     | [{"id":"x","name":"x","description":"x"}] |
-      | spec.interfaces | [{"type":"A2A","protocolVersion":"1.0","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
+      | name             | ${CTX:agentId}                             |
+      | spec.displayName | Agent ${CTX:agentId}                       |
+      | spec.version     | v1.0                                       |
+      | types            | ["API"]                                    |
+      | spec.skills      | [{"id":"x","name":"x","description":"x"}] |
+      | spec.interfaces  | [{"type":"A2A","protocolVersion":"1.0","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
     Then the response status code should be 400
     And the response body should contain "Field 'spec.skills' cannot be used when an agent card is provided. Remove it; the card supplies it."
     And the response body should contain "Field 'spec.interfaces[0].protocolVersion' is not allowed. Remove it."
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form with files "restDefinition=openapi responses" with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | spec.version    | v1.0                 |
-      | types           | ["API"]              |
-      | spec.interfaces | [{"type":"REST","protocol":"OPENAI_RESPONSES","resources":[{"method":"GET","path":"/x"}],"endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["API"]              |
+      | spec.interfaces  | [{"type":"REST","protocol":"OPENAI_RESPONSES","resources":[{"method":"GET","path":"/x"}],"endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
     Then the response status code should be 400
     And the response body should contain "Field 'spec.interfaces[0].resources' is not allowed. Remove it."
 
     # One interface per type, no file without its interface, and no definition field in the document
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "restDefinition=openapi responses" with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | spec.version    | v1.0                 |
-      | types           | ["API"]              |
-      | spec.interfaces | [{"type":"REST","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}},{"type":"REST","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["API"]              |
+      | spec.interfaces  | [{"type":"REST","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}},{"type":"REST","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
     Then the response status code should be 400
     And the response body should contain "Field 'spec.interfaces[1].type' must be unique: an agent has at most one REST interface."
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form with files "restDefinition=openapi responses, a2aDefinition=card" with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | spec.version    | v1.0                 |
-      | types           | ["API"]              |
-      | spec.interfaces | [{"type":"REST","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["API"]              |
+      | spec.interfaces  | [{"type":"REST","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
     Then the response status code should be 400
     And the response body should contain "Field 'a2aDefinition' was uploaded, but spec.interfaces has no A2A interface. Add one, or don't upload the file."
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form with files "a2aDefinition=card" with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | spec.version    | v1.0                 |
-      | types           | ["API"]              |
-      | spec.interfaces | [{"type":"A2A","definition":"agent-card.json","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["API"]              |
+      | spec.interfaces  | [{"type":"A2A","definition":"agent-card.json","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
     Then the response status code should be 400
     And the response body should contain "Field 'spec.interfaces[0].definition' is not allowed. Remove it."
 
     # The API's definition field is refused with the fields to use, instead of dropping the file
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form with files "definition=card" with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | spec.version    | v1.0                 |
-      | types           | ["API"]              |
-      | spec.interfaces | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["API"]              |
+      | spec.interfaces  | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
     Then the response status code should be 400
     And the response body should contain "Field 'definition' is not allowed. Send the Agent Card as 'a2aDefinition', the OpenAPI as 'restDefinition', the AsyncAPI as 'eventDefinition' and the run-it-yourself Markdown as 'localDefinition'."
     And the response body should contain "Field 'a2aDefinition' is required with an A2A interface. Upload its Agent Card."
 
     # A file whose content does not fit its field is refused
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form with files "restDefinition=asyncapi" with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | spec.version    | v1.0                 |
-      | types           | ["API"]              |
-      | spec.interfaces | [{"type":"REST","protocol":"AGENT_PROTOCOL","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["API"]              |
+      | spec.interfaces  | [{"type":"REST","protocol":"AGENT_PROTOCOL","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
     Then the response status code should be 400
     And the response body should contain "Field 'restDefinition' must be an OpenAPI document."
 
     # Each way of use needs its file
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | spec.version    | v1.0                 |
-      | types           | ["API"]              |
-      | spec.interfaces | [{"type":"REST","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["API"]              |
+      | spec.interfaces  | [{"type":"REST","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
     Then the response status code should be 400
     And the response body should contain "Field 'restDefinition' is required with a REST interface. Upload its OpenAPI document."
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | spec.version    | v1.0                 |
-      | types           | ["EVENT"]            |
-      | spec.interfaces | [{"type":"EVENT"}]   |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["EVENT"]            |
+      | spec.interfaces  | [{"type":"EVENT"}]   |
     Then the response status code should be 400
     And the response body should contain "Field 'eventDefinition' is required with an EVENT interface. Upload its AsyncAPI document."
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with values:
-      | name         | ${CTX:agentId}       |
-      | displayName  | Agent ${CTX:agentId} |
-      | spec.version | v1.0                 |
-      | types        | ["LOCAL"]            |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["LOCAL"]            |
     Then the response status code should be 400
     And the response body should contain "Field 'localDefinition' is required when spec.types includes LOCAL. Upload a Markdown file that says how to run the agent."
 
     # A URL with credentials is refused without echoing them
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "restDefinition=openapi responses" with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | spec.version    | v1.0                 |
-      | types           | ["API"]              |
-      | spec.interfaces | [{"type":"REST","endpoints":{"productionUrl":"https://user:secret-marker@agents.example.invalid/x"}}] |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["API"]              |
+      | spec.interfaces  | [{"type":"REST","endpoints":{"productionUrl":"https://user:secret-marker@agents.example.invalid/x"}}] |
     Then the response status code should be 400
     And the response body should contain "Field 'spec.interfaces[0].endpoints.productionUrl' is invalid."
     And the response body should not contain "secret-marker"
@@ -551,11 +574,11 @@ Feature: Agents are managed through the API Portal's /agents API
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}" as "publisher"
     Then the response status code should be 404
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "restDefinition=openapi responses" with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | spec.version    | v1.0                 |
-      | types           | ["API"]              |
-      | spec.interfaces | [{"type":"REST","endpoints":{"productionUrl":"https://agents.example.invalid/x"}}] |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["API"]              |
+      | spec.interfaces  | [{"type":"REST","endpoints":{"productionUrl":"https://agents.example.invalid/x"}}] |
     Then the response status code should be 201
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}" as "publisher"
     Then the response status code should be 200
@@ -569,11 +592,11 @@ Feature: Agents are managed through the API Portal's /agents API
     And the response status code should be 201
     And I generate a unique resource name from "portal-agent-family" and store it as "agentId"
     And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "a2aDefinition=card 0.3" with values:
-      | name            | ${CTX:agentId}       |
-      | displayName     | Agent ${CTX:agentId} |
-      | spec.version    | v1.0                 |
-      | types           | ["API"]              |
-      | spec.interfaces | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["API"]              |
+      | spec.interfaces  | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
     And the response status code should be 201
 
     # An agent resolves only under /agents, and an API only under /apis
@@ -593,6 +616,9 @@ Feature: Agents are managed through the API Portal's /agents API
     When I send an authenticated API Portal "GET" request to "/apis?name=${CTX:apiId}" as "publisher"
     Then the response status code should be 200
     And the JSON response array "list" should contain an item with "id" equal to "${CTX:apiId}"
+    When I send an authenticated API Portal "GET" request to "/agents?name=${CTX:apiId}" as "publisher"
+    Then the response status code should be 200
+    And the JSON response array "list" should not contain an item with "id" equal to "${CTX:apiId}"
     When I send an authenticated API Portal "GET" request to "/apis?name=Agent%20${CTX:agentId}" as "publisher"
     Then the response status code should be 200
     And the JSON response array "list" should not contain an item with "id" equal to "${CTX:agentId}"
@@ -603,28 +629,28 @@ Feature: Agents are managed through the API Portal's /agents API
     # A kind: Agent document is refused through /apis, and an API through /agents
     Given I generate a unique resource name from "portal-agent-via-apis" and store it as "viaApisId"
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in YAML form at "/apis" with values:
-      | name         | ${CTX:viaApisId}       |
-      | displayName  | Agent ${CTX:viaApisId} |
-      | spec.version | v1.0                   |
-      | types        | ["LOCAL"]              |
+      | name             | ${CTX:viaApisId}       |
+      | spec.displayName | Agent ${CTX:viaApisId} |
+      | spec.version     | v1.0                   |
+      | types            | ["LOCAL"]              |
     Then the response status code should be 400
     And the response body should contain "Agents must be created via /api/v0.9/agents"
     When I send an authenticated API Portal "GET" request to "/apis/${CTX:viaApisId}" as "publisher"
     Then the response status code should be 404
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
-      | name         | ${CTX:viaApisId}       |
-      | kind         | RestApi                |
-      | displayName  | Agent ${CTX:viaApisId} |
-      | spec.version | v1.0                   |
-      | types        | ["LOCAL"]              |
+      | name             | ${CTX:viaApisId}       |
+      | kind             | RestApi                |
+      | spec.displayName | Agent ${CTX:viaApisId} |
+      | spec.version     | v1.0                   |
+      | types            | ["LOCAL"]              |
     Then the response status code should be 400
     And the response body should contain "Only type 'Agent' is allowed via this endpoint"
     # JSON text in the metadata field is the flat form: a kind: Agent document sent as text is refused
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in flat JSON form with files "localDefinition=run locally" with values:
-      | name         | ${CTX:viaApisId}       |
-      | displayName  | Agent ${CTX:viaApisId} |
-      | spec.version | v1.0                   |
-      | types        | ["LOCAL"]              |
+      | name             | ${CTX:viaApisId}       |
+      | spec.displayName | Agent ${CTX:viaApisId} |
+      | spec.version     | v1.0                   |
+      | types            | ["LOCAL"]              |
     Then the response status code should be 400
     And the response body should contain "Field 'kind' is not allowed in JSON metadata."
     # An API's flat JSON is refused by its type, as on /mcp-servers
@@ -650,11 +676,11 @@ Feature: Agents are managed through the API Portal's /agents API
 
     # A handle another kind of artifact uses is refused with a generic conflict
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "a2aDefinition=card 0.3" with values:
-      | name            | ${CTX:apiId}       |
-      | displayName     | Agent ${CTX:apiId} |
-      | spec.version    | v1.0               |
-      | types           | ["API"]            |
-      | spec.interfaces | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
+      | name             | ${CTX:apiId}       |
+      | spec.displayName | Agent ${CTX:apiId} |
+      | spec.version     | v1.0               |
+      | types            | ["API"]            |
+      | spec.interfaces  | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
     Then the response status code should be 409
     And the response body should contain "A record with these values already exists."
     And the response body should not contain "${CTX:apiId}"
@@ -668,10 +694,10 @@ Feature: Agents are managed through the API Portal's /agents API
     Then the response status code should be 200
     Given I generate a unique resource name from "portal-agent-dev" and store it as "devAgentId"
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "developer" in JSON form with files "localDefinition=run locally" with values:
-      | name         | ${CTX:devAgentId}       |
-      | displayName  | Agent ${CTX:devAgentId} |
-      | spec.version | v1.0                    |
-      | types        | ["LOCAL"]               |
+      | name             | ${CTX:devAgentId}       |
+      | spec.displayName | Agent ${CTX:devAgentId} |
+      | spec.version     | v1.0                    |
+      | types            | ["LOCAL"]               |
     Then the response status code should be 403
     When I send the API Portal agent "${CTX:agentId}" GET response back as flat JSON metadata as "developer"
     Then the response status code should be 403
@@ -683,17 +709,43 @@ Feature: Agents are managed through the API Portal's /agents API
     Then the response status code should be 404
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}" as "publisher"
     Then the response status code should be 200
+    # A user who manages APIs but only reads agents can write an API, yet no agent
+    Given I generate a unique resource name from "portal-agent-writer-api" and store it as "writerApiId"
+    When I create an API Portal API from "resources/templates/api-portal-api.yaml" as "api-writer" with values:
+      | id   | ${CTX:writerApiId} |
+      | name | ${CTX:writerApiId} |
+    Then the response status code should be 201
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}" as "api-writer"
+    Then the response status code should be 200
+    When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "api-writer" in JSON form with files "localDefinition=run locally" with values:
+      | name             | ${CTX:devAgentId}       |
+      | spec.displayName | Agent ${CTX:devAgentId} |
+      | spec.version     | v1.0                    |
+      | types            | ["LOCAL"]               |
+    Then the response status code should be 403
+    When I send the API Portal agent "${CTX:agentId}" GET response back as flat JSON metadata as "api-writer"
+    Then the response status code should be 403
+    When I PUT API Portal content "guide" for agent "${CTX:agentId}" as "api-writer"
+    Then the response status code should be 403
+    When I send an authenticated API Portal "DELETE" request to "/agents/${CTX:agentId}" as "api-writer"
+    Then the response status code should be 403
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:devAgentId}" as "publisher"
+    Then the response status code should be 404
+
     # The same requests succeed for the publisher
     When I send the API Portal agent "${CTX:agentId}" GET response back as flat JSON metadata as "publisher"
     Then the response status code should be 200
     When I PUT API Portal content "guide" for agent "${CTX:agentId}" as "publisher"
     Then the response status code should be 201
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
-      | name         | ${CTX:devAgentId}       |
-      | displayName  | Agent ${CTX:devAgentId} |
-      | spec.version | v1.0                    |
-      | types        | ["LOCAL"]               |
+      | name             | ${CTX:devAgentId}       |
+      | spec.displayName | Agent ${CTX:devAgentId} |
+      | spec.version     | v1.0                    |
+      | types            | ["LOCAL"]               |
     Then the response status code should be 201
     When I send an authenticated API Portal "DELETE" request to "/agents/${CTX:devAgentId}" as "publisher"
     Then the response status code should be 200
     And I deregister API Portal resource "${CTX:devAgentId}" at "/agents" from cleanup
+    When I send an authenticated API Portal "DELETE" request to "/agents/${CTX:agentId}" as "publisher"
+    Then the response status code should be 200
+    And I deregister API Portal resource "${CTX:agentId}" at "/agents" from cleanup

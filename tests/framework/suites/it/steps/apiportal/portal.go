@@ -3336,6 +3336,8 @@ func portalActor(role string) (actor.Credentials, error) {
 		return actor.Developer(), nil
 	case "narrow":
 		return actor.Narrow(), nil
+	case "api-writer":
+		return actor.APIWriter(), nil
 	default:
 		return actor.Credentials{}, fmt.Errorf("unsupported API Portal actor %q", role)
 	}

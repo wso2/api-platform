@@ -53,3 +53,9 @@ func Viewer() Credentials {
 func Narrow() Credentials {
 	return Credentials{Username: "narrow", Password: "narrow"}
 }
+
+// APIWriter returns the actor that manages APIs but only reads agents, used to show that agent
+// writes need agent scopes rather than API ones.
+func APIWriter() Credentials {
+	return Credentials{Username: "api-writer", Password: "api-writer"}
+}

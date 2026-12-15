@@ -3,5 +3,4 @@ kind: Agent
 metadata:
   name: ${VALUE:name}
 spec:
-  displayName: ${VALUE:displayName}
   types: ${VALUE:types}

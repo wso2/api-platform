@@ -196,3 +196,14 @@ roles:
       - dp:subscription_plan:read
       - dp:view:read
       - dp:label:read
+
+  # Manages APIs but only reads agents: agent writes must need agent scopes, not API ones.
+  - name: dp_api_writer_it
+    scopes:
+      - dp:api:manage
+      - dp:api_content:manage
+      - dp:agent:read
+      - dp:agent_content:read
+      - dp:organization:read
+      - dp:view:read
+      - dp:label:read

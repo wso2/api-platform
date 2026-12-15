@@ -24,7 +24,11 @@ const os = require('node:os');
 const path = require('node:path');
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-api-dto-'));
-test.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+// Importing the module opens the configured database, so point it at one in tmpDir and close it at the end.
+test.after(async () => {
+    await require('../db/driver').close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+});
 const cfgFile = path.join(tmpDir, 'config.toml');
 fs.writeFileSync(cfgFile, `
 [api_portal.security]
@@ -34,6 +38,10 @@ session_secret = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba98765432
 [api_portal.organization]
 handle = "default"
 portal_id = "test-portal"
+
+[api_portal.database]
+type = "sqlite"
+path = ${JSON.stringify(path.join(tmpDir, 'portal.db'))}
 `);
 process.argv.push('--config', cfgFile);
 

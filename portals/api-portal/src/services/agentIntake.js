@@ -275,6 +275,19 @@ function prepareAgentArtifact(apiMetadata, uploads, existing) {
     if (!existing && typeof apiMetadata.referenceId === 'string' && !apiMetadata.referenceId.trim()) {
         apiMetadata.referenceId = undefined;
     }
+    // The validator counts an empty object or list as absent (any other non-text value is refused),
+    // so these text fields are stored as absent too, never as the text "{}" or "[]".
+    const emptyShape = (value) => typeof value === 'object' && value !== null;
+    for (const key of ['referenceId', 'status']) {
+        if (emptyShape(apiMetadata[key])) {
+            apiMetadata[key] = undefined;
+        }
+    }
+    for (const key of Object.keys(apiMetadata.owners || {})) {
+        if (emptyShape(apiMetadata.owners[key])) {
+            apiMetadata.owners[key] = undefined;
+        }
+    }
 
     // Remember which fields came from the card so a download returns the document as written.
     const fromCard = [];
@@ -290,19 +303,9 @@ function prepareAgentArtifact(apiMetadata, uploads, existing) {
             fromCard.push(docKey);
         }
     }
-    const cardLimits = { name: LIMITS.displayName, version: LIMITS.version, description: LIMITS.description };
-    const tooLong = [];
-    for (const [field, limit] of Object.entries(cardLimits)) {
-        if (listing[field] && listing[field].length > limit) {
-            if (field === 'description') {
-                listing.description = listing.description.slice(0, limit);
-            } else {
-                tooLong.push(`Field 'spec.${field === 'name' ? 'displayName' : field}' is too long.`);
-            }
-        }
-    }
-    if (tooLong.length) {
-        throw new ValidationError(tooLong[0], tooLong.map((message) => ({ message })));
+    // The validator refuses a card name or version over its limit; a long card description is cut.
+    if (listing.description && listing.description.length > LIMITS.description) {
+        listing.description = listing.description.slice(0, LIMITS.description);
     }
     let provider = doc.provider;
     if (!provider && cardString(card?.provider, 'organization')) {
