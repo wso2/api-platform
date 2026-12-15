@@ -663,7 +663,7 @@ func TestTokenFileAuth_DiscardsReadStartedBeforeInvalidation(t *testing.T) {
 			close(release)
 		}
 	})
-	auth := tokenFileAuth{readToken: func() (string, error) {
+	auth := newTokenFileAuth(func() (string, error) {
 		switch reads.Add(1) {
 		case 1:
 			close(started)
@@ -674,7 +674,7 @@ func TestTokenFileAuth_DiscardsReadStartedBeforeInvalidation(t *testing.T) {
 		default:
 			return "new", nil
 		}
-	}}
+	})
 	type result struct {
 		token string
 		err   error
@@ -725,7 +725,7 @@ func TestCredentialReadCancellation(t *testing.T) {
 	require.ErrorContains(t, err, "regular")
 	release := make(chan struct{})
 	defer close(release)
-	auth := tokenFileAuth{readToken: func() (string, error) { <-release; return "late", nil }}
+	auth := newTokenFileAuth(func() (string, error) { <-release; return "late", nil })
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	_, err = auth.token(ctx)
@@ -737,14 +737,14 @@ func TestPendingReadCannotCrossInvalidation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		started, release := make(chan struct{}), make(chan struct{})
 		var reads atomic.Int32
-		auth := tokenFileAuth{readToken: func() (string, error) {
+		auth := newTokenFileAuth(func() (string, error) {
 			if reads.Add(1) == 1 {
 				close(started)
 				<-release
 				return "stale", nil
 			}
 			return "current", nil
-		}}
+		})
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		first := make(chan error, 1)

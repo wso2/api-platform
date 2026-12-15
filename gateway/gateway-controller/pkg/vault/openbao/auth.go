@@ -56,8 +56,16 @@ var errObsoleteRead = errors.New("obsolete credential read")
 // tokenFileAuth caches the token until OpenBao denies a read. The pointer
 // distinguishes the token used for that read from a concurrent refresh.
 type tokenFileAuth struct {
+	credentialReader
+	cached atomic.Pointer[string]
+}
+
+func newTokenFileAuth(read func() (string, error)) *tokenFileAuth {
+	return &tokenFileAuth{credentialReader: credentialReader{readToken: read}}
+}
+
+type credentialReader struct {
 	readToken func() (string, error)
-	cached    atomic.Pointer[string]
 	mu        sync.Mutex
 	pending   *tokenRead
 }
@@ -101,9 +109,10 @@ func (a *tokenFileAuth) logsIn() bool   { return false }
 // fails while the cached token is still within its lease, the cached token
 // keeps serving reads and the next read tries again.
 type kubernetesAuth struct {
-	cfg KubernetesAuthConfig
-	kv  *KV
-	now func() time.Time
+	credential credentialReader
+	cfg        KubernetesAuthConfig
+	kv         *KV
+	now        func() time.Time
 
 	// lock serializes logins. It is a channel so a caller waiting behind
 	// another caller's login can give up when its own context ends.
@@ -114,7 +123,10 @@ type kubernetesAuth struct {
 }
 
 func newKubernetesAuth(cfg KubernetesAuthConfig, kv *KV) *kubernetesAuth {
-	return &kubernetesAuth{cfg: cfg, kv: kv, now: time.Now, lock: make(chan struct{}, 1)}
+	return &kubernetesAuth{
+		cfg: cfg, kv: kv, now: time.Now, lock: make(chan struct{}, 1),
+		credential: credentialReader{readToken: func() (string, error) { return readCredentialFile(cfg.JWTFile) }},
+	}
 }
 
 func (a *kubernetesAuth) method() string { return "kubernetes" }
@@ -173,7 +185,7 @@ func (a *kubernetesAuth) invalidate(ctx context.Context, tok string) {
 // login must be called with a.lock held.
 func (a *kubernetesAuth) login(ctx context.Context) (string, error) {
 	// The projected service account token rotates, so read it on every login.
-	jwt, err := readCredentialFile(a.cfg.JWTFile)
+	jwt, err := a.credential.readWithContext(ctx, nil)
 	if err != nil {
 		return "", fmt.Errorf("reading kubernetes jwt_file: %w", err)
 	}
@@ -238,9 +250,10 @@ const retryAfterFailedRefresh = 10 * time.Second
 // maximum TTL. If both fail while the cached token is still within its lease,
 // the cached token keeps serving reads and the refresh is retried shortly.
 type appRoleAuth struct {
-	cfg AppRoleAuthConfig
-	kv  *KV
-	now func() time.Time
+	credential credentialReader
+	cfg        AppRoleAuthConfig
+	kv         *KV
+	now        func() time.Time
 
 	// lock serializes logins and renewals. It is a channel so a caller waiting
 	// behind another caller's login can give up when its own context ends.
@@ -255,7 +268,10 @@ type appRoleAuth struct {
 }
 
 func newAppRoleAuth(cfg AppRoleAuthConfig, kv *KV) *appRoleAuth {
-	return &appRoleAuth{cfg: cfg, kv: kv, now: time.Now, lock: make(chan struct{}, 1)}
+	return &appRoleAuth{
+		cfg: cfg, kv: kv, now: time.Now, lock: make(chan struct{}, 1),
+		credential: credentialReader{readToken: func() (string, error) { return readCredentialFile(cfg.SecretIDFile) }},
+	}
 }
 
 func (a *appRoleAuth) method() string { return "approle" }
@@ -332,7 +348,7 @@ type authResponse struct {
 func (a *appRoleAuth) login(ctx context.Context) error {
 	// Read the secret ID on every login, so replacing the file rotates it
 	// without a restart.
-	secretID, err := readCredentialFile(a.cfg.SecretIDFile)
+	secretID, err := a.credential.readWithContext(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("reading approle secret_id_file: %w", err)
 	}
@@ -426,7 +442,7 @@ type tokenRead struct {
 // Even a regular file can live on a stalled mount. Share the pending read
 // so repeated timeouts cannot accumulate blocked workers. Only a live caller
 // can publish the result to the current cache generation.
-func (a *tokenFileAuth) readWithContext(ctx context.Context, generation *string) (string, error) {
+func (a *credentialReader) readWithContext(ctx context.Context, generation *string) (string, error) {
 	if ctx.Done() == nil {
 		return a.readToken()
 	}

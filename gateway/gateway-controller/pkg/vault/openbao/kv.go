@@ -167,7 +167,7 @@ func New(cfg Config, logger *slog.Logger) (*KV, error) {
 		return nil, errors.New("openbao auth must set exactly one of token_file, kubernetes and approle")
 	case hasToken:
 		tokenFile := strings.TrimSpace(cfg.TokenFile)
-		kv.auth = &tokenFileAuth{readToken: func() (string, error) { return readCredentialFile(tokenFile) }}
+		kv.auth = newTokenFileAuth(func() (string, error) { return readCredentialFile(tokenFile) })
 	case hasKube:
 		k := *cfg.Kubernetes
 		k.MountPath = strings.Trim(strings.TrimSpace(k.MountPath), "/")
