@@ -442,34 +442,11 @@ func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request,
 		return cfgByID.UUID, nil
 	}
 
-	// Fallback: resolve by handle (metadata.name). A REST API and an MCP proxy may share a handle;
-	// then the handle can't say which is meant, and the ID must be used.
+	// Fallback: resolve by handle (metadata.name). A REST API keeps its handle, as before MCP proxies
+	// took subscriptions: an MCP proxy is resolved by handle only when no REST API has it, and by ID always.
 	cfg, err := s.db.GetConfigByKindAndHandle(models.KindRestApi, handle)
-	mcpCfg, mcpErr := s.db.GetConfigByKindAndHandle(models.KindMcp, handle)
-	// A failed lookup of either kind leaves the handle unresolved: without it, a REST API could be
-	// chosen without knowing whether an MCP proxy shares its handle.
-	for _, lookupErr := range []error{err, mcpErr} {
-		if lookupErr != nil && !storage.IsNotFoundError(lookupErr) {
-			log.Error("Failed to look up API configuration by handle",
-				slog.String("handle", handle),
-				slog.Any("error", lookupErr))
-			httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
-				Status:  "error",
-				Message: "Failed to resolve API identifier",
-			})
-			return "", fmt.Errorf("database error")
-		}
-	}
-	switch {
-	case err == nil && cfg != nil && mcpErr == nil && mcpCfg != nil:
-		log.Warn("Handle names both a REST API and an MCP proxy", slog.String("handle", handle))
-		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
-			Status:  "error",
-			Message: fmt.Sprintf("'%s' is the handle of both a REST API and an MCP proxy; use its ID instead", handle),
-		})
-		return "", fmt.Errorf("ambiguous handle")
-	case storage.IsNotFoundError(err):
-		cfg, err = mcpCfg, mcpErr
+	if storage.IsNotFoundError(err) {
+		cfg, err = s.db.GetConfigByKindAndHandle(models.KindMcp, handle)
 	}
 	if err != nil {
 		if storage.IsNotFoundError(err) {

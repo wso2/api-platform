@@ -3437,10 +3437,12 @@ func (s *sqlStore) ListSubscriptionPlans(gatewayID string) ([]*models.Subscripti
 		}
 		var err error
 		if plan.Conditions, err = parseConditionsColumn(conditions); err != nil {
-			// One bad row shouldn't hide every other plan; reading it by ID still fails.
-			s.logger.Warn("Skipping subscription plan with unreadable conditions",
+			// The plan is kept, held by its throttle fields as on a gateway that predates conditions:
+			// dropping it would stop every subscription update, since a subscription on a plan the
+			// snapshot can't find aborts it. Reading it by ID still fails.
+			s.logger.Error("Subscription plan has unreadable conditions; enforcing only its throttle limit",
 				slog.String("plan_id", plan.ID), slog.Any("error", err))
-			continue
+			plan.Conditions = nil
 		}
 		list = append(list, plan)
 	}
