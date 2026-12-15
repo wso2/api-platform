@@ -436,11 +436,11 @@ func (k *KV) do(ctx context.Context, method, path string, query url.Values, body
 		return 0, fmt.Errorf("%w: reading openbao response: %w", vault.ErrUnavailable, err)
 	}
 	if len(data) > maxResponseBytes {
-		return 0, errors.New("openbao response exceeds the maximum allowed size")
+		return 0, fmt.Errorf("%w: openbao response exceeds the maximum allowed size", vault.ErrUnavailable)
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
-			return 0, errors.New("openbao response is not valid JSON")
+			return 0, fmt.Errorf("%w: openbao response is not valid JSON", vault.ErrUnavailable)
 		}
 	}
 	return resp.StatusCode, nil

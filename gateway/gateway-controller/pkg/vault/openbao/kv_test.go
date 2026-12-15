@@ -766,3 +766,13 @@ func TestPendingReadCannotCrossInvalidation(t *testing.T) {
 		require.EqualValues(t, 2, reads.Load())
 	})
 }
+
+func TestKVInvalidResponseIsUnavailable(t *testing.T) {
+	for _, body := range []string{"invalid JSON", strings.Repeat("x", maxResponseBytes+1)} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
+		kv := newTestKV(t, srv, Config{TokenFile: writeFile(t, "token", "test-token")})
+		_, err := kv.Get(t.Context(), ref("a", "value", ""))
+		srv.Close()
+		require.ErrorIs(t, err, vault.ErrUnavailable)
+	}
+}
