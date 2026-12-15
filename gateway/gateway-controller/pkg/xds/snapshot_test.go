@@ -243,6 +243,24 @@ func (unavailableEndpoint) Transform(*models.StoredConfig) (*models.RuntimeDeplo
 	return nil, vault.ErrUnavailable
 }
 
+type failFirstPublication struct {
+	cache.SnapshotCache
+	attempts  int
+	published chan struct{}
+}
+
+func (c *failFirstPublication) SetSnapshot(ctx context.Context, node string, snapshot cache.ResourceSnapshot) error {
+	c.attempts++
+	if c.attempts == 1 {
+		return errors.New("temporary cache failure")
+	}
+	err := c.SnapshotCache.SetSnapshot(ctx, node, snapshot)
+	if err == nil && c.attempts == 2 {
+		close(c.published)
+	}
+	return err
+}
+
 func TestTemporarySecretFailureRetainsRouterSnapshotAndRetries(t *testing.T) {
 	metrics.Init()
 	store := storage.NewConfigStore()
@@ -278,11 +296,14 @@ func TestTemporarySecretFailureRetainsRouterSnapshotAndRetries(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
+	published := make(chan struct{})
+	sm.cache = &failFirstPublication{SnapshotCache: sm.cache, published: published}
 	go func() { defer close(done); sm.RetrySecretFailures(ctx) }()
 	defer func() { cancel(); <-done }()
-	deadline := time.Now().Add(4 * time.Second)
-	for store.GetSnapshotVersion() == first && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-published:
+	case <-time.After(8 * time.Second):
+		t.Fatal("snapshot recovery stalled after cache failure")
 	}
 	cancel()
 	<-done

@@ -117,32 +117,26 @@ func (sm *SnapshotManager) SetStatusCallback(callback StatusUpdateCallback) {
 // RetrySecretFailures coalesces failed translations, including failures before
 // the listener started. Every retry takes a new snapshot of the active store.
 func (sm *SnapshotManager) RetrySecretFailures(ctx context.Context) {
-	delay := time.Second
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-sm.secretRetry:
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(delay):
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		sm.mu.Lock()
-		needed := sm.retryNeeded
-		sm.mu.Unlock()
-		if !needed {
-			delay = time.Second
-			continue
-		}
-		if err := sm.UpdateSnapshot(ctx, "secret-recovery"); errors.Is(err, vault.ErrUnavailable) {
-			delay = min(2*delay, time.Minute)
-		} else {
-			delay = time.Second
+		// Once recovery starts, a different error (such as a cache write
+		// failure) must not strand the last good snapshot indefinitely.
+		for delay := time.Second; ; delay = min(2*delay, time.Minute) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			sm.mu.Lock()
+			needed := sm.retryNeeded
+			sm.mu.Unlock()
+			if !needed || ctx.Err() != nil || sm.UpdateSnapshot(ctx, "secret-recovery") == nil {
+				break
+			}
 		}
 	}
 }
@@ -172,7 +166,7 @@ func (sm *SnapshotManager) UpdateSnapshot(ctx context.Context, correlationID str
 
 	resources, err := sm.translator.TranslateConfigs(configs, correlationID)
 	if err != nil {
-		if errors.Is(err, vault.ErrUnavailable) {
+		if errors.Is(err, vault.ErrUnavailable) && !sm.retryNeeded {
 			sm.retryNeeded = true
 			select {
 			case sm.secretRetry <- struct{}{}:
