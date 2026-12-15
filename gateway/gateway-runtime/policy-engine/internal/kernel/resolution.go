@@ -393,6 +393,9 @@ func (ec *PolicyExecutionContext) bindPendingChainAndProcess(
 	// still have to be emitted on this response.
 	bodyResult := &executor.RequestExecutionResult{}
 	if !headerResult.ShortCircuited && ec.policyChain.RequiresRequestBody {
+		// The header phase is translated only after the body policies run, so they would
+		// otherwise see the route's own upstream rather than the Backend a header policy chose.
+		ec.noteHeaderBackendChoice(headerResult)
 		bodyResult, err = ec.server.executor.ExecuteRequestPolicies(
 			ec.withUpstreamRedirectHook(ctx),
 			ec.policyChain.Policies,

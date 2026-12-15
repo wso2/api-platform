@@ -36,6 +36,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/resolver"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/testutils"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	policyenginev1 "github.com/wso2/api-platform/sdk/core/policyengine"
@@ -1327,4 +1328,38 @@ func TestRouteCanBeDiverted(t *testing.T) {
 
 	execCtx.defaultUpstreamCluster, execCtx.defaultBackend = "", "orders"
 	assert.True(t, routeCanBeDiverted(execCtx))
+}
+
+// An MCP or A2A route that resolves its operation from the request body runs the header and body
+// policies together, at the body callback, before the header phase is translated. Its body
+// policies must still see the Backend a header policy routed the request to.
+func TestBackendRouting_DeferredChainsBodyPoliciesSeeTheHeaderPhaseBackend(t *testing.T) {
+	withBackends(t, map[string]string{"tenant-a": "/v2"})
+	r := &fakeOperationResolver{name: "body", reqs: resolver.RequestRequirements{Body: resolver.BodyBuffered}, bodyField: "method"}
+	f := newResolutionFixture(t, r)
+	original := policyenginev1.UpstreamInfo{ClusterName: "upstream_main_rpc", URL: "http://rpc:8080/original", BasePath: "/original"}
+	rc := f.unpreparedRoute("POST|/rpc|example.com", resolver.RouteResolution{ResolverName: "body"})
+	rc.Metadata.DefaultUpstream = &original
+	rc.Metadata.DefaultUpstreamCluster = original.ClusterName
+	require.NoError(t, PrepareRoute(f.resolvers, "POST|/rpc|example.com", rc))
+	f.kernel.ApplyWholeRouteConfigs(map[string]*RouteConfig{"POST|/rpc|example.com": rc})
+
+	var seen *policy.UpstreamRequestContext
+	f.operationChain("SendMessage",
+		&headerBackendPolicy{backend: "tenant-a"},
+		&testutils.ConfigurableMockPolicy{
+			MockMode: policy.ProcessingMode{RequestBodyMode: policy.BodyModeBuffer},
+			OnReqFn: func(ctx *policy.RequestContext, _ map[string]interface{}) policy.RequestAction {
+				seen = ctx.Upstream
+				return policy.UpstreamRequestModifications{}
+			},
+		},
+	)
+
+	execCtx := f.bindPending(t, "POST|/rpc|example.com")
+	resp, err := execCtx.processRequestBody(context.Background(), &extprocv3.HttpBody{Body: []byte(`{"method":"SendMessage"}`), EndOfStream: true})
+	require.NoError(t, err)
+	require.Nil(t, resp.GetImmediateResponse())
+	require.NotNil(t, seen, "the body policy ran")
+	assert.Equal(t, "/v2", seen.BasePath)
 }

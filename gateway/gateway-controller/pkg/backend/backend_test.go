@@ -374,6 +374,42 @@ func TestService_CatalogSizeIsBounded(t *testing.T) {
 
 // The size check counts the access control's hostname rule each templated Backend's record carries,
 // so it measures what the policy engine receives; a plain Backend's record carries no rule.
+// A restart with a longer hostname rule grows every templated record without a write, so startup
+// measures the stored records with the rule it will publish.
+func TestSyncer_CatalogSizeAtStartupCountsTheHostRule(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.svc.Create(yamlReq(`apiVersion: gateway.choreolabs.com/v1
+kind: Backend
+metadata:
+  name: env-router
+spec:
+  endpoints:
+    - url: http://env-{env}.example.com
+`))
+	require.NoError(t, err)
+	all, err := f.db.GetAllBackends()
+	require.NoError(t, err)
+
+	before, budget, err := f.svc.syncer.CatalogSize()
+	require.NoError(t, err)
+	assert.Equal(t, maxBackendCatalogBytes, budget)
+	without, err := catalogBytes(all, nil)
+	require.NoError(t, err)
+	assert.Equal(t, without, before)
+
+	hostnames := make([]string, 64)
+	for i := range hostnames {
+		hostnames[i] = fmt.Sprintf(`tenant-%02d\.%s\.internal`, i, strings.Repeat("x", 200))
+	}
+	f.svc.syncer.publisher.SetHostRule("deny", hostnames)
+	after, _, err := f.svc.syncer.CatalogSize()
+	require.NoError(t, err)
+	with, err := catalogBytes(all, f.svc.hostRule())
+	require.NoError(t, err)
+	assert.Equal(t, with, after)
+	assert.Greater(t, after-before, 64*200, "the size includes the rule on the templated record")
+}
+
 func TestService_CatalogSizeCountsTheHostRule(t *testing.T) {
 	f := newFixture(t)
 	envRouter := `apiVersion: gateway.choreolabs.com/v1

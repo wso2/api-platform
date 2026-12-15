@@ -496,6 +496,16 @@ func main() {
 			log.Error("Refusing to start: global backends could not be loaded", slog.Any("error", err))
 			os.Exit(1)
 		}
+		// The gateway still starts when the records are over their budget: they reach the policy
+		// engine as long as its whole xDS response stays under the message limit, and refusing to
+		// start would take every API down with them.
+		if size, budget, err := backendSyncer.CatalogSize(); err != nil {
+			log.Warn("Could not check the size of the global backends' records", slog.Any("error", err))
+		} else if size > budget {
+			log.Error("Global backends' records are over their budget, so the policy engine may not receive them; "+
+				"shorten the network access control hostname list, or delete templated Backends that are no longer used",
+				slog.Int("bytes", size), slog.Int("budget", budget))
+		}
 		if err := backendPublisher.Publish(""); err != nil {
 			log.Error("Refusing to start: global backends could not be published", slog.Any("error", err))
 			os.Exit(1)

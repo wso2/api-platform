@@ -296,12 +296,15 @@ func TestRestAPITransformer_UpstreamRefToABackend(t *testing.T) {
 func TestRestAPITransformer_ARouteToABackendKeepsThePolicyEngine(t *testing.T) {
 	transformer := NewRestAPITransformer(testRouterCfg(), &config.Config{}, map[string]models.PolicyDefinition{})
 	const sandboxRouteKey = "GET|/test/hello|sandbox.local"
-	transformed := func(main api.Upstream, sandbox *api.Upstream) *models.RuntimeDeployConfig {
+	// The helpers take each subtest's own t, so a failure stops and names that subtest.
+	transformed := func(t *testing.T, main api.Upstream, sandbox *api.Upstream) *models.RuntimeDeployConfig {
+		t.Helper()
 		rdc, err := transformer.Transform(withUpstreams(makeRestAPIStoredConfig(nil, nil), main, sandbox))
 		require.NoError(t, err)
 		return rdc
 	}
-	needsEngine := func(rdc *models.RuntimeDeployConfig, routeKey string) bool {
+	needsEngine := func(t *testing.T, rdc *models.RuntimeDeployConfig, routeKey string) bool {
+		t.Helper()
 		require.NotNil(t, rdc.Routes[routeKey], routeKey)
 		return rdc.RouteNeedsPolicyEngine(routeKey, rdc.Routes[routeKey])
 	}
@@ -311,35 +314,35 @@ func TestRestAPITransformer_ARouteToABackendKeepsThePolicyEngine(t *testing.T) {
 	}
 
 	t.Run("the same API with a URL upstream skips the engine", func(t *testing.T) {
-		rdc := transformed(api.Upstream{Url: ptrStr("http://backend:8080")}, nil)
-		assert.False(t, needsEngine(rdc, helloRouteKey), "the check below would pass on any API otherwise")
+		rdc := transformed(t, api.Upstream{Url: ptrStr("http://backend:8080")}, nil)
+		assert.False(t, needsEngine(t, rdc, helloRouteKey), "the check below would pass on any API otherwise")
 	})
 
 	t.Run("main names a Backend", func(t *testing.T) {
-		rdc := transformed(api.Upstream{Ref: ptrStr("catalog")}, nil)
-		assert.True(t, needsEngine(rdc, helloRouteKey))
+		rdc := transformed(t, api.Upstream{Ref: ptrStr("catalog")}, nil)
+		assert.True(t, needsEngine(t, rdc, helloRouteKey))
 		assert.Empty(t, pinned(rdc, helloRouteKey))
 	})
 
 	t.Run("only the sandbox names a Backend", func(t *testing.T) {
-		rdc := transformed(api.Upstream{Url: ptrStr("http://backend:8080")}, &api.Upstream{Ref: ptrStr("catalog-sandbox")})
-		assert.False(t, needsEngine(rdc, helloRouteKey), "the main route has its own cluster")
+		rdc := transformed(t, api.Upstream{Url: ptrStr("http://backend:8080")}, &api.Upstream{Ref: ptrStr("catalog-sandbox")})
+		assert.False(t, needsEngine(t, rdc, helloRouteKey), "the main route has its own cluster")
 		assert.Equal(t, "upstream_main_backend_8080", pinned(rdc, helloRouteKey))
-		assert.True(t, needsEngine(rdc, sandboxRouteKey))
+		assert.True(t, needsEngine(t, rdc, sandboxRouteKey))
 		assert.Empty(t, pinned(rdc, sandboxRouteKey))
 	})
 
 	t.Run("only main names a Backend", func(t *testing.T) {
-		rdc := transformed(api.Upstream{Ref: ptrStr("catalog")}, &api.Upstream{Url: ptrStr("http://sandbox-backend:9080")})
-		assert.True(t, needsEngine(rdc, helloRouteKey))
+		rdc := transformed(t, api.Upstream{Ref: ptrStr("catalog")}, &api.Upstream{Url: ptrStr("http://sandbox-backend:9080")})
+		assert.True(t, needsEngine(t, rdc, helloRouteKey))
 		assert.Empty(t, pinned(rdc, helloRouteKey))
-		assert.False(t, needsEngine(rdc, sandboxRouteKey), "the sandbox route has its own cluster")
+		assert.False(t, needsEngine(t, rdc, sandboxRouteKey), "the sandbox route has its own cluster")
 		assert.Equal(t, "upstream_sandbox_sandbox-backend_9080", pinned(rdc, sandboxRouteKey))
 	})
 
 	// The decision must not rest on the route happening to have no default cluster.
 	t.Run("a Backend route stays on the engine whatever its default cluster", func(t *testing.T) {
-		rdc := transformed(api.Upstream{Ref: ptrStr("catalog")}, nil)
+		rdc := transformed(t, api.Upstream{Ref: ptrStr("catalog")}, nil)
 		route := rdc.Routes[helloRouteKey]
 		route.Upstream.DefaultCluster = "some-cluster"
 		assert.True(t, rdc.RouteNeedsPolicyEngine(helloRouteKey, route))
