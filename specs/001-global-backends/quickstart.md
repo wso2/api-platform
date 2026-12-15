@@ -10,8 +10,9 @@ This walkthrough runs the gateway from this checkout with Docker Compose. It sho
 It uses only the management API and an upstream reference, so it needs no dynamic-endpoint v1.1.0
 build.
 
-**Prerequisites**: Docker with buildx, `make`, `curl`, and this repository checked out at the
-feature's code.
+**Prerequisites**: Docker with buildx, `make`, `curl`, `openssl`, a Go toolchain that matches the
+modules' `go` directive (1.26.11), and this repository checked out at the feature's code. The
+build runs the Go unit tests and code generation on the host, and the setup script needs `openssl`.
 
 ## 1. Build the images
 
@@ -23,11 +24,22 @@ cd gateway
 echo 'replace github.com/wso2/api-platform/sdk/core => ../../../sdk/core' \
   >> gateway-runtime/policy-engine/go.mod
 make build        # tags ghcr.io/wso2/api-platform/gateway-*:$(cat VERSION), as docker-compose.yaml expects
-git checkout gateway-runtime/policy-engine/go.mod   # revert the temporary replace
 ```
 
-If `make build` stops on a flaky unit test (`TestServer_StartAndStop`), build the runtime without
-its tests: `make -C gateway-runtime build -o test VERSION=$(cat VERSION)`.
+If `make build` stops on a flaky unit test (`TestServer_StartAndStop`), it stops at the first
+image, the runtime, so the builder and controller images aren't built either. Keep the temporary
+replace, build the runtime without its tests, then the other two:
+
+```bash
+make -C gateway-runtime build -o test VERSION=$(cat VERSION)
+make build-gateway-builder build-controller
+```
+
+Once all three images are built, revert the temporary replace:
+
+```bash
+git checkout gateway-runtime/policy-engine/go.mod
+```
 
 ## 2. Start the gateway
 

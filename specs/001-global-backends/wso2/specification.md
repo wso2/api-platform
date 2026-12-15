@@ -192,7 +192,7 @@ A security officer sees who created, replaced or deleted a Backend, in the same 
 | FR-020 | The system MUST refuse to delete a Backend that a deployed API names as a fixed target, in its upstream reference or a fixed-target policy parameter. The refusal MUST list each API, and the field for a REST API or an Agent. An API with an upstream definition of the same name MUST NOT block the delete. The system MUST also refuse the delete while a deployed API cannot be read, because it cannot tell whether that API names the Backend. | Must | §2.4 |
 | FR-021 | The system MUST refuse to delete a certificate that a Backend's TLS settings name, and MUST name the Backend. | Must | §2.4 |
 | FR-022 | The system MUST store Backends on every supported database engine. An existing database MUST be upgradable by a provided, re-runnable step. The controller MUST refuse to start when its database lacks the Backends table. | Must | Edge cases |
-| FR-023 | A Backend change made through one controller replica MUST be applied by every other replica. | Must | §2.7 |
+| FR-023 | A Backend change made through one controller replica MUST be applied by every other replica. In phase 1, a replica whose reload fails on a database error is not retried; it applies the change with the next change to that Backend. | Must | §2.7 |
 | FR-024 | An immutable gateway MUST load Backend files and create Backends before APIs, so the order of the files does not matter. | Must | §2.7 |
 | FR-025 | The CLI MUST create or update a Backend from a file. | Must | §2.7 |
 | FR-026 | The Kubernetes operator MUST sync Backend resources to the selected gateway. It MUST retry a REST API refused for a missing Backend once that Backend is programmed. It MUST keep a Backend resource while the gateway refuses its delete. | Must | §2.7 |
@@ -220,7 +220,7 @@ A security officer sees who created, replaced or deleted a Backend, in the same 
 | SC-002 | Deploy attempts whose upstream reference names a missing Backend are refused with the field named, and none leaves a deployed API behind. | 100% of attempts. |
 | SC-003 | Delete attempts on a Backend that a deployed API names as a fixed target are refused, listing every such API (and the field, for a REST API or an Agent), and the APIs keep serving. | 100% of attempts. |
 | SC-004 | Every request the gateway cannot route to a Backend gets the identical generic answer with an error ID. | Zero empty-body answers and zero requests sent to another backend in the tests. |
-| SC-005 | APIs that name no Backend behave exactly as before: their generated routing configuration is unchanged, and the existing dynamic routing and sandbox-routing scenarios pass unchanged. | No change. |
+| SC-005 | APIs that name no Backend behave exactly as before, except the documented dynamic-endpoint change (an API with no upstream definitions and no sandbox whose `targetUpstream` names nothing now gets 503 instead of reaching its main upstream): their generated routing configuration is unchanged, and the existing dynamic routing and sandbox-routing scenarios pass unchanged. | No change. |
 | SC-006 | The Backend scenarios pass on every supported database engine. | All three engines (SQLite, PostgreSQL, SQL Server). |
 | SC-007 | No request mixes two revisions of a Backend. | Zero requests reach one revision's endpoints with another revision's base path. |
 | SC-008 | A Backend can be managed through each channel (management API, CLI, immutable files, Kubernetes). | Each channel covered by a passing test. |

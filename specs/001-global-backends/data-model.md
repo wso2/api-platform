@@ -20,7 +20,7 @@ spec:
   description: ...                           # optional, max 1023
   basePath: /v1           # optional; starts with "/", no trailing "/", path characters only; replaces the API context
   endpoints:              # one or more
-    - url: http://orders-tenant-b:9080   # scheme://host[:port]; no path, query, fragment or user info
+    - url: https://orders-tenant-b:9443  # scheme://host[:port]; no path, query, fragment or user info; https:// when tls is set
       weight: 70                         # 0–100; omitted or 0 counts as 1
   timeout:
     connect: 2s

@@ -108,6 +108,11 @@ Each entry follows the plan template: Decision, Rationale, Alternatives consider
   - A policy's `systemParameters` declare one.
   - The route's own upstream names a Backend.
   Routes of an API with upstream definitions or a sandbox already divert, so they are unchanged.
+  Exception: a GraphQL API's routes, and an Agent's routes when it has no upstream definitions,
+  keep their fixed cluster in every case, a sandbox included. A result that names both an
+  upstream definition and a Backend (`dynamic-endpoint`'s `targetUpstream`) is ignored there, so
+  the request reaches the API's own upstream; a result that names only a Backend fails closed
+  with 503 (`fixed_route`).
 - **Rationale**: Routes that name no Backend keep their fixed cluster, with byte-identical
   configuration.
 - **Alternatives considered**: Hard-code dynamic-endpoint in the controller; divert every route.
@@ -121,6 +126,9 @@ Each entry follows the plan template: Decision, Rationale, Alternatives consider
     Backend exists.
   - Deleting a Backend that a deployed API names as a fixed target gives 409, unless that API has
     an upstream definition of that name.
+  - None of this applies to the fixed routes in D10's exception (a GraphQL API, an Agent without
+    upstream definitions): there `targetUpstream` is ignored, so it neither answers 503 nor holds
+    the Backend against a delete.
 - **Rationale**: This matches how main already refuses an unknown upstream definition. A policy
   target is accepted, so APIs and Backends can be deployed in either order.
 - **Alternatives considered**: Accept a reference to a missing Backend, with 503 until it exists;
