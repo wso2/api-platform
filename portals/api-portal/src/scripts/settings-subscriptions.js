@@ -495,7 +495,11 @@
     if (busy) return;
     var btn = e.target.closest('button[data-id]');
     if (!btn || btn.disabled) return;
+    // The menu item is about to be hidden, so hand focus to the row's trigger first: the dialog
+    // records it as its opener and returns focus there on Cancel or Escape.
+    var rowTrigger = openMenu && openMenu.trigger;
     closeMenu();
+    if (rowTrigger) rowTrigger.focus({ preventScroll: true });
     var s = byId[btn.dataset.id];
     if (!s) return;
     if (btn.classList.contains('cfg-sub-plan-btn')) openPlanModal(s);
