@@ -165,8 +165,9 @@ type Counters interface {
 
 // FloatCounters has the same operations as Counters for fractional amounts. A float
 // counter and a whole-amount counter with the same key and window are two counters.
-// An amount that isn't a finite number, or an increment whose total would no longer
-// be finite, returns ErrInvalidAmount and changes nothing.
+// An amount or an IncrByIfBelow limit that isn't a finite number, or an increment
+// whose total would no longer be finite, returns ErrInvalidAmount and changes
+// nothing.
 //
 // Float counters add in floating point, so a total can differ from the exact decimal
 // sum in its last digits, and replicas that add in a different order can differ in

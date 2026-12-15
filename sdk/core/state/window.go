@@ -78,8 +78,10 @@ func (p Period) letter() byte {
 //
 // loc must be nil, time.UTC, or a zone named in the IANA time zone database, such as
 // time.LoadLocation("Asia/Colombo"). The store uses only loc's name and looks the
-// zone up again by that name with time.LoadLocation, from the zone data built into
-// the Policy Engine, so every replica computes the same window. time.Local is
+// zone up again by that name with time.LoadLocation, which reads the zone files the
+// gateway image ships, or the zone data embedded in the Policy Engine (time/tzdata)
+// when it has none, so every replica running the same image computes the same
+// window. time.Local is
 // refused, because its meaning depends on each machine's configuration, and so is any
 // name the database doesn't hold, including a time.FixedZone name and an empty name
 // on any location but time.UTC. Calendar resolves the name when it is called; a

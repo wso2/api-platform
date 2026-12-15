@@ -60,14 +60,14 @@ var (
 	ErrUnavailable = errors.New("state: store unavailable")
 
 	// ErrInvalidWindow means a counter's window is unusable: the zero Window, a fixed
-	// window whose size is zero or negative, an unknown calendar period, or a calendar
-	// window whose zone is time.Local or a name the IANA time zone database doesn't
-	// hold. Window.Validate returns it.
+	// window whose size is zero or negative, a calendar window with an unknown period
+	// or with a Size set, or a calendar window whose zone is time.Local or a name the
+	// IANA time zone database doesn't hold. Window.Validate returns it.
 	ErrInvalidWindow = errors.New("state: invalid counter window")
 
 	// ErrInvalidAmount means IncrByIfBelow was given an amount of zero or less, or a
-	// float counter was given an amount, or would reach a total, that isn't a finite
-	// number. Nothing changes.
+	// float counter was given an amount or an IncrByIfBelow limit, or would reach a
+	// total, that isn't a finite number. Nothing changes.
 	ErrInvalidAmount = errors.New("state: invalid counter amount")
 
 	// ErrOverflow means an increment would take a whole-amount counter's total past
