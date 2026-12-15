@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"runtime/debug"
 	"strings"
+	"time"
 
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
@@ -65,6 +66,7 @@ type EventListener struct {
 	apiKeyXDSManager      APIKeyXDSManager
 	lazyResourceManager   *lazyresourcexds.LazyResourceStateManager
 	clientAuthorities     ClientAuthorityPublisher
+	budgets               BudgetPublisher
 	certificates          certificateSnapshot
 	policyManager         *policyxds.PolicyManager
 	routerConfig          *config.RouterConfig
@@ -76,6 +78,8 @@ type EventListener struct {
 	policyVersionResolver utils.PolicyVersionResolver
 	webhookSecretHandler  WebhookSecretEventHandler
 	retries               *renderRetries
+	rotations             chan secretChange
+	budgetResender        BudgetResender
 
 	eventCh <-chan eventhub.Event
 	ctx     context.Context
@@ -92,6 +96,7 @@ func NewEventListener(
 	apiKeyXDSManager APIKeyXDSManager,
 	lazyResourceManager *lazyresourcexds.LazyResourceStateManager,
 	clientAuthorities ClientAuthorityPublisher,
+	budgets BudgetPublisher,
 	policyManager *policyxds.PolicyManager,
 	routerConfig *config.RouterConfig,
 	logger *slog.Logger,
@@ -115,6 +120,9 @@ func NewEventListener(
 	if clientAuthorities == nil {
 		panic("event listener requires a non-nil client authority publisher")
 	}
+	if budgets == nil {
+		panic("event listener requires a non-nil budget publisher")
+	}
 	gatewayID := strings.TrimSpace(systemConfig.Controller.Server.GatewayID)
 	if gatewayID == "" {
 		panic("event listener requires non-empty gateway ID")
@@ -135,6 +143,7 @@ func NewEventListener(
 		apiKeyXDSManager:      apiKeyXDSManager,
 		lazyResourceManager:   lazyResourceManager,
 		clientAuthorities:     clientAuthorities,
+		budgets:               budgets,
 		certificates:          certificates,
 		policyManager:         policyManager,
 		routerConfig:          routerConfig,
@@ -156,6 +165,17 @@ func (l *EventListener) SetWebhookSecretHandler(h WebhookSecretEventHandler) {
 	l.webhookSecretHandler = h
 }
 
+// BudgetResender sends a budget's usage totals to the control plane again.
+type BudgetResender interface {
+	Resend(budget string)
+}
+
+// SetBudgetResender makes budgets made on any replica have this replica send the usage
+// totals it holds for them again. Call before Start; nil (the default) sends nothing.
+func (l *EventListener) SetBudgetResender(r BudgetResender) {
+	l.budgetResender = r
+}
+
 // Start begins listening for events
 func (l *EventListener) Start() error {
 	gatewayID := strings.TrimSpace(l.systemConfig.Controller.Server.GatewayID)
@@ -166,6 +186,17 @@ func (l *EventListener) Start() error {
 	}
 	l.eventCh = ch
 
+	if l.store != nil {
+		l.store.RebuildSecretUsers()
+		l.rotations = make(chan secretChange)
+		go l.watchSecrets(time.Minute, l.reconcileLocalSecrets)
+		if interval := l.systemConfig.Controller.Vault.PollInterval; interval > 0 {
+			go l.watchSecrets(interval, l.pollExternalSecrets)
+		}
+	}
+	if l.snapshotManager != nil {
+		go l.snapshotManager.RetrySecretFailures(l.ctx)
+	}
 	// Start processing goroutine
 	go l.processEvents()
 
@@ -208,6 +239,8 @@ func (l *EventListener) processEvents() {
 				return
 			}
 			l.processEventSafely(event)
+		case change := <-l.rotations:
+			l.refreshSecret(change)
 		case event := <-replays:
 			l.processEventSafely(event)
 		}
@@ -263,6 +296,16 @@ func (l *EventListener) handleEvent(event eventhub.Event) {
 		l.processMCPProxyEvent(event)
 	case eventhub.EventTypeAgent:
 		l.processAgentEvent(event)
+	case eventhub.EventTypeBudget:
+		l.processBudgetEvent(event)
+	case eventhub.EventTypeModel:
+		l.processModelEvent(event)
+	case eventhub.EventTypeModelEndpoint:
+		l.processModelEndpointEvent(event)
+	case eventhub.EventTypeSecret:
+		if event.Action == "UPDATE" && l.store != nil {
+			l.refreshSecret(secretChange{key: event.EntityID})
+		}
 	case eventhub.EventTypeWebhookSecret:
 		if l.webhookSecretHandler != nil {
 			l.webhookSecretHandler.HandleEvent(event)

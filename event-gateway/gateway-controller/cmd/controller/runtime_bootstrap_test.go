@@ -55,12 +55,12 @@ func TestLoadRuntimeConfigs_DefersArtifactsWhenSecretStoreIsUnavailable(t *testi
 	configs := []*models.StoredConfig{
 		{
 			UUID: "rest-1", Kind: models.KindRestApi, Handle: "needs-bao", Version: "v1",
-			Configuration: specConfig{Spec: map[string]any{"displayName": `{{ secret "kv://bao/apps/backend" }}`}},
+			Configuration: specConfig{Spec: map[string]any{"displayName": `{{ secret "vault://bao/apps/backend" }}`}},
 		},
 		{UUID: "provider-1", Kind: models.KindLlmProvider, Handle: "provider-a", Version: "v1"},
 	}
 	var deferred []*models.StoredConfig
-	resolver := outageResolver{failures: map[string]error{"kv://bao/apps/backend": vault.ErrUnavailable}}
+	resolver := outageResolver{failures: map[string]error{"vault://bao/apps/backend": vault.ErrUnavailable}}
 
 	// skip_invalid_deployments_on_startup is off: an outage must still not stop startup.
 	loaded, err := loadRuntimeConfigsFromExistingAPIConfigurations(configs, runtimeStore,
@@ -84,7 +84,7 @@ func TestLoadRuntimeConfigs_DefersArtifactsWhenSecretStoreIsUnavailable(t *testi
 		t.Fatal("unrelated artifacts must keep loading")
 	}
 
-	delete(resolver.failures, "kv://bao/apps/backend")
+	delete(resolver.failures, "vault://bao/apps/backend")
 	loaded, err = loadRuntimeConfigsFromExistingAPIConfigurations(deferred, runtimeStore,
 		resolver, recordingTransformer{}, nil, false, nil, nil, nil)
 	if err != nil || loaded != 1 {
@@ -119,14 +119,14 @@ func TestLoadRuntimeConfigs_HoldsBackMissingOrUnreadableExternalSecret(t *testin
 			configs := []*models.StoredConfig{
 				{
 					UUID: "rest-1", Kind: models.KindRestApi, Handle: "missing-secret", Version: "v1",
-					Configuration: specConfig{Spec: map[string]any{"displayName": `{{ secret "kv://bao/apps/backend" }}`}},
+					Configuration: specConfig{Spec: map[string]any{"displayName": `{{ secret "vault://bao/apps/backend" }}`}},
 				},
 				{UUID: "rest-2", Kind: models.KindRestApi, Handle: "unrelated", Version: "v1"},
 			}
 			runtimeStore := storage.NewRuntimeConfigStore()
 			var held []*models.StoredConfig
 			loaded, err := loadRuntimeConfigsFromExistingAPIConfigurations(configs, runtimeStore,
-				outageResolver{failures: map[string]error{"kv://bao/apps/backend": secretErr}},
+				outageResolver{failures: map[string]error{"vault://bao/apps/backend": secretErr}},
 				recordingTransformer{}, nil, false, nil,
 				func(*models.StoredConfig) { t.Fatal("a missing or denied reference must not be retried as an outage") },
 				func(c *models.StoredConfig) { held = append(held, c) })
@@ -162,7 +162,7 @@ func TestStartupSecretResolver_DefersExternalReadsAtZeroWait(t *testing.T) {
 	// The resolver is deliberately missing. Zero wait should defer the read
 	// without entering the vault or classifying it as a missing resolver.
 	resolver := startupSecretResolver{ctx: ctx, vault: vault.New(nil, nil, nil)}
-	_, err := resolver.Resolve("kv://bao/backend")
+	_, err := resolver.Resolve("vault://bao/backend")
 	if !errors.Is(err, vault.ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("got %v, want a deferred external read", err)
 	}

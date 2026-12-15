@@ -34,8 +34,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 )
 
 func generateTestCert(t *testing.T, cn string, uris []*url.URL) *x509.Certificate {
@@ -128,4 +130,51 @@ func makeTLSPeer(cert *x509.Certificate) *peer.Peer {
 			State: tls.ConnectionState{PeerCertificates: []*x509.Certificate{cert}},
 		},
 	}
+}
+
+func TestVerifyStreamPeer_StatusCodes(t *testing.T) {
+	allowed := AllowedSet([]string{"envoy-router"})
+	noCert := peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{}, AuthInfo: credentials.TLSInfo{}})
+	unlisted := peer.NewContext(context.Background(), makeTLSPeer(generateTestCert(t, "unknown-caller", nil)))
+
+	assert.Equal(t, codes.Unauthenticated, status.Code(VerifyStreamPeer(context.Background(), allowed)))
+	assert.Equal(t, codes.Unauthenticated, status.Code(VerifyStreamPeer(noCert, allowed)))
+	assert.Equal(t, codes.PermissionDenied, status.Code(VerifyStreamPeer(unlisted, allowed)))
+}
+
+func TestPeerIdentityFromContext(t *testing.T) {
+	t.Run("no peer info", func(t *testing.T) {
+		id, ok := PeerIdentityFromContext(context.Background())
+		assert.False(t, ok)
+		assert.Empty(t, id)
+	})
+
+	t.Run("peer without a client certificate", func(t *testing.T) {
+		ctx := peer.NewContext(context.Background(), &peer.Peer{Addr: &net.TCPAddr{}, AuthInfo: credentials.TLSInfo{}})
+		id, ok := PeerIdentityFromContext(ctx)
+		assert.False(t, ok)
+		assert.Empty(t, id)
+	})
+
+	t.Run("client certificate CommonName", func(t *testing.T) {
+		ctx := peer.NewContext(context.Background(), makeTLSPeer(generateTestCert(t, "unknown-caller", nil)))
+		id, ok := PeerIdentityFromContext(ctx)
+		assert.True(t, ok)
+		assert.Equal(t, "unknown-caller", id)
+	})
+
+	t.Run("client certificate SAN URI wins over CommonName", func(t *testing.T) {
+		u, err := url.Parse("spiffe://example.org/router")
+		require.NoError(t, err)
+		ctx := peer.NewContext(context.Background(), makeTLSPeer(generateTestCert(t, "router-cn", []*url.URL{u})))
+		id, ok := PeerIdentityFromContext(ctx)
+		assert.True(t, ok)
+		assert.Equal(t, "spiffe://example.org/router", id)
+	})
+}
+
+func TestPeerIdentityForLog(t *testing.T) {
+	assert.Equal(t, "none", PeerIdentityForLog(context.Background()))
+	ctx := peer.NewContext(context.Background(), makeTLSPeer(generateTestCert(t, "unknown-caller", nil)))
+	assert.Equal(t, "unknown-caller", PeerIdentityForLog(ctx))
 }

@@ -54,19 +54,19 @@ func TestParseRef_External(t *testing.T) {
 	}{
 		{
 			in:   "kv://shared-vault/gateways/gw1/openai#api_key",
-			want: Ref{Resolver: "shared-vault", Path: "gateways/gw1/openai", Field: "api_key"},
+			want: Ref{Resolver: "shared-vault", Identifier: "gateways/gw1/openai", Field: "api_key"},
 		},
 		{
 			in:   "kv://customer/llm/openai",
-			want: Ref{Resolver: "customer", Path: "llm/openai", Field: DefaultField},
+			want: Ref{Resolver: "customer", Identifier: "llm/openai"},
 		},
 		{
 			in:   "kv://shared-vault/creds/c1?version=3#token",
-			want: Ref{Resolver: "shared-vault", Path: "creds/c1", Field: "token", Version: 3},
+			want: Ref{Resolver: "shared-vault", Identifier: "creds/c1", Field: "token", Version: "3"},
 		},
 		{
 			in:   "kv://r1/a?version=12",
-			want: Ref{Resolver: "r1", Path: "a", Field: DefaultField, Version: 12},
+			want: Ref{Resolver: "r1", Identifier: "a", Version: "12"},
 		},
 	}
 	for _, tt := range tests {
@@ -122,4 +122,47 @@ func TestValidResolverName(t *testing.T) {
 	assert.False(t, ValidResolverName("a-"))
 	assert.False(t, ValidResolverName("A"))
 	assert.False(t, ValidResolverName("a.b"))
+}
+
+func TestParseRef_ProviderNeutral(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  Ref
+	}{
+		{"vault://azure/azure-secret?version=0a9c1f", Ref{Resolver: "azure", Identifier: "azure-secret", Version: "0a9c1f"}},
+		{"vault://production/arn:aws:secretsmanager:us-east-1:123456789012:secret:app/openai?field=api-key&version=abc-123", Ref{
+			Resolver: "production", Identifier: "arn:aws:secretsmanager:us-east-1:123456789012:secret:app/openai", Field: "api-key", Version: "abc-123",
+		}},
+		{"vault://openbao/team%20one/openai?field=api%2Bkey", Ref{Resolver: "openbao", Identifier: "team one/openai", Field: "api+key"}},
+		{"vault://openbao/team/openai", Ref{Resolver: "openbao", Identifier: "team/openai"}},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			assert.True(t, IsExternalRef(tc.input))
+			ref, err := ParseRef(tc.input)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, ref)
+			assert.Equal(t, tc.input, ref.String())
+		})
+	}
+}
+
+func TestParseRef_ProviderNeutralInvalid(t *testing.T) {
+	for _, ref := range []string{
+		"vault://",
+		"vault://a/",
+		"vault://a/a%",
+		"vault://a/a%00",
+		"vault://a/a#field",
+		"vault://a/a?field=",
+		"vault://a/a?version=",
+		"vault://a/a?field=one&field=two",
+		"vault://a/a?version=1&version=2",
+		"vault://a/a?stage=AWSCURRENT",
+	} {
+		t.Run(ref, func(t *testing.T) {
+			assert.True(t, IsExternalRef(ref))
+			_, err := ParseRef(ref)
+			assert.Error(t, err)
+		})
+	}
 }

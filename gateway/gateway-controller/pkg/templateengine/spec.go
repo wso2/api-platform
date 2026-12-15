@@ -31,6 +31,7 @@ import (
 	"github.com/wso2/api-platform/common/redact"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
 // RenderResult holds the rendered config and the tracker with resolved secret values.
@@ -96,12 +97,50 @@ func RenderSpecContext(ctx context.Context, cfg *models.StoredConfig, resolver f
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if contextual, ok := resolver.(interface {
+	if tracked, ok := resolver.(interface {
+		GetTracked(context.Context, string) (string, string, string, error)
+	}); ok {
+		resolver = scopedTrackedResolver{SecretResolver: resolver, ctx: ctx, get: tracked.GetTracked}
+	} else if contextual, ok := resolver.(interface {
 		Get(context.Context, string) (string, error)
 	}); ok {
 		resolver = scopedSecretResolver{ctx: ctx, get: contextual.Get}
 	}
 	return RenderSpec(cfg, resolver, logger)
+}
+
+type scopedTrackedResolver struct {
+	funcs.SecretResolver
+	ctx context.Context
+	get func(context.Context, string) (string, string, string, error)
+}
+
+func (r scopedTrackedResolver) ResolveTracked(reference string) (string, string, string, error) {
+	return r.get(r.ctx, reference)
+}
+
+type trackedResolver interface {
+	ResolveTracked(string) (value, key, revision string, err error)
+}
+
+type renderDependencies struct {
+	resolver  trackedResolver
+	revisions map[string]string
+}
+
+func (d *renderDependencies) Resolve(reference string) (string, error) {
+	value, key, revision, err := d.resolver.ResolveTracked(reference)
+	if err == nil && key != "" {
+		if d.revisions == nil {
+			d.revisions = make(map[string]string)
+		}
+		if previous, ok := d.revisions[key]; ok && previous != revision {
+			// Never publish two fields from different revisions of one entry.
+			return "", fmt.Errorf("%w: secret changed during rendering", vault.ErrUnavailable)
+		}
+		d.revisions[key] = revision
+	}
+	return value, err
 }
 
 // RenderSpec renders template expressions in the spec of a StoredConfig.
@@ -125,6 +164,11 @@ func RenderSpec(cfg *models.StoredConfig, secretResolver funcs.SecretResolver, l
 		secretResolver = &undeployedSecretResolver{}
 	}
 
+	var deps renderDependencies
+	if resolver, ok := secretResolver.(trackedResolver); ok {
+		deps.resolver = resolver
+		secretResolver = &deps
+	}
 	renderResult, err := renderSpec(cfg.Configuration, secretResolver, logger)
 	if err != nil {
 		return &RenderError{Cause: fmt.Errorf("failed to render config %q (kind=%s): %w", cfg.Handle, cfg.Kind, err)}
@@ -139,6 +183,7 @@ func RenderSpec(cfg *models.StoredConfig, secretResolver funcs.SecretResolver, l
 		}
 	}
 
+	cfg.SecretRevisions = deps.revisions
 	cfg.Configuration = renderResult.Config
 	cfg.SensitiveValues = renderResult.Tracker.Values()
 	return nil
@@ -243,8 +288,17 @@ func renderValue(val any, funcMap template.FuncMap, undeployed *undeployedSecret
 			// On undeploy, replace the whole secret-dependent URL. Inserting
 			// a placeholder into a fragment such as the port can make a
 			// previously valid URL fail validation and block undeploying.
-			if _, isString := child.(string); isString && key == "url" && undeployed != nil && undeployed.reads > reads {
-				rendered = UndeployedSecretPlaceholder
+			if _, isString := child.(string); isString && undeployed != nil && undeployed.reads > reads {
+				// Validate the structure of an inactive artifact without
+				// interpreting a URL placeholder as a context or version.
+				switch key {
+				case "url":
+					rendered = UndeployedSecretPlaceholder
+				case "context":
+					rendered = "/undeployed"
+				case "version":
+					rendered = "v1.0.0"
+				}
 			}
 			result[key] = rendered
 		}

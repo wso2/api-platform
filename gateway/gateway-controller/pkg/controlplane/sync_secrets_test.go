@@ -507,7 +507,7 @@ func TestSecretHashCache_IsolatedPerHandle(t *testing.T) {
 var _ = time.Now
 
 // ---------------------------------------------------------------------------
-// External kv:// references are left to the gateway vault
+// External vault:// references are left to the gateway vault
 // ---------------------------------------------------------------------------
 
 func TestSyncSecretRefsFromYAML_SkipsExternalRefs(t *testing.T) {
@@ -527,14 +527,14 @@ upstream:
   auth:
     value: '{{ secret "platform-abc-1" }}'
 headers:
-  - value: '{{ secret "kv://shared-vault/gateways/gw1/openai?version=2#api_key" }}'
-  - value: "{{ secret \"kv://customer/llm/key\" }}"
+  - value: '{{ secret "vault://shared-vault/gateways/gw1/openai?field=api_key&version=2" }}'
+  - value: "{{ secret \"vault://customer/llm/key\" }}"
 `)
 	c.syncSecretRefsFromYAML(yaml, "corr-1")
 
 	assert.Equal(t, []string{"/secrets/platform-abc-1/value"}, requested,
 		"only the local handle is fetched from the control plane")
 	assert.Equal(t, map[string]string{"platform-abc-1": "sk-local"}, syncer.upserted)
-	_, cached := c.secretHashCache.Load("kv://customer/llm/key")
+	_, cached := c.secretHashCache.Load("vault://customer/llm/key")
 	assert.False(t, cached)
 }

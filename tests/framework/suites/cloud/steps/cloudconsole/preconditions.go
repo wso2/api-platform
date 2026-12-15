@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -43,6 +45,8 @@ const (
 	prePipelineChain2 precondition = "pipeline-chain-2"
 	prePipelineChain3 precondition = "pipeline-chain-3"
 	preAPIPortal      precondition = "api-portal"
+	// prePortalAdmin is the portal administrator the starter makes on the organisation's portal.
+	prePortalAdmin precondition = "portal-admin"
 )
 
 // projectScoped lists the preconditions asked of one of the suite's projects, so that each is
@@ -53,7 +57,7 @@ var projectScoped = []precondition{preProject, preDefaultGateway, prePipelinePro
 // first: nothing else is looked at in an organisation that lacks the project a runner works in.
 var preconditionOrder = []precondition{
 	preProject, preDefaultGateway, preEnvironment, preSecondEnv,
-	prePipelineProj, prePipelineChain2, prePipelineChain3, preAPIPortal,
+	prePipelineProj, prePipelineChain2, prePipelineChain3, preAPIPortal, prePortalAdmin,
 }
 
 // allPreconditions lists every precondition, a project-scoped one once for each project.
@@ -128,8 +132,9 @@ var stepNeeds = []struct {
 	{regexp.MustCompile(`^I find the APIP test project$`), []precondition{preProject}},
 	{regexp.MustCompile(`^I read the APIP test project$`), []precondition{preProject}},
 	{regexp.MustCompile(`^I create a synthetic (?:REST|GraphQL) API in the APIP test project`), []precondition{preProject}},
-	{regexp.MustCompile(`^I find an active APIP gateway$`), []precondition{preDefaultGateway}},
+	{regexp.MustCompile(`^I find an active APIP gateway(?: that lists a public host)?$`), []precondition{preDefaultGateway}},
 	{regexp.MustCompile(`^I find an active managed API Portal$`), []precondition{preAPIPortal}},
+	{regexp.MustCompile(`^I sign in to the managed API Portal as the portal administrator$`), []precondition{preAPIPortal, prePortalAdmin}},
 	{regexp.MustCompile(`^I select an existing APIP environment for a (?:managed|self-hosted) gateway$`),
 		[]precondition{preEnvironment}},
 	{regexp.MustCompile(`^I select an existing APIP environment other than the active gateway's for a managed gateway$`),
@@ -217,6 +222,12 @@ func (s *Starter) prepare(ctx context.Context, platform organisationAPI, need pr
 		return s.checkPipelineChain(ctx, platform, project, 3)
 	case preAPIPortal:
 		return s.preparePortal(ctx, platform)
+	case prePortalAdmin:
+		// The administrator is made while the portal is prepared, so the portal comes first.
+		if err := s.require(ctx, preAPIPortal); err != nil {
+			return err
+		}
+		return s.checkPortalAdmin()
 	default:
 		return fmt.Errorf("no way to prepare precondition %q", need)
 	}

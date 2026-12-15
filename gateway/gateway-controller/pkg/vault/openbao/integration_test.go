@@ -109,41 +109,148 @@ func TestIntegration_KVResolverWithScopedToken(t *testing.T) {
 	require.NoError(t, err)
 	v := vault.New(nil, map[string]vault.Adapter{"shared-vault": kv}, nil)
 
-	ref := func(s string) string { return "kv://shared-vault/" + base + s }
+	ref := func(s string) string { return "vault://shared-vault/" + base + s }
 
-	got, err := v.Resolve(ref("/gw1/openai#api_key"))
+	got, err := v.Resolve(ref("/gw1/openai?field=api_key"))
 	require.NoError(t, err)
 	assert.Equal(t, "sk-v2", got, "latest version")
 
-	got, err = v.Resolve(ref("/gw1/openai?version=1#api_key"))
+	got, err = v.Resolve(ref("/gw1/openai?version=1&field=api_key"))
 	require.NoError(t, err)
 	assert.Equal(t, "sk-v1", got, "pinned version")
 
-	got, err = v.Resolve(ref("/gw1/expiring#api_key"))
+	got, err = v.Resolve(ref("/gw1/expiring?field=api_key"))
 	require.NoError(t, err, "a version scheduled for deletion is still live")
 	assert.Equal(t, "sk-expiring-v2", got)
 
-	_, err = v.Resolve(ref("/gw2/openai#api_key"))
+	_, err = v.Resolve(ref("/gw2/openai?field=api_key"))
 	assert.ErrorIs(t, err, vault.ErrAccessDenied, "another gateway's entry")
 
-	_, err = v.Resolve(ref("/gw1/openai#missing"))
+	_, err = v.Resolve(ref("/gw1/openai?field=missing"))
 	assert.ErrorIs(t, err, vault.ErrNotFound, "missing field")
 
-	_, err = v.Resolve(ref("/gw1/openai?version=7#api_key"))
+	_, err = v.Resolve(ref("/gw1/openai?version=7&field=api_key"))
 	assert.ErrorIs(t, err, vault.ErrNotFound, "missing version")
+
+	// A token scoped to data can also detect rotations, including a write
+	// between the initial render and the first poll.
+	_, key, before, err := v.ResolveTracked(ref("/gw1/expiring?field=api_key"))
+	require.NoError(t, err)
+	require.Equal(t, ref("/gw1/expiring"), key)
+	write(base+"/gw1/expiring", map[string]any{"api_key": "rotated"})
+	current, err := v.Revision(t.Context(), key)
+	require.NoError(t, err)
+	require.NotEqual(t, before, current)
+	got, _, after, err := v.ResolveTracked(ref("/gw1/expiring?field=api_key"))
+	require.NoError(t, err)
+	require.Equal(t, "rotated", got)
+	require.Equal(t, current, after)
 
 	// The owner soft-deletes the latest version; the pinned older one still reads.
 	status, _ = bao(t, addr, root, http.MethodPost, "secret/delete/"+base+"/gw1/openai", map[string]any{"versions": []int{2}})
 	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, status)
-	_, err = v.Resolve(ref("/gw1/openai?version=2#api_key"))
+	_, err = v.Resolve(ref("/gw1/openai?version=2&field=api_key"))
 	assert.ErrorIs(t, err, vault.ErrNotFound, "deleted version")
-	got, err = v.Resolve(ref("/gw1/openai?version=1#api_key"))
+	got, err = v.Resolve(ref("/gw1/openai?version=1&field=api_key"))
 	require.NoError(t, err)
 	assert.Equal(t, "sk-v1", got)
 
 	// Revoking the gateway's token cuts off access.
 	status, _ = bao(t, addr, root, http.MethodPost, "auth/token/revoke", map[string]any{"token": gwToken})
 	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, status)
-	_, err = v.Resolve(ref("/gw1/openai?version=1#api_key"))
+	_, err = v.Resolve(ref("/gw1/openai?version=1&field=api_key"))
 	assert.ErrorIs(t, err, vault.ErrAccessDenied, "revoked token")
+}
+
+// The gateway logs in with AppRole, renews its token and logs in again past the
+// token's max TTL, picks up a rotated secret ID from disk, and recovers from a
+// revoked token. The run takes about 25 seconds.
+func TestIntegration_KVResolverWithAppRole(t *testing.T) {
+	addr := os.Getenv("OPENBAO_ADDR")
+	root := os.Getenv("OPENBAO_ROOT_TOKEN")
+	if addr == "" || root == "" {
+		t.Skip("OPENBAO_ADDR and OPENBAO_ROOT_TOKEN are not set")
+	}
+	run := strings.ReplaceAll(time.Now().Format("150405.000"), ".", "")
+	base := "gateways/ar-" + run
+	mount := "approle-" + run
+	role := "gw1"
+	ok := func(status int, what string) {
+		t.Helper()
+		require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, status, what)
+	}
+
+	status, _ := bao(t, addr, root, http.MethodPost, "secret/data/"+base+"/gw1/openai", map[string]any{"data": map[string]any{"api_key": "sk-1"}})
+	ok(status, "write gw1")
+	status, _ = bao(t, addr, root, http.MethodPost, "secret/data/"+base+"/gw2/openai", map[string]any{"data": map[string]any{"api_key": "sk-2"}})
+	ok(status, "write gw2")
+	policy := `path "secret/data/` + base + `/gw1/*" { capabilities = ["read"] }`
+	status, _ = bao(t, addr, root, http.MethodPut, "sys/policies/acl/ar-"+run, map[string]any{"policy": policy})
+	ok(status, "policy")
+
+	status, _ = bao(t, addr, root, http.MethodPost, "sys/auth/"+mount, map[string]any{"type": "approle"})
+	ok(status, "enable approle")
+	t.Cleanup(func() { bao(t, addr, root, http.MethodDelete, "sys/auth/"+mount, nil) })
+	// Short TTLs so renewal and the max-TTL re-login happen within the test.
+	status, _ = bao(t, addr, root, http.MethodPost, "auth/"+mount+"/role/"+role, map[string]any{
+		"token_policies": []string{"ar-" + run}, "token_ttl": "4s", "token_max_ttl": "10s",
+	})
+	ok(status, "create role")
+	_, out := bao(t, addr, root, http.MethodGet, "auth/"+mount+"/role/"+role+"/role-id", nil)
+	roleID := out["data"].(map[string]any)["role_id"].(string)
+	newSecretID := func() string {
+		t.Helper()
+		status, out := bao(t, addr, root, http.MethodPost, "auth/"+mount+"/role/"+role+"/secret-id", map[string]any{})
+		ok(status, "secret id")
+		return out["data"].(map[string]any)["secret_id"].(string)
+	}
+	firstSecretID := newSecretID()
+	secretFile := filepath.Join(t.TempDir(), "secret-id")
+	require.NoError(t, os.WriteFile(secretFile, []byte(firstSecretID+"\n"), 0o600))
+
+	kv, err := openbao.New(openbao.Config{Name: "shared-vault", Address: addr,
+		AppRole: &openbao.AppRoleAuthConfig{RoleID: roleID, SecretIDFile: secretFile, MountPath: mount}}, nil)
+	require.NoError(t, err)
+	v := vault.New(nil, map[string]vault.Adapter{"shared-vault": kv}, nil)
+	own := "vault://shared-vault/" + base + "/gw1/openai?field=api_key"
+
+	got, err := v.Resolve(own)
+	require.NoError(t, err)
+	assert.Equal(t, "sk-1", got)
+	_, err = v.Resolve("vault://shared-vault/" + base + "/gw2/openai?field=api_key")
+	assert.ErrorIs(t, err, vault.ErrAccessDenied, "another gateway's entry")
+
+	// Rotate the secret ID: write the new one and destroy the old one, so any
+	// login from here on must use the file's new contents.
+	second := newSecretID()
+	require.NoError(t, os.WriteFile(secretFile, []byte(second), 0o600))
+	status, _ = bao(t, addr, root, http.MethodPost, "auth/"+mount+"/role/"+role+"/secret-id/destroy", map[string]any{"secret_id": firstSecretID})
+	ok(status, "destroy old secret id")
+
+	// Read across more than the 10s max TTL: the token is renewed, then
+	// replaced by a login with the rotated secret ID.
+	deadline := time.Now().Add(14 * time.Second)
+	for time.Now().Before(deadline) {
+		got, err := v.Resolve(own)
+		require.NoError(t, err)
+		require.Equal(t, "sk-1", got)
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	// Revoke every token the role issued; the next read logs in again.
+	status, _ = bao(t, addr, root, http.MethodPut, "sys/leases/revoke-prefix/auth/"+mount+"/login", nil)
+	ok(status, "revoke tokens")
+	got, err = v.Resolve(own)
+	require.NoError(t, err, "a revoked token is replaced by a new login")
+	assert.Equal(t, "sk-1", got)
+
+	// With no valid secret ID and a revoked token, OpenBao rejects the login:
+	// reads fail as a configuration error, not as an outage to retry.
+	status, _ = bao(t, addr, root, http.MethodPost, "auth/"+mount+"/role/"+role+"/secret-id/destroy", map[string]any{"secret_id": second})
+	ok(status, "destroy secret id")
+	status, _ = bao(t, addr, root, http.MethodPut, "sys/leases/revoke-prefix/auth/"+mount+"/login", nil)
+	ok(status, "revoke tokens")
+	_, err = v.Resolve(own)
+	assert.ErrorIs(t, err, vault.ErrAuthRejected)
+	assert.NotErrorIs(t, err, vault.ErrUnavailable)
 }

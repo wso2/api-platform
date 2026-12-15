@@ -51,8 +51,12 @@ const (
 	EventTypeModel EventType = "MODEL"
 	// EventTypeModelEndpoint represents a ModelEndpoint change event.
 	EventTypeModelEndpoint EventType = "MODEL_ENDPOINT"
+	// EventTypeSecret carries a local secret handle after a committed write.
+	EventTypeSecret EventType = "SECRET"
 	// EventTypeWebhookSecret represents a webhook HMAC secret lifecycle event
 	EventTypeWebhookSecret EventType = "WEBHOOK_SECRET"
+	// EventTypeBudget represents a budget change event
+	EventTypeBudget EventType = "BUDGET"
 
 	// EmptyEventData is the canonical JSON payload for events that do not
 	// require additional data beyond the top-level event fields.

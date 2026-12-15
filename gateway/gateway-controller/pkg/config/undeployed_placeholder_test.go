@@ -82,7 +82,7 @@ func TestValidators_AcceptUndeployedSecretUpstreamURL(t *testing.T) {
 	}
 
 	for kind, k := range kinds {
-		for _, tmpl := range []string{`{{ secret "kv://bao/backend" }}`, `https://{{ secret "kv://bao/host" }}/v1`, `https://backend.example.com:{{ secret "kv://bao/port" }}/v1`} {
+		for _, tmpl := range []string{`{{ secret "vault://bao/backend" }}`, `https://{{ secret "vault://bao/host" }}/v1`, `https://backend.example.com:{{ secret "vault://bao/port" }}/v1`} {
 			t.Run(kind+"/"+tmpl, func(t *testing.T) {
 				// Positive control: the fixture itself is valid.
 				if errs := k.validate(k.build("https://backend.example.com")); len(errs) != 0 {
@@ -100,5 +100,19 @@ func TestValidators_AcceptUndeployedSecretUpstreamURL(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestUndeployContextAndVersionDoNotRequireSecrets(t *testing.T) {
+	expr := `{{ secret "retired" }}`
+	c := validProviderWithResilience(nil)
+	c.Spec.Context = &expr
+	c.Spec.Version = expr
+	stored := &models.StoredConfig{Configuration: c, DesiredState: models.StateUndeployed}
+	if err := templateengine.RenderSpec(stored, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if errs := NewLLMValidator().Validate(stored.Configuration); len(errs) != 0 {
+		t.Fatal(errs)
 	}
 }

@@ -290,6 +290,23 @@ gateway:
         # Directory containing default LLM provider prompt templates
         template_definitions_path: ./default-llm-provider-templates
 
+      # Models (kind Model) and the model endpoints that serve them (kind ModelEndpoint).
+      # A model endpoint is the client-facing API: an OpenAI, Anthropic or Gemini shaped
+      # endpoint that dispatches each request to the Model it names.
+      models:
+        endpoint:
+          # Provision the default endpoint "openai" (OpenAI format, api-key-auth, and the
+          # transformers for the supported provider templates) at startup. While on, "openai"
+          # cannot be created or deleted through the management API.
+          provision: true
+          # Context of the default endpoint, "openai". If another artifact already serves it,
+          # the controller logs a warning and does not provision or move the endpoint; the
+          # artifact keeps serving.
+          context: /openai/v1
+          # Largest request body any model endpoint accepts for dispatch. 0 means
+          # router.http_listener.per_connection_buffer_limit_bytes; a larger value is rejected.
+          max_request_body_bytes: 0
+
       # Control plane connection configuration.
       # Host/token are configured under gateway.controller.controlPlane (see README).
       controlplane:
@@ -363,7 +380,10 @@ gateway:
       # Health events go to stdout: one line when a check starts failing and one when it
       # recovers.
       health:
-        cache_ttl: 3s           # how long an evaluated health result is reused
+        # How often the checks run in the background. Probes are answered from the latest
+        # result and never wait on the database; a result older than
+        # 2 x cache_ttl + database.check_timeout is reported as stalled (503).
+        cache_ttl: 3s
         # Clients (IPs or CIDRs) allowed to call the admin health and ready endpoints. The
         # default, "*", allows every client. To restrict access, list addresses or ranges; any
         # other client then gets 403. Keep the cluster's pod and node ranges in the list, or
@@ -551,6 +571,12 @@ gateway:
 
         # Message timeout for policy engine processing (in milliseconds)
         message_timeout_ms: 60000
+
+        # Let a REST API route with nothing for the policy engine to do skip it (no
+        # ext_proc call, no Lua filter): no policies or fault policies on the route,
+        # and analytics and traffic logging off. Set to false to send every route
+        # through the policy engine.
+        enable_empty_chain_bypass: true
 
         # TLS configuration for policy engine connection
         tls:
@@ -763,6 +789,53 @@ gateway:
       # Restore legacy behaviour of appending "/mcp" to the backend upstream path.
       # Default (false) forwards to exactly the configured upstream path.
       append_resource_path_to_backend: false
+
+    # Traffic logging. Absent by default, so no [traffic_logging] table is
+    # rendered. To write every line in your own JSON layout, set template to the
+    # layout as a YAML string, for example a | block (a YAML map would lose the
+    # key order).
+    # The rules and the $ctx: variables are described in
+    # gateway/configs/config-template.toml.
+    # traffic_logging:
+    #   enabled: true
+    #   exclude_fields: ["claims.email"]
+    #   template: |
+    #     {"status": "$ctx:response.status", "claims": "$ctx:auth.property"}
+
+    # LLM cost tracking and budgets ([ai_cost.*]). Both keep what they count
+    # in the shared counters (counters below).
+    ai_cost:
+      tracking:
+        # Count every LLM request's cost and report it to the control plane.
+        enabled: false
+      budgets:
+        # Enforce budgets, serve the gateway budget APIs and sync them with the control plane.
+        enabled: false
+
+    # The Redis (or Valkey) of the gateway-controller and the gateway runtime ([redis]).
+    # Budgets and cost tracking count in it when enabled; without it in the controller's
+    # memory: shared only by its own policy engines and lost on restart. Every gateway of one
+    # organization must use the same one. Unsent AI cost waits there: keep persistence on and
+    # eviction off. Gateways of different organizations must not share a Redis with the same
+    # key_prefix: give each its own. The password comes from
+    # gateway.controller.redis.passwordSecretRef, never from here.
+    redis:
+      enabled: false
+      address: localhost:6379
+      username: ""
+      db: 0
+      key_prefix: "{apip}:"
+      # [redis.tls], as the rate-limit policies' Redis has it. The files are read by both the
+      # controller and the runtime: mount them at the same path in both, with
+      # gateway.controller.deployment.extraVolumes / extraVolumeMounts and
+      # gateway.gatewayRuntime.deployment.extraVolumes / extraVolumeMounts.
+      tls:
+        enabled: false
+        ca_file: ""               # PEM CA bundle; empty = system trust store
+        server_name: ""           # empty = host of address
+        insecure_skip_verify: false
+        cert_file: ""             # client certificate for mTLS; with key_file
+        key_file: ""
 
     # Gateway signing. The JWKS endpoint (/.well-known/jwks on every virtual
     # host) is on by default; set jwks_endpoint_enabled: false to free that path,
@@ -1034,6 +1107,22 @@ gateway:
         # Used when source is file. Must be inside a directory the controller's {{ file }} token
         # may read (/secrets/gateway-controller by default; see controlPlane.token.mountPath).
         mountPath: /secrets/gateway-controller/sqlserver
+    # Redis password secret reference (used when
+    # gateway.config.redis.enabled is true and the Redis needs a password), in one of
+    # two ways (source), like the database passwords above. The controller and the gateway
+    # runtime both get it:
+    #   env  (default) - injected into both as the env var APIP_GW_REDIS_PASSWORD
+    #   file - the Secret key is mounted read-only at <mountPath>/<key> in the controller and
+    #          at /secrets/gateway-runtime/redis/<key> in the runtime, and each reads its own
+    #          with a {{ file }} token
+    redis:
+      passwordSecretRef:
+        name: ""
+        key: password
+        source: env
+        # Used when source is file. Must be inside a directory the controller's {{ file }} token
+        # may read (/secrets/gateway-controller by default; see controlPlane.token.mountPath).
+        mountPath: /secrets/gateway-controller/redis
     metrics:
       # Whether the controller's own Prometheus metrics HTTP server actually starts.
       # Defaults to false to match the gateway-controller binary's own code default

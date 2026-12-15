@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ *
+ * WSO2 LLC. licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package main
 
 import (
@@ -100,6 +118,16 @@ func hydrateConfigsByKindForStartup(
 	return nil
 }
 
+type startupEndpoints struct{ store *storage.RuntimeConfigStore }
+
+func (s startupEndpoints) Transform(cfg *models.StoredConfig) (*models.RuntimeDeployConfig, error) {
+	if rdc, ok := s.store.Get(storage.Key(cfg.Kind, cfg.Handle)); ok {
+		return rdc, nil
+	}
+	// A skipped invalid endpoint must have no routes in the first snapshot.
+	return &models.RuntimeDeployConfig{}, nil
+}
+
 // startupSecretResolver binds external reads to the startup budget.
 type startupSecretResolver struct {
 	ctx   context.Context
@@ -107,10 +135,15 @@ type startupSecretResolver struct {
 }
 
 func (r startupSecretResolver) Resolve(reference string) (string, error) {
+	value, _, _, err := r.ResolveTracked(reference)
+	return value, err
+}
+
+func (r startupSecretResolver) ResolveTracked(reference string) (string, string, string, error) {
 	if vault.IsExternalRef(reference) && r.ctx.Err() != nil {
-		return "", fmt.Errorf("%w: startup secret read: %w", vault.ErrUnavailable, r.ctx.Err())
+		return "", "", "", fmt.Errorf("%w: startup secret read: %w", vault.ErrUnavailable, r.ctx.Err())
 	}
-	return r.vault.Get(r.ctx, reference)
+	return r.vault.GetTracked(r.ctx, reference)
 }
 
 // loadStartupRuntimeConfigs loads the stored artifacts into runtimeStore at
@@ -119,7 +152,7 @@ func (r startupSecretResolver) Resolve(reference string) (string, error) {
 // configuration refuses (an environment variable outside policy_engine.env_access,
 // or a URL network access control does not permit) is undeployed and handed to
 // onRefused to persist, so the first snapshot never routes it. One whose
-// kv:// secret is gone or no longer readable is handed to onHeldBack.
+// vault:// secret is gone or no longer readable is handed to onHeldBack.
 func loadStartupRuntimeConfigs(
 	loadedAPIs []*models.StoredConfig,
 	runtimeStore *storage.RuntimeConfigStore,
@@ -175,7 +208,7 @@ func loadStartupRuntimeConfigs(
 	return deferred, nil
 }
 
-// externalRefGone reports whether err is a kv:// reference whose entry no
+// externalRefGone reports whether err is a vault:// reference whose entry no
 // longer exists, cannot be read, or names a resolver no longer configured. Local
 // handles are not covered: a missing local secret still fails as before.
 func externalRefGone(err error) bool {
@@ -219,6 +252,14 @@ func loadRuntimeConfigs(
 ) (int, error) {
 	if runtimeStore == nil || transformer == nil {
 		return 0, nil
+	}
+
+	// A Model is compiled into its endpoints rather than loaded on its own, so the
+	// loop below never renders one. A Model the gateway configuration refuses is
+	// undeployed first, so its endpoints compile without it and the undeploy is
+	// persisted like any other artifact's.
+	if secretResolver != nil {
+		prepareStartupModels(loadedConfigs, secretResolver, onEnvRefused, onUnavailable, onHeldBack, log)
 	}
 
 	loadedCount := 0
@@ -292,6 +333,14 @@ func loadRuntimeConfigs(
 
 		rdc, err := transformer.Transform(apiConfig)
 		if err != nil {
+			if onUnavailable != nil && errors.Is(err, vault.ErrUnavailable) {
+				// Retry from the source, never from a rendered copy.
+				if apiConfig.Kind == models.KindModelEndpoint && apiConfig.SourceConfiguration != nil {
+					apiConfig.Configuration = apiConfig.SourceConfiguration
+				}
+				onUnavailable(apiConfig)
+				continue
+			}
 			if log != nil {
 				if skipInvalidDeployments {
 					log.Warn("Failed to transform API config at startup",
@@ -323,9 +372,39 @@ func loadRuntimeConfigs(
 	return loadedCount, nil
 }
 
+// prepareStartupModels runs before endpoint compilation. Models have no
+// independent runtime config but need the same retry and refusal handling.
+func prepareStartupModels(configs []*models.StoredConfig, secretResolver funcs.SecretResolver,
+	onRefused func(*models.StoredConfig) error, onUnavailable, onHeldBack func(*models.StoredConfig), log *slog.Logger) {
+	for _, cfg := range configs {
+		if cfg == nil || cfg.Kind != models.KindModel || cfg.DesiredState != models.StateDeployed {
+			continue
+		}
+		source := cfg.SourceConfiguration
+		if source == nil {
+			source = cfg.Configuration
+		}
+		holder := &models.StoredConfig{UUID: cfg.UUID, Kind: cfg.Kind, Handle: cfg.Handle, Configuration: source}
+		if err := templateengine.RenderSpec(holder, secretResolver, nil); err != nil && upstreamguard.IsArtifactRefusal(err) {
+			utils.UndeployRefusedAtStartup(cfg, onRefused, upstreamguard.RefusalReason(err), log)
+		} else if errors.Is(err, vault.ErrUnavailable) && onUnavailable != nil {
+			onUnavailable(cfg)
+		} else if err != nil && onHeldBack != nil && externalRefGone(err) {
+			onHeldBack(cfg)
+		} else if err == nil {
+			cfg.SecretRevisions = holder.SecretRevisions
+		}
+	}
+}
+
+// supportsRuntimeBootstrapKind reports whether a stored kind compiles into a
+// runtime config of its own at startup. A model endpoint does, from the Models
+// naming it, which the store has loaded by then; a Model contributes to its
+// endpoints' configs and has none of its own.
 func supportsRuntimeBootstrapKind(kind string) bool {
 	switch kind {
-	case models.KindRestApi, models.KindMcp, models.KindLlmProvider, models.KindLlmProxy, models.KindAgent, models.KindGraphQLApi:
+	case models.KindRestApi, models.KindMcp, models.KindLlmProvider, models.KindLlmProxy, models.KindAgent, models.KindGraphQLApi,
+		models.KindModelEndpoint:
 		return true
 	default:
 		return false

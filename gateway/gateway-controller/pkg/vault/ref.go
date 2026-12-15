@@ -20,22 +20,18 @@ package vault
 
 import (
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
-// ExternalRefPrefix starts every reference to an entry in a configured
-// external resolver:
+// ExternalRefPrefix identifies a reference to a configured vault resolver:
 //
-//	kv://<resolver>/<path>[?version=<n>][#<field>]
-//
-// A secret handle stored in the gateway database cannot contain '/', so a
-// reference with this prefix never collides with an existing local handle.
-const ExternalRefPrefix = "kv://"
+//	vault://<resolver>/<identifier>[?field=<field>&version=<version>]
+const ExternalRefPrefix = "vault://"
 
-// DefaultField is the field read from a KV entry when the reference names none.
-const DefaultField = "value"
+const legacyKVRefPrefix = "kv://"
 
 // resolverNamePattern restricts resolver names to lower-case DNS labels.
 var resolverNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$`)
@@ -45,97 +41,112 @@ type Ref struct {
 	// Handle names a secret in the gateway's local encrypted store.
 	Handle string
 
-	// Resolver names a configured external resolver, such as a shared OpenBao.
+	// Resolver names an externally configured vault.
 	Resolver string
-	// Path is the entry path relative to the resolver's KV mount.
-	Path string
-	// Field is the key read inside the entry.
+	// Identifier is interpreted by the resolver, such as an OpenBao KV path.
+	Identifier string
+	// Field optionally selects a field from a structured value.
 	Field string
-	// Version pins a KV version. Zero reads the latest version.
-	Version int
+	// Version optionally pins a version in the resolver's native format.
+	Version string
 }
 
 // IsExternal reports whether r points at a configured external resolver.
 func (r Ref) IsExternal() bool { return r.Resolver != "" }
 
-// String returns the reference in its canonical form. It never contains a
-// credential value, so it is safe to log.
+// String returns the canonical provider-neutral reference without a secret value.
 func (r Ref) String() string {
 	if !r.IsExternal() {
 		return r.Handle
 	}
-	var b strings.Builder
-	b.WriteString(ExternalRefPrefix)
-	b.WriteString(r.Resolver)
-	b.WriteByte('/')
-	b.WriteString(r.Path)
-	if r.Version > 0 {
-		b.WriteString("?version=")
-		b.WriteString(strconv.Itoa(r.Version))
+	segments := strings.Split(r.Identifier, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
 	}
-	b.WriteByte('#')
-	b.WriteString(r.Field)
-	return b.String()
+	result := ExternalRefPrefix + r.Resolver + "/" + strings.Join(segments, "/")
+	options := url.Values{}
+	if r.Field != "" {
+		options.Set("field", r.Field)
+	}
+	if r.Version != "" {
+		options.Set("version", r.Version)
+	}
+	if len(options) > 0 {
+		result += "?" + options.Encode()
+	}
+	return result
 }
 
-// IsExternalRef reports whether s uses the external reference form. Callers
-// that sync local handles from a control plane use it to leave external
-// references to the vault.
+// IsExternalRef identifies external references so local secret sync leaves them
+// to the vault, including references saved with the earlier KV syntax.
 func IsExternalRef(s string) bool {
-	return strings.HasPrefix(s, ExternalRefPrefix)
+	return strings.HasPrefix(s, ExternalRefPrefix) || strings.HasPrefix(s, legacyKVRefPrefix)
 }
 
-// ParseRef parses the argument of a {{ secret "..." }} placeholder. A value
-// without the external prefix is a local handle and is returned unchanged.
+// ParseRef parses the argument of a {{ secret "..." }} placeholder.
 func ParseRef(s string) (Ref, error) {
-	if !IsExternalRef(s) {
-		if strings.TrimSpace(s) == "" {
-			return Ref{}, fmt.Errorf("secret reference is empty")
-		}
-		return Ref{Handle: s}, nil
+	if rest, ok := strings.CutPrefix(s, ExternalRefPrefix); ok {
+		return parseExternalRef(rest)
 	}
+	if rest, ok := strings.CutPrefix(s, legacyKVRefPrefix); ok {
+		return parseLegacyKVRef(rest)
+	}
+	if strings.TrimSpace(s) == "" {
+		return Ref{}, fmt.Errorf("secret reference is empty")
+	}
+	return Ref{Handle: s}, nil
+}
 
-	rest := strings.TrimPrefix(s, ExternalRefPrefix)
-
-	field := DefaultField
-	if i := strings.IndexByte(rest, '#'); i >= 0 {
-		field = rest[i+1:]
-		rest = rest[:i]
-		if field == "" {
-			return Ref{}, fmt.Errorf("secret reference %q has an empty field after '#'", s)
+func parseExternalRef(rest string) (Ref, error) {
+	path, query, hasQuery := strings.Cut(rest, "?")
+	resolver, identifier, ok := strings.Cut(path, "/")
+	if !ok || !ValidResolverName(resolver) {
+		return Ref{}, fmt.Errorf("external secret reference requires a valid resolver and identifier")
+	}
+	if strings.Contains(rest, "#") || hasControlChar(rest) {
+		return Ref{}, fmt.Errorf("external secret reference contains a fragment or control character")
+	}
+	identifier, err := url.PathUnescape(identifier)
+	if err != nil || strings.TrimSpace(identifier) == "" || hasControlChar(identifier) {
+		return Ref{}, fmt.Errorf("external secret reference has an invalid identifier")
+	}
+	options, err := url.ParseQuery(query)
+	if err != nil || (hasQuery && len(options) == 0) {
+		return Ref{}, fmt.Errorf("external secret reference has invalid query parameters")
+	}
+	for key, values := range options {
+		if (key != "field" && key != "version") || len(values) != 1 ||
+			strings.TrimSpace(values[0]) == "" || hasControlChar(values[0]) {
+			return Ref{}, fmt.Errorf("external secret reference accepts one non-empty field and version parameter each")
 		}
-		if strings.ContainsAny(field, "/?#") || hasControlChar(field) {
-			return Ref{}, fmt.Errorf("secret reference %q has an invalid field", s)
-		}
 	}
+	return Ref{Resolver: resolver, Identifier: identifier, Field: options.Get("field"), Version: options.Get("version")}, nil
+}
 
-	version := 0
-	if i := strings.IndexByte(rest, '?'); i >= 0 {
-		query := rest[i+1:]
-		rest = rest[:i]
-		v, ok := strings.CutPrefix(query, "version=")
-		if !ok || strings.ContainsAny(v, "&=") {
-			return Ref{}, fmt.Errorf("secret reference %q supports only the 'version' query parameter", s)
+// parseLegacyKVRef accepts references stored by the original OpenBao draft.
+func parseLegacyKVRef(rest string) (Ref, error) {
+	base, field, hasField := strings.Cut(rest, "#")
+	if hasField && (field == "" || strings.ContainsAny(field, "/?#") || hasControlChar(field)) {
+		return Ref{}, fmt.Errorf("legacy KV secret reference has an invalid field")
+	}
+	path, query, hasVersion := strings.Cut(base, "?")
+	resolver, identifier, ok := strings.Cut(path, "/")
+	if !ok || !ValidResolverName(resolver) {
+		return Ref{}, fmt.Errorf("legacy KV secret reference requires a valid resolver and path")
+	}
+	if err := ValidatePath(identifier); err != nil {
+		return Ref{}, err
+	}
+	var version string
+	if hasVersion {
+		value, ok := strings.CutPrefix(query, "version=")
+		n, err := strconv.Atoi(value)
+		if !ok || err != nil || n <= 0 {
+			return Ref{}, fmt.Errorf("legacy KV secret reference has an invalid version")
 		}
-		n, err := strconv.Atoi(v)
-		if err != nil || n <= 0 {
-			return Ref{}, fmt.Errorf("secret reference %q has an invalid version", s)
-		}
-		version = n
+		version = strconv.Itoa(n)
 	}
-
-	resolver, path, ok := strings.Cut(rest, "/")
-	if !ok || path == "" {
-		return Ref{}, fmt.Errorf("secret reference %q must be kv://<resolver>/<path>", s)
-	}
-	if !resolverNamePattern.MatchString(resolver) {
-		return Ref{}, fmt.Errorf("secret reference %q has an invalid resolver name", s)
-	}
-	if err := ValidatePath(path); err != nil {
-		return Ref{}, fmt.Errorf("secret reference %q: %w", s, err)
-	}
-
-	return Ref{Resolver: resolver, Path: path, Field: field, Version: version}, nil
+	return Ref{Resolver: resolver, Identifier: identifier, Field: field, Version: version}, nil
 }
 
 // ValidResolverName reports whether name can be used as a resolver name.

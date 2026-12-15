@@ -221,7 +221,7 @@ func TestMapRenderError_SecretStoreOutageIs503(t *testing.T) {
 		Spec spec `json:"spec"`
 	}
 	stored := &models.StoredConfig{Handle: "outage-api", Kind: "RestApi", DesiredState: models.StateDeployed,
-		Configuration: cfg{Spec: spec{APIKey: `{{ secret "kv://bao/apps/llm" }}`}}}
+		Configuration: cfg{Spec: spec{APIKey: `{{ secret "vault://bao/apps/llm" }}`}}}
 	err := templateengine.RenderSpec(stored, unavailableResolver{}, nil)
 	require.Error(t, err)
 
@@ -229,13 +229,13 @@ func TestMapRenderError_SecretStoreOutageIs503(t *testing.T) {
 	require.True(t, mapRenderError(w, "create", err))
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
 	assert.NotEmpty(t, w.Header().Get("Retry-After"))
-	assert.NotContains(t, w.Body.String(), "kv://bao")
+	assert.NotContains(t, w.Body.String(), "vault://bao")
 }
 
 type deniedResolver struct{}
 
 func (deniedResolver) Resolve(string) (string, error) {
-	return "", fmt.Errorf("%w: kv://bao/apps/llm#value", vault.ErrAccessDenied)
+	return "", fmt.Errorf("%w: vault://bao/apps/llm?field=value", vault.ErrAccessDenied)
 }
 
 func TestMapRenderError_DeniedSecretReadIs400(t *testing.T) {
@@ -246,7 +246,7 @@ func TestMapRenderError_DeniedSecretReadIs400(t *testing.T) {
 		Spec spec `json:"spec"`
 	}
 	stored := &models.StoredConfig{Handle: "rejected-api", Kind: "RestApi", DesiredState: models.StateDeployed,
-		Configuration: cfg{Spec: spec{APIKey: `{{ secret "kv://bao/apps/llm" }}`}}}
+		Configuration: cfg{Spec: spec{APIKey: `{{ secret "vault://bao/apps/llm" }}`}}}
 	err := templateengine.RenderSpec(stored, deniedResolver{}, nil)
 	require.Error(t, err)
 
@@ -255,4 +255,12 @@ func TestMapRenderError_DeniedSecretReadIs400(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Empty(t, w.Header().Get("Retry-After"))
 	assert.Contains(t, w.Body.String(), "access to secret denied")
+}
+
+func TestMapRenderError_RejectedVaultLoginIs400(t *testing.T) {
+	err := &templateengine.RenderError{Cause: fmt.Errorf("openbao login: %w", vault.ErrAuthRejected)}
+	w := httptest.NewRecorder()
+	require.True(t, mapRenderError(w, "create", err))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Empty(t, w.Header().Get("Retry-After"))
 }

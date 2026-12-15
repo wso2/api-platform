@@ -39,6 +39,7 @@ import (
 	"github.com/wso2/api-platform/common/configcompat"
 	"github.com/wso2/api-platform/common/configinterpolate"
 	commonconstants "github.com/wso2/api-platform/common/constants"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
@@ -77,6 +78,36 @@ type Config struct {
 	ImmutableGateway ImmutableGatewayConfig `koanf:"immutable_gateway"`
 	MCP              MCPConfig              `koanf:"mcp"`
 	Signing          SigningConfig          `koanf:"signing"`
+	AICost           AICostConfig           `koanf:"ai_cost"`
+	// migrate:next added/compatible
+	//   New [redis] keys. Used only with cost tracking or budgets on; off (the default)
+	//   keeps the counters in the controller's memory.
+	Redis RedisConfig `koanf:"redis"`
+}
+
+// AICostConfig is the [ai_cost] section: cost tracking and budgets,
+// each with its own switch. Budget spend is kept in the shared counters; cost
+// tracking counts cost there too with Redis ([redis]), and otherwise in the controller
+// process's memory; the totals are sent to the control plane.
+type AICostConfig struct {
+	Tracking AICostTrackingConfig `koanf:"tracking"`
+	Budgets  BudgetsConfig        `koanf:"budgets"`
+}
+
+// AnyEnabled reports whether cost tracking or budgets is on: either one places the AI cost
+// system policy and llm-cost on LLM routes and needs model prices.
+func (c AICostConfig) AnyEnabled() bool {
+	return c.Budgets.Enabled || c.Tracking.Enabled
+}
+
+// AICostTrackingConfig is the [ai_cost.tracking] section. Enabled counts what
+// every LLM request costs, per month and per project, agent, API key, user, provider and
+// model, and reports it to the control plane, independently of budget enforcement. Off by
+// default: it places the AI cost system policy (and llm-cost) on every LLM route.
+type AICostTrackingConfig struct {
+	// migrate:next added/compatible
+	//   New. Off (the default) counts nothing and adds no policy to any route.
+	Enabled bool `koanf:"enabled"`
 }
 
 // SigningConfig is the controller's view of the shared [signing] section. The
@@ -228,13 +259,32 @@ type Controller struct {
 	PolicyServer PolicyServerConfig `koanf:"policy_server"`
 	Policies     PoliciesConfig     `koanf:"policies"`
 	LLM          LLMConfig          `koanf:"llm"`
+	Models       ModelsConfig       `koanf:"models"`
 	Auth         AuthConfig         `koanf:"auth"`
 	Metrics      MetricsConfig      `koanf:"metrics"`
 	Encryption   EncryptionConfig   `koanf:"encryption"`
 	// migrate:next added/compatible (external resolvers are opt-in).
 	Vault    VaultConfig    `koanf:"vault"`
 	EventHub EventHubConfig `koanf:"event_hub"`
+	Audit    AuditConfig    `koanf:"audit"`
 }
+
+// BudgetsConfig is the [ai_cost.budgets] section. Enabled turns budgets on: the AI cost system
+// policy on LLM routes, the gateway's budget API, budgets from the control plane, and
+// spend reports to it. Off by default, so a gateway that does not use budgets runs exactly
+// as without them. Budgets keep their spend in the shared counters.
+type BudgetsConfig struct {
+	// migrate:next added/compatible
+	//   New. Off (the default) leaves LLM routes as configured; the budget API answers 404.
+	Enabled bool `koanf:"enabled"`
+}
+
+// RedisConfig is [redis]: the Redis (or Valkey) the gateway-controller and the policy engines
+// connect to, and every gateway that should see the same totals shares. The shared counters
+// (sdk/core/counters), where budgets count spend and cost tracking AI cost, are kept in it.
+// Without it they live in this controller's memory, shared by its policy engines only and
+// lost on restart. While it cannot be reached, the controller reconnects.
+type RedisConfig = counterstore.Config
 
 // MetricsConfig holds Prometheus metrics server configuration
 type MetricsConfig struct {
@@ -465,6 +515,49 @@ type PoliciesConfig struct {
 
 type LLMConfig struct {
 	TemplateDefinitionsPath string `koanf:"template_definitions_path"`
+}
+
+// DefaultModelsContext is the default model endpoint's context when none is configured.
+const DefaultModelsContext = "/openai/v1"
+
+// ModelsConfig configures Models and the model endpoints that serve them. The
+// feature is always on; whether the gateway provisions its default endpoint is
+// Endpoint.Provision.
+type ModelsConfig struct {
+	// Endpoint configures model endpoints: the default one the gateway provisions,
+	// and the request limit every endpoint applies.
+	Endpoint ModelEndpointConfig `koanf:"endpoint"`
+}
+
+// ModelEndpointConfig is [controller.models.endpoint].
+type ModelEndpointConfig struct {
+	// Provision makes the gateway create and own the default model endpoint,
+	// `openai`, at Context. On by default. While it is on, `openai` can be neither
+	// created nor deleted through the API.
+	Provision bool `koanf:"provision"`
+
+	// Context is the path the provisioned default endpoint (`openai`) is served at.
+	// While another artifact serves it, startup neither provisions the endpoint there
+	// nor moves it there, and logs a warning naming the artifact.
+	Context string `koanf:"context"`
+
+	// MaxRequestBodyBytes is the largest request body any model endpoint accepts
+	// for dispatch, the provisioned one or another. Zero means the listener's
+	// per_connection_buffer_limit_bytes, which is the most Envoy will buffer anyway.
+	MaxRequestBodyBytes int64 `koanf:"max_request_body_bytes"`
+}
+
+// ProvisionsDefaultEndpoint reports whether the gateway provisions `openai`.
+func (m ModelsConfig) ProvisionsDefaultEndpoint() bool {
+	return m.Endpoint.Provision
+}
+
+// EffectiveContext returns the default endpoint's configured context, or the default.
+func (m ModelsConfig) EffectiveContext() string {
+	if strings.TrimSpace(m.Endpoint.Context) == "" {
+		return DefaultModelsContext
+	}
+	return strings.TrimSpace(m.Endpoint.Context)
 }
 
 // StorageConfig holds storage-related configuration
@@ -867,6 +960,14 @@ type PolicyEngineConfig struct {
 	TimeoutMs        uint32          `koanf:"timeout_ms"`
 	MessageTimeoutMs uint32          `koanf:"message_timeout_ms"`
 	TLS              PolicyEngineTLS `koanf:"tls"` // TLS configuration (TCP mode only)
+	// EnableEmptyChainBypass lets a RestApi route with nothing for the policy engine to
+	// do skip the ext_proc call and the Lua filter (see RouteNeedsPolicyEngine). Default
+	// true; false sends every route through the engine as before.
+	//
+	// migrate:next added/breaking
+	//   New and on by default. Responses are unchanged, but the policy engine's metrics
+	//   and spans no longer cover routes with no policies; false keeps the old behaviour.
+	EnableEmptyChainBypass bool `koanf:"enable_empty_chain_bypass"`
 }
 
 // PolicyEngineTLS holds policy engine TLS configuration
@@ -895,7 +996,10 @@ type LoggingConfig struct {
 
 // HealthConfig holds health check configuration
 type HealthConfig struct {
-	CacheTTL time.Duration `koanf:"cache_ttl"` // How long an evaluated health result is reused
+	// CacheTTL is the interval at which the health checks run in the background. Probes
+	// are answered from the latest result and never wait for a check; a result older than
+	// 2 x CacheTTL + the longest check timeout is reported as stalled.
+	CacheTTL time.Duration `koanf:"cache_ttl"`
 	// AllowedClients are the peer addresses (IPs or CIDR ranges) answered by the admin
 	// health endpoints. Empty, or "*" alone, means every client.
 	AllowedClients ClientList `koanf:"allowed_clients"`
@@ -1104,11 +1208,13 @@ type ProviderConfig struct {
 	Keys []EncryptionKeyConfig `koanf:"keys"`
 }
 
-// VaultConfig lists the external stores that {{ secret "kv://<resolver>/<path>#<field>" }}
+// VaultConfig lists the external stores that {{ secret "vault://<resolver>/<identifier>?field=<field>" }}
 // references can read. Plain {{ secret "handle" }} placeholders keep reading the
 // encrypted database and need no entry here.
 type VaultConfig struct {
-	Resolvers []VaultResolverConfig `koanf:"resolvers"`
+	// PollInterval controls external revision probes. Zero disables polling.
+	PollInterval time.Duration         `koanf:"poll_interval"`
+	Resolvers    []VaultResolverConfig `koanf:"resolvers"`
 	// StartupWait bounds how long startup waits for an unavailable resolver
 	// before it serves xDS without the artifacts that need it. While it waits,
 	// a connected router and policy engine keep their last configuration, so a
@@ -1119,7 +1225,7 @@ type VaultConfig struct {
 
 // VaultResolverConfig configures one read-only external resolver.
 type VaultResolverConfig struct {
-	Name           string          `koanf:"name"`            // used as <resolver> in kv:// references
+	Name           string          `koanf:"name"`            // used as <resolver> in vault:// references
 	Type           string          `koanf:"type"`            // "openbao" (OpenBao or HashiCorp Vault KV v2)
 	Address        string          `koanf:"address"`         // e.g. https://openbao.example:8200
 	Mount          string          `koanf:"mount"`           // KV v2 mount path, default "secret"
@@ -1130,9 +1236,26 @@ type VaultResolverConfig struct {
 	Auth           VaultAuthConfig `koanf:"auth"`
 }
 
-// VaultAuthConfig specifies the file holding the resolver's scoped token.
+// VaultAuthConfig selects how a resolver authenticates. Exactly one of
+// TokenFile, Kubernetes.Role and AppRole.RoleID must be set.
 type VaultAuthConfig struct {
-	TokenFile string `koanf:"token_file"` // re-read after a 403
+	TokenFile  string                    `koanf:"token_file"` // file holding a token, re-read after a 403
+	Kubernetes VaultKubernetesAuthConfig `koanf:"kubernetes"`
+	AppRole    VaultAppRoleAuthConfig    `koanf:"approle"`
+}
+
+// VaultAppRoleAuthConfig configures login through the AppRole auth method.
+type VaultAppRoleAuthConfig struct {
+	RoleID       string `koanf:"role_id"`
+	SecretIDFile string `koanf:"secret_id_file"` // re-read on every login, so it can be rotated in place
+	MountPath    string `koanf:"mount_path"`     // default "approle"
+}
+
+// VaultKubernetesAuthConfig configures login through the Kubernetes auth method.
+type VaultKubernetesAuthConfig struct {
+	Role      string `koanf:"role"`
+	MountPath string `koanf:"mount_path"` // default "kubernetes"
+	JWTFile   string `koanf:"jwt_file"`   // default the pod's service account token
 }
 
 // EncryptionKeyConfig defines a single encryption key
@@ -1345,7 +1468,7 @@ func textAccessLogStartsWithComponentTag(textFormat string) bool {
 func defaultConfig() *Config {
 	return &Config{
 		Controller: Controller{
-			Vault: VaultConfig{StartupWait: DefaultVaultStartupWait},
+			Vault: VaultConfig{StartupWait: DefaultVaultStartupWait, PollInterval: 30 * time.Second},
 			Server: ServerConfig{
 				// Outbound access control for artifact URLs. On by default with
 				// private and in-cluster destinations reachable; only link-local
@@ -1422,6 +1545,9 @@ func defaultConfig() *Config {
 			},
 			LLM: LLMConfig{
 				TemplateDefinitionsPath: "./default-llm-provider-templates",
+			},
+			Models: ModelsConfig{
+				Endpoint: ModelEndpointConfig{Provision: true, Context: DefaultModelsContext},
 			},
 			Storage: StorageConfig{
 				Type: "sqlite",
@@ -1524,6 +1650,21 @@ func defaultConfig() *Config {
 					MaxIdleConns:    2,
 					ConnMaxLifetime: 30 * time.Minute,
 					ConnMaxIdleTime: 5 * time.Minute,
+				},
+			},
+			Audit: AuditConfig{
+				Enabled: false,
+				File:    AuditFileConfig{MaxSizeMB: 100},
+				HTTP: AuditHTTPConfig{
+					ContentType:    "application/x-ndjson",
+					BatchMaxEvents: 100,
+					BatchMaxBytes:  1 << 20, // 1 MiB
+					FlushInterval:  5 * time.Second,
+					QueueCapacity:  10000,
+					RequestTimeout: 10 * time.Second,
+					MaxRetries:     3,
+					RetryBackoff:   1 * time.Second,
+					Auth:           AuditHTTPAuthConfig{Type: AuditAuthNone},
 				},
 			},
 			Encryption: EncryptionConfig{
@@ -1630,11 +1771,12 @@ func defaultConfig() *Config {
 				},
 			},
 			PolicyEngine: PolicyEngineConfig{
-				Mode:             "uds",           // UDS mode by default
-				Host:             "policy-engine", // Only used in TCP mode
-				Port:             9001,            // Only used in TCP mode
-				TimeoutMs:        60000,
-				MessageTimeoutMs: 60000,
+				Mode:                   "uds",           // UDS mode by default
+				Host:                   "policy-engine", // Only used in TCP mode
+				Port:                   9001,            // Only used in TCP mode
+				TimeoutMs:              60000,
+				MessageTimeoutMs:       60000,
+				EnableEmptyChainBypass: true,
 				TLS: PolicyEngineTLS{
 					Enabled:    false,
 					CertPath:   "",
@@ -1665,6 +1807,7 @@ func defaultConfig() *Config {
 				AllowPathCaseVariants:         false,                          // Case variants of a route's path get a 404 by default
 			},
 		},
+		Redis: counterstore.DefaultConfig(),
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
 			EnabledPublishers: []string{"moesif"},
@@ -1723,6 +1866,13 @@ func defaultConfig() *Config {
 
 // Validate validates the configuration
 func (c *Config) Validate() error {
+	if err := counterstore.ValidateSettings(c.Redis); err != nil {
+		return err
+	}
+	if err := validateAuditConfig(&c.Controller.Audit); err != nil {
+		return err
+	}
+
 	// Immutable mode requires SQLite — it starts with a fresh in-container DB on every boot,
 	// which is incompatible with external shared databases like Postgres.
 	if c.ImmutableGateway.Enabled && !strings.EqualFold(c.Controller.Storage.Type, "sqlite") {
@@ -2171,6 +2321,12 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	// After the listener: an unset model body limit defaults to the listener's
+	// buffer limit, which validateHTTPListenerConfig has just defaulted.
+	if err := c.validateModelsConfig(); err != nil {
+		return err
+	}
+
 	// Validate API key configuration
 	if err := c.validateAPIKeyConfig(); err != nil {
 		return err
@@ -2186,7 +2342,7 @@ func (c *Config) Validate() error {
 		return err
 	}
 
-	// Validate external secret resolvers (kv:// references)
+	// Validate external secret resolvers (vault:// references)
 	if err := c.validateVaultConfig(); err != nil {
 		return err
 	}
@@ -2200,6 +2356,9 @@ const DefaultVaultStartupWait = 60 * time.Second
 // validateVaultConfig checks every external secret resolver. Adapters repeat
 // the path checks when they are built; this reports mistakes at load time.
 func (c *Config) validateVaultConfig() error {
+	if interval := c.Controller.Vault.PollInterval; interval != 0 && interval < time.Second {
+		return fmt.Errorf("controller.vault.poll_interval must be zero or at least 1s")
+	}
 	if c.Controller.Vault.StartupWait < 0 {
 		return fmt.Errorf("controller.vault.startup_wait must not be negative")
 	}
@@ -2243,8 +2402,38 @@ func (c *Config) validateVaultConfig() error {
 			return fmt.Errorf("%s.request_timeout must not be negative", field)
 		}
 
-		if strings.TrimSpace(r.Auth.TokenFile) == "" {
-			return fmt.Errorf("%s.auth.token_file is required", field)
+		hasToken := strings.TrimSpace(r.Auth.TokenFile) != ""
+		hasKube := strings.TrimSpace(r.Auth.Kubernetes.Role) != ""
+		hasAppRole := strings.TrimSpace(r.Auth.AppRole.RoleID) != ""
+		set := 0
+		for _, b := range []bool{hasToken, hasKube, hasAppRole} {
+			if b {
+				set++
+			}
+		}
+		switch {
+		case set > 1:
+			return fmt.Errorf("%s.auth must set exactly one of token_file, kubernetes.role and approle.role_id", field)
+		case set == 0:
+			return fmt.Errorf("%s.auth requires token_file, kubernetes.role or approle.role_id", field)
+		}
+		if hasAppRole {
+			if strings.ContainsAny(r.Auth.AppRole.RoleID, "\r\n") {
+				return fmt.Errorf("%s.auth.approle.role_id must be a single line", field)
+			}
+			if strings.TrimSpace(r.Auth.AppRole.SecretIDFile) == "" {
+				return fmt.Errorf("%s.auth.approle.secret_id_file is required", field)
+			}
+			if mp := strings.Trim(strings.TrimSpace(r.Auth.AppRole.MountPath), "/"); mp != "" {
+				if err := vault.ValidatePath(mp); err != nil {
+					return fmt.Errorf("%s.auth.approle.mount_path: %w", field, err)
+				}
+			}
+		}
+		if mp := strings.Trim(strings.TrimSpace(r.Auth.Kubernetes.MountPath), "/"); hasKube && mp != "" {
+			if err := vault.ValidatePath(mp); err != nil {
+				return fmt.Errorf("%s.auth.kubernetes.mount_path: %w", field, err)
+			}
 		}
 	}
 	return nil
@@ -3085,6 +3274,46 @@ func (c *Config) validateSubscriptionsConfig() error {
 // IsAccessLogsEnabled returns true if access logs are enabled
 func (c *Config) IsAccessLogsEnabled() bool {
 	return c.Router.AccessLogs.Enabled
+}
+
+// modelsContextPattern is the context shape every LLM kind accepts.
+var modelsContextPattern = regexp.MustCompile(`^/([a-zA-Z0-9_\-/]*[^/])?$`)
+
+// validateModelsConfig validates [controller.models], failing closed. The checks
+// run whether or not the default endpoint is provisioned, so a bad value is found
+// when it is written rather than on the day someone switches provisioning on.
+func (c *Config) validateModelsConfig() error {
+	m := &c.Controller.Models
+	ep := &m.Endpoint
+	ep.Context = m.EffectiveContext()
+
+	if !modelsContextPattern.MatchString(ep.Context) || strings.Contains(ep.Context, "//") ||
+		strings.Contains(ep.Context, "/./") || strings.Contains(ep.Context, "/../") ||
+		strings.HasSuffix(ep.Context, "/.") || strings.HasSuffix(ep.Context, "/..") {
+		return fmt.Errorf("controller.models.endpoint.context must be an absolute path with no trailing slash, "+
+			"empty segment or dot segment, got: %q", ep.Context)
+	}
+	if ep.Context == "/" {
+		return fmt.Errorf("controller.models.endpoint.context must not be '/': the default model endpoint would shadow every other API")
+	}
+	if errs := validateNotReservedGatewayPath("controller.models.endpoint.context", ep.Context); len(errs) > 0 {
+		return fmt.Errorf("controller.models.endpoint.context: %s", errs[0].Message)
+	}
+
+	listenerLimit := int64(c.Router.HTTPListener.PerConnectionBufferLimitBytes)
+	switch {
+	case ep.MaxRequestBodyBytes < 0:
+		return fmt.Errorf("controller.models.endpoint.max_request_body_bytes must not be negative, got: %d", ep.MaxRequestBodyBytes)
+	case ep.MaxRequestBodyBytes == 0:
+		ep.MaxRequestBodyBytes = listenerLimit
+	case listenerLimit > 0 && ep.MaxRequestBodyBytes > listenerLimit:
+		// Envoy stops buffering at the listener's limit, so a larger value here would
+		// promise bodies the gateway can never receive. Raise both together.
+		return fmt.Errorf("controller.models.endpoint.max_request_body_bytes (%d) must not exceed "+
+			"router.http_listener.per_connection_buffer_limit_bytes (%d); raise both together",
+			ep.MaxRequestBodyBytes, listenerLimit)
+	}
+	return nil
 }
 
 // validateHTTPListenerConfig validates the HTTP listener configuration

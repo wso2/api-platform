@@ -31,6 +31,7 @@ import (
 	commonconstants "github.com/wso2/api-platform/common/constants"
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -52,6 +53,12 @@ type APIDeploymentParams struct {
 	DeployedAt    *time.Time      // Deployment timestamp from platform event (nil for gateway-api origin)
 	CorrelationID string          // Correlation ID for tracking
 	Logger        *slog.Logger    // Logger instance
+	Actor         string          // Authenticated user, recorded in the audit log
+}
+
+var auditResourceTypes = map[models.ArtifactKind]string{
+	models.KindRestApi:    "rest_api",
+	models.KindGraphQLApi: "graphql_api",
 }
 
 // APIDeploymentResult contains the result of API deployment
@@ -83,6 +90,11 @@ type APIDeploymentService struct {
 	eventHub        eventhub.EventHub
 	gatewayID       string
 	secretResolver  funcs.SecretResolver
+	auditService    *audit.AuditService
+}
+
+func (s *APIDeploymentService) SetAuditService(auditService *audit.AuditService) {
+	s.auditService = auditService
 }
 
 func (s *APIDeploymentService) validateArtifactConflicts(kind, currentID, displayName, version, handle string) error {
@@ -240,7 +252,7 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		handle = restConfig.Metadata.Name
 		kind = string(restConfig.Kind)
 		parsedConfig = restConfig
-		annotationArtifactID = annotationValue(restConfig.Metadata.Annotations, commonconstants.AnnotationArtifactID)
+		annotationArtifactID = AnnotationValue(restConfig.Metadata.Annotations, commonconstants.AnnotationArtifactID)
 	default:
 		if fn, ok := kindDeployParsers[resolvedKind]; ok {
 			var err error
@@ -373,8 +385,15 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 	if params.Context != nil && params.Context.Err() != nil {
 		return nil, params.Context.Err()
 	}
+	action := "CREATE"
+	if isUpdate {
+		action = "UPDATE"
+	}
 	affected, saveErr := s.saveOrUpdateConfig(storedCfg, params.Logger)
 	if saveErr != nil {
+		if resourceType, ok := auditResourceTypes[models.ArtifactKind(kind)]; ok {
+			s.auditService.Record(action, storedCfg.UUID, storedCfg.Handle, resourceType, audit.OutcomeFailed, params.Actor, params.CorrelationID)
+		}
 		return nil, saveErr
 	}
 
@@ -412,11 +431,10 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 			slog.String("correlation_id", params.CorrelationID))
 	}
 
-	action := "CREATE"
-	if isUpdate {
-		action = "UPDATE"
-	}
 	s.publishEvent(eventhub.EventTypeAPI, action, apiID, params.CorrelationID, params.Logger)
+	if resourceType, ok := auditResourceTypes[models.ArtifactKind(kind)]; ok {
+		s.auditService.Record(action, storedCfg.UUID, storedCfg.Handle, resourceType, audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
+	}
 
 	return &APIDeploymentResult{
 		StoredConfig: storedCfg,
@@ -727,8 +745,8 @@ func RegisterKindVhostSentinelResolver(goTypeName string, fn KindVhostSentinelRe
 	kindVhostSentinelResolvers[goTypeName] = fn
 }
 
-// annotationValue safely reads a single annotation key from a pointer-to-map.
-func annotationValue(annotations *map[string]string, key string) string {
+// AnnotationValue safely reads a single annotation key from a pointer-to-map.
+func AnnotationValue(annotations *map[string]string, key string) string {
 	if annotations == nil {
 		return ""
 	}

@@ -18,7 +18,7 @@
 
 // Package vault resolves the credentials that {{ secret "..." }} placeholders
 // name. A plain handle reads the gateway's encrypted database through the DB
-// adapter, exactly as before. A kv://<resolver>/<path>#<field> reference reads
+// adapter, exactly as before. A vault://<resolver>/<identifier>?field=<field> reference reads
 // an existing entry from a configured external store, such as an OpenBao KV v2
 // mount, and keeps the value in memory only.
 package vault
@@ -42,6 +42,11 @@ var (
 	// server-side failure. The same read may succeed later, so callers retry
 	// instead of treating the artifact as invalid.
 	ErrUnavailable = errors.New("secret store unavailable")
+	// ErrAuthRejected means the store rejected the gateway's credentials when
+	// it logged in: a wrong role, role ID, secret ID, JWT or auth mount. It is
+	// a configuration error, not an outage, so it does not wrap ErrUnavailable
+	// and callers report it instead of retrying.
+	ErrAuthRejected = errors.New("secret store rejected the gateway's credentials")
 )
 
 // Adapter is one backing store of the gateway vault.
@@ -90,42 +95,85 @@ func (v *Router) Resolve(reference string) (string, error) {
 	return v.Get(context.Background(), reference)
 }
 
-// Get parses reference and reads it from the owning adapter.
-func (v *Router) Get(ctx context.Context, reference string) (string, error) {
-	ref, err := ParseRef(reference)
+// RevisionAdapter supports change detection at the entry level across fields.
+type RevisionAdapter interface {
+	Adapter
+	GetWithRevision(context.Context, Ref) (value, revision string, err error)
+	Revision(context.Context, string) (string, error)
+}
+
+// Revision reads the current revision of a tracked external entry.
+func (v *Router) Revision(ctx context.Context, key string) (string, error) {
+	ref, err := ParseRef(key)
 	if err != nil {
 		return "", err
 	}
+	adapter, ok := v.resolvers[ref.Resolver].(RevisionAdapter)
+	if !ok {
+		return "", ErrResolverNotConfigured
+	}
+	return adapter.Revision(ctx, ref.Identifier)
+}
+
+// ResolveTracked returns an empty key for an immutable or untracked reference.
+func (v *Router) ResolveTracked(reference string) (value, key, revision string, err error) {
+	return v.GetTracked(context.Background(), reference)
+}
+
+// Get parses reference and reads it from the owning adapter.
+func (v *Router) Get(ctx context.Context, reference string) (string, error) {
+	value, _, _, err := v.GetTracked(ctx, reference)
+	return value, err
+}
+
+// GetTracked binds a tracked read to the caller's deadline.
+func (v *Router) GetTracked(ctx context.Context, reference string) (value, key, revision string, err error) {
+	ref, err := ParseRef(reference)
+	if err != nil {
+		return "", "", "", err
+	}
 	if !ref.IsExternal() {
 		if v.local == nil {
-			return "", errStoreNotConfigured
+			return "", "", "", errStoreNotConfigured
 		}
-		return v.local.Resolve(ref.Handle)
+		if local, ok := v.local.store.(interface {
+			ResolveWithRevision(string) (string, string, error)
+		}); ok {
+			value, revision, err = local.ResolveWithRevision(ref.Handle)
+		} else {
+			value, err = v.local.Resolve(ref.Handle)
+		}
+		return value, ref.Handle, revision, err
 	}
 
 	adapter, ok := v.resolvers[ref.Resolver]
 	if !ok {
-		return "", fmt.Errorf("%w: %q is not configured on this gateway", ErrResolverNotConfigured, ref.Resolver)
+		return "", "", "", fmt.Errorf("%w: %q is not configured on this gateway", ErrResolverNotConfigured, ref.Resolver)
 	}
-	value, err := adapter.Get(ctx, ref)
+	if tracked, ok := adapter.(RevisionAdapter); ok && ref.Version == "" {
+		value, revision, err = tracked.GetWithRevision(ctx, ref)
+		key = Ref{Resolver: ref.Resolver, Identifier: ref.Identifier}.String()
+	} else {
+		value, err = adapter.Get(ctx, ref)
+	}
 	if err != nil {
 		v.logger.Warn("Failed to read secret from external resolver",
 			slog.String("resolver", ref.Resolver),
 			slog.String("type", adapter.Type()),
-			slog.String("path", ref.Path),
+			slog.String("identifier", ref.Identifier),
 			slog.String("field", ref.Field),
-			slog.Int("version", ref.Version),
+			slog.String("version", ref.Version),
 			slog.Any("error", err),
 		)
-		return "", err
+		return "", "", "", err
 	}
 	v.logger.Debug("Resolved secret from external resolver",
 		slog.String("resolver", ref.Resolver),
 		slog.String("type", adapter.Type()),
-		slog.String("path", ref.Path),
-		slog.Int("version", ref.Version),
+		slog.String("identifier", ref.Identifier),
+		slog.String("version", ref.Version),
 	)
-	return value, nil
+	return value, key, revision, nil
 }
 
 // UpsertFromPlatform stores a control-plane secret in the local encrypted
