@@ -81,6 +81,7 @@ func (h *AgentHandler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		CorrelationID: middleware.GetCorrelationID(r),
 		Origin:        models.OriginGatewayAPI,
 		Logger:        log,
+		Actor:         actorFromRequest(r),
 	})
 	if err != nil {
 		log.Error("Failed to deploy agent configuration", slog.Any("error", err))
@@ -188,6 +189,7 @@ func (h *AgentHandler) UpdateAgent(w http.ResponseWriter, r *http.Request, id st
 		ContentType:   r.Header.Get("Content-Type"),
 		CorrelationID: middleware.GetCorrelationID(r),
 		Logger:        log,
+		Actor:         actorFromRequest(r),
 	})
 	if err != nil {
 		log.Error("Failed to update agent configuration", slog.Any("error", err))
@@ -223,6 +225,7 @@ func (h *AgentHandler) DeleteAgent(w http.ResponseWriter, r *http.Request, id st
 		Handle:        id,
 		CorrelationID: middleware.GetCorrelationID(r),
 		Logger:        log,
+		Actor:         actorFromRequest(r),
 	})
 	if err != nil {
 		metrics.APIOperationsTotal.WithLabelValues(operation, "error", metricsKindAgent).Inc()
@@ -322,6 +325,8 @@ func (s *APIServer) CreateAgentAPIKey(w http.ResponseWriter, r *http.Request, id
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: msgAgentNotFound})
 		} else if storage.IsConflictError(err) {
 			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: msgAgentAPIKeyConflict})
+		} else if errors.Is(err, utils.ErrInvalidAPIKeyValue) {
+			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
 		} else {
 			httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{Status: "error", Message: msgAgentAPIKeyCreateFailed})
 		}
@@ -449,6 +454,8 @@ func (s *APIServer) UpdateAgentAPIKey(w http.ResponseWriter, r *http.Request, id
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: msgAgentAPIKeyNotFound})
 		} else if storage.IsConflictError(err) {
 			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: msgAgentAPIKeyConflict})
+		} else if errors.Is(err, utils.ErrInvalidAPIKeyValue) {
+			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
 		} else {
 			httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{Status: "error", Message: msgAgentAPIKeyUpdateFailed})
 		}

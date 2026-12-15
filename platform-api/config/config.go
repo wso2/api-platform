@@ -100,7 +100,9 @@ type Logging struct {
 
 // Health holds configuration for platform-api's own health evaluation.
 type Health struct {
-	// CacheTTL is how long an evaluated health result is reused before it is re-evaluated.
+	// CacheTTL is the interval at which the health checks refresh in the background. Probes
+	// are answered from the latest result and never wait on a check; a result older than
+	// 2 x CacheTTL + the longest check timeout is reported as stalled.
 	CacheTTL time.Duration `koanf:"cache_ttl"`
 	// AllowedClients lists the IP addresses and CIDR ranges allowed to call the health
 	// endpoints. Empty, or "*" as the only entry, allows every client.
@@ -199,6 +201,7 @@ type Server struct {
 
 	Database             Database             `koanf:"database"`
 	Auth                 Auth                 `koanf:"auth"`
+	Audit                Audit                `koanf:"audit"`
 	Deployments          Deployments          `koanf:"deployments"`
 	Listeners            ServerListeners      `koanf:"server"`
 	Security             Security             `koanf:"security"`
@@ -1118,6 +1121,9 @@ func LoadConfig(configPaths ...string) (*Server, error) {
 		return nil, err
 	}
 	if err := validateWebhookConfig(&cfg.Webhook); err != nil {
+		return nil, err
+	}
+	if err := validateAuditConfig(&cfg.Audit); err != nil {
 		return nil, err
 	}
 	if err := validateMCPServerConfig(&cfg.MCPServer, &cfg.Auth); err != nil {

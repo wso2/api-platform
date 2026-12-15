@@ -1,17 +1,19 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
@@ -25,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +38,7 @@ import (
 	frameworkruntime "github.com/wso2/api-platform/tests/framework/core/runtime"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
 	"github.com/wso2/api-platform/tests/framework/core/util/retry"
+	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 	"github.com/wso2/api-platform/tests/framework/core/util/unique"
 	"github.com/wso2/api-platform/tests/framework/suites/cloud/setup/starter"
 )
@@ -137,8 +141,10 @@ type portalOutcome struct {
 type Starter struct {
 	starter *starter.Starter
 	client  *httpx.Client
-	suffix  string
-	log     *slog.Logger
+	// identityClient calls the Identity Platform, whose deploys outlast a default request.
+	identityClient *httpx.Client
+	suffix         string
+	log            *slog.Logger
 	// pollInterval is how often a gateway or portal that is being built is checked; zero selects
 	// the defaults.
 	pollInterval time.Duration
@@ -150,6 +156,8 @@ type Starter struct {
 	// gateways holds, for each project whose default gateway was prepared, that gateway.
 	gateways map[string]gatewayOutcome
 	portal   portalOutcome
+	// admin is the suite's portal administrator, or why there is none.
+	admin portalAdminState
 	// pipelines holds, for each project whose pipeline was checked, the pipeline and its promotion
 	// paths.
 	pipelines map[string]pipelineState
@@ -168,15 +176,18 @@ func NewStarter() (*Starter, error) {
 	}
 	log := slog.Default()
 	return &Starter{
-		starter:   starter.New(log),
-		client:    httpx.NewClient(httpx.Options{MaxRetries: 1}),
-		suffix:    strings.ToLower(generator.Suffix()),
-		log:       log,
-		gateways:  map[string]gatewayOutcome{},
-		pipelines: map[string]pipelineState{},
-		unmet:     map[precondition]error{},
-		failures:  map[precondition]error{},
-		skipped:   map[precondition]int{},
+		starter: starter.New(log),
+		client:  httpx.NewClient(httpx.Options{MaxRetries: 1}),
+		// A deploy to the Identity Platform answers once it is applied, which on an organisation
+		// with many pending changes takes longer than a request's default 30 seconds.
+		identityClient: httpx.NewClient(httpx.Options{Timeout: identityPlatformRequestTimeout, MaxRetries: 1}),
+		suffix:         strings.ToLower(generator.Suffix()),
+		log:            log,
+		gateways:       map[string]gatewayOutcome{},
+		pipelines:      map[string]pipelineState{},
+		unmet:          map[precondition]error{},
+		failures:       map[precondition]error{},
+		skipped:        map[precondition]int{},
 	}, nil
 }
 
@@ -246,9 +257,9 @@ func (s *Starter) CheckProjects(ctx context.Context) {
 
 // StartAt is Start for the platform API endpoint given as a URL, for a caller that has no topology.
 func (s *Starter) StartAt(_ context.Context, base string) error {
-	token := strings.TrimSpace(os.Getenv(cloudConsoleAccessTokenEnv))
-	if token == "" {
-		return fmt.Errorf("cloud run starter: environment variable %s is required to prepare the organisation", cloudConsoleAccessTokenEnv)
+	token, err := consoleToken()
+	if err != nil {
+		return fmt.Errorf("cloud run starter: preparing the organisation: %w", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -260,8 +271,67 @@ func (s *Starter) StartAt(_ context.Context, base string) error {
 // needs nothing of the organisation, or whose needs are met, is left alone.
 func (s *Starter) Register(sc *godog.ScenarioContext) {
 	sc.Before(func(ctx context.Context, scenario *godog.Scenario) (context.Context, error) {
-		return ctx, s.checkScenario(ctx, scenario.Name, needsOfScenario(scenario))
+		needs := needsOfScenario(scenario)
+		if err := s.checkScenario(ctx, scenario.Name, needs); err != nil {
+			return ctx, err
+		}
+		if slices.Contains(needs, preAPIPortal) {
+			if err := s.handPreparedPortal(ctx); err != nil {
+				return ctx, err
+			}
+		}
+		if slices.Contains(needs, prePortalAdmin) {
+			return ctx, s.handPortalAdmin(ctx)
+		}
+		return ctx, nil
 	})
+}
+
+// handPreparedPortal gives a scenario that asks for the managed API Portal the one the starter
+// prepared, so the scenario acts on that portal and never on another the organisation lists later.
+func (s *Starter) handPreparedPortal(ctx context.Context) error {
+	s.mu.Lock()
+	id := s.portal.ID
+	s.mu.Unlock()
+	if id == "" {
+		return errors.New("cloud run starter: the managed API Portal precondition was met, but no portal was kept")
+	}
+	return tcontext.Set(ctx, keyPreparedPortalID, id)
+}
+
+// handPortalAdmin gives a scenario that asks for it the portal administrator the starter made, so
+// it can sign in as the administrator. The password stays in the scenario's context and is never
+// published or reported.
+func (s *Starter) handPortalAdmin(ctx context.Context) error {
+	s.mu.Lock()
+	admin := s.admin.admin
+	s.mu.Unlock()
+	if admin.username == "" || admin.password == "" {
+		return errors.New("cloud run starter: the portal administrator precondition was met, but no administrator was kept")
+	}
+	if err := tcontext.Set(ctx, keyPortalAdminUsername, admin.username); err != nil {
+		return err
+	}
+	return tcontext.Set(ctx, keyPortalAdminPassword, admin.password)
+}
+
+// checkPortalAdmin reports whether the starter made the portal administrator when it prepared the
+// portal. Without an Identity Platform token there is none to make, and the scenarios that need one
+// are skipped; with a token, a failure to make it fails the run.
+func (s *Starter) checkPortalAdmin() error {
+	s.mu.Lock()
+	state := s.admin
+	s.mu.Unlock()
+	switch {
+	case state.browser != nil:
+		return nil
+	case state.unavailable == nil:
+		return errors.New("the managed API Portal was not prepared, so no portal administrator was made")
+	case strings.TrimSpace(os.Getenv(cloudIAMAccessTokenEnv)) == "" && strings.TrimSpace(os.Getenv(cloudIAMAccessTokenFileEnv)) == "":
+		return unavailable("no %s or %s to make the portal administrator with", cloudIAMAccessTokenEnv, cloudIAMAccessTokenFileEnv)
+	default:
+		return fmt.Errorf("making the portal administrator: %w", state.unavailable)
+	}
 }
 
 // checkScenario makes sure the preconditions a scenario needs are met, and returns godog.ErrSkip
@@ -381,6 +451,18 @@ func (s *Starter) Report() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var lines []string
+	switch {
+	case s.admin.unavailable != nil:
+		lines = append(lines, fmt.Sprintf("the portal administrator was not made, so the portal's leftovers were not removed: %v", s.admin.unavailable))
+	case s.admin.browser != nil:
+		for i, sweep := range s.admin.sweeps {
+			when := "at the start"
+			if i > 0 {
+				when = "at the end"
+			}
+			lines = append(lines, fmt.Sprintf("portal administrator %s on %s swept the portal %s: %s", s.admin.admin.username, s.admin.environment, when, sweep))
+		}
+	}
 	for _, need := range allPreconditions {
 		if err := s.unmet[need]; err != nil {
 			lines = append(lines, fmt.Sprintf("%s is not met, %d scenario(s) skipped: %v", need, s.skipped[need], err))
@@ -415,7 +497,7 @@ func (s *Starter) prepareGateway(ctx context.Context, platform organisationAPI, 
 // preparePortal leaves the organisation with an active managed API Portal. A portal the starter
 // built and could not make active is removed.
 func (s *Starter) preparePortal(ctx context.Context, platform organisationAPI) error {
-	outcome, err := ensureDefaultPortal(ctx, platform, s.portalName(), s.log)
+	outcome, err := ensureDefaultPortal(ctx, platform, s.portalName(), strings.TrimSpace(os.Getenv(cloudAPIPortalPinEnv)), s.log)
 	if err != nil {
 		if outcome.Created {
 			err = s.removeCreated(ctx, platform, "managed API Portal", managedPortalsCollection, outcome.ID, err)
@@ -425,7 +507,96 @@ func (s *Starter) preparePortal(ctx context.Context, platform organisationAPI) e
 	s.mu.Lock()
 	s.portal = outcome
 	s.mu.Unlock()
+	s.preparePortalAdmin(ctx, platform, outcome.ID)
 	return nil
+}
+
+// portalAdminState is the suite's administrator of the shared portal, signed in, and what its sweeps
+// removed; or why the starter made none.
+type portalAdminState struct {
+	browser     *portalBrowser
+	admin       portalAdmin
+	portal      *url.URL
+	platform    organisationAPI
+	environment string
+	sweeps      []portalSweep
+	unavailable error
+}
+
+// preparePortalAdmin makes the suite's portal administrator, signs it in and sweeps the leftovers of
+// every run from the shared portal. It never fails the portal precondition: without an
+// administrator the scenarios still run, the leftovers stay, and Report says why.
+func (s *Starter) preparePortalAdmin(ctx context.Context, platform organisationAPI, portalID string) {
+	state := portalAdminState{platform: platform}
+	state.unavailable = s.makePortalAdmin(ctx, platform, portalID, &state)
+	if state.unavailable != nil {
+		s.log.Warn("the portal administrator was not made; leftovers in the portal stay", "portal", portalID, "reason", state.unavailable)
+	}
+	s.mu.Lock()
+	s.admin = state
+	s.mu.Unlock()
+}
+
+func (s *Starter) makePortalAdmin(ctx context.Context, platform organisationAPI, portalID string, state *portalAdminState) error {
+	identity, err := identityPlatformFromEnv(s.identityClient)
+	if err != nil {
+		return err
+	}
+	identity.pollInterval = s.pollInterval
+	portal, environment, err := readPortalRecord(ctx, platform, portalID)
+	if err != nil {
+		return err
+	}
+	admin, err := ensurePortalAdmin(ctx, identity, environment, s.log)
+	if err != nil {
+		return err
+	}
+	browser, err := signInAs(ctx, s.client, portal, admin.username, admin.password)
+	if err != nil {
+		return err
+	}
+	state.browser, state.admin, state.portal, state.environment = browser, admin, portal, environment
+	sweep, err := sweepPortal(ctx, browser, platformHoldsAPI(platform), sweepScope{now: time.Now()})
+	state.sweeps = append(state.sweeps, sweep)
+	if err != nil {
+		s.log.Warn("the portal sweep at the start stopped; the one at the end tries again", "portal", portalID, "reason", err)
+	}
+	s.log.Info("swept the portal's leftovers of every run", "portal", portalID, "result", sweep.String())
+	return nil
+}
+
+// SweepPortal removes the leftovers of every run from the shared portal with the administrator the
+// starter made, signing it in again when the portal no longer takes its session. ownedByRun says
+// which synthetic names this run made; their plans go whatever their age. It does nothing when the
+// starter made no administrator, and returns what it removed.
+func (s *Starter) SweepPortal(ctx context.Context, ownedByRun func(id string) bool) ([]string, error) {
+	s.mu.Lock()
+	state := s.admin
+	s.mu.Unlock()
+	if state.browser == nil {
+		return nil, nil
+	}
+	scope := sweepScope{ownedByRun: ownedByRun, now: time.Now()}
+	sweep, err := sweepPortal(ctx, state.browser, platformHoldsAPI(state.platform), scope)
+	if errors.Is(err, errPortalSessionEnded) {
+		browser, signErr := signInAs(ctx, s.client, state.portal, state.admin.username, state.admin.password)
+		if signErr != nil {
+			err = fmt.Errorf("signing the portal administrator in again: %w", signErr)
+		} else {
+			state.browser = browser
+			var again portalSweep
+			again, err = sweepPortal(ctx, browser, platformHoldsAPI(state.platform), scope)
+			sweep = sweep.merge(again)
+		}
+	}
+	s.mu.Lock()
+	s.admin.browser = state.browser
+	s.admin.sweeps = append(s.admin.sweeps, sweep)
+	s.mu.Unlock()
+	if err == nil && (len(sweep.inUse) > 0 || len(sweep.failed) > 0) {
+		err = fmt.Errorf("kept in use: %s; failed: %s", strings.Join(sweep.inUse, ", "), strings.Join(sweep.failed, ", "))
+	}
+	return sweep.removed, err
 }
 
 // removeCreated deletes a resource the starter created and could not make ready, and returns the
@@ -457,7 +628,7 @@ func (p organisationAPI) do(ctx context.Context, method, path string, body []byt
 		Method: method,
 		URL:    cloudAPIURL(p.base, path),
 		Headers: map[string]string{
-			"Authorization": "Bearer " + p.token,
+			"Authorization": "Bearer " + liveConsoleToken(p.token),
 			"Content-Type":  "application/json",
 		},
 		Body: body,
@@ -633,11 +804,12 @@ func awaitGatewayActive(ctx context.Context, platform organisationAPI, id string
 		"waiting for gateway "+id+" to become active")
 }
 
-// ensureDefaultPortal leaves the organisation with a managed API Portal that is active. A portal
-// that is still being built is waited for rather than duplicated; only when the organisation has
-// none that is active or being built is one created. The outcome names a portal the starter
-// created even when it did not become active, so the caller can remove it.
-func ensureDefaultPortal(ctx context.Context, platform organisationAPI, name string, log *slog.Logger) (portalOutcome, error) {
+// ensureDefaultPortal leaves the organisation with the suite's managed API Portal (see suitePortal)
+// active. A portal that is still being built is waited for rather than duplicated, and one in any
+// other state fails the run rather than being passed over for another portal; only when the
+// organisation has no portal the suite could use is one created. The outcome names a portal the
+// starter created even when it did not become active, so the caller can remove it.
+func ensureDefaultPortal(ctx context.Context, platform organisationAPI, name, pin string, log *slog.Logger) (portalOutcome, error) {
 	items, err := listCollection(ctx, platform.client, platform.base, platform.token, managedPortalsCollection)
 	if errors.Is(err, errCollectionNotServed) {
 		return portalOutcome{}, unavailable("the platform does not serve managed API Portals")
@@ -646,23 +818,22 @@ func ensureDefaultPortal(ctx context.Context, platform organisationAPI, name str
 		return portalOutcome{}, fmt.Errorf("listing the managed API Portals: %w", err)
 	}
 
-	var building []string
-	for _, item := range items {
+	item, found, err := suitePortal(items, pin)
+	if err != nil {
+		return portalOutcome{}, err
+	}
+	if found {
 		id, _ := item["id"].(string)
-		if id == "" {
-			continue
-		}
 		switch status, _ := item["status"].(string); status {
 		case portalStatusActive:
 			log.Info("the organisation already has a managed API Portal; leaving it as it is", "portal", id)
 			return portalOutcome{ID: id}, nil
 		case portalStatusPending:
-			building = append(building, id)
+			log.Info("waiting for a managed API Portal that is still being built", "portal", id)
+			return portalOutcome{ID: id}, awaitPortalActive(ctx, platform, id)
+		default:
+			return portalOutcome{}, fmt.Errorf("managed API Portal %q is %s, not active, and the suite uses no other portal", id, status)
 		}
-	}
-	if len(building) > 0 {
-		log.Info("waiting for a managed API Portal that is still being built", "portal", building[0])
-		return portalOutcome{ID: building[0]}, awaitPortalActive(ctx, platform, building[0])
 	}
 
 	if !starterCreatesPortal {

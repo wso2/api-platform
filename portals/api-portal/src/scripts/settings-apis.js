@@ -246,8 +246,10 @@
       namesOrObjs.forEach(function(item) {
         var name = typeof item === 'string' ? item : (item.planName || item.displayName || '');
         if (!name) return;
-        var pol = allPolicies.find(function(p){ return p.planName === name || p.displayName === name; });
-        policyChips.push(pol || { planName: name, displayName: name, description: '' });
+        // Plans are identified by planName (the plan id), never by display name: display names
+        // are not unique.
+        var pol = allPolicies.find(function(p){ return p.planName === name; });
+        policyChips.push(pol || { planName: name, displayName: (typeof item === 'object' && item.displayName) || name, description: '' });
       });
     }
     renderPolicyChips();

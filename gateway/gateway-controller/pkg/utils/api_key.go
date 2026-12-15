@@ -34,6 +34,7 @@ import (
 
 	"github.com/wso2/api-platform/common/apikey"
 	"github.com/wso2/api-platform/common/eventhub"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 
 	commonmodels "github.com/wso2/api-platform/common/models"
@@ -48,9 +49,12 @@ import (
 // fault. createAPIKeyFromRequest, updateAPIKeyFromRequest, and regenerateAPIKey wrap one of
 // these into every expiry-validation error they return (via fmt.Errorf's %w), so handlers can
 // map them to 400 with errors.Is instead of falling through to a generic 500.
+// ErrInvalidAPIKeyValue does the same for a caller-supplied key value outside the configured
+// length (ValidateAPIKeyValue).
 var (
 	ErrAPIKeyExpirationInPast          = errors.New("API key expiration time must be in the future")
 	ErrUnsupportedAPIKeyExpirationUnit = errors.New("unsupported expiration unit")
+	ErrInvalidAPIKeyValue              = errors.New("invalid API key value")
 )
 
 // APIKeyCreationParams contains parameters for API key creation operations.
@@ -186,6 +190,11 @@ type APIKeyService struct {
 	apiKeyConfig *config.APIKeyConfig // Configuration for API keys
 	eventHub     eventhub.EventHub
 	gatewayID    string
+	auditService *audit.AuditService
+}
+
+func (s *APIKeyService) SetAuditService(auditService *audit.AuditService) {
+	s.auditService = auditService
 }
 
 // NewAPIKeyService creates a new API key generation service
@@ -306,6 +315,23 @@ func (s *APIKeyService) CreateAPIKey(params APIKeyCreationParams) (*APIKeyCreati
 		return nil, fmt.Errorf("failed to retrieve API configuration for handle '%s': %w", params.Handle, err)
 	}
 
+	// A provider with `exposure: none` serves no route, so a key issued for it
+	// would authenticate nothing. Callers reach such a provider through the model
+	// endpoint, with a key issued for that.
+	if provider, ok := config.SourceConfiguration.(api.LLMProviderConfiguration); ok && !models.IsLLMProviderExposed(provider.Spec) {
+		return nil, conflictf("LLM provider '%s' has exposure 'none' and serves no route, so it issues no API keys",
+			params.Handle)
+	}
+
+	// A Model key is checked by api-key-auth on the endpoints serving the Model.
+	// Issuing one where no endpoint would check it is refused: the key would read
+	// as working and authenticate nothing.
+	if config.Kind == models.KindModel {
+		if err := s.ensureModelKeyCheckable(config); err != nil {
+			return nil, err
+		}
+	}
+
 	// Check API key limit enforcement
 	if err := s.enforceAPIKeyLimit(config.UUID, user.UserID, logger); err != nil {
 		logger.Warn("API key generation limit exceeded",
@@ -351,6 +377,7 @@ func (s *APIKeyService) CreateAPIKey(params APIKeyCreationParams) (*APIKeyCreati
 				logger.Error("Failed to save API key after retry",
 					slog.String("operation", operationType+"_key"),
 					slog.Any("error", err))
+				s.auditService.Record("CREATE", apiKey.UUID, apiKey.Name, "api_key", audit.OutcomeFailed, user.UserID, params.CorrelationID)
 				return nil, fmt.Errorf("failed to save API key after retry: %w", err)
 			}
 			result.IsRetry = true
@@ -358,6 +385,7 @@ func (s *APIKeyService) CreateAPIKey(params APIKeyCreationParams) (*APIKeyCreati
 			logger.Error("Failed to save API key to database",
 				slog.String("operation", operationType+"_key"),
 				slog.Any("error", err))
+			s.auditService.Record("CREATE", apiKey.UUID, apiKey.Name, "api_key", audit.OutcomeFailed, user.UserID, params.CorrelationID)
 			return nil, fmt.Errorf("failed to save API key to database: %w", err)
 		}
 	}
@@ -367,6 +395,7 @@ func (s *APIKeyService) CreateAPIKey(params APIKeyCreationParams) (*APIKeyCreati
 
 	apiId := config.UUID
 	s.publishAPIKeyEvent("CREATE", apiId, apiKey.UUID, params.CorrelationID, logger)
+	s.auditService.Record("CREATE", apiKey.UUID, apiKey.Name, "api_key", audit.OutcomeSucceeded, user.UserID, params.CorrelationID)
 
 	// Build response following the generated schema
 	result.Response = s.buildAPIKeyResponse(apiKey, params.Handle, plainAPIKey, isExternalKeyInjection)
@@ -377,6 +406,34 @@ func (s *APIKeyService) CreateAPIKey(params APIKeyCreationParams) (*APIKeyCreati
 		slog.Bool("is_retry", result.IsRetry))
 
 	return result, nil
+}
+
+// ensureModelKeyCheckable refuses a key for a Model none of whose existing
+// endpoints authenticates with api-key-auth.
+func (s *APIKeyService) ensureModelKeyCheckable(cfg *models.StoredConfig) error {
+	model, ok := cfg.SourceConfiguration.(api.ModelConfiguration)
+	if !ok {
+		return nil
+	}
+	handles := models.ModelEndpointHandles(model.Spec)
+	for _, handle := range handles {
+		endpoint, err := s.db.GetConfigByKindAndHandle(models.KindModelEndpoint, handle)
+		if err != nil || endpoint == nil {
+			continue
+		}
+		ep, ok := endpoint.SourceConfiguration.(api.ModelEndpointConfiguration)
+		if !ok || ep.Spec.Policies == nil {
+			continue
+		}
+		for _, p := range *ep.Spec.Policies {
+			if p.Name == constants.API_KEY_AUTH_POLICY_NAME {
+				return nil
+			}
+		}
+	}
+	return conflictf("Model '%s' is served on no model endpoint that authenticates with %s (spec.endpoints: %s), "+
+		"so a key issued for it would authenticate nothing", cfg.Handle, constants.API_KEY_AUTH_POLICY_NAME,
+		strings.Join(handles, ", "))
 }
 
 // extractConfigDisplayNameVersion extracts DisplayName and Version from the stored configuration
@@ -401,6 +458,18 @@ func extractConfigDisplayNameVersion(kind string, configuration any) (string, st
 			return "", "", fmt.Errorf("configuration is not a LLMProviderConfiguration (kind: %s)", kind)
 		}
 		return providerCfg.Spec.DisplayName, providerCfg.Spec.Version, nil
+	case models.KindModelEndpoint:
+		endpointCfg, ok := configuration.(api.ModelEndpointConfiguration)
+		if !ok {
+			return "", "", fmt.Errorf("configuration is not a ModelEndpointConfiguration (kind: %s)", kind)
+		}
+		return endpointCfg.Spec.DisplayName, endpointCfg.Spec.Version, nil
+	case models.KindModel:
+		modelCfg, ok := configuration.(api.ModelConfiguration)
+		if !ok {
+			return "", "", fmt.Errorf("configuration is not a ModelConfiguration (kind: %s)", kind)
+		}
+		return modelCfg.Spec.DisplayName, modelCfg.Spec.Version, nil
 	default:
 		if fn, ok := kindDisplayNameVersionExtractors[kind]; ok {
 			return fn(configuration)
@@ -521,11 +590,13 @@ func (s *APIKeyService) RevokeAPIKey(params APIKeyRevocationParams) (*APIKeyRevo
 		if err := s.db.UpdateAPIKey(apiKey); err != nil {
 			logger.Error("Failed to update API key status in database",
 				slog.Any("error", err))
+			s.auditService.Record("REVOKE", apiKey.UUID, apiKey.Name, "api_key", audit.OutcomeFailed, user.UserID, params.CorrelationID)
 			return nil, fmt.Errorf("failed to revoke API key: %w", err)
 		}
 
 		apiId := config.UUID
 		s.publishAPIKeyEvent("DELETE", apiId, apiKey.UUID, params.CorrelationID, logger)
+		s.auditService.Record("REVOKE", apiKey.UUID, apiKey.Name, "api_key", audit.OutcomeSucceeded, user.UserID, params.CorrelationID)
 		// Remove the API key from database (complete removal)
 		// Note: This is cleanup only - the revocation is already complete
 		if err := s.db.RemoveAPIKeyAPIAndName(config.UUID, apiKey.Name); err != nil {
@@ -679,11 +750,13 @@ func (s *APIKeyService) UpdateAPIKey(params APIKeyUpdateParams) (*APIKeyUpdateRe
 	if err := s.db.UpdateAPIKey(updatedKey); err != nil {
 		logger.Error("Failed to update API key in database",
 			slog.Any("error", err))
+		s.auditService.Record("UPDATE", updatedKey.UUID, updatedKey.Name, "api_key", audit.OutcomeFailed, user.UserID, params.CorrelationID)
 		return nil, fmt.Errorf("failed to update API key in database: %w", err)
 	}
 
 	apiId := config.UUID
 	s.publishAPIKeyEvent("UPDATE", apiId, updatedKey.UUID, params.CorrelationID, logger)
+	s.auditService.Record("UPDATE", updatedKey.UUID, updatedKey.Name, "api_key", audit.OutcomeSucceeded, user.UserID, params.CorrelationID)
 
 	// Build response
 	// If API key was updated, use the new masked value; otherwise use existing
@@ -835,6 +908,7 @@ func (s *APIKeyService) RegenerateAPIKey(params APIKeyRegenerationParams) (*APIK
 				logger.Error("Failed to save regenerated API key after retry",
 					slog.Any("error", err),
 					slog.String("correlation_id", params.CorrelationID))
+				s.auditService.Record("UPDATE", regeneratedKey.UUID, regeneratedKey.Name, "api_key", audit.OutcomeFailed, user.UserID, params.CorrelationID)
 				return nil, fmt.Errorf("failed to save regenerated API key after retry: %w", err)
 			}
 
@@ -844,6 +918,7 @@ func (s *APIKeyService) RegenerateAPIKey(params APIKeyRegenerationParams) (*APIK
 				slog.Any("error", err),
 				slog.String("handle", params.Handle),
 				slog.String("correlation_id", params.CorrelationID))
+			s.auditService.Record("UPDATE", regeneratedKey.UUID, regeneratedKey.Name, "api_key", audit.OutcomeFailed, user.UserID, params.CorrelationID)
 			return nil, fmt.Errorf("failed to save regenerated API key to database: %w", err)
 		}
 	}
@@ -854,6 +929,7 @@ func (s *APIKeyService) RegenerateAPIKey(params APIKeyRegenerationParams) (*APIK
 
 	apiId := config.UUID
 	s.publishAPIKeyEvent("UPDATE", apiId, regeneratedKey.UUID, params.CorrelationID, logger)
+	s.auditService.Record("UPDATE", regeneratedKey.UUID, regeneratedKey.Name, "api_key", audit.OutcomeSucceeded, user.UserID, params.CorrelationID)
 
 	// Build and return the response
 	result.Response = s.buildAPIKeyResponse(regeneratedKey, params.Handle, plainAPIKey, false)
@@ -997,6 +1073,9 @@ func (s *APIKeyService) createAPIKeyFromRequest(handle string, request *api.APIK
 	if request.ApiKey != nil && strings.TrimSpace(*request.ApiKey) != "" {
 		// External key injection via REST API: plain-text key provided, hash it before storage
 		plainAPIKeyValue = strings.TrimSpace(*request.ApiKey)
+		if err := s.ValidateAPIKeyValue(plainAPIKeyValue); err != nil {
+			return nil, err
+		}
 		hashedAPIKeyValue, err = s.hashAPIKey(plainAPIKeyValue)
 		if err != nil {
 			return nil, fmt.Errorf("failed to hash API key: %w", err)
@@ -1210,6 +1289,9 @@ func (s *APIKeyService) updateAPIKeyFromRequest(existingKey *models.APIKey, requ
 	if request.ApiKey != nil && strings.TrimSpace(*request.ApiKey) != "" {
 		// Plain-text key from REST API: hash it before storage
 		plainKey := strings.TrimSpace(*request.ApiKey)
+		if err := s.ValidateAPIKeyValue(plainKey); err != nil {
+			return nil, err
+		}
 		hashedAPIKeyValue, err = s.hashAPIKey(plainKey)
 		if err != nil {
 			return nil, fmt.Errorf("failed to hash API key: %w", err)

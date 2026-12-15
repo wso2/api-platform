@@ -182,3 +182,5 @@ curl -k -X DELETE "https://localhost:9543/api-portal/api/v0.9/subscription-plans
 
 When you [publish an API](../publish-apis/publishing-apis.md), specify which subscription plans are available for it in the `spec.subscriptionPlans` list. Developers see these plans when they subscribe. If no plans are specified, the API is accessible without a subscription plan.
 
+Entries in `spec.subscriptionPlans` are plan **IDs**, not display names. The ID of each plan is shown in the **ID** column of the Subscription Plans page and returned by `GET /subscription-plans`. When you add a plan in the portal, the **ID** field is suggested from the plan name (for example `Gold Plan` becomes `gold-plan`); you can edit it (up to 40 characters), or clear it to have the portal generate a UUID. An ID can't be changed after the plan is created. The built-in plans use their name as the ID (for example `Gold`). If an API references a plan ID that does not exist, publishing fails with a `400` error that lists every unknown plan ID.
+

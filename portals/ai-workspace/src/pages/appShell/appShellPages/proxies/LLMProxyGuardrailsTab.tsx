@@ -69,6 +69,7 @@ import type {
   ParameterValues,
 } from '../../PolicyParameterEditor/types';
 import type { PolicyHubPolicy } from '../../../../utils/types';
+import { toMajorVersionLabel } from '../../../../utils/policyCompatibility';
 import { parsePolicyYaml } from '../../PolicyParameterEditor/yamlParser';
 import { FormattedMessage } from 'react-intl';
 import ErrorAlert from '../../../../Components/common/ErrorAlert';
@@ -1528,7 +1529,7 @@ export default function LLMProxyGuardrailsTab() {
                                           />
                                         )}
                                         <Chip
-                                          label={guardrail.version || 'v0'}
+                                          label={toMajorVersionLabel(guardrail.version)}
                                           size="small"
                                           variant="outlined"
                                           color="default"
@@ -1556,7 +1557,8 @@ export default function LLMProxyGuardrailsTab() {
                           )}
                         </Box>
                         <Typography variant="caption" color="text.secondary">
-                          {selectedGuardrailPolicy?.version}
+                          {selectedGuardrailPolicy?.version &&
+                            toMajorVersionLabel(selectedGuardrailPolicy.version)}
                         </Typography>
                       </Box>
                       <Card>

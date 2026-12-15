@@ -312,6 +312,9 @@ All settings live under `[platform_api]` / `[platform_api.*]`. The main sections
 |---|---|
 | `[platform_api]` | resource paths |
 | `[platform_api.logging]` | `level`, `format` |
+| `[platform_api.audit]` | `enabled` (default `false`): `true` records audit events in the `audit` table; `false` records nothing. `mask_sensitive_fields` (default `false`): `true` writes `****` instead of the sensitive fields (the user who made the change) in the output lines; the table is unchanged. `outputs` (default `[]`): also write each record as a JSON line tagged `"logType":"audit"` to any of `"stdout"`, `"file"` and `"http"`; an output that cannot be built fails startup, and a failed write never fails the request |
+| `[platform_api.audit.file]` | `path` (absolute, required for `"file"`; created `0600` in a `0700` directory), `max_size_mb` (default `100`; the live file is renamed to `<path>.1` at this size, `0` disables rotation). One writer per file: give each replica its own volume |
+| `[platform_api.audit.http]` | `endpoint` (required for `"http"`; `https://` unless `allow_insecure_transport`), `content_type` (default `application/x-ndjson`; Fluent Bit's http input needs `application/json`), batching (`batch_max_events`, `batch_max_bytes`, `flush_interval`), `queue_capacity`, `request_timeout`, `max_retries`, `retry_backoff`; `.auth` (`type` = `none`/`bearer`/`basic`/`header` with its sub-table) and `.tls` (`ca_file`, `cert_file`, `key_file`, `insecure_skip_verify`). Records go as NDJSON from an in-memory queue, so a long receiver outage loses records from this output; the table keeps them. Under Helm, set these through `configToml` and supply credentials with `{{ env }}` / `{{ file }}`, since `configToml` lands in a ConfigMap |
 | `[platform_api.security]` | `encryption_key` (**required** — at-rest AES-256 key, 32 bytes as hex or base64, never auto-generated) |
 | `[platform_api.security.api_key]` | `hashing_algorithms` accepted for API key verification |
 | `[platform_api.database]` | `driver` (`sqlite3` / `postgres` / `sqlserver`), connection fields, pool sizing |
@@ -473,8 +476,10 @@ kind under `kinds/`, every gateway version literal in `gwversion/versions.go`, a
 This covers the LTS gateway releases `1.0.0`, `1.1.0` and `1.2.0`, which use semver. STS releases
 are named after their release date (e.g. `2026.05.13`) and do not share the LTS version line, so
 they are not compared against LTS releases: a gateway reporting a date is treated as a current build
-and receives artifacts unchanged, as before. Per-channel handling is tracked in
-[#3681](https://github.com/wso2/api-platform/issues/3681).
+and receives artifacts unchanged, as before. The event gateway is a separate product on its own
+`0.x` line (`event-gateway/VERSION`) and reports that version through the same manifest field, so it
+is not compared either — a `0.x` is a different line, not an early `1.x`. Per-channel handling is
+tracked in [#3681](https://github.com/wso2/api-platform/issues/3681).
 
 | Gateway release | What changes for it |
 |---|---|

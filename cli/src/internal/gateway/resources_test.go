@@ -36,6 +36,7 @@ func TestGetResourceHandler_KnownKinds(t *testing.T) {
 		{ResourceKindLLMProvider, utils.GatewayLLMProvidersPath, utils.GatewayLLMProviderByIDPath},
 		{ResourceKindLLMProxy, utils.GatewayLLMProxiesPath, utils.GatewayLLMProxyByIDPath},
 		{ResourceKindGraphQLAPI, utils.GatewayGraphQLAPIsPath, utils.GatewayGraphQLAPIByIDPath},
+		{ResourceKindBudget, utils.GatewayBudgetsPath, utils.GatewayBudgetByIDPath},
 	}
 
 	for _, tt := range tests {
