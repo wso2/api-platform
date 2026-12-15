@@ -150,5 +150,5 @@ Fix compile/test failures. Then report: which operations were ADDED/MODIFIED/REM
 - **Never invent an endpoint.** Every path/verb/parameter a command uses must exist in the spec diff or the current spec. If the spec is ambiguous, read the operation's schema in the spec file rather than guessing.
 - **Match the family's conventions exactly** — the gateway, devportal, and ai-workspace families differ in client construction, path handling (constants vs `OrgScopedPath` vs query-param scoping), verb vocabulary (`create` vs `push`), auth flags, and error wrapping. Copy the closest existing sibling command; don't blend patterns across families.
 - **Treat CLI removals/renames as breaking.** Confirm before removing or renaming a command, flag, or its short form.
-- **Keep the license header** — every Go file starts with the Apache-2.0 WSO2 header block (copy it from any sibling file).
+- **Keep the license header** — every new or modified Go file starts with the Apache-2.0 Choreo Labs header block (copy it from a sibling file that already has it; see the reference for the year).
 - Prefer editing a sibling-derived copy over authoring from scratch; the templates in the reference are a fallback, the real source of truth is the existing commands in the same group.
