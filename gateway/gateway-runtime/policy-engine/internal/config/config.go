@@ -41,6 +41,7 @@ import (
 	"github.com/wso2/api-platform/common/collector"
 	"github.com/wso2/api-platform/common/configcompat"
 	"github.com/wso2/api-platform/common/configinterpolate"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 )
 
 const (
@@ -111,6 +112,11 @@ type Config struct {
 	TrafficLogging       TrafficLoggingConfig   `koanf:"traffic_logging"`
 	TracingConfig        TracingConfig          `koanf:"tracing"`
 	Signing              SigningConfig          `koanf:"signing"`
+	// Redis is [redis]: the Redis (or Valkey) the engine and the gateway-controller share, with
+	// the same settings as the controller's. The shared counters any policy can use
+	// (sdk/core/counters) are synced with it when it is enabled, and otherwise through the
+	// gateway-controller.
+	Redis counterstore.Config `koanf:"redis"`
 }
 
 // CollectorConfig holds the data-collection ("collector") configuration. The
@@ -608,6 +614,8 @@ type PolicyEngine struct {
 	Health         HealthConfig         `koanf:"health"`
 	PythonExecutor PythonExecutorConfig `koanf:"python_executor"`
 	FaultPolicies  FaultPoliciesConfig  `koanf:"fault_policies"`
+	// LLMErrors is [policy_engine.llm_errors].
+	LLMErrors LLMErrorsConfig `koanf:"llm_errors"`
 	// HTTPClient configures the single shared outbound *http.Client built once at
 	// startup (see cmd/policy-engine/main.go) and injected into every policy
 	// instance via PolicyMetadata.SharedHTTPClient — see HTTPClientConfig's doc
@@ -682,6 +690,15 @@ type FaultPoliciesConfig struct {
 	//
 	// A failure is recognised by its status alone (>= 400).
 	HandleUpstreamFaults bool `koanf:"handle_upstream_faults"`
+}
+
+// LLMErrorsConfig is [policy_engine.llm_errors]: how gateway-produced errors on LlmProvider and
+// LlmProxy routes reach the client. Separate from fault_policies, which decides what reaches the
+// fault policies rather than what the client receives.
+type LLMErrorsConfig struct {
+	// EnableOpenAIFormat renders gateway-produced errors on LLM APIs in the OpenAI envelope.
+	// True by default (see defaultConfig); false sends errors as produced.
+	EnableOpenAIFormat bool `koanf:"enable_openai_format"`
 }
 
 // BodyConfig holds body-processing limits for one direction
@@ -1352,6 +1369,7 @@ func defaultCorrelationStoreConfig() CorrelationStoreConfig {
 func defaultConfig() *Config {
 	return &Config{
 		PolicyEngine: PolicyEngine{
+			LLMErrors: LLMErrorsConfig{EnableOpenAIFormat: true},
 			Server: ServerConfig{
 				Mode:        "",
 				ExtProcPort: 9001,
@@ -1481,6 +1499,7 @@ func defaultConfig() *Config {
 			ExcludeFields:   []string{},
 			Properties:      map[string]string{},
 		},
+		Redis: counterstore.DefaultConfig(),
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
 			EnabledPublishers: []string{"moesif"},
@@ -1771,6 +1790,12 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// MaxCountersSyncReconnectDelay bounds the counter stream's reconnect delay, whatever
+// policy_engine.xds.max_reconnect_delay is: the gateway-controller remembers an applied
+// report for 10 minutes so a resent one is not counted twice, and a resend must arrive well
+// within that.
+const MaxCountersSyncReconnectDelay = 5 * time.Minute
+
 // MinXDSKeepaliveTime is gateway-controller's xDS keepalive
 // EnforcementPolicy.MinTime. A client pinging more often than this is sent
 // GOAWAY "too_many_pings" and loses its connection.
@@ -1800,6 +1825,10 @@ func (c *Config) validateXDSConfig() error {
 
 	if c.PolicyEngine.XDS.KeepaliveTimeout <= 0 {
 		return fmt.Errorf("xds.keepalive_timeout must be positive")
+	}
+
+	if err := counterstore.ValidateSettings(c.Redis); err != nil {
+		return err
 	}
 
 	if c.PolicyEngine.XDS.TLS.Enabled {

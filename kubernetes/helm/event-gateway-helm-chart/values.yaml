@@ -310,6 +310,9 @@ eventGateway:
       podAnnotations: {}
       podLabels: {}
       priorityClassName: ""
+      # Both probes include the controller's database check. Readiness takes the pod out
+      # of the Service after about 15 s of failed answers; liveness restarts it only after
+      # about 2 minutes, so a short database outage never causes a restart.
       livenessProbe:
         httpGet:
           path: /api/admin/v1/health
@@ -317,10 +320,10 @@ eventGateway:
         initialDelaySeconds: 10
         periodSeconds: 10
         timeoutSeconds: 5
-        failureThreshold: 3
+        failureThreshold: 12
       readinessProbe:
         httpGet:
-          path: /api/admin/v1/health
+          path: /api/admin/v1/ready
           port: admin
         initialDelaySeconds: 5
         periodSeconds: 5

@@ -15,6 +15,7 @@ import (
 
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/common/webhooksecret"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption/aesgcm"
@@ -28,16 +29,19 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/handlers"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/certmetrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/controlplane"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/counters"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/immutable"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/logger"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/policyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/agent"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/budget"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/restapi"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
@@ -287,6 +291,8 @@ func main() {
 	// Initialize in-memory API key store for xDS
 	apiKeyStore := storage.NewAPIKeyStore(log)
 	apiKeySnapshotManager := apikeyxds.NewAPIKeySnapshotManager(apiKeyStore, log)
+	// A Model's keys are sent under each endpoint serving it, scoped to the Model.
+	apiKeySnapshotManager.SetScopeResolver(utils.ModelKeyScopes(configStore))
 	apiKeyXDSManager := apikeyxds.NewAPIKeyStateManager(apiKeyStore, apiKeySnapshotManager, log)
 
 	// Initialize in-memory lazy resource store and components for xDS
@@ -421,6 +427,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The default model endpoint is provisioned only where it takes over nothing an
+	// operator already owns: when another artifact serves the context it is about to
+	// take, the check logs a warning and the endpoint is neither provisioned nor moved,
+	// rather than shadowing the artifact or keeping the gateway from starting.
+	provisionDefaultModelEndpoint := utils.CheckModelEndpointStartup(configStore, cfg.Controller.Models, log)
+
 	// A stored mtls-auth API that can never authenticate a caller is a
 	// startup failure.
 	if err := config.ValidateMTLSStartupInvariant(configStore.GetAll(), cfg.Router.HTTPSEnabled,
@@ -443,6 +455,18 @@ func main() {
 	if err := clientAuthorities.Publish(""); err != nil {
 		log.Error("Refusing to start: client certificate authorities could not be published", slog.Any("error", err))
 		os.Exit(1)
+	}
+
+	// Publish the stored active budgets so a restart enforces them before any
+	// request is served, with or without the control plane.
+	budgets := utils.NewBudgetPublisher(db.(storage.BudgetStore), lazyResourceXDSManager)
+	if cfg.AICost.Budgets.Enabled {
+		if err := budgets.Publish(""); err != nil {
+			log.Error("Refusing to start: budgets could not be published", slog.Any("error", err))
+			os.Exit(1)
+		}
+	} else {
+		log.Info("Budgets are disabled (ai_cost.budgets.enabled): LLM routes carry no AI cost policy")
 	}
 
 	// The SDS secret manager serves the listener certificate, gateway
@@ -483,6 +507,11 @@ func main() {
 	agentTransformer := transform.NewAgentTransformer(&cfg.Router, cfg, policyDefinitions)
 	graphqlTransformer := transform.NewGraphQLAPITransformer(&cfg.Router, cfg, policyDefinitions)
 	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer)
+	// Each model endpoint is compiled from itself and the Models naming it; the
+	// secret resolver renders the credentials of the providers they target.
+	transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(
+		transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
+			llmTransformer.ProviderTransformer(), secretsService)))
 
 	// Wire the transformer into the Envoy xDS translator so Envoy routes are built from the
 	// RuntimeDeployConfig (RDC) path — identical to how the policy engine's RouteConfig/PolicyChain
@@ -690,6 +719,28 @@ func main() {
 		}
 		serverOpts = append(serverOpts, policyxds.WithMTLS(policyXDSTLSConfig, cfg.Controller.PolicyServer.TLS.AllowedClientIdentities))
 	}
+	// The counter store: budget spend in the configured store (Redis or memory), AI cost
+	// counters reported to this controller only in its process memory. With Redis, policy
+	// engines write both there themselves.
+	counterStore, costStore, inRedis, memory := newCounterStore(cfg, log)
+	if counterStore != nil {
+		defer func() { _ = counterStore.Close() }()
+		serverOpts = append(serverOpts, policyxds.WithCounterStore(counterStore))
+	}
+	// Budget spend is reported to the control plane only when budgets are on. AI cost is
+	// reported separately (cpClient.ReportCost below).
+	var budgetUsage *controlplane.BudgetUsageReporter
+	if cfg.AICost.Budgets.Enabled {
+		budgetUsage = controlplane.NewBudgetUsageReporter(log)
+		budgetUsage.SetBudgets(budgets)
+		if inRedis != nil {
+			budgetUsage.SetRedis(inRedis)
+		}
+		if memory != nil {
+			budgetUsage.SetSources(memory.SourceOf)
+		}
+		serverOpts = append(serverOpts, policyxds.WithCounterObserver(budgetUsage))
+	}
 	policyXDSServer := policyxds.NewServer(policySnapshotManager, apiKeySnapshotManager, lazyResourceSnapshotManager, subscriptionSnapshotManager, nil, cfg.Controller.PolicyServer.Port, log, serverOpts...)
 	go func() {
 		if err := policyXDSServer.Start(); err != nil {
@@ -745,6 +796,7 @@ func main() {
 	mcpSvc := utils.NewMCPDeploymentService(configStore, db, snapshotManager, policyManager, policyValidator, eventHubInstance, gatewayID, secretVault, policyVersionResolver)
 	llmSvc := utils.NewLLMDeploymentService(configStore, db, snapshotManager, lazyResourceXDSManager, templateDefinitions,
 		apiSvc, &cfg.Router, policyVersionResolver, policyValidator)
+	llmSvc.SetModelsConfig(cfg.Controller.Models)
 
 	// Initialize and start control plane client with dependencies for API creation and API key management
 	cpClient := controlplane.NewClient(
@@ -766,6 +818,15 @@ func main() {
 		nil,
 		sharedHTTPClient,
 	)
+	if budgetUsage != nil {
+		cpClient.SetBudgetUsageReporter(budgetUsage)
+	}
+	if costStore != nil {
+		cpClient.ReportCost(costStore)
+		if inRedis != nil {
+			cpClient.ReportStoredCost(inRedis)
+		}
+	}
 	if err := cpClient.Start(); err != nil {
 		log.Error("Failed to start control plane client", slog.Any("error", err))
 		// Don't fail startup - gateway can run in degraded mode without control plane
@@ -817,6 +878,7 @@ func main() {
 		apiKeyXDSManager,
 		lazyResourceXDSManager,
 		clientAuthorities,
+		budgets,
 		policyManager,
 		&cfg.Router,
 		log,
@@ -825,12 +887,27 @@ func main() {
 		secretVault,
 		policyVersionResolver,
 	)
+	if budgetUsage != nil {
+		evtListener.SetBudgetResender(budgetUsage)
+	}
 	if err := evtListener.Start(); err != nil {
 		log.Error("Failed to start event listener", slog.Any("error", err))
 		os.Exit(1)
 	}
 	log.Info("EventListener started for multi-replica sync")
 	evtListener.RetryDeferred(deferredConfigs)
+
+	// Provision the default model endpoint once the event listener is consuming
+	// events, so its write reaches this replica's store and snapshots the same way
+	// every other write does. An endpoint that cannot be provisioned — api-key-auth
+	// missing, most likely — is a startup failure rather than an endpoint served open.
+	// Skipped when its context is taken; CheckModelEndpointStartup logged why.
+	if provisionDefaultModelEndpoint {
+		if err := llmSvc.ProvisionModelEndpoint(log); err != nil {
+			log.Error("Refusing to start: the default model endpoint could not be provisioned", slog.Any("error", err))
+			os.Exit(1)
+		}
+	}
 
 	// Initialize API server with the configured validator and API key manager
 	apiServer, err := handlers.NewAPIServer(
@@ -840,6 +917,7 @@ func main() {
 		policyManager,
 		lazyResourceXDSManager,
 		clientAuthorities,
+		budgets,
 		log,
 		cpClient,
 		policyDefinitions,
@@ -861,6 +939,30 @@ func main() {
 	}
 	// Without an encryption provider, gateway identity uploads are refused.
 	apiServer.SetEncryptionManager(encryptionProviderManager)
+	if cfg.AICost.Budgets.Enabled {
+		// Budget usage reads spend from the counter store.
+		var reported budget.UsageResender
+		if budgetUsage != nil {
+			reported = budgetUsage
+		}
+		apiServer.SetBudgetSpend(counterStore, reported)
+	}
+
+	// Only changes users make through the management API are audited: the
+	// control-plane client builds its own services, which never get the audit
+	// service. An immutable gateway rejects every API change, and its boot
+	// loader shares restAPIService and agentSvc, so nothing is audited there.
+	var auditService *audit.AuditService
+	if !cfg.ImmutableGateway.Enabled {
+		auditService, err = audit.NewAuditService(gatewayID, cfg.Controller.Audit, log)
+		if err != nil {
+			log.Error("Failed to initialize audit outputs", slog.Any("error", err))
+			os.Exit(1)
+		}
+		restAPIService.SetAuditService(auditService)
+		agentSvc.SetAuditService(auditService)
+		apiServer.SetAuditService(auditService)
+	}
 
 	// Recompute certificate metrics and expiry warnings at startup and then
 	// every 24h.
@@ -868,6 +970,7 @@ func main() {
 	go certmetrics.Sweep(certSweepCtx, db, log)
 
 	// Load immutable gateway artifacts from the filesystem (no-op when immutable mode is disabled).
+	igw.SetBudgetService(apiServer.BudgetService())
 	if err := igw.LoadArtifacts(log); err != nil {
 		log.Error("Failed to load immutable gateway artifacts", slog.Any("error", err))
 		os.Exit(1)
@@ -1051,6 +1154,10 @@ func main() {
 	if err := eventHubInstance.Close(); err != nil {
 		log.Warn("Failed to close EventHub cleanly", slog.Any("error", err))
 	}
+	// The health checks stop before any database pool closes, so a last run never pings a
+	// closed pool and reports the database down. The health endpoints keep answering from
+	// the latest result, which already reports the controller stopping.
+	healthChecker.Stop()
 	if eventHubStorage != nil {
 		if err := eventHubStorage.Close(); err != nil {
 			log.Warn("Failed to close EventHub storage cleanly", slog.Any("error", err))
@@ -1071,6 +1178,14 @@ func main() {
 			log.Error("REST API TLS server forced to shutdown", slog.Any("error", err))
 		}
 	}
+
+	// After the API servers, so records from requests that just finished are
+	// flushed. Its own bound: the servers may have used the whole budget above.
+	auditCtx, auditCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := auditService.Close(auditCtx); err != nil {
+		log.Warn("Failed to close audit outputs cleanly", slog.Any("error", err))
+	}
+	auditCancel()
 
 	xdsServer.Stop()
 
@@ -1179,6 +1294,23 @@ func generateAuthConfig(config *config.Config) (commonmodels.AuthConfig, error) 
 		"PUT /llm-proxies/{id}":    {"admin", "developer"},
 		"DELETE /llm-proxies/{id}": {"admin", "developer"},
 
+		// Only admins write Models, as only admins write LLM providers: a Model on a
+		// provider with exposure none spends the provider's own credential.
+		"POST /models":        {"admin"},
+		"GET /models":         {"admin", "developer"},
+		"GET /models/{id}":    {"admin", "developer"},
+		"PUT /models/{id}":    {"admin"},
+		"DELETE /models/{id}": {"admin"},
+
+		// Model endpoints carry the policies every Model they serve runs behind, and
+		// the transformers that pick each provider's wire format, so only admins
+		// write them.
+		"POST /model-endpoints":        {"admin"},
+		"GET /model-endpoints":         {"admin", "developer"},
+		"GET /model-endpoints/{id}":    {"admin", "developer"},
+		"PUT /model-endpoints/{id}":    {"admin"},
+		"DELETE /model-endpoints/{id}": {"admin"},
+
 		"POST /rest-apis/{id}/api-keys":                         {"admin", "consumer"},
 		"GET /rest-apis/{id}/api-keys":                          {"admin", "consumer"},
 		"PUT /rest-apis/{id}/api-keys/{apiKeyName}":             {"admin", "consumer"},
@@ -1203,6 +1335,18 @@ func generateAuthConfig(config *config.Config) (commonmodels.AuthConfig, error) 
 		"POST /llm-proxies/{id}/api-keys/{apiKeyName}/regenerate": {"admin", "consumer"},
 		"DELETE /llm-proxies/{id}/api-keys/{apiKeyName}":          {"admin", "consumer"},
 
+		"POST /model-endpoints/{id}/api-keys":                         {"admin", "consumer"},
+		"GET /model-endpoints/{id}/api-keys":                          {"admin", "consumer"},
+		"PUT /model-endpoints/{id}/api-keys/{apiKeyName}":             {"admin", "consumer"},
+		"POST /model-endpoints/{id}/api-keys/{apiKeyName}/regenerate": {"admin", "consumer"},
+		"DELETE /model-endpoints/{id}/api-keys/{apiKeyName}":          {"admin", "consumer"},
+
+		"POST /models/{id}/api-keys":                         {"admin", "consumer"},
+		"GET /models/{id}/api-keys":                          {"admin", "consumer"},
+		"PUT /models/{id}/api-keys/{apiKeyName}":             {"admin", "consumer"},
+		"POST /models/{id}/api-keys/{apiKeyName}/regenerate": {"admin", "consumer"},
+		"DELETE /models/{id}/api-keys/{apiKeyName}":          {"admin", "consumer"},
+
 		"POST /agents/{id}/api-keys":                         {"admin", "consumer"},
 		"GET /agents/{id}/api-keys":                          {"admin", "consumer"},
 		"PUT /agents/{id}/api-keys/{apiKeyName}":             {"admin", "consumer"},
@@ -1222,6 +1366,14 @@ func generateAuthConfig(config *config.Config) (commonmodels.AuthConfig, error) 
 		"GET /subscription-plans/{planId}":    {"admin"},
 		"PUT /subscription-plans/{planId}":    {"admin"},
 		"DELETE /subscription-plans/{planId}": {"admin"},
+
+		// Budget endpoints
+		"POST /budgets":           {"admin"},
+		"GET /budgets":            {"admin"},
+		"GET /budgets/{id}":       {"admin"},
+		"PUT /budgets/{id}":       {"admin"},
+		"DELETE /budgets/{id}":    {"admin"},
+		"GET /budgets/{id}/usage": {"admin"},
 
 		"POST /secrets":        {"admin"},
 		"GET /secrets":         {"admin"},
@@ -1348,4 +1500,39 @@ func deprecatedManagementPathMiddleware(newBasePath string) api.MiddlewareFunc {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// newCounterStore returns the counter store. Budget spend is in Redis when it is enabled:
+// policy engines count there themselves, and this controller reads it and clears deleted
+// budgets, reconnecting while Redis cannot be reached. Without Redis it is in memory shared
+// only by this controller's policy engines, which report to it. With cost tracking on, the
+// AI cost counters engines report here go to separate running totals in this controller
+// process's memory (the second result), never to Redis or the controller database, and are
+// sent to the control plane from there. With Redis enabled, the third result returns the
+// store in Redis while it can be reached, for sending on what engines wrote there;
+// otherwise it is nil. Without Redis, the fourth result is the memory store budget spend is in,
+// which tells each counter's source; otherwise it is nil. With neither budgets nor cost
+// tracking on, there is no store and every result is nil.
+func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *counters.CostStore, func() *counterstore.Redis, *counters.Memory) {
+	if !cfg.AICost.AnyEnabled() {
+		return nil, nil, nil, nil
+	}
+	var shared counters.Store
+	var inRedis func() *counterstore.Redis
+	var memory *counters.Memory
+	if !cfg.Redis.Enabled {
+		log.Info("Counters are kept in memory: shared by this controller's policy engines only and lost on restart")
+		memory = counters.NewMemory(counters.DefaultRetention)
+		shared = memory
+	} else {
+		log.Info("Counters are kept in Redis", slog.String("address", cfg.Redis.Address))
+		redisStore := counters.NewRedisStore(cfg.Redis, counters.DefaultRetention, log)
+		shared, inRedis = redisStore, redisStore.Redis
+	}
+	if !cfg.AICost.Tracking.Enabled {
+		return shared, nil, inRedis, memory
+	}
+	costStore := counters.NewCostStore(log)
+	log.Info("AI cost counters reported to this controller are kept only in its memory")
+	return counters.NewRouting(shared, costStore), costStore, inRedis, memory
 }
