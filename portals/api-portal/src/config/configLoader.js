@@ -1034,6 +1034,30 @@ function validateArtifactConfig(artifacts) {
 validateArtifactConfig(config.artifacts);
 
 /**
+ * Fail-closed startup check: agent_keys.enabled must be true or false. A quoted "false" would otherwise be
+ * read as on.
+ */
+function validateAgentKeysConfig(agentKeys) {
+    if (agentKeys === undefined || agentKeys === null) return;
+    if (typeof agentKeys !== 'object' || Array.isArray(agentKeys)) {
+        process.stderr.write('[FATAL] [api_portal.agent_keys] must be a table, e.g. enabled = false.\n');
+        process.exit(1);
+    }
+    const unknown = Object.keys(agentKeys).filter((key) => key !== 'enabled');
+    if (unknown.length) {
+        process.stderr.write(`[FATAL] [api_portal.agent_keys] has unknown setting(s): ${unknown.join(', ')}. `
+            + 'Only enabled is accepted.\n');
+        process.exit(1);
+    }
+    if (agentKeys.enabled !== undefined && typeof agentKeys.enabled !== 'boolean') {
+        process.stderr.write('[FATAL] agent_keys.enabled must be true or false (unquoted).\n');
+        process.exit(1);
+    }
+}
+
+validateAgentKeysConfig(config.agentKeys);
+
+/**
  * Fail-closed startup check: monetization.disabled must be true or false, and the billing settings
  * below must be whole numbers of at least 1. Moesif keys set in config that can't be used are
  * ignored with a warning (see moesifKeysProblem); the portal starts without them.

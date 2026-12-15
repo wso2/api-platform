@@ -266,6 +266,17 @@ scenarios:
           scenario: "An agent made outside the portal is linked by its client ID, gets tokens, and is only unlinked"
         - feature: suites/it/features/apiportal/applications/agent_keys.feature
           scenario: "Only agent keys have their secret rotated"
+  - id: APIP-068
+    title: "AI agent keys turned off (the default): agent keys and the agent settings of key managers are refused, no key manager is offered for agents, and application keys work as before"
+    priority: P0
+    ui:
+      status: exempt
+      reason: AI agent keys are offered through the REST API only; the portal has no page for them yet.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/applications/oauth2_keys.feature
+          scenario: "AI agent keys are refused while they are turned off, and application keys still work"
   - id: APIP-017
     title: "MCP servers: lifecycle, validation, isolation and agent routes"
     priority: P0

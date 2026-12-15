@@ -1,0 +1,3 @@
+# Turns on AI agent keys, off by default, for the scenarios that create and link them.
+[api_portal.agent_keys]
+enabled = true

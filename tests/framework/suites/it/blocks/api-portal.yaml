@@ -123,9 +123,6 @@ blocks:
       - name: oauth2-keys
         features:
           - features/apiportal/applications/oauth2_keys.feature
-      - name: agent-keys
-        features:
-          - features/apiportal/applications/agent_keys.feature
 
   # Webhook subscribers are organization-wide. Keep their intentionally failing
   # delivery targets isolated from every other API Portal runner.
@@ -281,3 +278,20 @@ blocks:
           - features/apiportal/monetization/billing_setup.feature
           - features/apiportal/monetization/paid_checkout.feature
           - features/apiportal/monetization/usage_billing.feature
+
+  # AI agent keys are off by default; this block turns them on (api-portal-agent-keys.toml), a
+  # portal-wide setting the other runners must not see, since api-portal-core checks them off.
+  - name: api-portal-agent-keys
+    parallel: 1
+    components:
+      - name: platform-api
+        db: postgres
+      - name: api-portal
+        db: postgres
+        dependsOn: [platform-api]
+        overlay: tests/framework/core/catalog/overlays/api-portal-agent-keys.toml
+      - name: testbench
+    runners:
+      - name: agent-keys
+        features:
+          - features/apiportal/applications/agent_keys.feature

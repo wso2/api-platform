@@ -42,6 +42,7 @@ const { buildClient } = require('../keymanagers/core/httpClient');
 const { ProvisionKeyManager } = require('../keymanagers/drivers/provision');
 const { buildAuthenticator } = require('../config/keyManagerConfig');
 const { config } = require('../config/configLoader');
+const { agentKeysEnabled } = require('../config/agentKeysSwitch');
 const kmConfigDao = require('../dao/keyManagerConfigurationDao');
 const logger = require('../config/logger');
 
@@ -129,7 +130,7 @@ async function forKeyManager(orgId, km) {
                 // is stamped with it, so an omission here does not fail loudly —
                 // it silently records sandbox keys as production.
                 keyType: km.key_type,
-                supportsAgents: Number(km.supports_agents) === 1,
+                supportsAgents: agentKeysEnabled() && Number(km.supports_agents) === 1,
             },
             (url, opts = {}) => client.request({ url, ...opts })
         );
@@ -159,8 +160,8 @@ async function forKeyManager(orgId, km) {
         // has no `description` field yet.
         description: cfg.description || '',
         registrationEndpoint: cfg.registrationEndpoint,
-        agentRegistrationEndpoint: cfg.agentRegistrationEndpoint || '',
-        supportsAgents: Number(km.supports_agents) === 1,
+        agentRegistrationEndpoint: agentKeysEnabled() ? cfg.agentRegistrationEndpoint || '' : '',
+        supportsAgents: agentKeysEnabled() && Number(km.supports_agents) === 1,
         tokenEndpoint: km.token_endpoint,
         authorizeEndpoint: cfg.authorizeEndpoint,
         // Lives on `key_managers`, not on the configuration row, because a

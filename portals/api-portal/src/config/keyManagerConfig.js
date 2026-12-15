@@ -119,7 +119,7 @@ function validateKeyManagerConfig(cfg) {
 
     const seenIds = new Set();
     return raw.map((entry, i) => {
-        const instance = normalizeInstance(entry, i);
+        const instance = normalizeInstance(entry, i, cfg.agentKeys?.enabled === true);
         if (seenIds.has(instance.id)) {
             throw new Error(
                 `key_manager[${i}]: duplicate id "${instance.id}" — ids are how a caller ` +
@@ -131,7 +131,7 @@ function validateKeyManagerConfig(cfg) {
     });
 }
 
-function normalizeInstance(entry, i) {
+function normalizeInstance(entry, i, agentKeysOn = false) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
         throw new Error(`key_manager[${i}] is not a table`);
     }
@@ -229,6 +229,10 @@ function normalizeInstance(entry, i) {
         });
         if (checked.error) throw new Error(`${where}: ${checked.error}`);
         settings = checked.settings;
+        if ((settings.supportsAgents || settings.agentRegistrationEndpoint) && !agentKeysOn) {
+            throw new Error(`${where}: settings.supports_agents and settings.agent_registration_endpoint need AI `
+                + 'agent keys turned on ([api_portal.agent_keys] enabled = true)');
+        }
     }
 
     return {

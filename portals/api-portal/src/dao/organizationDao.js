@@ -23,6 +23,7 @@ const { toBlobBuffer, parseJsonColumn } = require('../db/rows');
 const { NotFoundError } = require('../utils/errors/customErrors');
 const viewDao = require('./viewDao');
 const constants = require('../utils/constants');
+const { agentKeysEnabled } = require('../config/agentKeysSwitch');
 
 const ORG_TABLE = 'organizations';
 const ORG_CONTENT_TABLE = 'organization_assets';
@@ -317,11 +318,14 @@ const deleteOrgDependents = async (orgUuid, t) => {
           WHERE key_uuid IN (SELECT uuid FROM oauth2_consumer_keys WHERE org_uuid = ?)`,
         [orgUuid]
     );
-    await exec.execute(
-        `DELETE FROM oauth2_consumer_key_agent_mappings
-          WHERE key_uuid IN (SELECT uuid FROM oauth2_consumer_keys WHERE org_uuid = ?)`,
-        [orgUuid]
-    );
+    // Only with agent keys on: off, the table may not exist yet.
+    if (agentKeysEnabled()) {
+        await exec.execute(
+            `DELETE FROM oauth2_consumer_key_agent_mappings
+              WHERE key_uuid IN (SELECT uuid FROM oauth2_consumer_keys WHERE org_uuid = ?)`,
+            [orgUuid]
+        );
+    }
     await exec.execute('DELETE FROM oauth2_consumer_keys WHERE org_uuid = ?', [orgUuid]);
 
     await exec.execute('DELETE FROM applications WHERE org_uuid = ?', [orgUuid]);

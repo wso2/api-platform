@@ -64,7 +64,9 @@ const entry = (overrides = {}) => ({
     ...overrides,
 });
 
-const cfg = (...entries) => ({ keyManager: entries });
+// Agent keys on, as the agent settings below need; cfgAgentKeysOff leaves them at their default, off.
+const cfg = (...entries) => ({ keyManager: entries, agentKeys: { enabled: true } });
+const cfgAgentKeysOff = (...entries) => ({ keyManager: entries });
 
 // ---------------------------------------------------------------------------
 // The array itself
@@ -418,6 +420,19 @@ test('settings: a key manager that records existing clients links agents with su
     assert.throws(() => validateKeyManagerConfig(cfg(entry({ type: 'provision', settings: {
         supportsAgents: true, agentRegistrationEndpoint: 'https://idp.example.com/agents' } }))),
     /settings\.agent_registration_endpoint is not available for this key manager type/);
+});
+
+test('settings: with agent keys off, agent settings fail the boot and the rest still load', () => {
+    assert.throws(() => validateKeyManagerConfig(cfgAgentKeysOff(entry({
+        settings: { supportsAgents: true, agentRegistrationEndpoint: 'https://idp.example.com/agents' },
+    }))), /key_manager "thunder-local": settings\.supports_agents and settings\.agent_registration_endpoint need AI agent keys turned on/);
+    assert.throws(() => validateKeyManagerConfig(cfgAgentKeysOff(entry({ type: 'provision', settings: { supportsAgents: true } }))),
+        /need AI agent keys turned on/);
+    const [km] = validateKeyManagerConfig(cfgAgentKeysOff(entry({ settings: { supportedGrantTypes: ['client_credentials'] } })));
+    assert.deepStrictEqual(km.supportedGrantTypes, ['client_credentials']);
+    assert.strictEqual(km.supportsAgents, false);
+    const [plain] = validateKeyManagerConfig(cfgAgentKeysOff(entry({})));
+    assert.strictEqual(plain.supportsAgents, false);
 });
 
 test('settings refuses what the REST API refuses', () => {

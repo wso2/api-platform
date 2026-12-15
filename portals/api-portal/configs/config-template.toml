@@ -531,6 +531,22 @@ auto_create_subscription_plans = true    # Auto-create Bronze/Silver/Gold/Unlimi
 enabled_types = ["apis", "mcp-servers", "api-workflows"]
 
 # =============================================================================
+# AI AGENT KEYS
+# =============================================================================
+# OAuth2 keys for AI agents (subjectType AGENT on /oauth2-keys), on key managers
+# an administrator marks as supporting AI agents. Off by default.
+#
+# Turn it on only after the database upgrade that adds agent keys has run
+# (migrations/storage/next/ for PostgreSQL and SQL Server; SQLite upgrades
+# itself). While it is off the portal doesn't use that upgrade at all, and
+# refuses agent keys and the agent settings of key managers.
+#
+# Turn it off only while no agent keys exist: while it is off, existing agent
+# keys are treated as application keys.
+[api_portal.agent_keys]
+enabled = false
+
+# =============================================================================
 # DESIGN MODE CONFIGURATION
 # =============================================================================
 # Local, file-based preview mode — APIs, MCP servers, layouts, and applications

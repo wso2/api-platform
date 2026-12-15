@@ -22,6 +22,7 @@
 // Kept free of oauth2KeyService so that service can require it.
 
 const keyAgentMappingDao = require('../dao/oauth2KeyAgentMappingDao');
+const { agentKeysEnabled } = require('../config/agentKeysSwitch');
 
 const SUBJECT = Object.freeze({ APPLICATION: 'APPLICATION', AGENT: 'AGENT' });
 
@@ -37,11 +38,13 @@ function actsForUsersWith(km, grants) {
     return grants.some((g) => (offered.find((o) => o.value === g) || {}).forUsers === true);
 }
 
-const findByKey = (keyId) => keyAgentMappingDao.getByKey(keyId);
+// With agent keys off nothing is read from the agent key table: every key is an application key.
+const findByKey = async (keyId) => (agentKeysEnabled() ? keyAgentMappingDao.getByKey(keyId) : null);
 
-const findByKeys = (keyIds) => keyAgentMappingDao.getByKeys(keyIds);
+const findByKeys = async (keyIds) => (agentKeysEnabled() ? keyAgentMappingDao.getByKeys(keyIds) : new Map());
 
-const findByClient = (orgId, clientId) => keyAgentMappingDao.listByClient(orgId, clientId);
+const findByClient = async (orgId, clientId) => (agentKeysEnabled()
+    ? keyAgentMappingDao.listByClient(orgId, clientId) : []);
 
 function markSubject(dto, agent) {
     dto.subjectType = agent ? SUBJECT.AGENT : SUBJECT.APPLICATION;

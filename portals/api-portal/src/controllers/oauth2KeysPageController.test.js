@@ -61,6 +61,8 @@ stub(local('../services/keyManagerRegistry.js'), { list: async () => [] });
 stub(local('../dao/oauth2ConsumerKeyDao.js'), { listByCreator: async () => { if (keyRecords instanceof Error) throw keyRecords; return keyRecords; } });
 stub(local('../dao/oauth2KeyAppMappingDao.js'), { getByKeys: async () => keyToApp });
 stub(local('../dao/oauth2KeyAgentMappingDao.js'), { getByKeys: async () => agentMappings });
+let agentKeysOn = true;
+stub(local('../config/agentKeysSwitch.js'), { agentKeysEnabled: () => agentKeysOn });
 stub(local('../dao/applicationDao.js'), {
     get: async (_orgId, uuid) => appsByUuid.get(uuid) || null,
     list: async () => appList,
@@ -188,5 +190,27 @@ test('the page lists application keys only, yet an agent key on an application s
         assert.deepEqual(apps.get('checkout-app').takenTypes, ['PRODUCTION']);
     } finally {
         agentMappings = new Map();
+    }
+});
+
+test('with agent keys off the agent key table is never read, and every key is listed', async () => {
+    // An agent key table that throws if read: off, the page must not touch it.
+    const realGetByKeys = require.cache[local('../dao/oauth2KeyAgentMappingDao.js')].exports.getByKeys;
+    require.cache[local('../dao/oauth2KeyAgentMappingDao.js')].exports.getByKeys = async () => {
+        throw new Error('agent key table read while agent keys are off');
+    };
+    agentKeysOn = false;
+    try {
+        const apps = await pickerApplications({
+            keys: [{ keyId: 'k1', keyType: 'PRODUCTION' }, { keyId: 'k2', keyType: 'SANDBOX' }],
+            mappings: { k1: 'uuid-checkout' },
+            applications: [CHECKOUT],
+        });
+        assert.equal(captured.keysLoadError, false);
+        assert.deepEqual(captured.oauth2Keys.map((k) => k.keyId), ['k1', 'k2']);
+        assert.deepEqual(apps.get('checkout-app').takenTypes, ['PRODUCTION']);
+    } finally {
+        agentKeysOn = true;
+        require.cache[local('../dao/oauth2KeyAgentMappingDao.js')].exports.getByKeys = realGetByKeys;
     }
 });

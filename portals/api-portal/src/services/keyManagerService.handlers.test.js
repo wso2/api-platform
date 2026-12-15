@@ -69,6 +69,9 @@ portal_id = "test-portal"
 type = "sqlite"
 path = ${JSON.stringify(dbFile)}
 
+[api_portal.agent_keys]
+enabled = true
+
 # A config-declared key manager, so the "declared in configuration" branches have
 # something real to collide with: those entries are not editable through the API.
 [[api_portal.key_manager]]

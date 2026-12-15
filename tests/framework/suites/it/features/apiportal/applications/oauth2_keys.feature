@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -280,3 +280,47 @@ Feature: Developers obtain OAuth2 credentials and tokens through the API Portal
     And the JSON response array "list" should not contain an item with "keyId" equal to "${CTX:keyId}"
     When I send an authenticated API Portal "GET" request to "/oauth2-keys/${CTX:keyId}" as "developer"
     Then the response status code should be 200
+
+  @APIP-068 @type:negative
+  Scenario: AI agent keys are refused while they are turned off, and application keys still work
+    # This block runs with [api_portal.agent_keys] left at its default, off
+    Given I generate a unique resource name from "portal-agents-off-km" and store it as "kmId"
+    And I generate a unique value from "portal-km-password" and store it as "provisioningPassword"
+    When I send an authenticated API Portal "POST" request to "/key-managers" as "admin" with JSON body:
+      """
+      {"id": "${CTX:kmId}-agents", "displayName": "Agents Key Manager",
+       "tokenEndpoint": "http://testbench:3011/${CTX:apiPortalRunnerPartition}/oauth2/token", "supportsAgents": true}
+      """
+    Then the response status code should be 400
+    And the JSON response field "message" should be "AI agent keys are not enabled in this portal."
+    Given a unique API Portal resource is created at "/key-managers" as "admin" with values and stored as "kmId":
+      | id            | ${CTX:kmId}                                                          |
+      | displayName   | Import Key Manager                                                   |
+      | tokenEndpoint | http://testbench:3011/${CTX:apiPortalRunnerPartition}/oauth2/token |
+      | provisioning  | {"type":"provision","registrationEndpoint":"http://testbench:3011/${CTX:apiPortalRunnerPartition}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:provisioningPassword}"}} |
+    Then the JSON response field "supportsAgents" should not exist
+    When I send an authenticated API Portal "GET" request to "/key-managers/metadata" as "developer"
+    Then the response status code should be 200
+    And the JSON response array "list" should contain an item with "id" equal to "${CTX:kmId}"
+    When I send an authenticated API Portal "GET" request to "/key-managers/metadata?subjectType=AGENT" as "developer"
+    Then the response status code should be 200
+    And the JSON response array "list" should not contain an item with "id" equal to "${CTX:kmId}"
+    When I send an authenticated API Portal "POST" request to "/oauth2-keys" as "developer" with JSON values:
+      | keyManagerId | ${CTX:kmId}                                                       |
+      | subjectType  | AGENT                                                             |
+      | properties   | {"client_name":"agent-off","consumerKey":"test-client"}           |
+    Then the response status code should be 400
+    And the JSON response field "message" should be "AI agent keys are not enabled in this portal."
+    When a unique API Portal resource is created at "/oauth2-keys" as "developer" with values and stored as "keyId":
+      | keyManagerId | ${CTX:kmId}                                              |
+      | properties   | {"client_name":"Imported client","consumerKey":"test-client"} |
+    Then the response status code should be 201
+    And the JSON response field "subjectType" should be "APPLICATION"
+    When I send an authenticated API Portal "GET" request to "/oauth2-keys" as "developer"
+    Then the response status code should be 200
+    And the JSON response array "list" should contain an item with "keyId" equal to "${CTX:keyId}"
+    When I send an authenticated API Portal "POST" request to "/oauth2-keys/${CTX:keyId}/rotate-secret" as "developer" with JSON body:
+      """
+      {}
+      """
+    Then the response status code should be 404

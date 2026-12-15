@@ -17,6 +17,7 @@
  */
 const { applyAudit } = require('./dtoUtils');
 const constants = require('../utils/constants');
+const { agentKeysEnabled } = require('../config/agentKeysSwitch');
 
 /**
  * Project a stored provisioning record into its response shape.
@@ -51,7 +52,7 @@ function toProvisioningView(cfg) {
     if (cfg.supportedGrantTypes && cfg.supportedGrantTypes.length) {
         view.supportedGrantTypes = cfg.supportedGrantTypes;
     }
-    if (cfg.agentRegistrationEndpoint) view.agentRegistrationEndpoint = cfg.agentRegistrationEndpoint;
+    if (cfg.agentRegistrationEndpoint && agentKeysEnabled()) view.agentRegistrationEndpoint = cfg.agentRegistrationEndpoint;
     return view;
 }
 
@@ -85,7 +86,7 @@ class KeyManagerDTO {
         // for a config entry; for a stored one it depends on whether someone has
         // supplied its provisioning configuration.
         if (km.canGenerateKeys !== undefined) this.canGenerateKeys = !!km.canGenerateKeys;
-        if (km.supports_agents !== undefined) this.supportsAgents = !!km.supports_agents;
+        if (km.supports_agents !== undefined && agentKeysEnabled()) this.supportsAgents = !!km.supports_agents;
         /*
          * Which driver handles this key manager, and the fact the settings table
          * shows: it is fixed at creation and decides whether keys are registered

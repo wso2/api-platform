@@ -392,6 +392,11 @@ const DEFAULTS = {
     artifacts: {
         enabledTypes: ['apis', 'mcp-servers', 'api-workflows'],
     },
+    // OAuth2 keys for AI agents (subjectType AGENT on /oauth2-keys). Off by default: while off the portal
+    // never touches the agent key column and table, so it runs on a database that hasn't had their upgrade.
+    agentKeys: {
+        enabled: false,
+    },
     designMode: {
         enabled: false,
         pathToLayout: './src/defaultContent/',

@@ -27,17 +27,24 @@ const agentKeyService = require('../../../services/agentKeyService');
 const { SUBJECT } = require('../../../services/agentKeys');
 const { requireCsrfForMutatingApi } = require('../../../middlewares/csrfProtection');
 const { compose } = require('./compose');
+const { sendError } = require('../../../utils/util');
+const constants = require('../../../utils/constants');
+const { agentKeysEnabled, AGENT_KEYS_OFF_MESSAGE } = require('../../../config/agentKeysSwitch');
 
 module.exports = {
-    createOAuth2Key: compose(requireCsrfForMutatingApi, (req, res) => (
-        req.body && req.body.subjectType === SUBJECT.AGENT
-            ? agentKeyService.createAgentKey(req, res)
-            : oauth2KeyService.createOAuth2Key(req, res))),
+    createOAuth2Key: compose(requireCsrfForMutatingApi, (req, res) => {
+        if (!req.body || req.body.subjectType !== SUBJECT.AGENT) return oauth2KeyService.createOAuth2Key(req, res);
+        if (!agentKeysEnabled()) return sendError(res, 400, AGENT_KEYS_OFF_MESSAGE);
+        return agentKeyService.createAgentKey(req, res);
+    }),
     listOAuth2Keys: oauth2KeyService.listOAuth2Keys,
     getOAuth2Key: oauth2KeyService.getOAuth2Key,
     updateOAuth2Key: compose(requireCsrfForMutatingApi, agentKeyService.updateOAuth2Key),
     deleteOAuth2Key: compose(requireCsrfForMutatingApi, oauth2KeyService.deleteOAuth2Key),
-    rotateOAuth2KeySecret: compose(requireCsrfForMutatingApi, agentKeyService.rotateOAuth2KeySecret),
+    // Agent keys only: with them off the operation isn't there, as /agents isn't while agents are off.
+    rotateOAuth2KeySecret: compose(requireCsrfForMutatingApi, (req, res) => (agentKeysEnabled()
+        ? agentKeyService.rotateOAuth2KeySecret(req, res)
+        : sendError(res, 404, constants.ERROR_MESSAGE.OAUTH2_KEY_NOT_FOUND))),
     // CSRF-protected like every other POST here: it is a state-changing request
     // that carries a credential, even though it creates nothing in the portal.
     generateOAuth2KeyToken: compose(

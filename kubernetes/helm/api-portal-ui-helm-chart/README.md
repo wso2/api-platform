@@ -239,6 +239,8 @@ every key below with `api-portal-ui.`.
   pinned to; required, default `portal_id`).
 - `config.artifacts.enabledTypes` — allowlist of served types (`apis`, `mcp-servers`,
   `api-workflows`).
+- `config.agentKeys.enabled` — OAuth2 keys for AI agents (default `false`). Turn on only after the
+  database upgrade that adds agent keys has run.
 - `config.webhooksDelivery.*`, `config.uploads.*`, `config.tryout.*` — webhook delivery
   tuning, upload/archive limits, and the "Try It" console, whose destinations are restricted. Private endpoints
   are denied by default.

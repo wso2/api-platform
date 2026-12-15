@@ -22,6 +22,7 @@ const kmDao = require('../dao/keyManagerDao');
 const kmRegistry = require('./keyManagerRegistry');
 const kmConfigDao = require('../dao/keyManagerConfigurationDao');
 const oauth2KeyDao = require('../dao/oauth2ConsumerKeyDao');
+const { agentKeysEnabled, AGENT_KEYS_OFF_MESSAGE } = require('../config/agentKeysSwitch');
 const agentMappingDao = require('../dao/oauth2KeyAgentMappingDao');
 const { registeredTypes } = require('../keymanagers/core/registry');
 const {
@@ -212,6 +213,11 @@ function _agentSupportProblem(supportsAgents, cfg) {
 function _supportsAgentsTypeError(payload) {
     if (payload.supportsAgents !== undefined && typeof payload.supportsAgents !== 'boolean') {
         return 'supportsAgents must be true or false.';
+    }
+    // With agent keys off, agent settings are refused; supportsAgents: false asks for nothing and is accepted.
+    if (!agentKeysEnabled() && (payload.supportsAgents === true
+        || (payload.provisioning && payload.provisioning.agentRegistrationEndpoint))) {
+        return AGENT_KEYS_OFF_MESSAGE;
     }
     return null;
 }
@@ -631,7 +637,7 @@ const updateKeyManager = async (req, res) => {
         const supportsTypeError = _supportsAgentsTypeError(payload);
         if (supportsTypeError) return util.sendError(res, 400, supportsTypeError);
         const current = await kmDao.get(orgId, kmId);
-        const storedSupports = Number(current.supports_agents) === 1;
+        const storedSupports = agentKeysEnabled() && Number(current.supports_agents) === 1;
         const supportsAgents = payload.supportsAgents !== undefined ? payload.supportsAgents : storedSupports;
         if (payload.provisioning) {
             // Omitted while agents stay on: the stored endpoint is kept, so a caller that doesn't

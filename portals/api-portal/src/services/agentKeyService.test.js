@@ -53,6 +53,9 @@ portal_id = "test-portal"
 type = "sqlite"
 path = ${JSON.stringify(dbFile)}
 
+[api_portal.agent_keys]
+enabled = true
+
 [[api_portal.key_manager]]
 id   = "offline-km"
 name = "Offline KM"

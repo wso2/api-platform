@@ -88,6 +88,19 @@ curl -k -X DELETE https://localhost:9543/api-portal/api/v0.9/key-managers/{kmId}
 
 ## Keys for AI Agents
 
+AI agent keys are off by default. Turn them on in `config.toml` (or `config.agentKeys.enabled` in the Helm chart):
+
+```toml
+[api_portal.agent_keys]
+enabled = true
+```
+
+Run the database upgrade that adds agent keys first: on PostgreSQL and SQL Server, the steps in
+`migrations/storage/next/`; SQLite upgrades itself when the portal starts. While agent keys are off the portal doesn't
+use that upgrade at all: application keys and key managers work as before, and agent keys and the agent settings below
+are refused (`400`, or a failed start for `config.toml`). Turn them off only while no agent keys exist: while off,
+existing agent keys are treated as application keys.
+
 Developers can also get OAuth2 keys for the AI agents they build, on a key manager an administrator marks as supporting
 AI agents (`supportsAgents`). Agent keys are managed through the REST API: `/oauth2-keys` with `subjectType: AGENT`. What
 developers can do depends on the key manager:

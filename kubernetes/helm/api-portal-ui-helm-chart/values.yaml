@@ -243,6 +243,12 @@ config:
       - mcp-servers
       - api-workflows
 
+  # --- AI agent keys ---
+  # OAuth2 keys for AI agents. Off by default. Turn on only after the database
+  # upgrade that adds agent keys has run; while off the portal doesn't use it.
+  agentKeys:
+    enabled: false
+
   # --- Webhook delivery tuning (global) ---
   webhooksDelivery:
     pollIntervalMs: 2000

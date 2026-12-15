@@ -195,6 +195,9 @@ data:
     [api_portal.artifacts]
     enabled_types = {{ toJson $cfg.artifacts.enabledTypes }}
 
+    [api_portal.agent_keys]
+    enabled = {{ $cfg.agentKeys.enabled }}
+
     [api_portal.webhooks.delivery]
     poll_interval_ms = {{ $cfg.webhooksDelivery.pollIntervalMs | int }}
     batch_size = {{ $cfg.webhooksDelivery.batchSize | int }}

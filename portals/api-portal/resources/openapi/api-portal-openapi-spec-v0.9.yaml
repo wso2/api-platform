@@ -3296,7 +3296,8 @@ paths:
         - OAuth2 Keys
       summary: Rotate an AI agent key's secret
       description: >-
-        AI agent keys the portal created only (`subjectType: AGENT`, no `linked`). Sets a new client secret on the
+        AI agent keys the portal created only (`subjectType: AGENT`, no `linked`); `404` while AI agent keys are
+        turned off (`[api_portal.agent_keys] enabled`). Sets a new client secret on the
         agent in the identity server and returns it once, in `consumerSecret`; the old secret stops working at once.
         The identity server is asked to revoke the tokens the old secret issued; the response does not confirm that
         it did. Any other key, a linked agent, or a key manager whose `agentKeys.rotate` is not `true` is answered
@@ -6926,7 +6927,9 @@ components:
             Developers can get keys for AI agents here (`subjectType=AGENT` on `GET /key-managers/metadata` lists
             it). On a key manager whose applications are created in the identity server (no `provisioning`), developers link existing agents there. On one that registers clients, the type must
             be able to make AI agent keys (ThunderID) and `provisioning.agentRegistrationEndpoint` is required with
-            it, and accepted only with it; otherwise `400`. Turning it off removes the stored endpoint, and is `409`
+            it, and accepted only with it; otherwise `400`. While AI agent keys are turned off
+            (`[api_portal.agent_keys] enabled`, off by default) `true` and the endpoint are refused (`400`) and the
+            field is left out of responses. Turning it off removes the stored endpoint, and is `409`
             while developers hold agent keys here.
           example: true
         provisioning:
@@ -9070,7 +9073,8 @@ components:
             `-`, starting with a letter or digit; up to 63), `grant_types` (from `agentKeys.grantTypes`; `client_credentials` is always included)
             and, with `authorization_code`, `redirect_uris` (required then, refused otherwise; absolute http(s)
             URLs, up to 10). A grant marked `forUsers` lets the agent act on behalf of users. The response
-            carries the secret once and the `agentId`.
+            carries the secret once and the `agentId`. While AI agent keys are turned off
+            (`[api_portal.agent_keys] enabled`, off by default), `AGENT` is refused with `400`.
 
 
             On a key manager that records existing clients (`keyCreation: provide`) and supports AI agents, `AGENT`
