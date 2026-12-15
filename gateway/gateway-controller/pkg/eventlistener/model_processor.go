@@ -25,7 +25,6 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 )
 
@@ -56,6 +55,9 @@ func (l *EventListener) handleModelCreateOrUpdate(event eventhub.Event) {
 
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch Model from database",
 			slog.String("model_id", entityID), slog.Any("error", err))
 		return
@@ -71,7 +73,10 @@ func (l *EventListener) handleModelCreateOrUpdate(event eventhub.Event) {
 	// the gateway configuration refuses (it reads an environment variable outside
 	// the env access allow list, or names a URL network access control does not
 	// permit) is applied as undeployed instead, which takes it out of its endpoints.
-	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
+	if err := l.renderReplica(storedConfig); err != nil {
+		if l.retryIfUnavailable(event, err) {
+			return
+		}
 		if !upstreamguard.IsArtifactRefusal(err) {
 			l.logger.Error("Failed to render Model templates",
 				slog.String("model_id", entityID), slog.String("event_id", event.EventID), slog.Any("error", err))
@@ -103,14 +108,18 @@ func (l *EventListener) handleModelCreateOrUpdate(event eventhub.Event) {
 	affected = append(affected, modelEndpointsOf(storedConfig)...)
 
 	l.updateSnapshot(entityID, event.EventID, "Failed to update xDS snapshot after Model replica sync")
-	l.refreshModelEndpoints(affected, event.EventID)
+	if !l.refreshModelEndpoints(affected, event.EventID) {
+		l.store.RetrySecretUsers(entityID)
+	}
 	l.refreshAPIKeyFeed(event.EventID)
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed Model create/update event",
 		slog.String("model_id", entityID), slog.String("event_id", event.EventID))
 }
 
 func (l *EventListener) handleModelDelete(event eventhub.Event) {
+	l.clearRetry(event)
 	entityID := event.EntityID
 
 	existing, _ := l.store.Get(entityID)
@@ -184,10 +193,11 @@ func modelEndpointsOf(cfg *models.StoredConfig) []string {
 // Model may target, a template — because the policy side rebuilds a config only
 // when its own artifact is upserted, and none of those is the endpoint's artifact.
 // Endpoints the change never touched are left alone.
-func (l *EventListener) refreshModelEndpoints(handles []string, correlationID string) {
+func (l *EventListener) refreshModelEndpoints(handles []string, correlationID string) bool {
 	if l.policyManager == nil || l.store == nil {
-		return
+		return true
 	}
+	success := true
 	seen := make(map[string]bool, len(handles))
 	for _, handle := range handles {
 		if handle == "" || seen[handle] {
@@ -199,18 +209,24 @@ func (l *EventListener) refreshModelEndpoints(handles []string, correlationID st
 			continue
 		}
 		if err := l.policyManager.UpsertAPIConfig(endpoint); err != nil {
+			success = false
+			// The triggering Model may already have been deleted. Retry the
+			// endpoint itself so the old association is never needed again.
+			l.retryIfUnavailable(eventhub.Event{EventType: eventhub.EventTypeModelEndpoint,
+				EntityID: endpoint.UUID, Action: "UPDATE", EventID: correlationID}, err)
 			l.logger.Error("Failed to recompile model endpoint",
 				slog.String("endpoint", handle),
 				slog.String("correlation_id", correlationID), slog.Any("error", err))
 		}
 	}
+	return success
 }
 
 // refreshEndpointsForProvider recompiles the endpoints serving a Model with a
 // target on the provider.
-func (l *EventListener) refreshEndpointsForProvider(providerHandle, correlationID string) {
+func (l *EventListener) refreshEndpointsForProvider(providerHandle, correlationID string) bool {
 	if l.store == nil {
-		return
+		return true
 	}
 	var handles []string
 	for _, cfg := range l.store.GetAllByKind(models.KindModel) {
@@ -225,7 +241,7 @@ func (l *EventListener) refreshEndpointsForProvider(providerHandle, correlationI
 			}
 		}
 	}
-	l.refreshModelEndpoints(handles, correlationID)
+	return l.refreshModelEndpoints(handles, correlationID)
 }
 
 // refreshAllModelEndpoints recompiles every endpoint. A template change can move
