@@ -3404,9 +3404,7 @@ func (s *sqlStore) GetSubscriptionPlanByID(id, gatewayID string) (*models.Subscr
 		}
 		return nil, err
 	}
-	if plan.Conditions, err = parseConditionsColumn(conditions); err != nil {
-		return nil, fmt.Errorf("subscription plan %s: %w", plan.ID, err)
-	}
+	s.setPlanConditions(plan, conditions)
 	return plan, nil
 }
 
@@ -3435,15 +3433,7 @@ func (s *sqlStore) ListSubscriptionPlans(gatewayID string) ([]*models.Subscripti
 		); err != nil {
 			return nil, err
 		}
-		var err error
-		if plan.Conditions, err = parseConditionsColumn(conditions); err != nil {
-			// The plan is kept, held by its throttle fields as on a gateway that predates conditions:
-			// dropping it would stop every subscription update, since a subscription on a plan the
-			// snapshot can't find aborts it. Reading it by ID still fails.
-			s.logger.Error("Subscription plan has unreadable conditions; enforcing only its throttle limit",
-				slog.String("plan_id", plan.ID), slog.Any("error", err))
-			plan.Conditions = nil
-		}
+		s.setPlanConditions(plan, conditions)
 		list = append(list, plan)
 	}
 	return list, rows.Err()
@@ -3503,6 +3493,21 @@ func conditionsColumn(conditions []models.SubscriptionPlanCondition) ([]byte, er
 		return nil, fmt.Errorf("failed to encode subscription plan conditions: %w", err)
 	}
 	return data, nil
+}
+
+// setPlanConditions sets a plan's conditions from its stored column. A column that can't be read
+// leaves the plan held by its throttle fields, as on a gateway that predates conditions, and is
+// logged: failing the read instead would stop the subscription snapshot (a subscription on a plan
+// it can't find aborts it), and would drop the control plane's next update of the plan, the one
+// that would repair it.
+func (s *sqlStore) setPlanConditions(plan *models.SubscriptionPlan, column []byte) {
+	conditions, err := parseConditionsColumn(column)
+	if err != nil {
+		s.logger.Error("Subscription plan has unreadable conditions; enforcing only its throttle limit",
+			slog.String("plan_id", plan.ID), slog.Any("error", err))
+		conditions = nil
+	}
+	plan.Conditions = conditions
 }
 
 // parseConditionsColumn decodes the conditions column; NULL (or empty) stays nil.
