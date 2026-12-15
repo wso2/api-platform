@@ -1234,7 +1234,7 @@ func matchesFilters(config *models.StoredConfig, params any) bool {
 // The full config is always applied. If deploymentState is "undeployed", the provider is also
 // removed from router traffic while preserving the updated configuration.
 func (s *LLMDeploymentService) UpdateLLMProvider(handle string, params LLMDeploymentParams) (*APIDeploymentResult, error) {
-	existing, err := s.GetLLMProviderByHandle(handle)
+	existing, err := s.db.GetConfigByKindAndHandle(string(api.LLMProviderConfigurationKindLlmProvider), handle)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up LLM provider: %w", err)
 	}
@@ -1442,7 +1442,7 @@ func (s *LLMDeploymentService) CreateLLMProxy(params LLMDeploymentParams) (*APID
 // The full config is always applied. If deploymentState is "undeployed", the proxy is also
 // removed from router traffic while preserving the updated configuration.
 func (s *LLMDeploymentService) UpdateLLMProxy(id string, params LLMDeploymentParams) (*APIDeploymentResult, error) {
-	existing, err := s.GetLLMProxyByHandle(id)
+	existing, err := s.db.GetConfigByKindAndHandle(string(api.LLMProxyConfigurationKindLlmProxy), id)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up LLM proxy: %w", err)
 	}

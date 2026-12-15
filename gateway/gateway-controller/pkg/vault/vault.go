@@ -160,18 +160,12 @@ func (v *Router) GetTracked(ctx context.Context, reference string) (value, key, 
 		v.logger.Warn("Failed to read secret from external resolver",
 			slog.String("resolver", ref.Resolver),
 			slog.String("type", adapter.Type()),
-			slog.String("identifier", ref.Identifier),
-			slog.String("field", ref.Field),
-			slog.String("version", ref.Version),
-			slog.Any("error", err),
 		)
 		return "", "", "", err
 	}
 	v.logger.Debug("Resolved secret from external resolver",
 		slog.String("resolver", ref.Resolver),
 		slog.String("type", adapter.Type()),
-		slog.String("identifier", ref.Identifier),
-		slog.String("version", ref.Version),
 	)
 	return value, key, revision, nil
 }

@@ -343,3 +343,11 @@ func TestHandleEvent_LLMProxyDelete_RemovesLocalStateAndAPIKeys(t *testing.T) {
 		assert.Equal(t, "corr-llm-proxy-delete", xdsManager.removeCalls[0].correlationID)
 	}
 }
+
+func TestDeleteWithheldProviderRemovesRuntimeKeys(t *testing.T) {
+	manager := &mockAPIKeyXDSManager{}
+	l := &EventListener{store: storage.NewConfigStore(), apiKeyXDSManager: manager, logger: newTestLogger()}
+	l.handleLLMProviderDelete(eventhub.Event{EntityID: "withheld", EventID: "delete"})
+	require.Len(t, manager.removeCalls, 1)
+	require.Equal(t, "withheld", manager.removeCalls[0].apiID)
+}
