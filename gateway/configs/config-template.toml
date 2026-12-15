@@ -366,8 +366,9 @@ definitions_path = '{{ env "APIP_GW_CONTROLLER_POLICIES_DEFINITIONS_PATH" "./def
 # cannot be created or deleted through the management API. Other endpoints are
 # created with POST /model-endpoints either way.
 provision = true
-# Context of the default endpoint, "openai". The controller refuses to start rather
-# than provision the endpoint at a context another artifact already serves.
+# Context of the default endpoint, "openai". If another artifact already serves it,
+# the controller logs a warning and does not provision or move the endpoint; the
+# artifact keeps serving.
 context = "/openai/v1"
 # Largest request body any model endpoint accepts for dispatch. 0 means the listener's
 # router.http_listener.per_connection_buffer_limit_bytes; a larger value is rejected.
@@ -400,11 +401,11 @@ format = "text"
 
 # Off by default. enabled = true records changes made through the management API
 # to REST and GraphQL APIs, LLM providers, proxies and provider templates, MCP
-# proxies, agents, API keys, certificates, subscriptions and subscription plans to
-# the outputs below. Secrets and certificate reloads are not recorded. Deleting an
-# API also removes its API keys and subscriptions; only the API's DELETE is
-# recorded. While it is false, nothing is recorded. Changes pushed from the
-# control plane are never recorded.
+# proxies, agents, API keys, certificates, subscriptions, subscription plans and
+# budgets to the outputs below. Secrets and certificate reloads are not recorded.
+# Deleting an API also removes its API keys and subscriptions; only the API's
+# DELETE is recorded. While it is false, nothing is recorded. Changes pushed from
+# the control plane are never recorded.
 [controller.audit]
 enabled = false
 # true writes "****" instead of the sensitive fields in the output lines: the
@@ -733,6 +734,11 @@ host = "policy-engine"
 port = 9001
 timeout_ms = 60000
 message_timeout_ms = 60000
+# Let a REST API route with nothing for the policy engine to do skip it: no ext_proc
+# call and no Lua filter on that route. That holds when the route has no policies and
+# no fault policies, and analytics and traffic logging are off. Set to false to send
+# every route through the engine.
+enable_empty_chain_bypass = true
 
 [router.policy_engine.tls]
 enabled = false

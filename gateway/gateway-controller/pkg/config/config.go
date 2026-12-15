@@ -533,7 +533,8 @@ type ModelEndpointConfig struct {
 	Provision bool `koanf:"provision"`
 
 	// Context is the path the provisioned default endpoint (`openai`) is served at.
-	// The startup check refuses to start when another artifact already uses it.
+	// While another artifact serves it, startup neither provisions the endpoint there
+	// nor moves it there, and logs a warning naming the artifact.
 	Context string `koanf:"context"`
 
 	// MaxRequestBodyBytes is the largest request body any model endpoint accepts
@@ -955,6 +956,14 @@ type PolicyEngineConfig struct {
 	TimeoutMs        uint32          `koanf:"timeout_ms"`
 	MessageTimeoutMs uint32          `koanf:"message_timeout_ms"`
 	TLS              PolicyEngineTLS `koanf:"tls"` // TLS configuration (TCP mode only)
+	// EnableEmptyChainBypass lets a RestApi route with nothing for the policy engine to
+	// do skip the ext_proc call and the Lua filter (see RouteNeedsPolicyEngine). Default
+	// true; false sends every route through the engine as before.
+	//
+	// migrate:next added/breaking
+	//   New and on by default. Responses are unchanged, but the policy engine's metrics
+	//   and spans no longer cover routes with no policies; false keeps the old behaviour.
+	EnableEmptyChainBypass bool `koanf:"enable_empty_chain_bypass"`
 }
 
 // PolicyEngineTLS holds policy engine TLS configuration
@@ -1707,11 +1716,12 @@ func defaultConfig() *Config {
 				},
 			},
 			PolicyEngine: PolicyEngineConfig{
-				Mode:             "uds",           // UDS mode by default
-				Host:             "policy-engine", // Only used in TCP mode
-				Port:             9001,            // Only used in TCP mode
-				TimeoutMs:        60000,
-				MessageTimeoutMs: 60000,
+				Mode:                   "uds",           // UDS mode by default
+				Host:                   "policy-engine", // Only used in TCP mode
+				Port:                   9001,            // Only used in TCP mode
+				TimeoutMs:              60000,
+				MessageTimeoutMs:       60000,
+				EnableEmptyChainBypass: true,
 				TLS: PolicyEngineTLS{
 					Enabled:    false,
 					CertPath:   "",

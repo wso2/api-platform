@@ -190,3 +190,27 @@ Feature: APIP cloud self-hosted gateway connected to the cloud control plane
     And I send a "GET" request to "${CTX:cloudFirstGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" until status 200
     When I stop the local self-hosted APIP gateway
     Then the self-hosted APIP gateway should become inactive
+
+  # The local gateway's build manifest lists its run-unique custom policy and leaves out it-builtin.
+  @ID_APIP_SELF_HOSTED_GATEWAY_010 @ID_APIP_SELF_HOSTED_GATEWAY_011
+  Scenario: A local gateway's custom policies are reported in its manifest, synced into the organisation and deleted from it
+    Given I obtain an APIP cloud console token
+    And I find the APIP test project
+    And I find an active APIP gateway
+    And I select the active APIP gateway's environment for a self-hosted gateway
+    When I create a synthetic self-hosted APIP gateway
+    And I start a local APIP gateway with a custom policy of its own connected to the cloud control plane with a new registration token
+    Then the self-hosted APIP gateway should become active
+    And the self-hosted APIP gateway's manifest should report the policy "${CTX:cloudCustomPolicyName}" version "v1.0.0" as custom
+    And the self-hosted APIP gateway's manifest should report the policy "it-builtin" version "v1.0.0" as built in
+    When I sync the custom policy "${CTX:cloudCustomPolicyName}" version "v1.0.0" from the self-hosted APIP gateway
+    Then the cloud API response status code should be 200
+    And the cloud API response should report:
+      | name                                                    | ${CTX:cloudCustomPolicyName} |
+      | version                                                 | v1.0.0                       |
+      | displayName                                             | IT Custom Basic              |
+      | policyDefinition.parameters.properties.headerValue.type | string                       |
+    And the organisation's custom policies should list the synced custom policy
+    When I delete the synced custom policy
+    Then the cloud API response status code should be 204
+    And the organisation's custom policies should no longer list the synced custom policy

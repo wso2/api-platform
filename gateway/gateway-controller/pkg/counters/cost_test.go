@@ -157,6 +157,18 @@ func TestNewCostRow(t *testing.T) {
 	}
 }
 
+// A total above what a row holds is held at the most a row holds.
+func TestNewCostRowHoldsAHugeTotalAtTheMost(t *testing.T) {
+	for _, usd := range []float64{1e12, 9.3e12, 1e15, 1e300} {
+		row, ok := NewCostRow(costID, november.Unix(), "src", usd, 0, 0)
+		require.True(t, ok, usd)
+		assert.Equal(t, int64(1e18), row.Micros, usd)
+	}
+	row, ok := NewCostRow(costID, november.Unix(), "src", 9e11, 0, 0)
+	require.True(t, ok)
+	assert.Equal(t, int64(9e17), row.Micros, "below the most it is exact")
+}
+
 // Old report markers are forgotten, and old totals once they were sent.
 func TestCostStoreForgetsOldMarkersAndSentTotals(t *testing.T) {
 	ctx := context.Background()

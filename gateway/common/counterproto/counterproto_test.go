@@ -131,8 +131,9 @@ func TestCodecRejectsOtherTypes(t *testing.T) {
 	}
 }
 
-// Only an amount above zero is added: a counter count is a spend or a request count, so NaN,
-// an infinity or a negative number is dropped, and the counter is still read back.
+// Only an amount above zero and up to MaxAdd is added: a counter count is a spend or a request
+// count, so NaN, an infinity, a negative number or one above MaxAdd is dropped, and the counter
+// is still read back.
 func TestPartsAddsOnlyFiniteAmountsAboveZero(t *testing.T) {
 	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	name := func(who string) string { return KeyFor("budget", who, day).Text() }
@@ -150,5 +151,57 @@ func TestPartsAddsOnlyFiniteAmountsAboveZero(t *testing.T) {
 	}
 	if len(keys) != 6 || len(unreadable) != 0 {
 		t.Errorf("read back %d keys, %d unreadable; want 6 and 0", len(keys), len(unreadable))
+	}
+}
+
+// An amount is added up to MaxAdd and ignored above it, whatever its size; the counter is still
+// read back, and the other counters of the request are added as usual.
+func TestPartsIgnoresAmountsAboveMaxAdd(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name  string
+		add   float64
+		added bool
+	}{
+		{"just above zero", math.SmallestNonzeroFloat64, true},
+		{"at the maximum", MaxAdd, true},
+		{"just below the maximum", math.Nextafter(MaxAdd, 0), true},
+		{"just above the maximum", math.Nextafter(MaxAdd, math.Inf(1)), false},
+		{"ten times the maximum", MaxAdd * 10, false},
+		{"largest finite", math.MaxFloat64, false},
+		{"positive infinity", math.Inf(1), false},
+		{"negative infinity", math.Inf(-1), false},
+		{"NaN", math.NaN(), false},
+		{"negative", -1, false},
+		{"zero", 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			big := KeyFor("budget", "big", day)
+			other := KeyFor("budget", "other", day)
+			req := SyncRequest{ID: "e/1", Counters: map[string]Counter{
+				big.Text(): {Add: tt.add}, other.Text(): {Add: 2},
+			}}
+			adds, keys, unreadable := req.Parts(func(Key) bool { return true })
+			var got *Add
+			for i := range adds {
+				if adds[i].Key == big {
+					got = &adds[i]
+				}
+			}
+			if tt.added {
+				if got == nil || got.Delta != tt.add {
+					t.Errorf("adds %+v, want %v added", adds, tt.add)
+				}
+			} else if got != nil {
+				t.Errorf("adds %+v, want %v ignored", adds, tt.add)
+			}
+			if len(adds) != map[bool]int{true: 2, false: 1}[tt.added] {
+				t.Errorf("%d adds, the other counter must always be added", len(adds))
+			}
+			if len(keys) != 2 || len(unreadable) != 0 {
+				t.Errorf("read back %d keys, %d unreadable; want 2 and 0", len(keys), len(unreadable))
+			}
+		})
 	}
 }
