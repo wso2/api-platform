@@ -25,11 +25,15 @@ import (
 
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 )
 
 // LLMArtifactsUsingTemplate returns the LLM providers and proxies whose derived configuration is built from the
 // template with this handle: providers that name it as spec.template, and proxies that declare it as their inbound
-// template or, declaring none, whose primary provider uses it.
+// template or, declaring none, whose primary provider uses it. A reference written as a template expression
+// ({{ env "..." }}, {{ secret "..." }}) is matched on the value a deploy renders it to; when one cannot be rendered
+// the dependents are unknown and an error is returned. The stored sources are not changed.
 func (s *LLMDeploymentService) LLMArtifactsUsingTemplate(handle string) ([]*models.StoredConfig, error) {
 	handle = strings.TrimSpace(handle)
 	if handle == "" {
@@ -44,7 +48,14 @@ func (s *LLMDeploymentService) LLMArtifactsUsingTemplate(handle string) ([]*mode
 	providerHandles := map[string]struct{}{}
 	for _, cfg := range providers {
 		provider, ok := cfg.SourceConfiguration.(api.LLMProviderConfiguration)
-		if !ok || strings.TrimSpace(provider.Spec.Template) != handle {
+		if !ok {
+			continue
+		}
+		template, err := s.renderTemplateReference(provider.Spec.Template)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve the template of LLM provider '%s': %w", cfg.Handle, err)
+		}
+		if template != handle {
 			continue
 		}
 		dependents = append(dependents, cfg)
@@ -60,21 +71,45 @@ func (s *LLMDeploymentService) LLMArtifactsUsingTemplate(handle string) ([]*mode
 		if !ok {
 			continue
 		}
-		if proxy.Spec.InboundTemplate != nil && strings.TrimSpace(*proxy.Spec.InboundTemplate) != "" {
-			if strings.TrimSpace(*proxy.Spec.InboundTemplate) == handle {
-				dependents = append(dependents, cfg)
+		if proxy.Spec.InboundTemplate != nil {
+			inbound, err := s.renderTemplateReference(*proxy.Spec.InboundTemplate)
+			if err != nil {
+				return nil, fmt.Errorf("failed to resolve the inbound template of LLM proxy '%s': %w", cfg.Handle, err)
 			}
-			continue
+			if inbound != "" {
+				if inbound == handle {
+					dependents = append(dependents, cfg)
+				}
+				continue
+			}
 		}
 		attachments, err := models.NormaliseLLMProxyAttachments(proxy.Spec)
 		if err != nil || len(attachments) == 0 {
 			continue
 		}
-		if _, uses := providerHandles[attachments[0].Id]; uses {
+		primary, err := s.renderTemplateReference(attachments[0].Id)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve the provider of LLM proxy '%s': %w", cfg.Handle, err)
+		}
+		if _, uses := providerHandles[primary]; uses {
 			dependents = append(dependents, cfg)
 		}
 	}
 	return dependents, nil
+}
+
+// renderTemplateReference resolves a reference field of an LLM provider or proxy source the way a deploy does, on a
+// copy of its value.
+func (s *LLMDeploymentService) renderTemplateReference(value string) (string, error) {
+	var resolver funcs.SecretResolver
+	if s.deploymentService != nil {
+		resolver = s.deploymentService.secretResolver
+	}
+	rendered, err := templateengine.RenderString(value, resolver, nil)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(rendered), nil
 }
 
 // ReapplyLLMArtifactsUsingTemplate publishes an UPDATE event for every LLM provider and proxy built from the template

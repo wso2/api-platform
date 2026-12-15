@@ -312,3 +312,55 @@ func TestDeleteControlPlaneTemplate_WaitsForAnInFlightDeploy(t *testing.T) {
 	_, err = db.GetLLMProviderTemplateByHandle(dependentsTemplate)
 	assert.NoError(t, err, "the provider is never left without its template")
 }
+
+func TestLLMArtifactsUsingTemplate_TemplateExpressionsMatchedOnTheirRenderedValue(t *testing.T) {
+	svc, db, _ := newDependentsService(t)
+	saveDependentsProvider(t, db, "p-1", "acme-prod", `{{ default "acme-llm" "" }}`)
+	saveDependentsProvider(t, db, "p-2", "acme-trimmed", `{{ " acme-llm " }}`)
+	saveDependentsProvider(t, db, "p-3", "other-prod", "other-llm")
+	saveDependentsProxy(t, db, "x-1", "inbound-expression", api.LLMProxyConfigData{
+		InboundTemplate: strRef(`{{ default "acme-llm" "" }}`),
+		Provider:        &api.LLMProxyProvider{Id: "other-prod"},
+	})
+	saveDependentsProxy(t, db, "x-2", "provider-expression", api.LLMProxyConfigData{
+		Provider: &api.LLMProxyProvider{Id: `{{ default "acme-prod" "" }}`},
+	})
+
+	dependents, err := svc.LLMArtifactsUsingTemplate(dependentsTemplate)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{
+		"LlmProvider/acme-prod",
+		"LlmProvider/acme-trimmed",
+		"LlmProxy/inbound-expression",
+		"LlmProxy/provider-expression",
+	}, dependentHandles(dependents))
+	stored, err := db.GetConfig("p-1")
+	require.NoError(t, err)
+	assert.Equal(t, `{{ default "acme-llm" "" }}`, stored.SourceConfiguration.(api.LLMProviderConfiguration).Spec.Template,
+		"the stored source keeps its unrendered expression")
+}
+
+func TestLLMArtifactsUsingTemplate_UnrenderableReference_DependentsUnknown(t *testing.T) {
+	svc, db, _ := newDependentsService(t)
+	saveDependentsProvider(t, db, "p-1", "broken", `{{ nosuchfunc }}`)
+
+	_, err := svc.LLMArtifactsUsingTemplate(dependentsTemplate)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "broken")
+}
+
+func TestDeleteControlPlaneTemplate_ReferenceCannotBeRendered_Kept(t *testing.T) {
+	svc, db, hub := newDependentsService(t)
+	_, _, err := svc.ApplyControlPlaneLLMProviderTemplate(cpTemplate("$.usage.in", ""))
+	require.NoError(t, err, "precondition: a template fetched from the control plane")
+	saveDependentsProvider(t, db, "p-1", "broken", `{{ nosuchfunc }}`)
+
+	_, err = svc.DeleteControlPlaneLLMProviderTemplate(dependentsTemplate, "corr-delete", nil)
+
+	require.Error(t, err)
+	_, err = db.GetLLMProviderTemplateByHandle(dependentsTemplate)
+	assert.NoError(t, err, "a template is kept while the gateway cannot tell whether a provider uses it")
+	assert.Empty(t, templateEvents(hub, "DELETE"))
+}

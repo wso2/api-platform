@@ -70,6 +70,10 @@ func (c *Client) handleLLMProviderTemplateDeletedEvent(event map[string]interfac
 	if handle == "" || c.llmDeploymentService == nil {
 		return
 	}
+	// Hold the template's refresh lock until the delete is done, so a refresh that fetched the template before the
+	// control plane deleted it cannot save it again afterwards.
+	unlock := c.lockTemplateRefresh(handle)
+	defer unlock()
 
 	held, err := c.llmDeploymentService.GetLLMProviderTemplateByHandle(handle)
 	if err != nil {

@@ -507,3 +507,51 @@ func TestReconnectPush_SkipsTemplatesFetchedFromControlPlane(t *testing.T) {
 	assert.Equal(t, []string{gatewayMade.UUID}, pushed,
 		"the reconnect push sends the gateway's own template and never the one fetched from the control plane (%s)", fetched.UUID)
 }
+
+func TestTemplateDeletedEvent_WaitsForAnInFlightRefresh(t *testing.T) {
+	h, cp, _ := newTemplateEventsHarness(t)
+	serveTemplate(cp, tmplEvtHandle, tmplEvtTemplateYAML(tmplEvtHandle))
+	h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.created", tmplEvtHandle))
+	_, err := h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	require.NoError(t, err, "precondition: the gateway holds the control-plane template")
+
+	fetching, release := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(fetching)
+		<-release
+		w.Header().Set("Content-Type", "application/zip")
+		_, _ = w.Write(tmplEvtZip(t, "llm-provider-template-"+tmplEvtHandle+".yaml",
+			tmplEvtTemplateYAMLWith(tmplEvtHandle, "$.usage.input_tokens")))
+	}))
+	defer server.Close()
+	h.client.apiUtilsService = utils.NewAPIUtilsService(utils.PlatformAPIConfig{
+		BaseURL: server.URL + "/api/internal/v1",
+		Token:   agentEvtToken,
+	}, testHTTPClient(false), h.client.logger)
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		h.client.handleLLMProviderTemplateChangedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.updated", tmplEvtHandle))
+	}()
+	<-fetching // the refresh has fetched the template the control plane is about to delete
+	deleted := make(chan struct{})
+	go func() {
+		defer wg.Done()
+		h.client.handleLLMProviderTemplateDeletedEvent(tmplEvtTemplateEvent(t, "llmprovidertemplate.deleted", tmplEvtHandle))
+		close(deleted)
+	}()
+	select {
+	case <-deleted:
+		close(release)
+		wg.Wait()
+		t.Fatal("the delete ran while a refresh of the same template was in flight")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	wg.Wait()
+
+	_, err = h.db.GetLLMProviderTemplateByHandle(tmplEvtHandle)
+	assert.True(t, storage.IsNotFoundError(err), "the refresh finishes first and the delete is final (got %v)", err)
+}
