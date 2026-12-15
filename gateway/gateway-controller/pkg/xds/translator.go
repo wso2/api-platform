@@ -575,6 +575,9 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			Substitution: upstreamPath + "\\1",
 		}
 	}
+	if isWildcardPath && !isMCPResourceRoute && !isGraphQLRoute && rdcRoute.UpstreamPathOverride == "" {
+		setWildcardOperationRoute(r)
+	}
 
 	if t.routerConfig.PolicyEngine.EnableEmptyChainBypass && !rdc.RouteNeedsPolicyEngine(routeKey, rdcRoute) {
 		if err := disablePolicyEngineFilters(r); err != nil {
@@ -2248,6 +2251,9 @@ func (t *Translator) createRoute(apiId, apiName, apiVersion, context, method, pa
 			Substitution: upstreamPath + "\\1",
 		}
 	}
+	if isWildcardPath && !isMCPResourceRoute {
+		setWildcardOperationRoute(r)
+	}
 
 	return r
 }
@@ -3890,6 +3896,21 @@ func setRouteHTTPRoute(r *route.Route, pathTemplate string) {
 // route it leaves the route's rewrite in charge instead of handing its path to the router's
 // upstream filter (see lua/request_transformation.lua).
 func setFixedUpstreamPathRoute(r *route.Route) {
+	setRequestTransformationRouteFlag(r, fixedUpstreamPathRouteKey)
+}
+
+// setWildcardOperationRoute marks route r, in its metadata under the request transformation
+// filter's name, as a wildcard operation's route (an operation path ending in "/*"). Its rewrite
+// forwards the bare API context as the upstream's base path itself ("/orders" reaches "/v2"),
+// where a root operation's route forwards it with a slash ("/v2/"). The script reads the marker to
+// complete a policy's path for the bare context the same way (see lua/request_transformation.lua).
+func setWildcardOperationRoute(r *route.Route) {
+	setRequestTransformationRouteFlag(r, wildcardOperationRouteKey)
+}
+
+// setRequestTransformationRouteFlag sets key to true in route r's metadata under the request
+// transformation filter's name, where the script reads it with handle:metadata().
+func setRequestTransformationRouteFlag(r *route.Route, key string) {
 	filterMetadata := ensureRouteFilterMetadata(r)
 	luaMeta := filterMetadata[wellknown.Lua]
 	if luaMeta == nil {
@@ -3898,7 +3919,7 @@ func setFixedUpstreamPathRoute(r *route.Route) {
 	} else if luaMeta.Fields == nil {
 		luaMeta.Fields = map[string]*structpb.Value{}
 	}
-	luaMeta.Fields[fixedUpstreamPathRouteKey] = structpb.NewBoolValue(true)
+	luaMeta.Fields[key] = structpb.NewBoolValue(true)
 }
 
 // setEndpointTransportSocketMatchID tags an endpoint with the lb_id its Cluster_
@@ -3977,6 +3998,10 @@ const (
 	// path; the script hands no path to the router's upstream filter there. See
 	// setFixedUpstreamPathRoute.
 	fixedUpstreamPathRouteKey = "fixed_upstream_path"
+
+	// wildcardOperationRouteKey marks a wildcard operation's route, whose rewrite forwards the
+	// bare API context with no slash added. See setWildcardOperationRoute.
+	wildcardOperationRouteKey = "wildcard_operation"
 
 	// upstreamPathFilterName names the router's upstream filter that applies that path.
 	upstreamPathFilterName = "api_platform.upstream_path"

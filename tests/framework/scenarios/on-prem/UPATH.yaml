@@ -94,3 +94,14 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/routes/policy_upstream_path.feature
           scenario: "A redirected request on an API with a root context reaches the target's base path once"
+  - id: UPATH-008
+    title: "Deploy an API whose dynamic-endpoint policy sends a wildcard operation's requests to another upstream definition, then call the bare API context with and without a query string; the upstream receives the target's base path without a slash added, as the wildcard route itself forwards it."
+    priority: P1
+    ui:
+      status: exempt
+      reason: "Routing a request to an upstream definition is a gateway behaviour with no portal journey; the Management Portal only deploys the policy."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/routes/policy_upstream_path.feature
+          scenario: "A redirected request to the bare API context on a wildcard operation reaches the target's base path without a slash"

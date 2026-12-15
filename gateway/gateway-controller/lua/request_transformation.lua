@@ -12,11 +12,14 @@
 -- the router's upstream filter writes it back to :path after the route's rewrite. A route whose
 -- rewrite maps its whole path to one fixed upstream path (an MCP endpoint, a GraphQL API, an
 -- agent card) is marked fixed_upstream_path in its metadata; a path computed here doesn't follow
--- that mapping, so the route's rewrite stays in charge there.
+-- that mapping, so the route's rewrite stays in charge there. A wildcard operation's route
+-- (an operation path ending in /*) is marked wildcard_operation: its rewrite forwards the bare
+-- API context as the base path itself, with no slash added, and a path computed here does the same.
 
 local UPSTREAM_PATH_NAMESPACE = "api_platform.request_transformation"
 local UPSTREAM_PATH_KEY = "upstream_path"
 local FIXED_UPSTREAM_PATH_KEY = "fixed_upstream_path"
+local WILDCARD_OPERATION_KEY = "wildcard_operation"
 
 local allowed_methods = {
   GET = true,
@@ -66,9 +69,12 @@ end
 -- Strip API context from path and prepend upstream base path
 -- E.g., context="/weather/v1.0", upstream="/anything", path="/weather/v1.0/api/v2"
 -- returns "/anything/api/v2", true; path="/weather/v1.0?q=1" returns "/anything/?q=1", true
+-- On a wildcard operation's route (wildcard_operation), the bare context gets no slash, as the
+-- route's own rewrite forwards it: path="/weather/v1.0" returns "/anything", true, and
+-- path="/weather/v1.0?q=1" returns "/anything?q=1", true.
 -- The second result says whether the context was stripped, so the path is complete: the route's
 -- own rewrite must not apply to it.
-local function compute_upstream_path(handle, target_path, api_context, upstream_base_path)
+local function compute_upstream_path(handle, target_path, api_context, upstream_base_path, wildcard_operation)
   if target_path == nil or target_path == "" then
     return nil
   end
@@ -84,13 +90,18 @@ local function compute_upstream_path(handle, target_path, api_context, upstream_
   -- Strip the context prefix from target_path
   local relative_path = target_path
   local stripped = false
+  local bare_context = false
   if api_context ~= "" and api_context ~= "/" then
     -- Check if target_path starts with api_context
     local prefix = string.sub(target_path, 1, #api_context)
     handle:logInfo("compute_upstream_path: checking prefix=" .. tostring(prefix))
     if prefix == api_context then
       relative_path = string.sub(target_path, #api_context + 1)
-      if relative_path == "" then
+      if wildcard_operation and (relative_path == "" or string.sub(relative_path, 1, 1) == "?") then
+        -- The bare context on a wildcard operation's route: its rewrite forwards the base path
+        -- itself, with nothing added before a query.
+        bare_context = true
+      elseif relative_path == "" then
         relative_path = "/"
       elseif string.sub(relative_path, 1, 1) == "?" then
         -- A root operation's request with a query string: the path keeps its slash.
@@ -113,7 +124,13 @@ local function compute_upstream_path(handle, target_path, api_context, upstream_
 
   -- Prepend upstream base path
   if upstream_base_path == "" or upstream_base_path == "/" then
+    if bare_context then
+      return "/" .. relative_path, stripped
+    end
     return relative_path, stripped
+  end
+  if bare_context then
+    return upstream_base_path .. relative_path, stripped
   end
 
   -- Handle trailing slash in upstream_base_path and leading slash in relative_path
@@ -131,6 +148,12 @@ end
 local function route_maps_a_fixed_path(handle)
   local route_metadata = handle:metadata()
   return route_metadata ~= nil and route_metadata:get(FIXED_UPSTREAM_PATH_KEY) == true
+end
+
+-- Whether the route serves a wildcard operation (route metadata under this filter's name).
+local function route_is_a_wildcard_operation(handle)
+  local route_metadata = handle:metadata()
+  return route_metadata ~= nil and route_metadata:get(WILDCARD_OPERATION_KEY) == true
 end
 
 function envoy_on_request(handle)
@@ -181,7 +204,8 @@ function envoy_on_request(handle)
       " upstream_base_path=" .. tostring(upstream_base_path))
 
     -- Compute the final upstream path
-    local final_path, complete = compute_upstream_path(handle, target_path, api_context, upstream_base_path)
+    local final_path, complete = compute_upstream_path(handle, target_path, api_context, upstream_base_path,
+      route_is_a_wildcard_operation(handle))
     if final_path ~= nil then
       handle:logInfo("path_rewrite: final_path=" .. tostring(final_path) .. " complete=" .. tostring(complete))
       handle:headers():replace(":path", final_path)
