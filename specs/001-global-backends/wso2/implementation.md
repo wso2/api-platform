@@ -11,7 +11,7 @@ Phase 1 adds a gateway-wide named upstream, `kind: Backend` (`apiVersion: gatewa
 * **Kubernetes operator changes** ([wso2/api-platform#4529](https://github.com/wso2/api-platform/pull/4529)): the Backend CRD and its controller.
 * **dynamic-endpoint v1.1.0** ([wso2/gateway-controllers#508](https://github.com/wso2/gateway-controllers/pull/508)): `targetUpstream` may name a Backend.
 * **Integration tests** ([wso2/api-platform#4534](https://github.com/wso2/api-platform/pull/4534)).
-* **Prerequisite fixes**: [wso2/api-platform#4592](https://github.com/wso2/api-platform/pull/4592) (keep the route's own path rewrite off a path a policy already completed, including on an API with the root context, scenario UPATH-007; the root-request scenario GWBE-012 depends on it) and [wso2/api-platform#4649](https://github.com/wso2/api-platform/pull/4649) (never drop a policy xDS response).
+* **Prerequisite fixes**: [wso2/api-platform#4592](https://github.com/wso2/api-platform/pull/4592) (keep the route's own path rewrite off a path a policy already completed, including on an API with the root context, scenario UPATH-007, and complete the bare context on a wildcard route as the route does, UPATH-008; the root-request scenario GWBE-012 depends on it) and [wso2/api-platform#4649](https://github.com/wso2/api-platform/pull/4649) (never drop a policy xDS response).
 
 Preconditions an operator must satisfy before using the feature:
 
@@ -260,6 +260,5 @@ The full questionnaire is the Security Impact Review Questionnaire.
 * Publish a large catalog at startup in one snapshot.
 * Dial-time address checks for API upstreams and fixed Backend endpoints (exception 1), and path canonicalization defaults (exception 2).
 * Certificate loading on an immutable gateway.
-* The same upstream path for a request to an API's bare context whether or not a policy chooses the target: on a wildcard route a policy-chosen target with base path `/v2` receives `/v2/` today, where the route's own rewrite forwards `/v2` (predates this feature).
 * Operator: remove a Backend from the previous gateway when a relabel selects a different gateway.
 * Phase 2 (control plane), phase 3 (other API kinds' upstreams, Kubernetes HTTPRoute references, Backends in the config dump, expression selection over upstream definitions) and phase 4 (per-Backend resilience).
