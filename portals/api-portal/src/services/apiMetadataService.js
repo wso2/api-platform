@@ -79,6 +79,20 @@ const removeDoc = async (doc, orgId, apiId, t) => {
     return apiFileDao.delete(doc.fileName, doc.type, orgId, apiId, t);
 };
 
+// The `metadata` form field sent as text: a JSON object, or a 400 naming the field (never a 500).
+const parseMetadataText = (text) => {
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        throw new ValidationError("Field 'metadata' is not valid JSON");
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new ValidationError("Field 'metadata' must be a JSON object");
+    }
+    return parsed;
+};
+
 const createAPIMetadata = async (req, res) => {
     const orgId = req.orgId;
     const userId = util.resolveActor(req);
@@ -115,7 +129,7 @@ const createAPIMetadata = async (req, res) => {
             if (!req.body.metadata) {
                 throw new ValidationError("Missing or invalid fields in the request payload");
             }
-            apiMetadata = JSON.parse(req.body.metadata);
+            apiMetadata = parseMetadataText(req.body.metadata);
             if (req.__forceApiType === constants.API_TYPE.AGENT) {
                 apiMetadata = agentIntake.mapAgentJsonMetadata(apiMetadata, mapArtifactYamlToApiMetadata);
             }
@@ -549,7 +563,7 @@ const updateAPIMetadata = async (req, res) => {
             if (!req.body.metadata) {
                 throw new ValidationError("Missing or invalid fields in the request payload");
             }
-            apiMetadata = JSON.parse(req.body.metadata);
+            apiMetadata = parseMetadataText(req.body.metadata);
             if (req.__forceApiType === constants.API_TYPE.AGENT) {
                 existingAgent = await agentIntake.loadExistingAgentState(orgId, apiId);
                 apiMetadata = agentIntake.mapAgentJsonMetadata(apiMetadata, mapArtifactYamlToApiMetadata,
@@ -725,6 +739,8 @@ const updateAPIMetadata = async (req, res) => {
             }
             // Tags are fully replaced on every update, matching the previous TAGS column's overwrite semantics
             await tagDao.replaceApiMapping(orgId, apiId, apiMetadata.tags || [], userId, t);
+            // Answer with the saved tags: a client that sends this response back must not clear them.
+            updatedAPI[0].tags = await tagDao.listByApi(apiId, t);
             if (apiMetadata.subscriptionPlans) {
                 // Fails (400) naming every unknown plan id; a non-array value is rejected here too.
                 const subscriptionPlans = await resolveApiSubscriptionPlans(orgId, apiId, apiMetadata.subscriptionPlans, t);
