@@ -36,8 +36,6 @@ The problem has three main parts:
 
 A **Backend** (`kind: Backend`, `apiVersion: gateway.choreolabs.com/v1`) is a named upstream that the gateway holds once, outside any API: endpoints with weights, a base path, a connection timeout, TLS settings and labels. APIs refer to it by name in one of three ways: a REST API's own `upstream.main.ref` or `upstream.sandbox.ref`; the dynamic-endpoint policy's fixed `targetUpstream` (v1.1.0); or a custom policy built on the policy SDK, per request. The gateway controller stores Backends, turns each Backend version into its own Envoy cluster, and publishes a Backend record to the policy engine, which decides per request which cluster a request goes to, or fails it closed. In phase 1 Backends are local to each gateway; the control plane does not see them.
 
-![][image1]
-
 **Gateway controller responsibilities**
 
 * Manage Backends through the management API, the CLI, immutable files and the Kubernetes operator, with validation, network access control and audit.
@@ -108,5 +106,3 @@ spec:
 * Phase 2: platform-api and the portal create Backends and deploy them per gateway or to all gateways. Whether to refuse an API deploy until its Backend is on that gateway is still open.
 * An acknowledgement-gated cutover to close the update window; dial-time address checks; atomic guards across replicas. The full list is in the Implementation document, §9.
 * Open before release: performance targets and a perf-lab run, the dynamic-endpoint behaviour change, and the security and architecture reviews (Specification document, §7). A rollback was tested on SQLite and PostgreSQL on 2026-12-14.
-
-<!-- [image1]: <path-or-data-uri> -->
