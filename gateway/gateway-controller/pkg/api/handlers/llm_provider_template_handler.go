@@ -163,6 +163,13 @@ func (s *APIServer) UpdateLLMProviderTemplate(w http.ResponseWriter, r *http.Req
 			})
 			return
 		}
+		if errors.Is(err, utils.ErrLLMTemplateReadOnly) {
+			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{
+				Status:  "error",
+				Message: utils.ErrLLMTemplateReadOnly.Error(),
+			})
+			return
+		}
 		if errors.Is(err, utils.ErrLLMTemplateValidation) {
 			log.Warn("Template configuration invalid", slog.Any("error", err))
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{

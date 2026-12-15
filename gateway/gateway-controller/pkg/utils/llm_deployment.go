@@ -55,6 +55,10 @@ var (
 	// ErrLLMTemplateValidation is returned when an LLM provider template fails parsing or validation.
 	ErrLLMTemplateValidation = errors.New("template configuration invalid")
 
+	// ErrLLMTemplateReadOnly is returned when the management API changes a template the gateway fetched from the
+	// control plane. The control plane manages it, so it is read-only here.
+	ErrLLMTemplateReadOnly = errors.New("the LLM provider template comes from the control plane and is read-only here")
+
 	// ErrLLMProxyValidation is returned when an LLM proxy configuration fails parsing or validation.
 	ErrLLMProxyValidation = errors.New("proxy configuration invalid")
 )
@@ -725,10 +729,25 @@ func (s *LLMDeploymentService) parseAndValidateLLMTemplate(params LLMTemplatePar
 	return &tmpl, nil
 }
 
+// rejectReservedTemplateAnnotations refuses a template that sets the annotation marking a template the gateway
+// fetched from the control plane. Only the gateway sets it, so a caller cannot claim control-plane ownership.
+func rejectReservedTemplateAnnotations(tmpl *api.LLMProviderTemplate) error {
+	if tmpl.Metadata.Annotations == nil {
+		return nil
+	}
+	if _, ok := (*tmpl.Metadata.Annotations)[models.AnnotationTemplateOrigin]; ok {
+		return fmt.Errorf("%w: metadata.annotations[%q] is reserved for the gateway", ErrLLMTemplateValidation, models.AnnotationTemplateOrigin)
+	}
+	return nil
+}
+
 // CreateLLMProviderTemplate parses, validates, and persists a template
 func (s *LLMDeploymentService) CreateLLMProviderTemplate(params LLMTemplateParams) (*models.StoredLLMProviderTemplate, error) {
 	tmpl, err := s.parseAndValidateLLMTemplate(params)
 	if err != nil {
+		return nil, err
+	}
+	if err := rejectReservedTemplateAnnotations(tmpl); err != nil {
 		return nil, err
 	}
 
@@ -1038,9 +1057,15 @@ func (s *LLMDeploymentService) UpdateLLMProviderTemplate(handle string, params L
 		}
 		return nil, fmt.Errorf("failed to get LLM provider template by handle '%s': %w", handle, err)
 	}
+	if existing.IsFromControlPlane() {
+		return nil, fmt.Errorf("%w: handle=%s", ErrLLMTemplateReadOnly, handle)
+	}
 
 	tmpl, err := s.parseAndValidateLLMTemplate(params)
 	if err != nil {
+		return nil, err
+	}
+	if err := rejectReservedTemplateAnnotations(tmpl); err != nil {
 		return nil, err
 	}
 

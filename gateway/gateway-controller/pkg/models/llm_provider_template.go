@@ -41,7 +41,9 @@ type StoredLLMProviderTemplate struct {
 
 // AnnotationTemplateOrigin marks a template the gateway fetched from the control plane. The gateway sets it itself
 // when it saves a fetched template, and refreshes only templates that carry it, so a template it ships or one
-// applied through the management API or the operator is never replaced by a control-plane fetch.
+// applied through the management API or the operator is never replaced by a control-plane fetch. The management
+// API refuses a template that sets it and cannot update a template that carries it, so the mark is always the
+// gateway's own and a marked template is never pushed back to the control plane.
 const AnnotationTemplateOrigin = "gateway.api-platform.wso2.com/origin"
 
 // GetHandle returns the template handle

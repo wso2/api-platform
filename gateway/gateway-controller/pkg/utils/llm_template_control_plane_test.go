@@ -261,3 +261,63 @@ func TestApplyControlPlaneTemplate_GroupIDAndVersionAreImmutable(t *testing.T) {
 		})
 	}
 }
+
+// claimedControlPlaneTemplate is a management API payload that sets the origin annotation only the gateway may set.
+func claimedControlPlaneTemplate(promptIdentifier string) LLMTemplateParams {
+	params := cpTemplate(promptIdentifier, "")
+	params.Spec = []byte(`apiVersion: gateway.api-platform.wso2.com/v1
+kind: LlmProviderTemplate
+metadata:
+  name: acme-llm
+  annotations:
+    gateway.api-platform.wso2.com/origin: control_plane
+spec:
+  displayName: Acme Inference
+  promptTokens:
+    location: payload
+    identifier: ` + promptIdentifier + `
+`)
+	return params
+}
+
+func TestCreateTemplate_ReservedOriginAnnotation_Rejected(t *testing.T) {
+	svc, db, hub := newControlPlaneTemplateService(t)
+
+	_, err := svc.CreateLLMProviderTemplate(claimedControlPlaneTemplate("$.hand.applied"))
+
+	require.ErrorIs(t, err, ErrLLMTemplateValidation)
+	assert.Contains(t, err.Error(), models.AnnotationTemplateOrigin)
+	_, err = db.GetLLMProviderTemplateByHandle("acme-llm")
+	assert.True(t, storage.IsNotFoundError(err), "nothing is saved (got %v)", err)
+	assert.Empty(t, templateEvents(hub, "CREATE"))
+}
+
+func TestUpdateTemplate_ReservedOriginAnnotation_Rejected(t *testing.T) {
+	svc, db, hub := newControlPlaneTemplateService(t)
+	_, err := svc.CreateLLMProviderTemplate(cpTemplate("$.hand.applied", ""))
+	require.NoError(t, err, "precondition: a template applied through the management API")
+
+	_, err = svc.UpdateLLMProviderTemplate("acme-llm", claimedControlPlaneTemplate("$.hand.edited"))
+
+	require.ErrorIs(t, err, ErrLLMTemplateValidation)
+	held, err := db.GetLLMProviderTemplateByHandle("acme-llm")
+	require.NoError(t, err)
+	assert.False(t, held.IsFromControlPlane(), "a caller cannot turn a gateway template into a control-plane one")
+	assert.Equal(t, "$.hand.applied", held.Configuration.Spec.PromptTokens.Identifier)
+	assert.Empty(t, templateEvents(hub, "UPDATE"))
+}
+
+func TestUpdateTemplate_FromControlPlane_ReadOnly(t *testing.T) {
+	svc, db, hub := newControlPlaneTemplateService(t)
+	_, _, err := svc.ApplyControlPlaneLLMProviderTemplate(cpTemplate("$.from.control.plane", ""))
+	require.NoError(t, err, "precondition: a template fetched from the control plane")
+
+	_, err = svc.UpdateLLMProviderTemplate("acme-llm", cpTemplate("$.hand.edited", ""))
+
+	require.ErrorIs(t, err, ErrLLMTemplateReadOnly)
+	held, err := db.GetLLMProviderTemplateByHandle("acme-llm")
+	require.NoError(t, err)
+	assert.True(t, held.IsFromControlPlane(), "the template stays the control plane's, so it is never pushed back")
+	assert.Equal(t, "$.from.control.plane", held.Configuration.Spec.PromptTokens.Identifier)
+	assert.Empty(t, templateEvents(hub, "UPDATE"))
+}
