@@ -223,3 +223,56 @@ Feature: The path a request reaches its upstream with after a policy rewrites or
     Then the response status code should be 200
     And the JSON response field "path" should be "/svc/v1/accounts/42"
     And I reset the request
+
+  @UPATH-008
+  Scenario: A redirected request to the bare API context on a wildcard operation reaches the target's base path without a slash
+    Given I generate a unique value from "upath-bare-api" and store it as "apiName"
+    And I generate a unique API context from "/upath-bare" and store it as "apiContext"
+    And I generate a unique value from "upath-bare-control" and store it as "controlName"
+    And I generate a unique API context from "/upath-bare-control" and store it as "controlContext"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion               | ${CTX:gatewaySpecVersion} |
+      | name                     | ${CTX:controlName}        |
+      | spec.displayName         | ${CTX:controlName}        |
+      | spec.version             | v1.0                      |
+      | spec.context             | ${CTX:controlContext}     |
+      | spec.upstreamDefinitions | [{"name":"default","basePath":"/default","upstreams":[{"url":"http://testbench:3000"}]}] |
+      | spec.upstream            | {"main":{"ref":"default"}} |
+      | spec.operations          | [{"method":"GET","path":"/*"}] |
+    Then the response should be successful
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion               | ${CTX:gatewaySpecVersion} |
+      | name                     | ${CTX:apiName}            |
+      | spec.displayName         | ${CTX:apiName}            |
+      | spec.version             | v1.0                      |
+      | spec.context             | ${CTX:apiContext}         |
+      | spec.upstreamDefinitions | [{"name":"default","basePath":"/default","upstreams":[{"url":"http://testbench:3000"}]},{"name":"v2","basePath":"/v2","upstreams":[{"url":"http://testbench:3000"}]}] |
+      | spec.upstream            | {"main":{"ref":"default"}} |
+      | spec.operations          | [{"method":"GET","path":"/*","policies":[{"name":"dynamic-endpoint","version":"v1","params":{"targetUpstream":"v2"}},{"name":"set-headers","version":"v1","params":{"response":{"headers":[{"name":"X-Upath-Chain","value":"applied"}]}}}]}] |
+    Then the response should be successful
+
+    # The control: a wildcard operation's own route forwards the bare context as its upstream's
+    # base path, with no slash added.
+    When I send a "GET" request to "${CTX:controlContext}" until status 200 and the response body contains "/default" with body:
+      """
+      """
+    Then the JSON response field "path" should be "/default"
+
+    When I send a "GET" request to "${CTX:apiContext}/items/7" until header "X-Upath-Chain" is "applied"
+    Then the response status code should be 200
+    And the JSON response field "path" should be "/v2/items/7"
+
+    # A path completed for the bare context matches what the route itself forwards: the target's
+    # base path with nothing added (it forwarded "/v2/"), with or without a query. A trailing slash
+    # the client sent stays.
+    When I send a "GET" request to "${CTX:apiContext}"
+    Then the response status code should be 200
+    And the response header "X-Upath-Chain" should be "applied"
+    And the JSON response field "path" should be "/v2"
+    When I send a "GET" request to "${CTX:apiContext}?limit=10"
+    Then the response status code should be 200
+    And the JSON response field "path" should be "/v2"
+    And the JSON response field "query" should be "limit=10"
+    When I send a "GET" request to "${CTX:apiContext}/"
+    Then the response status code should be 200
+    And the JSON response field "path" should be "/v2/"
