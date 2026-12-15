@@ -28,16 +28,16 @@ import (
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
-// assertOpenAIError checks a refusal is an OpenAI error envelope the engine's
-// formatter will leave alone: a JSON body, no FaultDetails beside it, and exactly
-// the four members an OpenAI client reads. An empty param or code means null.
+// assertOpenAIError checks a refusal is an OpenAI error envelope with exactly the
+// four members an OpenAI client reads, described to the fault flow by a Fault
+// carrying the same message. An empty param or code means null.
 func assertOpenAIError(t *testing.T, response policy.ImmediateResponse, status int, errType, param, code string) {
 	t.Helper()
 	if response.StatusCode != status {
 		t.Fatalf("status = %d, want %d", response.StatusCode, status)
 	}
-	if response.Fault != nil {
-		t.Fatal("an authored OpenAI body must not carry a Fault, or the engine's formatter replaces it")
+	if response.Fault == nil {
+		t.Fatal("a refusal must describe itself with a Fault, or a fault policy renders it with no code or message")
 	}
 	if got := response.Headers["content-type"]; got != "application/json" {
 		t.Fatalf("content-type = %q, want application/json", got)
@@ -57,14 +57,48 @@ func assertOpenAIError(t *testing.T, response policy.ImmediateResponse, status i
 	if len(body) != 4 {
 		t.Fatalf("error has %d members, want message, type, param and code: %s", len(body), response.Body)
 	}
-	if message, _ := body["message"].(string); message == "" {
+	message, _ := body["message"].(string)
+	if message == "" {
 		t.Fatalf("error carries no message: %s", response.Body)
+	}
+	if response.Fault.Message != message {
+		t.Fatalf("Fault.Message = %q, want the body's %q", response.Fault.Message, message)
+	}
+	if response.Fault.Direction != policy.DirectionRequest {
+		t.Fatalf("Fault.Direction = %q, want %q", response.Fault.Direction, policy.DirectionRequest)
 	}
 	if got := body["type"]; got != errType {
 		t.Fatalf("type = %v, want %q", got, errType)
 	}
 	assertNullable(t, "param", body["param"], param)
 	assertNullable(t, "code", body["code"], code)
+}
+
+// assertFault checks the registry code and class a refusal describes itself with.
+func assertFault(t *testing.T, response policy.ImmediateResponse, code, faultType string) {
+	t.Helper()
+	if response.Fault == nil {
+		t.Fatal("the refusal carries no Fault")
+	}
+	if response.Fault.Code != code || response.Fault.Type != faultType {
+		t.Fatalf("Fault = {Code: %q, Type: %q}, want {Code: %q, Type: %q}",
+			response.Fault.Code, response.Fault.Type, code, faultType)
+	}
+}
+
+// The codes are spelled in format.go because two of them are newer than the SDK
+// release this module pins; each must still be the registry's own value.
+func TestFaultCodesMatchTheSDK(t *testing.T) {
+	for local, sdk := range map[string]string{
+		faultCodeMediationFailed:    policy.FaultCodeMediationFailed,
+		faultCodeInvalidRequestBody: policy.FaultCodeInvalidRequestBody,
+		faultCodeInvalidRequestURI:  policy.FaultCodeInvalidRequestURI,
+		faultCodeModelNotFound:      policy.FaultCodeModelNotFound,
+	} {
+		if local != sdk {
+			t.Errorf("fault code %q, want the SDK's %q", local, sdk)
+		}
+	}
 }
 
 func assertNullable(t *testing.T, field string, got any, want string) {
@@ -103,18 +137,20 @@ func dispatch(t *testing.T, attributes map[string]string) policy.ImmediateRespon
 
 func TestEachDispatchErrorHasItsOpenAIAnswer(t *testing.T) {
 	for kind, want := range map[string]struct {
-		status      int
-		param, code string
-		errorType   string
+		status               int
+		param, code          string
+		errorType            string
+		faultCode, faultType string
 	}{
-		DispatchErrorInvalidJSON:   {400, "", "invalid_json", "invalid_request_error"},
-		DispatchErrorMissingModel:  {400, "model", "missing_model", "invalid_request_error"},
-		DispatchErrorInvalidModel:  {400, "model", "invalid_model", "invalid_request_error"},
-		DispatchErrorModelNotFound: {404, "model", "model_not_found", "invalid_request_error"},
+		DispatchErrorInvalidJSON:   {400, "", "invalid_json", "invalid_request_error", "960001", policy.FaultTypeValidation},
+		DispatchErrorMissingModel:  {400, "model", "missing_model", "invalid_request_error", "960001", policy.FaultTypeValidation},
+		DispatchErrorInvalidModel:  {400, "model", "invalid_model", "invalid_request_error", "960001", policy.FaultTypeValidation},
+		DispatchErrorModelNotFound: {404, "model", "model_not_found", "invalid_request_error", "960006", policy.FaultTypeRouting},
 	} {
 		t.Run(kind, func(t *testing.T) {
 			response := dispatch(t, map[string]string{AttrDispatchError: kind})
 			assertOpenAIError(t, response, want.status, want.errorType, want.param, want.code)
+			assertFault(t, response, want.faultCode, want.faultType)
 		})
 	}
 }
@@ -144,7 +180,9 @@ func TestAnUnrecognisedDispatchErrorFailsClosed(t *testing.T) {
 		"wrong case":   {AttrDispatchError: "MODEL_NOT_FOUND"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assertOpenAIError(t, dispatch(t, attributes), 500, "server_error", "", "")
+			response := dispatch(t, attributes)
+			assertOpenAIError(t, response, 500, "server_error", "", "")
+			assertFault(t, response, "960000", policy.FaultTypeMediation)
 		})
 	}
 
@@ -316,10 +354,43 @@ func TestDispatchErrorsAreWrittenInTheEndpointsFormat(t *testing.T) {
 		t.Fatalf("not a Gemini error: %s", gemini.Body)
 	}
 
+	// The Fault is the same in every format: a fault policy renders it however the
+	// endpoint's clients read errors.
+	for _, format := range []string{FormatAnthropic, FormatGemini} {
+		response := answer(format)
+		assertFault(t, response, "960006", policy.FaultTypeRouting)
+		if response.Fault.Message != "The requested model does not exist or you do not have access to it." {
+			t.Fatalf("%s: Fault.Message = %q", format, response.Fault.Message)
+		}
+	}
+
 	// Absent is OpenAI, what a controller that predates the field compiles.
 	assertOpenAIError(t, answer(FormatOpenAI), 404, "invalid_request_error", "model", DispatchErrorModelNotFound)
 	instance := mustPolicy(t, map[string]any{ParamDispatchError: map[string]any{}}).(*dispatchErrorPolicy)
 	if instance.format != FormatOpenAI {
 		t.Fatalf("format = %q, want openai", instance.format)
+	}
+}
+
+// Gemini names the model in the path, so a missing or invalid one is the request
+// URI's to fix, not the body's.
+func TestGeminiModelErrorsPointAtThePath(t *testing.T) {
+	for kind, code := range map[string]string{
+		DispatchErrorMissingModel:  "960005",
+		DispatchErrorInvalidModel:  "960005",
+		DispatchErrorInvalidJSON:   "960001",
+		DispatchErrorModelNotFound: "960006",
+	} {
+		t.Run(kind, func(t *testing.T) {
+			instance := mustPolicy(t, map[string]any{ParamDispatchError: map[string]any{ParamFormat: FormatGemini}})
+			response := instance.(*dispatchErrorPolicy).OnRequestHeaders(context.Background(), &policy.RequestHeaderContext{
+				SharedContext: &policy.SharedContext{
+					ResolutionAttributes: policy.NewResolutionAttributes(map[string]string{AttrDispatchError: kind}),
+				},
+			}, nil).(policy.ImmediateResponse)
+			if response.Fault == nil || response.Fault.Code != code {
+				t.Fatalf("Fault = %+v, want code %q", response.Fault, code)
+			}
+		})
 	}
 }

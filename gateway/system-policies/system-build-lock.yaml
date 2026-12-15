@@ -7,5 +7,7 @@ policies:
     filePath: ./analytics
   - name: wso2_apip_sys_jwks
     filePath: ./jwks
+  - name: choreolabs_apip_sys_ai_cost
+    filePath: ./ai-cost
   - name: wso2_apip_sys_model
     filePath: ./model

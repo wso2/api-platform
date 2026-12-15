@@ -1207,3 +1207,46 @@ func TestLLMOpenAIErrors_SkippedOrFailedActionsDoNotCountAsTheLastBody(t *testin
 		assert.Equal(t, "word count violation", inner["message"], "%s: the applied body is the one lifted", name)
 	}
 }
+
+// A policy that wrote the OpenAI envelope itself, with more in it than the gateway would render
+// (a budget refusal lists the budgets used up), keeps its body, and the fault policies are still
+// told what the failure is.
+func TestLLMOpenAIErrors_ADescribedBodyAlreadyInTheEnvelopeIsKept(t *testing.T) {
+	var order []string
+	var seen policy.FaultContext
+	ec := llmCtx(t, []policy.Policy{&faultRecorderPolicy{name: "observer", order: &order, sawErrCtx: &seen}}, specs(1))
+	body := []byte(`{"error":{"message":"Budget used up.","type":"insufficient_quota","param":null,` +
+		`"code":"900806","budgets":[{"budget":"team-daily"}]}}`)
+	declared := &policy.FaultDetails{Code: "900806", Type: policy.FaultTypeThrottling, Message: "Budget used up."}
+	rejection := policy.ImmediateResponse{
+		StatusCode: 429, Headers: map[string]string{contentTypeHeader: "application/json"},
+		Body: body, IsFault: true, Fault: declared,
+	}
+
+	var out policy.ImmediateResponse
+	ec.handleFault(context.Background(), fault{
+		origin: originGateway, rejection: &rejection,
+		attrib:    faultAttribution{policyName: "producer", declared: declared},
+		writeBack: func(r policy.ImmediateResponse) { out = r },
+	})
+
+	assert.Equal(t, string(body), string(out.Body))
+	assert.Equal(t, 429, out.StatusCode)
+	require.NotNil(t, seen.Fault, "the fault policy is told what the failure is")
+	assert.Equal(t, "900806", seen.Fault.Code)
+}
+
+// A described rejection whose body is not the envelope is still rendered by the gateway.
+func TestLLMOpenAIErrors_ADescribedBodyInAnotherShapeIsRendered(t *testing.T) {
+	ec := llmCtx(t, nil, nil)
+
+	out := ec.runFaultPoliciesOnRejection(context.Background(), policy.ImmediateResponse{
+		StatusCode: 429,
+		Body:       []byte(`{"code":"900806","message":"own shape"}`),
+		Fault:      &policy.FaultDetails{Code: "900806", Type: policy.FaultTypeThrottling, Message: "Budget used up."},
+	})
+
+	inner := openAIErrorOf(t, out.Body)
+	assert.Equal(t, "Budget used up.", inner["message"])
+	assert.Equal(t, "rate_limit_error", inner["type"])
+}

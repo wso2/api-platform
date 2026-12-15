@@ -38,6 +38,7 @@ import (
 	"github.com/wso2/api-platform/common/configcompat"
 	"github.com/wso2/api-platform/common/configinterpolate"
 	commonconstants "github.com/wso2/api-platform/common/constants"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
@@ -75,6 +76,36 @@ type Config struct {
 	ImmutableGateway ImmutableGatewayConfig `koanf:"immutable_gateway"`
 	MCP              MCPConfig              `koanf:"mcp"`
 	Signing          SigningConfig          `koanf:"signing"`
+	AICost           AICostConfig           `koanf:"ai_cost"`
+	// migrate:next added/compatible
+	//   New [redis] keys. Used only with cost tracking or budgets on; off (the default)
+	//   keeps the counters in the controller's memory.
+	Redis RedisConfig `koanf:"redis"`
+}
+
+// AICostConfig is the [ai_cost] section: cost tracking and budgets,
+// each with its own switch. Budget spend is kept in the shared counters; cost
+// tracking counts cost there too with Redis ([redis]), and otherwise in the controller
+// process's memory; the totals are sent to the control plane.
+type AICostConfig struct {
+	Tracking AICostTrackingConfig `koanf:"tracking"`
+	Budgets  BudgetsConfig        `koanf:"budgets"`
+}
+
+// AnyEnabled reports whether cost tracking or budgets is on: either one places the AI cost
+// system policy and llm-cost on LLM routes and needs model prices.
+func (c AICostConfig) AnyEnabled() bool {
+	return c.Budgets.Enabled || c.Tracking.Enabled
+}
+
+// AICostTrackingConfig is the [ai_cost.tracking] section. Enabled counts what
+// every LLM request costs, per month and per project, agent, API key, user, provider and
+// model, and reports it to the control plane, independently of budget enforcement. Off by
+// default: it places the AI cost system policy (and llm-cost) on every LLM route.
+type AICostTrackingConfig struct {
+	// migrate:next added/compatible
+	//   New. Off (the default) counts nothing and adds no policy to any route.
+	Enabled bool `koanf:"enabled"`
 }
 
 // SigningConfig is the controller's view of the shared [signing] section. The
@@ -231,7 +262,25 @@ type Controller struct {
 	Metrics      MetricsConfig      `koanf:"metrics"`
 	Encryption   EncryptionConfig   `koanf:"encryption"`
 	EventHub     EventHubConfig     `koanf:"event_hub"`
+	Audit        AuditConfig        `koanf:"audit"`
 }
+
+// BudgetsConfig is the [ai_cost.budgets] section. Enabled turns budgets on: the AI cost system
+// policy on LLM routes, the gateway's budget API, budgets from the control plane, and
+// spend reports to it. Off by default, so a gateway that does not use budgets runs exactly
+// as without them. Budgets keep their spend in the shared counters.
+type BudgetsConfig struct {
+	// migrate:next added/compatible
+	//   New. Off (the default) leaves LLM routes as configured; the budget API answers 404.
+	Enabled bool `koanf:"enabled"`
+}
+
+// RedisConfig is [redis]: the Redis (or Valkey) the gateway-controller and the policy engines
+// connect to, and every gateway that should see the same totals shares. The shared counters
+// (sdk/core/counters), where budgets count spend and cost tracking AI cost, are kept in it.
+// Without it they live in this controller's memory, shared by its policy engines only and
+// lost on restart. While it cannot be reached, the controller reconnects.
+type RedisConfig = counterstore.Config
 
 // MetricsConfig holds Prometheus metrics server configuration
 type MetricsConfig struct {
@@ -484,7 +533,8 @@ type ModelEndpointConfig struct {
 	Provision bool `koanf:"provision"`
 
 	// Context is the path the provisioned default endpoint (`openai`) is served at.
-	// The startup check refuses to start when another artifact already uses it.
+	// While another artifact serves it, startup neither provisions the endpoint there
+	// nor moves it there, and logs a warning naming the artifact.
 	Context string `koanf:"context"`
 
 	// MaxRequestBodyBytes is the largest request body any model endpoint accepts
@@ -906,6 +956,14 @@ type PolicyEngineConfig struct {
 	TimeoutMs        uint32          `koanf:"timeout_ms"`
 	MessageTimeoutMs uint32          `koanf:"message_timeout_ms"`
 	TLS              PolicyEngineTLS `koanf:"tls"` // TLS configuration (TCP mode only)
+	// EnableEmptyChainBypass lets a RestApi route with nothing for the policy engine to
+	// do skip the ext_proc call and the Lua filter (see RouteNeedsPolicyEngine). Default
+	// true; false sends every route through the engine as before.
+	//
+	// migrate:next added/breaking
+	//   New and on by default. Responses are unchanged, but the policy engine's metrics
+	//   and spans no longer cover routes with no policies; false keeps the old behaviour.
+	EnableEmptyChainBypass bool `koanf:"enable_empty_chain_bypass"`
 }
 
 // PolicyEngineTLS holds policy engine TLS configuration
@@ -934,7 +992,10 @@ type LoggingConfig struct {
 
 // HealthConfig holds health check configuration
 type HealthConfig struct {
-	CacheTTL time.Duration `koanf:"cache_ttl"` // How long an evaluated health result is reused
+	// CacheTTL is the interval at which the health checks run in the background. Probes
+	// are answered from the latest result and never wait for a check; a result older than
+	// 2 x CacheTTL + the longest check timeout is reported as stalled.
+	CacheTTL time.Duration `koanf:"cache_ttl"`
 	// AllowedClients are the peer addresses (IPs or CIDR ranges) answered by the admin
 	// health endpoints. Empty, or "*" alone, means every client.
 	AllowedClients ClientList `koanf:"allowed_clients"`
@@ -1536,6 +1597,21 @@ func defaultConfig() *Config {
 					ConnMaxIdleTime: 5 * time.Minute,
 				},
 			},
+			Audit: AuditConfig{
+				Enabled: false,
+				File:    AuditFileConfig{MaxSizeMB: 100},
+				HTTP: AuditHTTPConfig{
+					ContentType:    "application/x-ndjson",
+					BatchMaxEvents: 100,
+					BatchMaxBytes:  1 << 20, // 1 MiB
+					FlushInterval:  5 * time.Second,
+					QueueCapacity:  10000,
+					RequestTimeout: 10 * time.Second,
+					MaxRetries:     3,
+					RetryBackoff:   1 * time.Second,
+					Auth:           AuditHTTPAuthConfig{Type: AuditAuthNone},
+				},
+			},
 			Encryption: EncryptionConfig{
 				Providers: []ProviderConfig{
 					{
@@ -1640,11 +1716,12 @@ func defaultConfig() *Config {
 				},
 			},
 			PolicyEngine: PolicyEngineConfig{
-				Mode:             "uds",           // UDS mode by default
-				Host:             "policy-engine", // Only used in TCP mode
-				Port:             9001,            // Only used in TCP mode
-				TimeoutMs:        60000,
-				MessageTimeoutMs: 60000,
+				Mode:                   "uds",           // UDS mode by default
+				Host:                   "policy-engine", // Only used in TCP mode
+				Port:                   9001,            // Only used in TCP mode
+				TimeoutMs:              60000,
+				MessageTimeoutMs:       60000,
+				EnableEmptyChainBypass: true,
 				TLS: PolicyEngineTLS{
 					Enabled:    false,
 					CertPath:   "",
@@ -1675,6 +1752,7 @@ func defaultConfig() *Config {
 				AllowPathCaseVariants:         false,                          // Case variants of a route's path get a 404 by default
 			},
 		},
+		Redis: counterstore.DefaultConfig(),
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
 			EnabledPublishers: []string{"moesif"},
@@ -1733,6 +1811,13 @@ func defaultConfig() *Config {
 
 // Validate validates the configuration
 func (c *Config) Validate() error {
+	if err := counterstore.ValidateSettings(c.Redis); err != nil {
+		return err
+	}
+	if err := validateAuditConfig(&c.Controller.Audit); err != nil {
+		return err
+	}
+
 	// Immutable mode requires SQLite — it starts with a fresh in-container DB on every boot,
 	// which is incompatible with external shared databases like Postgres.
 	if c.ImmutableGateway.Enabled && !strings.EqualFold(c.Controller.Storage.Type, "sqlite") {

@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/wso2/api-platform/common/authenticators"
 	"github.com/wso2/api-platform/common/eventhub"
 	commonmodels "github.com/wso2/api-platform/common/models"
 	"github.com/wso2/api-platform/common/redact"
@@ -38,6 +39,7 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/controlplane"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
@@ -46,6 +48,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/policyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/secrets"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/agent"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/budget"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/restapi"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
@@ -60,6 +63,9 @@ type APIServer struct {
 
 	restAPIService              *restapi.RestAPIService
 	agentService                *agent.AgentService
+	budgetService               *budget.Service
+	budgetsEnabled              bool
+	budgetPublisher             *utils.BudgetPublisher
 	store                       *storage.ConfigStore
 	db                          storage.Storage
 	snapshotManager             *xds.SnapshotManager
@@ -95,12 +101,27 @@ type APIServer struct {
 	// defaultIdentityMu serialises the role: default check with the save,
 	// so one replica never stores two default identities.
 	defaultIdentityMu sync.Mutex
+
+	auditService *audit.AuditService
 }
 
 // SetEncryptionManager wires the encryption provider manager used to
 // encrypt a gateway identity's private key before it is persisted.
 func (s *APIServer) SetEncryptionManager(mgr *encryption.ProviderManager) {
 	s.encryptionManager = mgr
+}
+
+func (s *APIServer) SetAuditService(auditService *audit.AuditService) {
+	s.auditService = auditService
+	s.deploymentService.SetAuditService(auditService)
+	s.apiKeyService.SetAuditService(auditService)
+	s.mcpDeploymentService.SetAuditService(auditService)
+	s.llmDeploymentService.SetAuditService(auditService)
+	s.getSubscriptionResourceService().SetAuditService(auditService)
+	// Nil when budgets are off.
+	if s.budgetService != nil {
+		s.budgetService.SetAuditService(auditService)
+	}
 }
 
 // NewAPIServer creates a new API server with dependencies
@@ -111,6 +132,7 @@ func NewAPIServer(
 	policyManager *policyxds.PolicyManager,
 	lazyResourceManager *lazyresourcexds.LazyResourceStateManager,
 	clientAuthorities *utils.ClientAuthorityPublisher,
+	budgets *utils.BudgetPublisher,
 	logger *slog.Logger,
 	controlPlaneClient controlplane.ControlPlaneClient,
 	policyDefinitions map[string]models.PolicyDefinition,
@@ -136,6 +158,9 @@ func NewAPIServer(
 	}
 	if clientAuthorities == nil {
 		panic("APIServer requires a non-nil client authority publisher")
+	}
+	if budgets == nil {
+		panic("APIServer requires a non-nil budget publisher")
 	}
 	gatewayID := strings.TrimSpace(systemConfig.Controller.Server.GatewayID)
 	if gatewayID == "" {
@@ -188,6 +213,16 @@ func NewAPIServer(
 	server.llmDeploymentService.SetModelsConfig(systemConfig.Controller.Models)
 
 	server.agentService = agentService
+	server.budgetPublisher = budgets
+	server.budgetsEnabled = systemConfig.AICost.Budgets.Enabled
+	if server.budgetsEnabled {
+		// Every gateway database also stores budgets (storage.BudgetStore).
+		server.budgetService = budget.NewService(db.(budget.Store), budgets, eventHub, gatewayID, logger)
+		// Budgets off: no budgets come from the control plane.
+		if controlPlaneClient != nil {
+			controlPlaneClient.SetBudgetApplier(server.budgetService)
+		}
+	}
 	server.AgentHandler = NewAgentHandler(agentService, logger)
 
 	server.restAPIService = restAPIService
@@ -566,6 +601,18 @@ func (s *APIServer) BuildConfigDumpResponse(log *slog.Logger) (*adminapi.ConfigD
 		})
 	}
 
+	// Budgets are listed only when they are on.
+	var budgets *[]adminapi.ConfigDumpBudgetItem
+	var totalBudgets *int
+	if s.budgetsEnabled {
+		items, err := s.configDumpBudgets()
+		if err != nil {
+			log.Error("Failed to list budgets for config dump", slog.Any("error", err))
+			return nil, err
+		}
+		budgets, totalBudgets = &items, ptr(len(items))
+	}
+
 	// Calculate statistics
 	totalApis := len(apisSlice)
 	totalPolicies := len(policies)
@@ -582,13 +629,16 @@ func (s *APIServer) BuildConfigDumpResponse(log *slog.Logger) (*adminapi.ConfigD
 		Apis:         &apisSlice,
 		Policies:     &policies,
 		Certificates: &certificates,
+		Budgets:      budgets,
 		Statistics: &struct {
 			TotalApis             *int `json:"totalApis,omitempty" yaml:"totalApis,omitempty"`
+			TotalBudgets          *int `json:"totalBudgets,omitempty" yaml:"totalBudgets,omitempty"`
 			TotalCertificateBytes *int `json:"totalCertificateBytes,omitempty" yaml:"totalCertificateBytes,omitempty"`
 			TotalCertificates     *int `json:"totalCertificates,omitempty" yaml:"totalCertificates,omitempty"`
 			TotalPolicies         *int `json:"totalPolicies,omitempty" yaml:"totalPolicies,omitempty"`
 		}{
 			TotalApis:             &totalApis,
+			TotalBudgets:          totalBudgets,
 			TotalPolicies:         &totalPolicies,
 			TotalCertificates:     &totalCertificates,
 			TotalCertificateBytes: &totalBytes,
@@ -609,6 +659,11 @@ func (s *APIServer) getPolicyChainVersionString() string {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func actorFromRequest(r *http.Request) string {
+	user, _ := authenticators.GetAuthContext(r)
+	return user.UserID
+}
 
 // extractAuthenticatedUser extracts and validates the authenticated user from the request context.
 // Returns the AuthContext object and handles error responses automatically.

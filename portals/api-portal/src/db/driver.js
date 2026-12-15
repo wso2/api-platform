@@ -130,6 +130,8 @@ function loadAdapter() {
 }
 
 const adapter = loadAdapter();
+// The first close()'s promise; see close() below.
+let closing = null;
 
 /**
  * Runs one database operation and records its outcome, handing back exactly what the
@@ -348,7 +350,22 @@ const driverApi = {
             throw err;
         }
     },
-    close: () => adapter.close(),
+    /**
+     * Closes the connection pool (or the SQLite connection). Safe to call more than
+     * once: every call shares the first one's promise, as pg's pool.end() rejects a
+     * second call. A health ping still running, even one the health check has already
+     * given up on, is let settle first, so the pool is never closed under it; the
+     * adapters bound that query, and the shutdown's force-exit timer bounds the wait.
+     */
+    close: () => {
+        if (!closing) {
+            const ping = inflightPing;
+            closing = Promise.resolve(ping)
+                .catch(() => {})
+                .then(() => adapter.close());
+        }
+        return closing;
+    },
     /** The outcome window the database health check reads. */
     outcomeWindow: outcomes,
     healthPing,

@@ -134,6 +134,8 @@ type Steps struct {
 	funnel               *httpx.Funnel
 	client               *httpx.Client
 	dataPlaneURLResolver func(context.Context, string) (string, error)
+	// policyListing paces the waits for a settled custom policy listing; zero selects the defaults.
+	policyListing retry.Options
 }
 
 // stepDefinition pairs a Gherkin step pattern with its handler.
@@ -162,6 +164,9 @@ func Register(sc *godog.ScenarioContext, topo *frameworkruntime.Topology, funnel
 	s := &Steps{topo: topo, funnel: funnel, client: funnel.Client()}
 	sc.Before(func(ctx context.Context, scenario *godog.Scenario) (context.Context, error) {
 		forgetScenarioPlans(ctx)
+		if err := markFreshSignIn(ctx, scenario); err != nil {
+			return ctx, err
+		}
 		return ctx, tcontext.Set(ctx, keyScenarioProject, projectOfFeature(scenario.Uri))
 	})
 	s.registerSteps(sc)
@@ -203,6 +208,7 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 
 	s.registerIdentitySteps(sc)
 	s.registerAPIDefinitionSteps(sc)
+	s.registerRestrictedCallerSteps(sc)
 	s.registerDeploymentSteps(sc)
 	s.registerBuildSteps(sc)
 	s.registerGraphQLSteps(sc)
@@ -216,10 +222,27 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalSteps(sc)
 	s.registerPortalSignInSteps(sc)
 	s.registerPortalConsumerSteps(sc)
+	s.registerPortalAdminSteps(sc)
+	s.registerPortalWebhookSteps(sc)
+	s.registerPortalKeyManagerSteps(sc)
+	s.registerPortalContentSteps(sc)
+	s.registerPortalThemeSteps(sc)
+	s.registerPortalAPISteps(sc)
+	s.registerPortalApplicationSteps(sc)
+	s.registerPortalOrganizationSteps(sc)
+	s.registerPortalArtifactSteps(sc)
+	s.registerTwoGatewaySteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
 	s.registerRuntimeSteps(sc)
 	s.registerTokenIssuerSteps(sc)
 	sc.Step(`^the cloud API response should report:$`, s.assertResponseReports)
+	sc.Step(`^the cloud API response's "([^"]*)" (should|should not) hold an item with "([^"]*)" "([^"]*)"$`, s.assertListHoldsItem)
+	sc.Step(`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should report:$`, s.assertListItemReports)
+	sc.Step(`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should not report "([^"]*)"$`, s.assertListItemOmits)
+	sc.Step(`^the cloud API response's "([^"]*)" should hold (\d+) items?$`, s.assertListLength)
+	sc.Step(`^the cloud API response (field|number) "([^"]*)" should match "([^"]*)"$`, s.assertFieldMatches)
+	sc.Step(`^I note the "([^"]*)" of every item of the cloud API response's "([^"]*)" under "([^"]*)"$`, s.noteListField)
+	sc.Step(`^the values noted under "([^"]*)" should be "([^"]*)", each once$`, s.assertNotedValues)
 
 	sc.Step(`^I create a synthetic APIP project$`, s.createProject)
 	sc.Step(`^the synthetic APIP project should be retrievable by handle$`, s.getProject)
@@ -233,7 +256,14 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 func (s *Steps) registerIdentitySteps(sc stepRegistrar) {
 	sc.Step(`^the APIP cloud console token should be a JWT that has not expired$`, s.assertTokenIsLiveJWT)
 	sc.Step(`^the APIP cloud console token should carry an organisation claim$`, s.assertTokenCarriesOrganisation)
-	sc.Step(`^I send an authenticated "([^"]*)" request to the APIP cloud path "([^"]*)"$`, s.sendAuthenticatedRequest)
+	sc.Step(`^I send an authenticated "([^"]*)" request to the APIP cloud path "([^"]*)"$`,
+		func(ctx context.Context, method, path string) error {
+			path, err := expandCloudValue(ctx, path)
+			if err != nil {
+				return err
+			}
+			return s.sendAuthenticatedRequest(ctx, method, path)
+		})
 	sc.Step(`^a "([^"]*)" request to the APIP cloud path "([^"]*)" should give the same result when the "([^"]*)" header names another organisation$`,
 		s.assertForeignOrganisationHeaderIgnored)
 	sc.Step(`^I send a "([^"]*)" request to the APIP cloud path "([^"]*)" without an Authorization header$`, s.sendWithoutAuthorization)
@@ -352,6 +382,9 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(cleanup.KindProject, projectDeleter(topo, client)); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindWebhookPartition, webhookPartitionDeleter(client)); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindSecret, cloudDeleter(topo, client, secretsCollection)); err != nil {
 		return err
 	}
@@ -386,10 +419,22 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := registerConsumerDeleters(reg, signIn); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindPortalAdminNamed, portalAdminNamedDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindPortalOrganization, portalOrganizationDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindLocalGateway, localGatewayDeleter); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(kindSelfHostedGateway, cloudDeleter(topo, client, selfHostedGatewaysPath)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindCustomPolicy, customPolicyDeleter(topo, client)); err != nil {
 		return err
 	}
 	return reg.RegisterDeleter(cleanup.KindGateway, managedGatewayDeleter(topo, client))
@@ -498,6 +543,10 @@ func deleteCloudResource(ctx context.Context, client *httpx.Client, base, bearer
 // because the file is replaced as its token nears expiry; a token from the environment is read
 // once and kept in the context.
 func bearerToken(ctx context.Context) (string, error) {
+	// A step that sends a restricted caller's request holds that caller's token for its own length.
+	if token := optionalValue(ctx, keyCallerToken); token != "" {
+		return token, nil
+	}
 	if strings.TrimSpace(os.Getenv(cloudConsoleAccessTokenFileEnv)) != "" {
 		return consoleToken()
 	}

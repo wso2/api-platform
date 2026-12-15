@@ -76,9 +76,10 @@ var forbiddenBody = []byte(`{"status":"forbidden"}`)
 // Handler returns the HTTP handler that serves the health answer. A client outside the
 // allowed set gets 403 before any check runs, so a refused request neither evaluates
 // the checks nor refreshes the cache, and it is not logged. Otherwise it accepts GET and
-// HEAD only, evaluates the checks (or reuses a recent result) on every request, and
-// answers 200 when healthy and 503 otherwise. HEAD gets the same status and headers
-// without a body.
+// HEAD only, takes the result from Evaluate on every request, and answers 200 when
+// healthy and 503 otherwise. Once the Checker is started that is the background
+// refresher's latest result, so a request never waits on a check. HEAD gets the same
+// status and headers without a body.
 func (c *Checker) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !c.opts.AllowedClients.Allows(r.RemoteAddr) {
