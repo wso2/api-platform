@@ -11,6 +11,11 @@ gateway-api-bench itself is not copied (it has no license file).
 
 To run it on a cloud VM in six steps, see [QUICKSTART.md](QUICKSTART.md).
 
+To run the same test without Kubernetes, with the gateway in Docker containers on the VM and
+the two routes deployed as APIs through the gateway controller's REST API, see
+[QUICKSTART-docker.md](QUICKSTART-docker.md). Only the deployment differs; the load, steps,
+CPU measurements and result files are the same (see [Docker approach](#docker-approach)).
+
 ## Layout
 
 | Path | Purpose |
@@ -31,6 +36,13 @@ To run it on a cloud VM in six steps, see [QUICKSTART.md](QUICKSTART.md).
 | `tests/run-matrix.sh` | Reinstalls the WSO2 gateway with the tests' settings and runs `throughput.sh`, optionally once per CPU size (`CPUS`). |
 | `tests/summarize.py` | Medians across runs into `summary.csv` and a Markdown table. |
 | `tests/plot.py` | Throughput against connections for every CPU size, as `throughput.svg`. |
+| `docker/compose.yaml` | The Docker approach: gateway-controller, gateway-runtime, the backend, fortio and a cgroup reader, each on its own CPU set. |
+| `docker/config.toml` | Gateway configuration for the Docker approach: analytics off, access logs set from `WSO2_ACCESS_LOGS`. |
+| `docker/apis/` | The two test routes as RestApi definitions: `root.yaml` (`GET /`, no policy) and `headers.yaml` (`GET /headers`, `set-headers`). |
+| `docker/env.sh` | Images, CPU placement (whole physical cores per container) and helpers for the Docker approach. |
+| `docker/up.sh` | Generates the credential, certificate and key, starts the containers and deploys the two APIs through the REST API. |
+| `docker/run.sh` | The throughput test for the Docker approach, once per CPU size (`CPUS`), with the same steps and result files as `tests/throughput.sh`. |
+| `docker/down.sh` | Removes the Docker approach's containers and data volume. |
 | `results/<date>/` | Raw results: fortio JSON and CPU samples per run, `env.txt`, `summary.csv`. |
 
 ## Why two routes
@@ -70,6 +82,23 @@ pinning they do not, but traffic still never leaves the node (no NIC in the path
 pods share the CPU's caches and memory bandwidth; a result published from this setup should
 say so. A cloud vCPU is usually one hyperthread, about half a physical core, so the gateway
 needs roughly twice as many cloud vCPUs as laptop cores for the same throughput.
+
+### Docker approach
+
+[QUICKSTART-docker.md](QUICKSTART-docker.md) runs the same method without Kubernetes:
+
+- **Gateway:** `docker/up.sh` starts gateway-controller and gateway-runtime with Docker
+  Compose, then deploys `docker/apis/root.yaml` and `docker/apis/headers.yaml` with
+  `POST /api/management/v1/rest-apis`. These are the same two routes: `/` has no policy and
+  skips the policy engine, and `/headers` runs `set-headers` in the policy engine.
+- **Pinned:** each container gets a CPU set and a CPU limit of the same size, in whole
+  physical cores, in place of the kubelet's static CPU manager. `docker/run.sh` restarts the
+  gateway-runtime container for each size in `CPUS`.
+- **Load and CPU:** fortio runs in its own container and calls the gateway inside the Compose
+  network. CPU by container comes from each container's cgroup `cpu.stat`, and CPU by
+  process from `/proc` in the gateway-runtime container, as above.
+- **Record:** `env.txt` says `deployment: docker compose` and lists each container's image
+  digest and CPU set.
 
 ## Running
 
