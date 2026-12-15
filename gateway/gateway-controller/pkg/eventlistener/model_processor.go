@@ -55,6 +55,9 @@ func (l *EventListener) handleModelCreateOrUpdate(event eventhub.Event) {
 
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch Model from database",
 			slog.String("model_id", entityID), slog.Any("error", err))
 		return
@@ -71,6 +74,9 @@ func (l *EventListener) handleModelCreateOrUpdate(event eventhub.Event) {
 	// the env access allow list, or names a URL network access control does not
 	// permit) is applied as undeployed instead, which takes it out of its endpoints.
 	if err := l.renderReplica(storedConfig); err != nil {
+		if l.retryIfUnavailable(event, err) {
+			return
+		}
 		if !upstreamguard.IsArtifactRefusal(err) {
 			l.logger.Error("Failed to render Model templates",
 				slog.String("model_id", entityID), slog.String("event_id", event.EventID), slog.Any("error", err))
@@ -107,11 +113,13 @@ func (l *EventListener) handleModelCreateOrUpdate(event eventhub.Event) {
 	}
 	l.refreshAPIKeyFeed(event.EventID)
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed Model create/update event",
 		slog.String("model_id", entityID), slog.String("event_id", event.EventID))
 }
 
 func (l *EventListener) handleModelDelete(event eventhub.Event) {
+	l.clearRetry(event)
 	entityID := event.EntityID
 
 	existing, _ := l.store.Get(entityID)

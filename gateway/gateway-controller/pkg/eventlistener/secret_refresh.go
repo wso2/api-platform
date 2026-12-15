@@ -21,11 +21,13 @@ package eventlistener
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
@@ -129,7 +131,10 @@ func (l *EventListener) refreshSecret(change secretChange) {
 		if !ok {
 			continue
 		}
-		l.processEventSafely(eventhub.Event{EventType: kind, EntityID: id, Action: "UPDATE", EventID: "secret-refresh"})
+		// Probe on the retry worker before allowing a potentially slow
+		// external dependency onto the serialized lifecycle queue.
+		event := eventhub.Event{EventType: kind, EntityID: id, Action: "UPDATE", EventID: "secret-refresh"}
+		l.queueSecretRefresh(event)
 	}
 }
 
@@ -149,7 +154,10 @@ func (l *EventListener) renderReplica(cfg *models.StoredConfig) error {
 	}
 	latest, err := l.db.GetConfig(cfg.UUID)
 	if err != nil {
-		return err
+		if storage.IsNotFoundError(err) {
+			return err
+		}
+		return fmt.Errorf("%w: %w", errReplicaRead, err)
 	}
 	if latest.DesiredState != models.StateDeployed || latest.DeploymentID != cfg.DeploymentID ||
 		latest.DataVersion != cfg.DataVersion || !latest.UpdatedAt.Equal(cfg.UpdatedAt) {

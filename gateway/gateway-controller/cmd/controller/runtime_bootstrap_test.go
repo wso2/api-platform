@@ -942,3 +942,13 @@ func TestLoadRuntimeConfigsFromExistingAPIConfigurations_UndeploysAccessControlR
 	assert.Equal(t, models.StateDeployed, permitted.DesiredState, "positive control")
 	assert.Empty(t, transformer.calls, "a Model has no runtime config of its own")
 }
+
+func TestStartupDefersModelWithUnavailableSecret(t *testing.T) {
+	const ref = "vault://bao/model"
+	cfg := &models.StoredConfig{UUID: "model", Handle: "model", Kind: models.KindModel, DesiredState: models.StateDeployed,
+		SourceConfiguration: configWithTemplateSpec{Spec: map[string]any{"credential": `{{ secret "vault://bao/model" }}`}}}
+	resolver := &fakeSecretResolver{errors: map[string]error{ref: vault.ErrUnavailable}}
+	deferred, err := loadStartupRuntimeConfigs([]*models.StoredConfig{cfg}, storage.NewRuntimeConfigStore(), resolver, &fakeRuntimeTransformer{}, nil, false, false, nil, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, []*models.StoredConfig{cfg}, deferred)
+}

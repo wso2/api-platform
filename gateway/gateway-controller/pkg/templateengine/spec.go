@@ -247,8 +247,17 @@ func renderValue(val any, funcMap template.FuncMap, undeployed *undeployedSecret
 			// On undeploy, replace the whole secret-dependent URL. Inserting
 			// a placeholder into a fragment such as the port can make a
 			// previously valid URL fail validation and block undeploying.
-			if _, isString := child.(string); isString && key == "url" && undeployed != nil && undeployed.reads > reads {
-				rendered = UndeployedSecretPlaceholder
+			if _, isString := child.(string); isString && undeployed != nil && undeployed.reads > reads {
+				// Validate the structure of an inactive artifact without
+				// interpreting a URL placeholder as a context or version.
+				switch key {
+				case "url":
+					rendered = UndeployedSecretPlaceholder
+				case "context":
+					rendered = "/undeployed"
+				case "version":
+					rendered = "v1.0.0"
+				}
 			}
 			result[key] = rendered
 		}

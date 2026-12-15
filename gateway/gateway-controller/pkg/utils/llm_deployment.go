@@ -196,7 +196,7 @@ func (s *LLMDeploymentService) hydrateStoredLLMConfig(cfg *models.StoredConfig) 
 		// Render template expressions (secrets/env/defaults) before transforming so the
 		// transformer sees resolved values, not raw template syntax. cfg.SourceConfiguration
 		// is left intact — only cfg.Configuration (the derived RestAPI) is updated.
-		renderHolder := &models.StoredConfig{Configuration: src}
+		renderHolder := &models.StoredConfig{Configuration: src, DesiredState: cfg.DesiredState}
 		if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, nil); err != nil {
 			return fmt.Errorf("failed to render stored LLM provider %s: %w", cfg.UUID, err)
 		}
@@ -211,7 +211,7 @@ func (s *LLMDeploymentService) hydrateStoredLLMConfig(cfg *models.StoredConfig) 
 		cfg.Configuration = restAPI
 	case api.LLMProxyConfiguration:
 		// Render template expressions before transforming for the same reason as above.
-		renderHolder := &models.StoredConfig{Configuration: src}
+		renderHolder := &models.StoredConfig{Configuration: src, DesiredState: cfg.DesiredState}
 		if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, nil); err != nil {
 			return fmt.Errorf("failed to render stored LLM proxy %s: %w", cfg.UUID, err)
 		}

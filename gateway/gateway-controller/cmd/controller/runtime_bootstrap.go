@@ -231,7 +231,7 @@ func loadRuntimeConfigs(
 	// undeployed first, so its endpoints compile without it and the undeploy is
 	// persisted like any other artifact's.
 	if secretResolver != nil {
-		undeployRefusedModels(loadedConfigs, secretResolver, onEnvRefused, log)
+		prepareStartupModels(loadedConfigs, secretResolver, onEnvRefused, onUnavailable, onHeldBack, log)
 	}
 
 	loadedCount := 0
@@ -305,6 +305,14 @@ func loadRuntimeConfigs(
 
 		rdc, err := transformer.Transform(apiConfig)
 		if err != nil {
+			if onUnavailable != nil && errors.Is(err, vault.ErrUnavailable) {
+				// Retry from the source, never from a rendered copy.
+				if apiConfig.Kind == models.KindModelEndpoint && apiConfig.SourceConfiguration != nil {
+					apiConfig.Configuration = apiConfig.SourceConfiguration
+				}
+				onUnavailable(apiConfig)
+				continue
+			}
 			if log != nil {
 				if skipInvalidDeployments {
 					log.Warn("Failed to transform API config at startup",
@@ -336,13 +344,10 @@ func loadRuntimeConfigs(
 	return loadedCount, nil
 }
 
-// undeployRefusedModels undeploys each deployed Model the gateway configuration
-// refuses: its spec reads an environment variable outside the env access allow
-// list, or names a URL network access control does not permit. The Model is
-// rendered into a copy only: its endpoints' compiler renders it again, with its
-// params coerced.
-func undeployRefusedModels(configs []*models.StoredConfig, secretResolver funcs.SecretResolver,
-	onRefused func(*models.StoredConfig) error, log *slog.Logger) {
+// prepareStartupModels runs before endpoint compilation. Models have no
+// independent runtime config but need the same retry and refusal handling.
+func prepareStartupModels(configs []*models.StoredConfig, secretResolver funcs.SecretResolver,
+	onRefused func(*models.StoredConfig) error, onUnavailable, onHeldBack func(*models.StoredConfig), log *slog.Logger) {
 	for _, cfg := range configs {
 		if cfg == nil || cfg.Kind != models.KindModel || cfg.DesiredState != models.StateDeployed {
 			continue
@@ -354,6 +359,10 @@ func undeployRefusedModels(configs []*models.StoredConfig, secretResolver funcs.
 		holder := &models.StoredConfig{UUID: cfg.UUID, Kind: cfg.Kind, Handle: cfg.Handle, Configuration: source}
 		if err := templateengine.RenderSpec(holder, secretResolver, nil); err != nil && upstreamguard.IsArtifactRefusal(err) {
 			utils.UndeployRefusedAtStartup(cfg, onRefused, upstreamguard.RefusalReason(err), log)
+		} else if errors.Is(err, vault.ErrUnavailable) && onUnavailable != nil {
+			onUnavailable(cfg)
+		} else if err != nil && onHeldBack != nil && externalRefGone(err) {
+			onHeldBack(cfg)
 		} else if err == nil {
 			cfg.SecretRevisions = holder.SecretRevisions
 		}

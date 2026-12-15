@@ -53,6 +53,16 @@ func (s *rotatingStore) ResolveWithRevision(string) (string, string, error) {
 	return s.value, s.updated.UTC().Format(time.RFC3339Nano), nil
 }
 
+func applyReadyRefresh(t *testing.T, l *EventListener) {
+	t.Helper()
+	select {
+	case event := <-l.retries.ch:
+		l.handleEvent(event)
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing refresh after successful probe")
+	}
+}
+
 func TestSecretRefreshTwoReplicasAndMissedEvent(t *testing.T) {
 	db := setupSQLiteDBForEventListenerTests(t)
 	cfg := testAgentStoredConfig("agent-rotate", "weather-agent", "Weather Agent", "v1.0", models.StateDeployed,
@@ -64,6 +74,8 @@ func TestSecretRefreshTwoReplicasAndMissedEvent(t *testing.T) {
 	for _, replica := range replicas {
 		l := replica.listener
 		l.secretResolver = resolver
+		l.ctx = t.Context()
+		l.retries = newRenderRetries()
 		l.handleEvent(agentEvent("CREATE", cfg.UUID, "deploy"))
 		require.Len(t, l.store.SecretUsers("agent-limit"), 1)
 	}
@@ -74,6 +86,7 @@ func TestSecretRefreshTwoReplicasAndMissedEvent(t *testing.T) {
 	local.updated = row.UpdatedAt
 	event := eventhub.Event{EventType: eventhub.EventTypeSecret, EntityID: "agent-limit", Action: "UPDATE"}
 	replicas[0].listener.handleEvent(event)
+	applyReadyRefresh(t, replicas[0].listener)
 	// Replica B missed the publication. Its metadata pass must catch up.
 	b := replicas[1].listener
 	b.ctx = t.Context()
@@ -81,6 +94,7 @@ func TestSecretRefreshTwoReplicasAndMissedEvent(t *testing.T) {
 	b.reconcileLocalSecrets()
 	require.Len(t, b.rotations, 1)
 	b.refreshSecret(<-b.rotations)
+	applyReadyRefresh(t, b)
 	b.reconcileLocalSecrets()
 	require.Empty(t, b.rotations)
 	for _, replica := range replicas {
@@ -176,6 +190,8 @@ func TestOpenBaoRefreshProviderPolicies(t *testing.T) {
 	l.pollExternalSecrets()
 	require.Len(t, l.rotations, 1)
 	l.refreshSecret(<-l.rotations)
+	applyReadyRefresh(t, l)
+	applyReadyRefresh(t, l)
 	check("first", "credential-2")
 	check("second", "second-2")
 	// A publish failure after a successful render must leave only the
@@ -191,6 +207,7 @@ func TestOpenBaoRefreshProviderPolicies(t *testing.T) {
 	l.pollExternalSecrets()
 	require.Len(t, l.rotations, 1)
 	l.refreshSecret(<-l.rotations)
+	applyReadyRefresh(t, l)
 	require.NotEmpty(t, store.SecretUsers(key)["second"])
 	check("pinned", "credential-1")
 	l.pollExternalSecrets()
@@ -259,7 +276,7 @@ func TestSecretRefreshDiscardsConcurrentUndeploy(t *testing.T) {
 		require.NoError(t, db.UpdateConfig(cfg))
 	}}
 	l := newRetryingListener(t, store, db, vault.New(vault.NewDBAdapter(local), nil, nil))
-	l.refreshSecret(secretChange{key: "local"})
+	l.handleEvent(eventhub.Event{EventType: eventhub.EventTypeAPI, EntityID: cfg.UUID, Action: "UPDATE"})
 	latest, err := db.GetConfig(cfg.UUID)
 	require.NoError(t, err)
 	require.Equal(t, models.StateUndeployed, latest.DesiredState)
@@ -280,4 +297,81 @@ type undeployOnRead struct {
 func (s *undeployOnRead) Resolve(string) (string, error) {
 	s.remove()
 	return "https://superseded.example.org", nil
+}
+
+func TestSecretRefreshProbesOffLoop(t *testing.T) {
+	db := setupSQLiteDBForEventListenerTests(t)
+	cfg := retryRESTConfig("blocked", "local")
+	require.NoError(t, db.SaveConfig(cfg))
+	store := storage.NewConfigStore()
+	cfg.SecretRevisions = map[string]string{"local": "old"}
+	require.NoError(t, store.Add(cfg))
+	started, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	l := newRetryingListener(t, store, db, retryResolverFunc(func(string) (string, error) {
+		close(started)
+		<-release
+		return "", vault.ErrUnavailable
+	}))
+	returned := make(chan struct{})
+	go func() {
+		l.handleEvent(eventhub.Event{EventType: eventhub.EventTypeSecret, EntityID: "local", Action: "UPDATE"})
+		close(returned)
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("probe did not start")
+	}
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("probe blocked EventHub")
+	}
+	l.cancel()
+}
+
+func TestSecretRefreshEndpointReplayRecovers(t *testing.T) {
+	db := setupSQLiteDBForEventListenerTests(t)
+	cfg := testModelEndpointStoredConfig("delayed", `{{ secret "context" }}`)
+	require.NoError(t, db.SaveConfig(cfg))
+	var calls atomic.Int32
+	l := newRetryingListener(t, storage.NewConfigStore(), db, retryResolverFunc(func(string) (string, error) {
+		if calls.Add(1) == 2 {
+			return "", vault.ErrUnavailable
+		}
+		return "/path", nil
+	}))
+	l.RetryDeferred([]*models.StoredConfig{cfg})
+	applyReadyRefresh(t, l)
+	_, err := l.store.Get(cfg.UUID)
+	require.True(t, storage.IsNotFoundError(err))
+	applyReadyRefresh(t, l)
+	_, err = l.store.Get(cfg.UUID)
+	require.NoError(t, err)
+	l.retries.mu.Lock()
+	defer l.retries.mu.Unlock()
+	require.Empty(t, l.retries.attempts)
+}
+
+func TestSecretRefreshRetriesVerificationFailure(t *testing.T) {
+	var calls atomic.Int32
+	db := retryTestStorage{get: func(id string) (*models.StoredConfig, error) {
+		if calls.Add(1) == 2 {
+			return nil, fmt.Errorf("transient database read failure")
+		}
+		row := retryRESTConfig(id, "local")
+		row.UpdatedAt = time.Unix(10, 0)
+		return row, nil
+	}}
+	cfg := retryRESTConfig("delayed", "local")
+	cfg.SecretRevisions = map[string]string{"local": "old"}
+	store := storage.NewConfigStore()
+	require.NoError(t, store.Add(cfg))
+	resolver := vault.New(vault.NewDBAdapter(&rotatingStore{value: "https://new.example.org"}), nil, nil)
+	l := newRetryingListener(t, store, db, resolver)
+	l.handleEvent(eventhub.Event{EventType: eventhub.EventTypeAPI, EntityID: cfg.UUID, Action: "UPDATE"})
+	require.Equal(t, "old", store.SecretUsers("local")[cfg.UUID])
+	applyReadyRefresh(t, l)
+	require.NotEqual(t, "old", store.SecretUsers("local")[cfg.UUID])
 }

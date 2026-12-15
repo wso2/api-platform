@@ -45,6 +45,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/restapi"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault/vaultsetup"
@@ -509,9 +510,11 @@ func main() {
 	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer)
 	// Each model endpoint is compiled from itself and the Models naming it; the
 	// secret resolver renders the credentials of the providers they target.
-	transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(
-		transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
-			llmTransformer.ProviderTransformer(), secretsService)))
+	setModelCompiler := func(resolver funcs.SecretResolver) {
+		transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(
+			transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
+				llmTransformer.ProviderTransformer(), resolver)))
+	}
 
 	// Wire the transformer into the Envoy xDS translator so Envoy routes are built from the
 	// RuntimeDeployConfig (RDC) path — identical to how the policy engine's RouteConfig/PolicyChain
@@ -582,6 +585,7 @@ func main() {
 	startupSignals, stopStartupSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	startupSecretCtx, cancelStartupSecrets := context.WithDeadline(startupSignals, startupDeadline)
 	startupResolver := startupSecretResolver{ctx: startupSecretCtx, vault: secretVault}
+	setModelCompiler(startupResolver)
 	deferredConfigs, err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, startupResolver, transformerRegistry,
 		&cfg.Router, gatewayJWKSEnabled, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
 		utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log), holdBack, log)
@@ -608,6 +612,7 @@ func main() {
 	if startupSignals.Err() != nil {
 		err = errStartupInterrupted
 	}
+	setModelCompiler(secretVault)
 	cancelStartupSecrets()
 	stopStartupSignals()
 	if err != nil {

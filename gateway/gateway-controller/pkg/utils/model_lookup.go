@@ -19,6 +19,7 @@
 package utils
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
 // ModelLookup implements modelgateway.Lookup over the gateway's artifacts.
@@ -103,6 +105,29 @@ func (l *ModelLookup) Provider(handle string) (*modelgateway.Provider, error) {
 	}
 	l.providers[handle] = providerLookup{provider: provider, err: err}
 	return provider, err
+}
+
+// TemporarySecretFailure identifies a failed dependency that can recover
+// without editing a Model or provider. Missing local handles are permanent.
+func TemporarySecretFailure(err error) bool {
+	if errors.Is(err, vault.ErrUnavailable) {
+		return true
+	}
+	var secretErr *funcs.SecretError
+	return errors.As(err, &secretErr) && !vault.IsExternalRef(secretErr.Key) && !storage.IsNotFoundError(secretErr.Cause)
+}
+
+// SecretReadError preserves the resolver cause which model validation
+// otherwise reduces to a field-level message.
+func (l *ModelLookup) SecretReadError() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, entry := range l.providers {
+		if TemporarySecretFailure(entry.err) {
+			return entry.err
+		}
+	}
+	return nil
 }
 
 // renderProvider reads one provider and renders its template expressions.

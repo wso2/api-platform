@@ -20,6 +20,7 @@ package openbao
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 )
 
@@ -28,6 +29,8 @@ import (
 type tokenFileAuth struct {
 	readToken func() (string, error)
 	cached    atomic.Pointer[string]
+	mu        sync.Mutex
+	pending   *tokenRead
 }
 
 func (a *tokenFileAuth) token(ctx context.Context) (*string, error) {
@@ -39,7 +42,7 @@ func (a *tokenFileAuth) token(ctx context.Context) (*string, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		tok, err := a.readToken()
+		tok, err := a.readWithContext(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -54,4 +57,39 @@ func (a *tokenFileAuth) invalidate(tok *string) {
 	// concurrent file read can only publish into the generation it started in.
 	empty := ""
 	a.cached.CompareAndSwap(tok, &empty)
+}
+
+type tokenRead struct {
+	done  chan struct{}
+	token string
+	err   error
+}
+
+// Even a regular file can live on a stalled mount. Share the pending read
+// so repeated timeouts cannot accumulate blocked workers. Only a live caller
+// can publish the result to the current cache generation.
+func (a *tokenFileAuth) readWithContext(ctx context.Context) (string, error) {
+	if ctx.Done() == nil {
+		return a.readToken()
+	}
+	a.mu.Lock()
+	read := a.pending
+	if read == nil {
+		read = &tokenRead{done: make(chan struct{})}
+		a.pending = read
+		go func() {
+			read.token, read.err = a.readToken()
+			a.mu.Lock()
+			a.pending = nil
+			close(read.done)
+			a.mu.Unlock()
+		}()
+	}
+	a.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-read.done:
+		return read.token, read.err
+	}
 }

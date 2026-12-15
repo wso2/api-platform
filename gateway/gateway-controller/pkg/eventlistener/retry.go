@@ -48,6 +48,7 @@ type renderRetries struct {
 	changes  map[string]uint64
 	nextGen  uint64
 	ch       chan eventhub.Event
+	probes   chan struct{}
 	base     time.Duration
 	max      time.Duration
 }
@@ -58,6 +59,7 @@ func newRenderRetries() *renderRetries {
 		queued:   map[string]uint64{},
 		changes:  map[string]uint64{},
 		ch:       make(chan eventhub.Event, 64),
+		probes:   make(chan struct{}, 8),
 		base:     retryBaseDelay,
 		max:      retryMaxDelay,
 	}
@@ -76,11 +78,38 @@ func (r *renderRetries) delay(attempt int) time.Duration {
 	return min(d, r.max)
 }
 
+var errReplicaRead = errors.New("could not verify the current artifact after rendering")
+
+// queueSecretRefresh coalesces with any pending probe. A successful probe
+// always queues a fresh database read, even if another rotation raced it.
+func (l *EventListener) queueSecretRefresh(event eventhub.Event) {
+	r := l.retries
+	key := retryKey(event)
+	r.mu.Lock()
+	if r.queued[key] != 0 {
+		r.mu.Unlock()
+		return
+	}
+	r.nextGen++
+	gen := r.nextGen
+	r.queued[key] = gen
+	r.attempts[key] = 1
+	r.mu.Unlock()
+	go l.fireRetry(key, event, gen)
+}
+
 // retryIfUnavailable schedules a replay of event when err says a secret store
 // was unavailable, and reports whether it did. Only one replay per entity is
 // pending at a time.
 func (l *EventListener) retryIfUnavailable(event eventhub.Event, err error) bool {
-	if l.retries == nil || !errors.Is(err, vault.ErrUnavailable) {
+	if l.retries == nil {
+		return false
+	}
+	if errors.Is(err, errReplicaRead) {
+		l.scheduleRetry(event, "Artifact verification failed; will retry", err)
+		return true
+	}
+	if !utils.TemporarySecretFailure(err) {
 		return false
 	}
 	l.scheduleRetry(event, "Secret store unavailable; will retry the event", err)
@@ -159,7 +188,22 @@ func (l *EventListener) fireRetry(key string, replay eventhub.Event, gen uint64)
 	change := r.changes[key]
 	r.mu.Unlock()
 
+	// Bound concurrent vault calls during a shared rotation. Never wait
+	// for a worker slot on the EventHub loop.
+	select {
+	case r.probes <- struct{}{}:
+	case <-l.ctx.Done():
+		return
+	}
+	r.mu.Lock()
+	current := r.queued[key] == gen
+	r.mu.Unlock()
+	if !current {
+		<-r.probes
+		return
+	}
 	deleted, err := l.checkReplayDependencies(replay.EntityID)
+	<-r.probes
 
 	r.mu.Lock()
 	if r.queued[key] != gen {
@@ -223,7 +267,7 @@ func (l *EventListener) checkReplayDependencies(entityID string) (deleted bool, 
 				return false, nil
 			}
 		}
-		if err := templateengine.RenderSpec(cfg, l.secretResolver, l.logger); errors.Is(err, vault.ErrUnavailable) {
+		if err := templateengine.RenderSpec(cfg, l.secretResolver, l.logger); utils.TemporarySecretFailure(err) {
 			return false, err
 		}
 	}

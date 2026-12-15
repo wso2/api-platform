@@ -369,6 +369,13 @@ func newHTTPClient(caFile string, skipVerify bool) (*http.Client, error) {
 }
 
 func readCredentialFile(path string) (string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("expected a regular credential file")
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return "", err

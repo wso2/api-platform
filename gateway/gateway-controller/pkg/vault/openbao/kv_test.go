@@ -456,3 +456,16 @@ func TestKV_RejectsInvalidProviderNeutralReferenceBeforeReading(t *testing.T) {
 		})
 	}
 }
+
+func TestCredentialReadCancellation(t *testing.T) {
+	_, err := readCredentialFile(t.TempDir())
+	require.ErrorContains(t, err, "regular")
+	release := make(chan struct{})
+	defer close(release)
+	auth := tokenFileAuth{readToken: func() (string, error) { <-release; return "late", nil }}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, err = auth.token(ctx)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Nil(t, auth.cached.Load())
+}

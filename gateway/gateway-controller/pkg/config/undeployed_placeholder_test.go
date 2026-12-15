@@ -102,3 +102,17 @@ func TestValidators_AcceptUndeployedSecretUpstreamURL(t *testing.T) {
 		}
 	}
 }
+
+func TestUndeployContextAndVersionDoNotRequireSecrets(t *testing.T) {
+	expr := `{{ secret "retired" }}`
+	c := validProviderWithResilience(nil)
+	c.Spec.Context = &expr
+	c.Spec.Version = expr
+	stored := &models.StoredConfig{Configuration: c, DesiredState: models.StateUndeployed}
+	if err := templateengine.RenderSpec(stored, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if errs := NewLLMValidator().Validate(stored.Configuration); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+}
