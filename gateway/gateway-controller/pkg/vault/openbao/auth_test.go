@@ -23,6 +23,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -369,4 +370,39 @@ func TestAppRole_FailedLoginPastLeaseEndIsUnavailable(t *testing.T) {
 	tok, err := auth.token(context.Background())
 	assert.Error(t, err, "the expired token is not handed out")
 	assert.Empty(t, tok)
+}
+
+func TestLoginCredentialReadRespectsDeadline(t *testing.T) {
+	for _, method := range []string{"approle", "kubernetes"} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				release := make(chan struct{})
+				defer close(release)
+				reads := 0
+				read := func() (string, error) {
+					reads++
+					<-release
+					return "late", nil
+				}
+				var token func(context.Context) (string, error)
+				if method == "approle" {
+					a := newAppRoleAuth(AppRoleAuthConfig{}, nil)
+					a.credential.readToken = read
+					token = a.token
+				} else {
+					a := newKubernetesAuth(KubernetesAuthConfig{}, nil)
+					a.credential.readToken = read
+					token = a.token
+				}
+				for range 2 {
+					ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+					_, err := token(ctx)
+					cancel()
+					require.ErrorIs(t, err, context.DeadlineExceeded)
+				}
+				synctest.Wait()
+				require.Equal(t, 1, reads, "retries must share a stalled file read")
+			})
+		})
+	}
 }
