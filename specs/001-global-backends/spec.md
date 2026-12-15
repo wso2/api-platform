@@ -229,8 +229,8 @@ Change a Backend on one replica and route through another.
    Kubernetes, **Then** it stays terminating until no API names it.
 5. **Given** two controller replicas, **When** a Backend is changed through one, **Then** the
    other applies the change too. Exception: a replica whose reload of that Backend fails on a
-   database error is not retried, and applies the change only with the next change to that
-   Backend (a known follow-up).
+   database error is not retried. It applies the change only when a reload for a later change to
+   that Backend succeeds (a known follow-up).
 
 ---
 
@@ -286,7 +286,9 @@ audit output.
   default settings, does not start. Such APIs must be changed first. A policy whose
   `targetUpstream` names a Backend must be changed or removed first too: the older gateway
   ignores the Backend, so on an API with no upstream definitions and no sandbox the requests go
-  to the main upstream, with no error.
+  to the main upstream, with no error. Rollback also restores the v1.0 behaviour for a
+  `targetUpstream` that names nothing on such an API: its requests reach the main upstream again
+  instead of getting 503.
 - **Replica races.** A Backend delete races an API deploy, or a certificate delete races a Backend
   write, on different replicas. The guards are not atomic across replicas. This is a known
   limitation, the same as the existing API guards.
@@ -400,7 +402,7 @@ audit output.
   - The controller MUST refuse to start when its database lacks the Backends table.
 - **FR-023**: A Backend change made through one controller replica MUST be applied by every other
   replica. In phase 1, a replica whose reload fails on a database error is not retried; it applies
-  the change with the next change to that Backend.
+  the change only when a reload for a later change to that Backend succeeds.
 - **FR-024**: An immutable gateway MUST load Backend files and create Backends before APIs, so the
   order of the files does not matter.
 - **FR-025**: The CLI MUST create or update a Backend from a file.
@@ -444,9 +446,10 @@ audit output.
   with an error ID. The tests show zero empty-body answers and zero requests sent to another
   backend.
 - **SC-005**: APIs that name no Backend behave exactly as before, except the documented
-  dynamic-endpoint change: an API with no upstream definitions and no sandbox whose
-  `targetUpstream` names nothing now gets 503 instead of reaching its main upstream (see Edge
-  Cases, "Behaviour change").
+  dynamic-endpoint change: a REST API, MCP proxy, or LLM provider or proxy with no upstream
+  definitions and no sandbox whose `targetUpstream` names nothing now gets 503 instead of
+  reaching its main upstream (see Edge Cases, "Behaviour change"). A GraphQL API, and an Agent
+  without upstream definitions, ignore `targetUpstream` and are unchanged.
   - Their generated routing configuration is unchanged.
   - The existing dynamic routing and sandbox-routing scenarios pass unchanged.
 - **SC-006**: The Backend scenarios pass on all three supported database engines.

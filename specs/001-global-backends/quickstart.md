@@ -35,10 +35,13 @@ make -C gateway-runtime build -o test VERSION=$(cat VERSION)
 make build-gateway-builder build-controller
 ```
 
-Once all three images are built, revert the temporary replace:
+Once all three images are built, remove the temporary replace. This removes only the line step 1
+added, so other changes to the file stay:
 
 ```bash
-git checkout gateway-runtime/policy-engine/go.mod
+grep -vx 'replace github.com/wso2/api-platform/sdk/core => ../../../sdk/core' \
+  gateway-runtime/policy-engine/go.mod > go.mod.tmp \
+  && mv go.mod.tmp gateway-runtime/policy-engine/go.mod
 ```
 
 ## 2. Start the gateway
