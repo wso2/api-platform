@@ -1104,7 +1104,7 @@ type ProviderConfig struct {
 	Keys []EncryptionKeyConfig `koanf:"keys"`
 }
 
-// VaultConfig lists the external stores that {{ secret "kv://<resolver>/<path>#<field>" }}
+// VaultConfig lists the external stores that {{ secret "vault://<resolver>/<identifier>?field=<field>" }}
 // references can read. Plain {{ secret "handle" }} placeholders keep reading the
 // encrypted database and need no entry here.
 type VaultConfig struct {
@@ -1119,7 +1119,7 @@ type VaultConfig struct {
 
 // VaultResolverConfig configures one read-only external resolver.
 type VaultResolverConfig struct {
-	Name           string          `koanf:"name"`            // used as <resolver> in kv:// references
+	Name           string          `koanf:"name"`            // used as <resolver> in vault:// references
 	Type           string          `koanf:"type"`            // "openbao" (OpenBao or HashiCorp Vault KV v2)
 	Address        string          `koanf:"address"`         // e.g. https://openbao.example:8200
 	Mount          string          `koanf:"mount"`           // KV v2 mount path, default "secret"
@@ -2186,7 +2186,7 @@ func (c *Config) Validate() error {
 		return err
 	}
 
-	// Validate external secret resolvers (kv:// references)
+	// Validate external secret resolvers (vault:// references)
 	if err := c.validateVaultConfig(); err != nil {
 		return err
 	}

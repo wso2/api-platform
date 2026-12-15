@@ -59,7 +59,7 @@ const (
 
 // Config holds the settings for one KV resolver.
 type Config struct {
-	Name           string // resolver name used in kv://<name>/... references
+	Name           string // resolver name used in vault://<name>/... references
 	Address        string // base URL, e.g. https://openbao.example:8200
 	Mount          string // KV v2 mount path, default "secret"
 	Namespace      string // optional namespace sent as X-Vault-Namespace
@@ -173,24 +173,28 @@ type kvReadResponse struct {
 	} `json:"data"`
 }
 
-// Get reads ref.Field from the entry at ref.Path, pinned to ref.Version when set.
+// Get reads a field from the entry at ref.Identifier, pinned to ref.Version when set.
 func (k *KV) Get(ctx context.Context, ref vault.Ref) (string, error) {
 	if ref.Resolver != k.name {
 		return "", fmt.Errorf("reference for resolver %q sent to resolver %q", ref.Resolver, k.name)
 	}
-	if err := vault.ValidatePath(ref.Path); err != nil {
+	if err := vault.ValidatePath(ref.Identifier); err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, k.timeout)
 	defer cancel()
 
 	var query url.Values
-	if ref.Version > 0 {
-		query = url.Values{"version": []string{strconv.Itoa(ref.Version)}}
+	if ref.Version != "" {
+		version, err := strconv.Atoi(ref.Version)
+		if err != nil || version <= 0 {
+			return "", fmt.Errorf("OpenBao secret version must be a positive integer")
+		}
+		query = url.Values{"version": []string{strconv.Itoa(version)}}
 	}
 
 	var resp kvReadResponse
-	status, err := k.call(ctx, k.mount+"/data/"+ref.Path, query, &resp)
+	status, err := k.call(ctx, k.mount+"/data/"+ref.Identifier, query, &resp)
 	if err != nil {
 		return "", err
 	}
@@ -215,13 +219,17 @@ func (k *KV) Get(ctx context.Context, ref vault.Ref) (string, error) {
 	if resp.Data.Data == nil || resp.Data.Metadata.Destroyed {
 		return "", fmt.Errorf("%w: %s is deleted", vault.ErrNotFound, ref.String())
 	}
-	raw, ok := resp.Data.Data[ref.Field]
+	field := ref.Field
+	if field == "" {
+		field = "value"
+	}
+	raw, ok := resp.Data.Data[field]
 	if !ok {
-		return "", fmt.Errorf("%w: field %q is not in %s", vault.ErrNotFound, ref.Field, ref.String())
+		return "", fmt.Errorf("%w: field %q is not in %s", vault.ErrNotFound, field, ref.String())
 	}
 	value, ok := raw.(string)
 	if !ok {
-		return "", fmt.Errorf("field %q in %s is not a string", ref.Field, ref.String())
+		return "", fmt.Errorf("field %q in %s is not a string", field, ref.String())
 	}
 	return value, nil
 }

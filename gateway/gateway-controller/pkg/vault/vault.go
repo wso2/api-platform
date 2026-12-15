@@ -18,7 +18,7 @@
 
 // Package vault resolves the credentials that {{ secret "..." }} placeholders
 // name. A plain handle reads the gateway's encrypted database through the DB
-// adapter, exactly as before. A kv://<resolver>/<path>#<field> reference reads
+// adapter, exactly as before. A vault://<resolver>/<identifier>?field=<field> reference reads
 // an existing entry from a configured external store, such as an OpenBao KV v2
 // mount, and keeps the value in memory only.
 package vault
@@ -112,9 +112,9 @@ func (v *Router) Get(ctx context.Context, reference string) (string, error) {
 		v.logger.Warn("Failed to read secret from external resolver",
 			slog.String("resolver", ref.Resolver),
 			slog.String("type", adapter.Type()),
-			slog.String("path", ref.Path),
+			slog.String("identifier", ref.Identifier),
 			slog.String("field", ref.Field),
-			slog.Int("version", ref.Version),
+			slog.String("version", ref.Version),
 			slog.Any("error", err),
 		)
 		return "", err
@@ -122,8 +122,8 @@ func (v *Router) Get(ctx context.Context, reference string) (string, error) {
 	v.logger.Debug("Resolved secret from external resolver",
 		slog.String("resolver", ref.Resolver),
 		slog.String("type", adapter.Type()),
-		slog.String("path", ref.Path),
-		slog.Int("version", ref.Version),
+		slog.String("identifier", ref.Identifier),
+		slog.String("version", ref.Version),
 	)
 	return value, nil
 }

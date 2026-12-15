@@ -244,7 +244,7 @@ func TestRenderSpec_NilResolverNoSecrets(t *testing.T) {
 var _ funcs.SecretResolver = (*mockResolver)(nil)
 
 func TestRenderSpec_UndeployedArtifactDoesNotReadSecrets(t *testing.T) {
-	apiKey := `{{ secret "kv://bao/retired" }}`
+	apiKey := `{{ secret "vault://bao/retired" }}`
 	newCfg := func(state models.DesiredState) *models.StoredConfig {
 		c := testConfig{ApiVersion: "v1", Kind: "TestApi", Metadata: testMetadata{Name: "test-api"},
 			Spec: testSpec{DisplayName: "Test API", Upstream: testUpstream{APIKey: &apiKey}}}
@@ -265,7 +265,7 @@ func TestRenderSpec_UndeployedSecretURLPassesUpstreamChecks(t *testing.T) {
 	// The API, Agent, MCP and LLM validators require an http(s) scheme and a
 	// host on upstream URLs, so a URL taken from a secret must still have both
 	// once the placeholder stands in for the secret.
-	for _, tmpl := range []string{`{{ secret "kv://bao/backend" }}`, `https://{{ secret "kv://bao/host" }}/v1`} {
+	for _, tmpl := range []string{`{{ secret "vault://bao/backend" }}`, `https://{{ secret "vault://bao/host" }}/v1`} {
 		url := tmpl
 		c := testConfig{ApiVersion: "v1", Kind: "TestApi", Metadata: testMetadata{Name: "test-api"},
 			Spec: testSpec{DisplayName: "Test API", Upstream: testUpstream{URL: url}}}
@@ -286,7 +286,7 @@ func TestRenderSpec_UndeployedSkipsPostRenderCheck(t *testing.T) {
 	t.Cleanup(func() { SetPostRenderCheck(nil) })
 
 	c := testConfig{ApiVersion: "v1", Kind: "TestApi", Metadata: testMetadata{Name: "test-api"},
-		Spec: testSpec{DisplayName: "Test API", Upstream: testUpstream{URL: `{{ secret "kv://bao/backend" }}`}}}
+		Spec: testSpec{DisplayName: "Test API", Upstream: testUpstream{URL: `{{ secret "vault://bao/backend" }}`}}}
 	cfg := &models.StoredConfig{Handle: "test-api", Kind: "TestApi", Configuration: c, SourceConfiguration: c,
 		DesiredState: models.StateUndeployed}
 	require.NoError(t, RenderSpec(cfg, &mockResolver{secrets: map[string]string{}}, slog.Default()),

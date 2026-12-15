@@ -109,41 +109,41 @@ func TestIntegration_KVResolverWithScopedToken(t *testing.T) {
 	require.NoError(t, err)
 	v := vault.New(nil, map[string]vault.Adapter{"shared-vault": kv}, nil)
 
-	ref := func(s string) string { return "kv://shared-vault/" + base + s }
+	ref := func(s string) string { return "vault://shared-vault/" + base + s }
 
-	got, err := v.Resolve(ref("/gw1/openai#api_key"))
+	got, err := v.Resolve(ref("/gw1/openai?field=api_key"))
 	require.NoError(t, err)
 	assert.Equal(t, "sk-v2", got, "latest version")
 
-	got, err = v.Resolve(ref("/gw1/openai?version=1#api_key"))
+	got, err = v.Resolve(ref("/gw1/openai?version=1&field=api_key"))
 	require.NoError(t, err)
 	assert.Equal(t, "sk-v1", got, "pinned version")
 
-	got, err = v.Resolve(ref("/gw1/expiring#api_key"))
+	got, err = v.Resolve(ref("/gw1/expiring?field=api_key"))
 	require.NoError(t, err, "a version scheduled for deletion is still live")
 	assert.Equal(t, "sk-expiring-v2", got)
 
-	_, err = v.Resolve(ref("/gw2/openai#api_key"))
+	_, err = v.Resolve(ref("/gw2/openai?field=api_key"))
 	assert.ErrorIs(t, err, vault.ErrAccessDenied, "another gateway's entry")
 
-	_, err = v.Resolve(ref("/gw1/openai#missing"))
+	_, err = v.Resolve(ref("/gw1/openai?field=missing"))
 	assert.ErrorIs(t, err, vault.ErrNotFound, "missing field")
 
-	_, err = v.Resolve(ref("/gw1/openai?version=7#api_key"))
+	_, err = v.Resolve(ref("/gw1/openai?version=7&field=api_key"))
 	assert.ErrorIs(t, err, vault.ErrNotFound, "missing version")
 
 	// The owner soft-deletes the latest version; the pinned older one still reads.
 	status, _ = bao(t, addr, root, http.MethodPost, "secret/delete/"+base+"/gw1/openai", map[string]any{"versions": []int{2}})
 	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, status)
-	_, err = v.Resolve(ref("/gw1/openai?version=2#api_key"))
+	_, err = v.Resolve(ref("/gw1/openai?version=2&field=api_key"))
 	assert.ErrorIs(t, err, vault.ErrNotFound, "deleted version")
-	got, err = v.Resolve(ref("/gw1/openai?version=1#api_key"))
+	got, err = v.Resolve(ref("/gw1/openai?version=1&field=api_key"))
 	require.NoError(t, err)
 	assert.Equal(t, "sk-v1", got)
 
 	// Revoking the gateway's token cuts off access.
 	status, _ = bao(t, addr, root, http.MethodPost, "auth/token/revoke", map[string]any{"token": gwToken})
 	require.Contains(t, []int{http.StatusOK, http.StatusNoContent}, status)
-	_, err = v.Resolve(ref("/gw1/openai?version=1#api_key"))
+	_, err = v.Resolve(ref("/gw1/openai?version=1&field=api_key"))
 	assert.ErrorIs(t, err, vault.ErrAccessDenied, "revoked token")
 }

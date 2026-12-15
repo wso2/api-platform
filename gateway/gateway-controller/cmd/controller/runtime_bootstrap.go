@@ -119,7 +119,7 @@ func (r startupSecretResolver) Resolve(reference string) (string, error) {
 // configuration refuses (an environment variable outside policy_engine.env_access,
 // or a URL network access control does not permit) is undeployed and handed to
 // onRefused to persist, so the first snapshot never routes it. One whose
-// kv:// secret is gone or no longer readable is handed to onHeldBack.
+// vault:// secret is gone or no longer readable is handed to onHeldBack.
 func loadStartupRuntimeConfigs(
 	loadedAPIs []*models.StoredConfig,
 	runtimeStore *storage.RuntimeConfigStore,
@@ -175,7 +175,7 @@ func loadStartupRuntimeConfigs(
 	return deferred, nil
 }
 
-// externalRefGone reports whether err is a kv:// reference whose entry no
+// externalRefGone reports whether err is a vault:// reference whose entry no
 // longer exists, cannot be read, or names a resolver no longer configured. Local
 // handles are not covered: a missing local secret still fails as before.
 func externalRefGone(err error) bool {

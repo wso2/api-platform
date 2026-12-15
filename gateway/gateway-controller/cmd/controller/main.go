@@ -361,7 +361,7 @@ func main() {
 	log.Info("Loaded encryption providers")
 
 	// The vault resolves every {{ secret "..." }} placeholder: plain handles from the
-	// encrypted database (as before) and kv:// references from configured resolvers.
+	// encrypted database (as before) and vault:// references from configured resolvers.
 	secretVault, err := vaultsetup.Build(cfg.Controller.Vault, secretsService, log)
 	if err != nil {
 		log.Error("Failed to initialize the gateway secret vault", slog.Any("error", err))
@@ -540,7 +540,7 @@ func main() {
 	// the initial snapshots below cover all of them.
 	runtimeStore := storage.NewRuntimeConfigStore()
 	log.Info("Loading runtime configs from existing API configurations")
-	// An artifact whose kv:// secret is gone or no longer readable is held out
+	// An artifact whose vault:// secret is gone or no longer readable is held out
 	// of memory, with no wait and no retry: the control plane's sync replaces
 	// it with a current revision once the controller connects.
 	holdBack := func(c *models.StoredConfig) {

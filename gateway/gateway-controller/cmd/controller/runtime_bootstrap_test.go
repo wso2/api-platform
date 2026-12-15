@@ -586,7 +586,7 @@ func TestLoadStartupRuntimeConfigs_ZeroBudgetSkipsExternalSecretIO(t *testing.T)
 	configs := []*models.StoredConfig{
 		{
 			UUID: "rest-1", Kind: models.KindRestApi, Handle: "needs-bao", DisplayName: "Needs Bao", Version: "v1",
-			Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://bao/apps/llm" }}`}},
+			Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "vault://bao/apps/llm" }}`}},
 		},
 		{UUID: "provider-1", Kind: models.KindLlmProvider, Handle: "provider-a", DisplayName: "Provider A", Version: "v1"},
 	}
@@ -624,7 +624,7 @@ func TestStartupSecretResolver_CancelsInFlightExternalRead(t *testing.T) {
 	resolver := startupSecretResolver{ctx: ctx, vault: vault.New(nil, map[string]vault.Adapter{"bao": adapter}, logger)}
 	result := make(chan error, 1)
 	go func() {
-		_, err := resolver.Resolve("kv://bao/backend")
+		_, err := resolver.Resolve("vault://bao/backend")
 		result <- err
 	}()
 
@@ -647,7 +647,7 @@ func TestLoadStartupRuntimeConfigs_HoldsBackUnknownResolver(t *testing.T) {
 	logger := newDiscardLogger()
 	resolver := vault.New(nil, nil, logger)
 	runtimeStore := storage.NewRuntimeConfigStore()
-	unavailable := deferredRestAPI("removed", "removed", "kv://removed/key")
+	unavailable := deferredRestAPI("removed", "removed", "vault://removed/key")
 	healthy := &models.StoredConfig{UUID: "healthy", Kind: models.KindRestApi, Handle: "healthy"}
 	var heldBack []string
 	deferred, err := loadStartupRuntimeConfigs([]*models.StoredConfig{unavailable, healthy}, runtimeStore, resolver,
@@ -663,13 +663,13 @@ func TestLoadStartupRuntimeConfigs_HoldsBackUnknownResolver(t *testing.T) {
 func TestLoadStartupRuntimeConfigs_DoesNotRenderUndeployedArtifacts(t *testing.T) {
 	runtimeStore := storage.NewRuntimeConfigStore()
 	secretResolver := &fakeSecretResolver{errors: map[string]error{
-		"kv://bao/retired": fmt.Errorf("%w: no entry", vault.ErrNotFound),
+		"vault://bao/retired": fmt.Errorf("%w: no entry", vault.ErrNotFound),
 	}}
 	configs := []*models.StoredConfig{
 		{
 			UUID: "rest-off", Kind: models.KindRestApi, Handle: "disabled", DisplayName: "Disabled", Version: "v1",
 			DesiredState:  models.StateUndeployed,
-			Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://bao/retired" }}`}},
+			Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "vault://bao/retired" }}`}},
 		},
 		{UUID: "rest-on", Kind: models.KindRestApi, Handle: "healthy", DisplayName: "Healthy", Version: "v1",
 			DesiredState: models.StateDeployed},
@@ -720,9 +720,9 @@ func deferredRestAPI(uuid, handle, ref string) *models.StoredConfig {
 func TestDeferredStartupWait_LoadsArtifactsOnceTheStoreRecovers(t *testing.T) {
 	runtimeStore := storage.NewRuntimeConfigStore()
 	resolver := &fakeSecretResolver{errors: map[string]error{
-		"kv://bao/a": fmt.Errorf("%w: down", vault.ErrUnavailable),
+		"vault://bao/a": fmt.Errorf("%w: down", vault.ErrUnavailable),
 	}}
-	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "vault://bao/a")}
 	deferred, err := loadStartupRuntimeConfigs(configs, runtimeStore, resolver, &fakeRuntimeTransformer{},
 		&config.RouterConfig{}, false, false, nil, nil, newDiscardLogger())
 	require.NoError(t, err)
@@ -732,7 +732,7 @@ func TestDeferredStartupWait_LoadsArtifactsOnceTheStoreRecovers(t *testing.T) {
 		var still []*models.StoredConfig
 		_, err := loadRuntimeConfigs(c, runtimeStore, resolver, &fakeRuntimeTransformer{}, newDiscardLogger(), false, nil,
 			func(s *models.StoredConfig) { still = append(still, s) }, nil)
-		delete(resolver.errors, "kv://bao/a") // the store comes back after the first retry
+		delete(resolver.errors, "vault://bao/a") // the store comes back after the first retry
 		return still, err
 	})
 	still, err := w.run(deferred)
@@ -745,7 +745,7 @@ func TestDeferredStartupWait_LoadsArtifactsOnceTheStoreRecovers(t *testing.T) {
 }
 
 func TestDeferredStartupWait_GivesUpAfterTheWaitWithBackoff(t *testing.T) {
-	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "vault://bao/a")}
 	w, retries, delays := testDeferredWait(30*time.Second, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
 		return c, nil
 	})
@@ -764,7 +764,7 @@ func TestDeferredStartupWait_NoWaitWithoutDeferredArtifactsOrWhenDisabled(t *tes
 	assert.Empty(t, still)
 	assert.Zero(t, *retries)
 
-	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "vault://bao/a")}
 	w, retries, _ = testDeferredWait(0, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) { return c, nil })
 	still, err = w.run(configs)
 	require.NoError(t, err)
@@ -773,7 +773,7 @@ func TestDeferredStartupWait_NoWaitWithoutDeferredArtifactsOrWhenDisabled(t *tes
 }
 
 func TestDeferredStartupWait_ReturnsALoadFailure(t *testing.T) {
-	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "vault://bao/a")}
 	w, _, _ := testDeferredWait(time.Minute, func(c []*models.StoredConfig) ([]*models.StoredConfig, error) {
 		return nil, errors.New("render failed")
 	})
@@ -782,7 +782,7 @@ func TestDeferredStartupWait_ReturnsALoadFailure(t *testing.T) {
 }
 
 func TestDeferredStartupWait_StopsOnShutdownSignal(t *testing.T) {
-	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "kv://bao/a")}
+	configs := []*models.StoredConfig{deferredRestAPI("rest-1", "needs-bao", "vault://bao/a")}
 	stop := make(chan os.Signal, 1)
 	stop <- os.Interrupt
 	w := &deferredStartupWait{
@@ -803,13 +803,13 @@ func TestLoadStartupRuntimeConfigs_HoldsBackArtifactsWhoseExternalSecretIsGone(t
 		t.Run(name, func(t *testing.T) {
 			runtimeStore := storage.NewRuntimeConfigStore()
 			secretResolver := &fakeSecretResolver{errors: map[string]error{
-				"kv://shared/tenant/org/secret/old": fmt.Errorf("%w: kv://shared/tenant/org/secret/old#value", cause),
-				"local-missing":                     fmt.Errorf("%w: local-missing", cause),
+				"vault://shared/tenant/org/secret/old": fmt.Errorf("%w: vault://shared/tenant/org/secret/old?field=value", cause),
+				"local-missing":                        fmt.Errorf("%w: local-missing", cause),
 			}}
 			configs := []*models.StoredConfig{
 				{
 					UUID: "rest-1", Kind: models.KindRestApi, Handle: "rotated", DisplayName: "Rotated", Version: "v1",
-					Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "kv://shared/tenant/org/secret/old" }}`}},
+					Configuration: configWithTemplateSpec{Spec: map[string]any{"displayName": `{{ secret "vault://shared/tenant/org/secret/old" }}`}},
 				},
 				{UUID: "provider-1", Kind: models.KindLlmProvider, Handle: "provider-a", DisplayName: "Provider A", Version: "v1"},
 			}
