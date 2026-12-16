@@ -597,6 +597,12 @@ func (s *WebBrokerAPIDeploymentService) getWebBrokerAPIDeployments(apiUUID, orgI
 
 // deleteWebBrokerAPIDeployment deletes a WebBroker API deployment
 func (s *WebBrokerAPIDeploymentService) deleteWebBrokerAPIDeployment(apiUUID, deploymentID, orgID string) error {
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureArtifactMutableByUUID(s.artifactRepo, apiUUID, orgID); err != nil {
+		return err
+	}
+
 	webbrokerAPI, err := s.webbrokerAPIRepo.GetByUUID(apiUUID, orgID)
 	if err != nil {
 		return err

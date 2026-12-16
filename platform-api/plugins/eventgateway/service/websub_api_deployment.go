@@ -595,6 +595,12 @@ func (s *WebSubAPIDeploymentService) getWebSubAPIDeployments(apiUUID, orgID stri
 
 // deleteWebSubAPIDeployment deletes a WebSub API deployment
 func (s *WebSubAPIDeploymentService) deleteWebSubAPIDeployment(apiUUID, deploymentID, orgID string) error {
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureArtifactMutableByUUID(s.artifactRepo, apiUUID, orgID); err != nil {
+		return err
+	}
+
 	websubAPI, err := s.websubAPIRepo.GetByUUID(apiUUID, orgID)
 	if err != nil {
 		return err
