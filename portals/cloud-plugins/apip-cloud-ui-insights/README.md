@@ -40,7 +40,7 @@ Do **not** put `/wrap/basic` or `/ai-overview` in env — only the Moesif origin
 |---|---|---|
 | `insightsEnabled` | `VITE_INSIGHTS_ENABLED` | `true` shows the Moesif embed; otherwise Insights shows the Coming Soon page. A host that passes `enabled` to `InsightsFeature` decides instead (the API Control Plane passes whether the organization is in `analyticsEnabledOrgs`) |
 | `moesifAppUrl` | `VITE_MOESIF_APP_URL` | Moesif origin for the embed; must be HTTPS and allowlisted |
-| `moesifAllowedOrigins` | `VITE_MOESIF_ALLOWED_ORIGINS` | Comma-separated HTTPS origins allowed in addition to `www.moesif.com` and `web-dev.moesif.com` |
+| `moesifAllowedOrigins` | `VITE_MOESIF_ALLOWED_ORIGINS` | Comma-separated HTTPS origins allowed in addition to the built-in Moesif origins |
 
 ## Host registration
 
