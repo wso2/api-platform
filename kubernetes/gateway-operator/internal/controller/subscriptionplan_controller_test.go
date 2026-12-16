@@ -427,3 +427,39 @@ func TestSubscriptionPlanDeploy_LegacyUpdateServerErrorClearsNothing(t *testing.
 	require.Error(t, err)
 	require.Equal(t, 1, puts)
 }
+
+// A plan the gateway holds without status.id ever being saved, such as after a create whose
+// rollback failed, is found by name and deleted, not left behind.
+func TestSubscriptionPlanDelete_WithoutStatusIDDeletesByName(t *testing.T) {
+	var deleted []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{"count": 2, "subscriptionPlans": []any{
+				map[string]any{"id": "plan-other", "planName": "Gold"},
+				map[string]any{"id": "plan-9", "planName": "Bronze"},
+			}})
+		case http.MethodDelete:
+			deleted = append(deleted, r.URL.Path)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Fatalf("unexpected %s %s", r.Method, r.URL.Path)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	require.NoError(t, (&subscriptionPlanAdapter{}).Delete(context.Background(), srv.URL, legacyPlan(), nil))
+	require.Len(t, deleted, 1)
+	require.True(t, strings.HasSuffix(deleted[0], "/plan-9"), "deleted %v", deleted)
+}
+
+// With no status.id and no plan of that name on the gateway, there is nothing to delete.
+func TestSubscriptionPlanDelete_WithoutStatusIDOrPlanDeletesNothing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method)
+		_ = json.NewEncoder(w).Encode(map[string]any{"count": 0, "subscriptionPlans": []any{}})
+	}))
+	t.Cleanup(srv.Close)
+
+	require.NoError(t, (&subscriptionPlanAdapter{}).Delete(context.Background(), srv.URL, legacyPlan(), nil))
+}
