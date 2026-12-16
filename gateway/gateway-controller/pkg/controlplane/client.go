@@ -212,6 +212,15 @@ type Client struct {
 	// old id, undeploy) is not safe to interleave. A run takes it per API, not for the whole run,
 	// so a delete waits for the API in progress and not for the rest of the run.
 	bottomUpSyncMu fairMutex
+
+	// pendingTemplateReapply holds the handles of templates whose dependents could not be re-applied after the
+	// template changed. A later delivery of the same template retries them even though the template is unchanged.
+	// It needs no persistence: a restart re-derives every provider from the template it holds.
+	pendingTemplateReapply sync.Map
+	// templateRefreshLocks holds a *sync.Mutex per template handle. The startup sync and template events can
+	// refresh the same template at once; holding its lock for the whole refresh makes them run one after the other,
+	// so an older refresh never clears the pending re-apply a newer one recorded.
+	templateRefreshLocks sync.Map
 }
 
 // NewClient creates a new control plane client
@@ -1560,6 +1569,10 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.handleLLMProviderDeletedEvent(event)
 	case "llmproxy.deleted":
 		c.handleLLMProxyDeletedEvent(event)
+	case "llmprovidertemplate.created", "llmprovidertemplate.updated":
+		c.handleLLMProviderTemplateChangedEvent(event)
+	case "llmprovidertemplate.deleted":
+		c.handleLLMProviderTemplateDeletedEvent(event)
 	case "apikey.created":
 		c.handleAPIKeyCreatedEvent(event)
 	case "apikey.updated":
@@ -2651,6 +2664,10 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 	// storage before rendering. Secrets created after the last startup/reconnect
 	// sync are not yet cached, so we fetch them on demand here.
 	c.syncSecretRefsFromYAML(yamlData, deployedEvent.CorrelationID)
+
+	// The provider's template is not fetched here: the control plane sends
+	// llmprovidertemplate.* events when a template changes, and a full sync
+	// fetches the templates its providers use.
 
 	// Reuse the existing local UUID for a bottom-up (DP->CP) synced provider so
 	// the control-plane deploy is an in-place update
