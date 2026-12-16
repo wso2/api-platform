@@ -101,10 +101,10 @@ Feature: The API Portal reports its meters and priced plans to webhook subscribe
     When I wait for an API Portal webhook event "subscription_plan.updated" containing "${CTX:planId}"
     Then the JSON response field "data.display_name" should be "Renamed plan ${CTX:planId}"
 
-    # Deprecating a plan is reported as subscription_plan.deleted; the Platform API deprecates it too.
+    # Deprecating a plan is reported as subscription_plan.deprecated; the Platform API deprecates it too.
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 204
-    When I wait for an API Portal webhook event "subscription_plan.deleted" containing "${CTX:planId}"
+    When I wait for an API Portal webhook event "subscription_plan.deprecated" containing "${CTX:planId}"
     Then the JSON response field "data.handle" should be "${CTX:planId}"
 
     # A refused meter is not reported, while a valid one is

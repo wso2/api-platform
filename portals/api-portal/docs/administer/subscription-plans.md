@@ -226,7 +226,7 @@ curl -k -X DELETE "https://localhost:9543/api-portal/api/v0.9/subscription-plans
   -H "Authorization: Bearer $TOKEN"
 ```
 
-A deprecated plan is kept with its conditions, pricing and subscriptions: existing subscriptions keep working and are billed as before, and an API that offers the plan keeps offering it to them. The plan is no longer offered for new subscriptions or checkouts, can't be added to an API that doesn't offer it yet, and can't be edited (`409` with code `PLAN_DEPRECATED`). Plan lists show it after the current plans with `deprecated: true`, and the settings page marks it **Deprecated**. Deprecating a deprecated plan changes nothing. The portal tells the Platform API with a `subscription_plan.deleted` event, which deprecates the plan there too.
+A deprecated plan is kept with its conditions, pricing and subscriptions: existing subscriptions keep working and are billed as before, and an API that offers the plan keeps offering it to them. The plan is no longer offered for new subscriptions or checkouts, can't be added to an API that doesn't offer it yet, and can't be edited (`409` with code `PLAN_DEPRECATED`). Plan lists show it after the current plans with `deprecated: true`, and the settings page marks it **Deprecated**. Deprecating a deprecated plan changes nothing. The portal sends a `subscription_plan.deprecated` event, and the Platform API deprecates the plan there too.
 
 The Platform API's own `DELETE` (with the shared key) is different: it undoes a publish that failed, removing the plans that publish created here. It removes a plan only when no API offers it and it has no subscriptions; otherwise the plan is kept as it is (`409` with code `PLAN_IN_USE`).
 

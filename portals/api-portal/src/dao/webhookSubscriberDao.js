@@ -145,6 +145,21 @@ const list = async (orgId) => {
     return rows.map(toSubscriber);
 };
 
+/*
+ * Events a stored pattern also stands for. Plans are deprecated, never deleted: a subscriber that
+ * chose subscription_plan.deleted (offered before subscription_plan.deprecated existed) gets the
+ * deprecations, so a Platform API subscribed that way still hears about them.
+ */
+const IMPLIED_EVENTS = Object.freeze({
+    'subscription_plan.deleted': Object.freeze(['subscription_plan.deprecated']),
+});
+
+/** Whether a stored event pattern (exact, `prefix.*`, or one with implied events) covers `eventType`. */
+const patternMatches = (pattern, eventType) => {
+    if (pattern.endsWith('.*')) return eventType.startsWith(pattern.slice(0, -1));
+    return pattern === eventType || (IMPLIED_EVENTS[pattern] || []).includes(eventType);
+};
+
 /**
  * List enabled webhook subscribers across all organizations that match the
  * given event type. Used by the dispatcher fan-out.
@@ -157,12 +172,7 @@ const matchSubscribers = async (orgId, eventType) => {
     return rows.map(toSubscriber).filter((sub) => {
         const patterns = sub.event_patterns;
         if (Array.isArray(patterns) && patterns.length > 0) {
-            const matches = patterns.some((pattern) => {
-                if (pattern.endsWith('.*')) {
-                    return eventType.startsWith(pattern.slice(0, -1));
-                }
-                return pattern === eventType;
-            });
+            const matches = patterns.some((pattern) => patternMatches(pattern, eventType));
             if (!matches) return false;
         }
         return true;
@@ -229,6 +239,7 @@ module.exports = {
     update,
     list,
     matchSubscribers,
+    patternMatches,
     get,
     getById,
     delete: deleteSubscriber,

@@ -42,7 +42,7 @@ const kmConfigDao = require('../dao/keyManagerConfigurationDao');
 require('../keymanagers/drivers'); // built-in drivers self-register on require
 const { registeredTypeOptions } = require('../keymanagers/core/registry');
 const { KeyManagerDTO } = require('../dto/keyManagerDto');
-const { VALID_EVENT_TYPES } = require('../services/webhooks/eventPublisher');
+const { VALID_EVENT_TYPES, HIDDEN_EVENT_TYPES } = require('../services/webhooks/eventPublisher');
 const { groupWebhookEventTypes } = require('../utils/webhookEventGroups');
 const apiWorkflowService = require('../services/apiWorkflowService');
 const apiMetadataService = require('../services/apiMetadataService');
@@ -310,8 +310,9 @@ const loadSettingsPage = async (req, res) => {
         templateContent.webhookSubscribers = webhookSubscribers;
         // Grouped by event-type prefix so the picker renders as categories rather than a
         // flat list of 12 checkboxes. Derived from VALID_EVENT_TYPES, so a new event type
-        // shows up without editing the template.
-        templateContent.webhookEventGroups = groupWebhookEventTypes(VALID_EVENT_TYPES);
+        // shows up without editing the template. Hidden types aren't offered.
+        templateContent.webhookEventGroups = groupWebhookEventTypes(
+            [...VALID_EVENT_TYPES].filter((type) => !HIDDEN_EVENT_TYPES.has(type)));
 
         // Both sources, through the one resolver — the same list GET /key-managers
         // returns. Reading kmDao directly here would show only the stored rows, so a

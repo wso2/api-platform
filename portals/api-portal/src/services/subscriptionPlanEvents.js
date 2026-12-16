@@ -36,6 +36,7 @@ const { publish } = require('./webhooks/eventPublisher');
 const EVENT = Object.freeze({
     CREATED: 'subscription_plan.created',
     UPDATED: 'subscription_plan.updated',
+    DEPRECATED: 'subscription_plan.deprecated',
     DELETED: 'subscription_plan.deleted',
 });
 
@@ -109,9 +110,9 @@ async function publishPlanUpsert(eventType, orgId, plan, transaction) {
     });
 }
 
-/** Publishes a deleted event for `plan` (read before it was deleted) inside the caller's transaction. */
-async function publishPlanDeleted(orgId, plan, transaction) {
-    await publish(EVENT.DELETED, { handle: platformHandle(plan) }, {
+/** Publishes a deprecated event for `plan` inside the caller's transaction. */
+async function publishPlanDeprecated(orgId, plan, transaction) {
+    await publish(EVENT.DEPRECATED, { handle: platformHandle(plan) }, {
         transaction,
         orgId,
         aggregateType: 'subscription_plan',
@@ -119,4 +120,4 @@ async function publishPlanDeleted(orgId, plan, transaction) {
     });
 }
 
-module.exports = { EVENT, buildPlanPayload, publishPlanUpsert, publishPlanDeleted };
+module.exports = { EVENT, buildPlanPayload, publishPlanUpsert, publishPlanDeprecated };

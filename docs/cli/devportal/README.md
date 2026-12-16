@@ -577,6 +577,32 @@ spec:
   refId: cp-plan-gold           # optional external reference
 ```
 
+`type: requestcount` with `requestCount` is the older shorthand: a per-minute request limit. To set other windows or other
+limits, give the plan's `spec.conditions` instead (an API Portal from before plan conditions ignores them):
+
+```yaml
+apiVersion: devportal.api-platform.wso2.com/v1
+kind: SubscriptionPlan
+metadata:
+  name: Enterprise
+spec:
+  displayName: Enterprise Plan
+  conditions:
+    - type: request-count
+      params:
+        limits:
+          - { count: 10000, timeAmount: 1, timeUnit: MINUTE }
+          - { count: 1000000, timeAmount: 1, timeUnit: DAY }
+        onExceed: reject
+    - type: tool-call-count
+      params:
+        limits:
+          - { count: 500, timeAmount: 1, timeUnit: HOUR }
+```
+
+The rules for conditions (types, windows, `onExceed`, `tokenType`, custom conditions) are those of the API Portal; see the
+API Portal's subscription plan documentation.
+
 Multiple plans in one file (`sub_plans.yaml`):
 
 ```yaml
@@ -643,7 +669,7 @@ Notes:
 
 ### `ap devportal sub-plan delete`
 
-Deletes a subscription plan by its policy ID.
+Deprecates a subscription plan by its policy ID. Plans are not deleted: a deprecated plan keeps its subscriptions, which keep working, but it can no longer be edited, subscribed to, or newly offered by an API.
 
 ```shell
 ap devportal sub-plan delete --policy-id <policy-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
@@ -659,7 +685,15 @@ ap devportal sub-plan delete --policy-id plan_1 --display-name my-portal --platf
 Notes:
 
 - The spec path parameter is `policyIdOrName`; this command always treats the supplied value as the policy ID.
-- A successful delete returns `204 No Content`.
+- A successful call returns `204 No Content`. The CLI then reads the plan back and says what the API Portal did:
+  `Subscription plan deprecated in devportal …` when the plan is kept, deprecated, or `Subscription plan deleted from devportal …`
+  when an API Portal from before plan deprecation deleted it. If the plan cannot be read back, it prints
+  `Subscription plan deleted from devportal …; an API Portal that deprecates plans keeps it, deprecated`.
+- Deprecating a plan that is already deprecated changes nothing, and there is no undo.
+- A deprecated plan's name stays taken: `ap devportal apply` of a plan with the same `metadata.name` is refused with
+  `409` (`PLAN_DEPRECATED`). To offer a changed plan, apply it under a new name. (Against an API Portal from before plan
+  deprecation, the plan is deleted and its name can be used again.)
+- The API Portal reports the deprecation with a `subscription_plan.deprecated` webhook event.
 
 ## Related Commands
 
