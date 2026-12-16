@@ -12524,6 +12524,52 @@ func TestWebhookReceiverStepsWaitForTheScenariosEventAndItsSignature(t *testing.
 	require.ErrorContains(t, steps.assertWebhookSigned(ctx, "apikey.generated", "key-1", ""), "against a secret")
 }
 
+func TestAssertNoWebhookEventWatchesOnlyTheQuietWindow(t *testing.T) {
+	var mu sync.Mutex
+	var deliveries []webhookDelivery
+	failing := false
+	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failing {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, http.StatusOK, deliveries)
+	}))
+	defer mock.Close()
+	t.Setenv(webhookReceiverEnv, mock.URL)
+	webhookPollInterval = 10 * time.Millisecond
+	webhookQuietWindow = 200 * time.Millisecond
+	t.Cleanup(func() {
+		webhookPollInterval = 2 * time.Second
+		webhookQuietWindow = 20 * time.Second
+	})
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	require.NoError(t, steps.useWebhookReceiver(ctx))
+
+	start := time.Now()
+	require.NoError(t, steps.assertNoWebhookEvent(ctx, "apikey.regenerated", "key-1"), "an empty receiver passes")
+	elapsed := time.Since(start)
+	require.GreaterOrEqual(t, elapsed, webhookQuietWindow, "the whole window is watched")
+	require.Less(t, elapsed, 5*time.Second, "the window is not raised to the retry ceiling")
+
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		mu.Lock()
+		defer mu.Unlock()
+		deliveries = []webhookDelivery{{Body: json.RawMessage(`{"event_type":"apikey.regenerated","data":{"handle":"key-1"}}`)}}
+	}()
+	require.ErrorContains(t, steps.assertNoWebhookEvent(ctx, "apikey.regenerated", "key-1"), "was delivered", "a delivery inside the window fails")
+
+	mu.Lock()
+	deliveries, failing = nil, true
+	mu.Unlock()
+	require.ErrorContains(t, steps.assertNoWebhookEvent(ctx, "apikey.regenerated", "key-1"), "could not be read", "an unreadable mock never passes")
+}
+
 func TestStoreResponseValueKeepsAHeaderOrAField(t *testing.T) {
 	steps, ctx, _, _ := cloudSteps(t, nil)
 	headers := http.Header{}
