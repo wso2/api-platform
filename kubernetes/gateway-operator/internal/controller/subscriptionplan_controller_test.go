@@ -363,3 +363,67 @@ func TestSubscriptionPlanDeploy_LegacyUpdateClearsConditionsTheResourceNoLongerD
 	require.NoError(t, err)
 	require.Len(t, puts, 1)
 }
+
+// A gateway holding the most conditions it allows refuses a legacy update, which would add the
+// request-count condition before the others are cleared. The operator clears them and sends the
+// legacy update again.
+func TestSubscriptionPlanDeploy_LegacyUpdateOnAFullConditionList(t *testing.T) {
+	const maxConditions = 20
+	full := make([]any, 0, maxConditions)
+	for i := range maxConditions {
+		full = append(full, map[string]any{"id": fmt.Sprintf("c%d", i), "type": "custom", "params": map[string]any{}})
+	}
+	stored := full
+	var puts []map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := map[string]any{}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		puts = append(puts, body)
+		if conditions, ok := body["conditions"].([]any); ok {
+			stored = conditions
+		} else {
+			kept := []any{map[string]any{"id": "requests", "type": "request-count"}}
+			for _, c := range stored {
+				if c.(map[string]any)["type"] != "request-count" {
+					kept = append(kept, c)
+				}
+			}
+			if len(kept) > maxConditions {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"status":"error","message":"a plan can have at most 20 conditions"}`))
+				return
+			}
+			stored = kept
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "plan-1", "conditions": stored})
+	}))
+	t.Cleanup(srv.Close)
+	cr := legacyPlan()
+	cr.Status.Id = "plan-1"
+
+	res, err := (&subscriptionPlanAdapter{}).Deploy(context.Background(), nil, srv.URL, cr, nil)
+	require.NoError(t, err)
+	require.Equal(t, "plan-1", res.Id)
+	require.Len(t, puts, 3, "the refused legacy update, the clear, and the legacy update again")
+	require.Equal(t, []any{}, puts[1]["conditions"])
+	require.NotContains(t, puts[1], "throttleLimitCount")
+	require.Equal(t, float64(10), puts[2]["throttleLimitCount"])
+	require.Len(t, stored, 1)
+	require.Equal(t, "request-count", stored[0].(map[string]any)["type"])
+}
+
+// A legacy update refused for any reason but a bad request is not retried, and nothing is cleared.
+func TestSubscriptionPlanDeploy_LegacyUpdateServerErrorClearsNothing(t *testing.T) {
+	var puts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		puts++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	cr := legacyPlan()
+	cr.Status.Id = "plan-1"
+
+	_, err := (&subscriptionPlanAdapter{}).Deploy(context.Background(), nil, srv.URL, cr, nil)
+	require.Error(t, err)
+	require.Equal(t, 1, puts)
+}

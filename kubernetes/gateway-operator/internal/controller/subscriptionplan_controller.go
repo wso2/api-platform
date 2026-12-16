@@ -21,7 +21,9 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"log/slog"
@@ -172,6 +174,16 @@ func (a *subscriptionPlanAdapter) Deploy(ctx context.Context, _ client.Client, g
 		updatePayload.ExpiryTime = (*time.Time)(&t)
 	}
 	resp, err := gatewayclient.UpdateSubscriptionPlan(ctx, gatewayEndpoint, planID, updatePayload, authFn)
+	if err != nil && updatePayload.Conditions == nil && isBadRequest(err) {
+		// A legacy update adds the request-count condition before clearUndefinedConditions can
+		// remove the others, so a plan already holding the most conditions the gateway allows is
+		// refused. Clear the conditions the resource no longer defines first, then send it again.
+		empty := []gatewayclient.SubscriptionPlanCondition{}
+		if _, clearErr := gatewayclient.UpdateSubscriptionPlan(ctx, gatewayEndpoint, planID,
+			gatewayclient.SubscriptionPlanUpdatePayload{Conditions: &empty}, authFn); clearErr == nil {
+			resp, err = gatewayclient.UpdateSubscriptionPlan(ctx, gatewayEndpoint, planID, updatePayload, authFn)
+		}
+	}
 	if err != nil {
 		return DeployResult{}, err
 	}
@@ -217,6 +229,12 @@ func clearUndefinedConditions(ctx context.Context, gatewayEndpoint, planID strin
 		return fmt.Errorf("the gateway still holds conditions the resource no longer defines")
 	}
 	return nil
+}
+
+// isBadRequest reports whether the gateway refused a request as invalid (HTTP 400).
+func isBadRequest(err error) bool {
+	var nr *gatewayclient.NonRetryableError
+	return errors.As(err, &nr) && nr.StatusCode == http.StatusBadRequest
 }
 
 // requestCountConditionType is the condition the legacy throttle fields map to.
