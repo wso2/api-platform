@@ -242,10 +242,20 @@ const requestCountConditionType = "request-count"
 
 func (a *subscriptionPlanAdapter) Delete(ctx context.Context, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) error {
 	cr := obj.(*apiv1.SubscriptionPlan)
-	if cr.Status.Id == "" {
-		return nil
+	planID := cr.Status.Id
+	if planID == "" {
+		// The gateway can hold the plan without status.id ever being saved, such as when a
+		// create's rollback failed. Find it by name, as Deploy does, so it is not left behind.
+		recovered, err := gatewayclient.FindSubscriptionPlanIDByPlanName(ctx, gatewayEndpoint, cr.Spec.PlanName, authFn)
+		if err != nil {
+			return err
+		}
+		if recovered == "" {
+			return nil
+		}
+		planID = recovered
 	}
-	return gatewayclient.DeleteSubscriptionPlan(ctx, gatewayEndpoint, cr.Status.Id, authFn)
+	return gatewayclient.DeleteSubscriptionPlan(ctx, gatewayEndpoint, planID, authFn)
 }
 
 // checkConditionsStored refuses a plan whose conditions the gateway did not keep. A gateway that
