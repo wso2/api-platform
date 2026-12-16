@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -14,7 +14,6 @@
  * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
- *
  */
 
 package service
@@ -51,7 +50,7 @@ type WebSubAPIDeploymentService struct {
 	gatewayEventsService *coreservice.GatewayEventsService
 	cfg                  *config.Server
 	slogger              *slog.Logger
-	auditService         *coreservice.AuditService
+	auditService         repository.AuditRepository
 }
 
 // NewWebSubAPIDeploymentService creates a new WebSubAPIDeploymentService
@@ -68,8 +67,13 @@ func NewWebSubAPIDeploymentService(
 	slogger *slog.Logger,
 	auditService *coreservice.AuditService,
 ) *WebSubAPIDeploymentService {
+	// A nil *AuditService must stay a nil interface for the nil checks.
+	var audit repository.AuditRepository
+	if auditService != nil {
+		audit = auditService
+	}
 	return &WebSubAPIDeploymentService{
-		auditService:         auditService,
+		auditService:         audit,
 		websubAPIRepo:        websubAPIRepo,
 		deploymentRepo:       deploymentRepo,
 		gatewayRepo:          gatewayRepo,
@@ -111,12 +115,18 @@ func (s *WebSubAPIDeploymentService) UndeployWebSubAPIDeploymentByHandle(apiHand
 }
 
 // DeleteWebSubAPIDeploymentByHandle deletes a deployment using WebSub API handle
-func (s *WebSubAPIDeploymentService) DeleteWebSubAPIDeploymentByHandle(apiHandle, deploymentID, orgUUID string) error {
+func (s *WebSubAPIDeploymentService) DeleteWebSubAPIDeploymentByHandle(apiHandle, deploymentID, orgUUID, actor string) error {
 	apiUUID, err := s.getWebSubAPIUUIDByHandle(apiHandle, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.deleteWebSubAPIDeployment(apiUUID, deploymentID, orgUUID)
+	if err := s.deleteWebSubAPIDeployment(apiUUID, deploymentID, orgUUID); err != nil {
+		return err
+	}
+	if s.auditService != nil {
+		_ = s.auditService.Record("DELETE", deploymentID, "deployment", orgUUID, actor)
+	}
+	return nil
 }
 
 // GetWebSubAPIDeploymentByHandle retrieves a single deployment using WebSub API handle

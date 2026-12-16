@@ -72,6 +72,7 @@ func (s *APIServer) CreateModelEndpoint(w http.ResponseWriter, r *http.Request) 
 		CorrelationID: middleware.GetCorrelationID(r),
 		Logger:        log,
 		Origin:        models.OriginGatewayAPI,
+		Actor:         actorFromRequest(r),
 	})
 	if err != nil {
 		writeModelEndpointWriteError(w, log, "create", err)
@@ -134,6 +135,7 @@ func (s *APIServer) UpdateModelEndpoint(w http.ResponseWriter, r *http.Request, 
 		CorrelationID: middleware.GetCorrelationID(r),
 		Logger:        log,
 		Origin:        models.OriginGatewayAPI,
+		Actor:         actorFromRequest(r),
 	})
 	if err != nil {
 		if storage.IsNotFoundError(err) {
@@ -160,7 +162,7 @@ func (s *APIServer) UpdateModelEndpoint(w http.ResponseWriter, r *http.Request, 
 func (s *APIServer) DeleteModelEndpoint(w http.ResponseWriter, r *http.Request, id string) {
 	log := middleware.GetLogger(r, s.logger)
 
-	cfg, err := s.llmDeploymentService.DeleteModelEndpoint(id, middleware.GetCorrelationID(r), log)
+	cfg, err := s.llmDeploymentService.DeleteModelEndpoint(id, middleware.GetCorrelationID(r), actorFromRequest(r), log)
 	if err != nil {
 		switch {
 		case storage.IsNotFoundError(err):
