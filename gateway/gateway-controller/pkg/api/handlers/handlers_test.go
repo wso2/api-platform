@@ -4432,3 +4432,7 @@ func TestOpenAPI_WarningCodeEnum_CoversEveryEmittedCode(t *testing.T) {
 		}
 	}
 }
+
+func (m *MockStorage) DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID string) error {
+	return nil
+}
