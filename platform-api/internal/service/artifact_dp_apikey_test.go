@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -118,7 +119,7 @@ func TestLLMProviderAPIKey_AllowedForDPOrigin(t *testing.T) {
 		getByIDFunc: func(string, string) (*model.LLMProvider, error) { return provider, nil },
 	}
 	keyRepo := &dpCapturingAPIKeyRepo{}
-	svc := NewLLMProviderAPIKeyService(providerRepo, dpKeyAPIRepo{}, keyRepo, newDPKeyEventsService(), newTestIdentityService(), newTestLogger())
+	svc := NewLLMProviderAPIKeyService(providerRepo, dpKeyAPIRepo{}, keyRepo, newDPKeyEventsService(), nil, newTestIdentityService(), newTestLogger())
 
 	resp, err := svc.CreateLLMProviderAPIKey(context.Background(), "dp-prov", "org-1", "",
 		&api.CreateLLMProviderAPIKeyRequest{DisplayName: "dp-consumer-key"})
@@ -151,7 +152,7 @@ func TestLLMProxyAPIKey_AllowedForDPOrigin(t *testing.T) {
 		getByIDFunc: func(string, string) (*model.LLMProxy, error) { return proxy, nil },
 	}
 	keyRepo := &dpCapturingAPIKeyRepo{}
-	svc := NewLLMProxyAPIKeyService(proxyRepo, dpKeyAPIRepo{}, keyRepo, newDPKeyEventsService(), newTestIdentityService(), newTestLogger())
+	svc := NewLLMProxyAPIKeyService(proxyRepo, dpKeyAPIRepo{}, keyRepo, newDPKeyEventsService(), nil, newTestIdentityService(), newTestLogger())
 
 	resp, err := svc.CreateLLMProxyAPIKey(context.Background(), "dp-proxy", "org-1", "",
 		&api.CreateLLMProxyAPIKeyRequest{DisplayName: "dp-consumer-key"})
@@ -189,7 +190,7 @@ func TestCreateLLMProviderAPIKey_AssociationScoped(t *testing.T) {
 	events := NewGatewayEventsService(hub, newTestIdentityService(), newTestLogger())
 
 	svc := NewLLMProviderAPIKeyService(providerRepo, dpKeyNoAssocAPIRepo{}, keyRepo,
-		events, newTestIdentityService(), newTestLogger())
+		events, nil, newTestIdentityService(), newTestLogger())
 
 	resp, err := svc.CreateLLMProviderAPIKey(context.Background(), "prov", "org-1", "",
 		&api.CreateLLMProviderAPIKeyRequest{DisplayName: "k"})
@@ -224,7 +225,7 @@ func TestCreateLLMProxyAPIKey_AssociationScoped(t *testing.T) {
 	events := NewGatewayEventsService(hub, newTestIdentityService(), newTestLogger())
 
 	svc := NewLLMProxyAPIKeyService(proxyRepo, dpKeyNoAssocAPIRepo{}, keyRepo,
-		events, newTestIdentityService(), newTestLogger())
+		events, nil, newTestIdentityService(), newTestLogger())
 
 	resp, err := svc.CreateLLMProxyAPIKey(context.Background(), "proxy", "org-1", "",
 		&api.CreateLLMProxyAPIKeyRequest{DisplayName: "k"})

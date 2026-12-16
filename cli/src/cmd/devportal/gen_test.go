@@ -75,6 +75,7 @@ func TestRunGenCommand_GeneratesDefaultArtifact(t *testing.T) {
 		"gatewayType: wso2/api-platform",
 		"visibility: PUBLIC",
 		"- default",
+		"referenceId:",
 	} {
 		if !strings.Contains(manifest, want) {
 			t.Fatalf("expected manifest to contain %q, got:\n%s", want, manifest)

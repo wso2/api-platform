@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/cucumber/godog"
 
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
+	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 )
 
 // documentPath reads a dotted path of a decoded JSON document.
@@ -242,6 +244,7 @@ func (s *Steps) assertListItemOmits(ctx context.Context, listPath, field, value,
 	if !present || !ok {
 		return fmt.Errorf("the answer has no list %q (HTTP %d)", listPath, response.StatusCode)
 	}
+	matched := false
 	for _, entry := range items {
 		item, ok := entry.(map[string]any)
 		if !ok {
@@ -250,17 +253,22 @@ func (s *Steps) assertListItemOmits(ctx context.Context, listPath, field, value,
 		if got, present := item[field]; !present || fmt.Sprint(got) != value {
 			continue
 		}
+		// Every row with the value is checked: a repeated row may be the one that carries it.
+		matched = true
 		if _, present := documentPath(item, omitted); present {
 			return fmt.Errorf("the %s item with %s %q reports %s (HTTP %d)", listPath, field, value, omitted, response.StatusCode)
 		}
-		return nil
 	}
-	return fmt.Errorf("%s holds no item with %s %q (HTTP %d)", listPath, field, value, response.StatusCode)
+	if !matched {
+		return fmt.Errorf("%s holds no item with %s %q (HTTP %d)", listPath, field, value, response.StatusCode)
+	}
+	return nil
 }
 
-// assertFieldMatches checks that a text field of the published response matches a regular
-// expression, anchored at both ends.
-func (s *Steps) assertFieldMatches(ctx context.Context, path, pattern string) error {
+// assertFieldMatches checks that a field of the published response matches a regular expression,
+// anchored at both ends: a JSON string for "field", a JSON number, as it is written, for "number".
+// A field of the other type fails, so a number that turned into text is caught.
+func (s *Steps) assertFieldMatches(ctx context.Context, kind, path, pattern string) error {
 	expression, err := regexp.Compile("^(?:" + pattern + ")$")
 	if err != nil {
 		return fmt.Errorf("invalid pattern %q: %w", pattern, err)
@@ -273,18 +281,59 @@ func (s *Steps) assertFieldMatches(ctx context.Context, path, pattern string) er
 	var text string
 	switch value := got.(type) {
 	case string:
-		text = value
+		text, present = value, present && kind == "field"
 	case float64:
 		// A JSON number is matched as it is written, without a fraction when it has none.
-		text = strconv.FormatFloat(value, 'f', -1, 64)
+		text, present = strconv.FormatFloat(value, 'f', -1, 64), present && kind == "number"
 	default:
 		present = false
 	}
 	if !present {
-		return fmt.Errorf("the response has no text or number %s (%s)", path, response.Describe())
+		return fmt.Errorf("the response has no %s %s (%s)", map[string]string{"field": "text", "number": "number"}[kind], path, response.Describe())
 	}
 	if !expression.MatchString(text) {
 		return fmt.Errorf("%s is %q, which does not match %s", path, text, pattern)
+	}
+	return nil
+}
+
+// noteListField adds the field of every item of a list in the published response to the values
+// noted under key, so a scenario can check what several pages held together.
+func (s *Steps) noteListField(ctx context.Context, field, listPath, key string) error {
+	document, response, err := publishedDocument(ctx)
+	if err != nil {
+		return err
+	}
+	list, present := documentPath(document, listPath)
+	items, ok := list.([]any)
+	if !present || !ok {
+		return fmt.Errorf("the answer has no list %q (HTTP %d)", listPath, response.StatusCode)
+	}
+	noted := strings.Fields(optionalValue(ctx, key))
+	for _, entry := range items {
+		item, _ := entry.(map[string]any)
+		value, _ := item[field].(string)
+		if value == "" {
+			return fmt.Errorf("an item of %s has no text %q (HTTP %d)", listPath, field, response.StatusCode)
+		}
+		noted = append(noted, value)
+	}
+	return tcontext.Set(ctx, key, strings.Join(noted, " "))
+}
+
+// assertNotedValues checks the values noted under key are the comma-separated expected ones, each
+// exactly once, in any order.
+func (s *Steps) assertNotedValues(ctx context.Context, key, expected string) error {
+	expected, err := expandCloudValue(ctx, expected)
+	if err != nil {
+		return err
+	}
+	want := strings.Split(expected, ",")
+	got := strings.Fields(optionalValue(ctx, key))
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		return fmt.Errorf("the values noted under %q are %v, want %v, each once", key, got, want)
 	}
 	return nil
 }

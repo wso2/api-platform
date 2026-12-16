@@ -29,7 +29,7 @@ A new resource group also needs a `root.go` (`<Resource>Cmd`), added at link 3.
 
 ### Shared conventions
 
-- **License header**: every `.go` file opens with the Apache-2.0 WSO2 header block (copyright 2026, WSO2 LLC.). Copy it verbatim from any sibling file.
+- **License header**: every new or modified `.go` file opens with the Apache-2.0 Choreo Labs header block, `Copyright (c) <year>, Choreo Labs LLC. (https://choreolabs.com).` followed by "Choreo Labs licenses this file to you under the Apache License, Version 2.0". Copy it from a sibling file that already has it. A new file takes the current year; a modified file takes `<year created>-<current year>` and replaces its old WSO2 header.
 - **Command consts**: each leaf declares `const <Verb>CmdLiteral = "<verb>"` and `<Verb>CmdExample = ` + "`" + `# ...\nap <family> <resource> <verb> ...` + "`" + `.
 - **Flag name constants**: never hardcode a flag string. Use a `Flag*` const from `cli/src/utils/flags.go`; add one there if missing. Register flags with `utils.AddStringFlag(cmd, utils.FlagX, &var, "<default>", "<usage>")` / `utils.AddBoolFlag(...)`. Enforce required flags with `cmd.MarkFlagRequired(utils.FlagX)`.
 - **Run wrapper**: `Run:` calls a `run<Verb>Command(...)` that returns `error`; on error print `fmt.Fprintf(os.Stderr, "Error: %v\n", err)` then `os.Exit(1)`.

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -14,7 +14,6 @@
  * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
- *
  */
 
 package service
@@ -51,6 +50,7 @@ type WebSubAPIDeploymentService struct {
 	gatewayEventsService *coreservice.GatewayEventsService
 	cfg                  *config.Server
 	slogger              *slog.Logger
+	auditService         repository.AuditRepository
 }
 
 // NewWebSubAPIDeploymentService creates a new WebSubAPIDeploymentService
@@ -65,8 +65,15 @@ func NewWebSubAPIDeploymentService(
 	gatewayEventsService *coreservice.GatewayEventsService,
 	cfg *config.Server,
 	slogger *slog.Logger,
+	auditService *coreservice.AuditService,
 ) *WebSubAPIDeploymentService {
+	// A nil *AuditService must stay a nil interface for the nil checks.
+	var audit repository.AuditRepository
+	if auditService != nil {
+		audit = auditService
+	}
 	return &WebSubAPIDeploymentService{
+		auditService:         audit,
 		websubAPIRepo:        websubAPIRepo,
 		deploymentRepo:       deploymentRepo,
 		gatewayRepo:          gatewayRepo,
@@ -90,30 +97,36 @@ func (s *WebSubAPIDeploymentService) DeployWebSubAPIByHandle(apiHandle string, r
 }
 
 // RestoreWebSubAPIDeploymentByHandle restores a previous deployment using WebSub API handle
-func (s *WebSubAPIDeploymentService) RestoreWebSubAPIDeploymentByHandle(apiHandle, deploymentID, gatewayID, orgUUID string) (*api.DeploymentResponse, error) {
+func (s *WebSubAPIDeploymentService) RestoreWebSubAPIDeploymentByHandle(apiHandle, deploymentID, gatewayID, orgUUID, actor string) (*api.DeploymentResponse, error) {
 	apiUUID, err := s.getWebSubAPIUUIDByHandle(apiHandle, orgUUID)
 	if err != nil {
 		return nil, err
 	}
-	return s.restoreWebSubAPIDeployment(apiUUID, &deploymentID, &gatewayID, orgUUID)
+	return s.restoreWebSubAPIDeployment(apiUUID, &deploymentID, &gatewayID, orgUUID, actor)
 }
 
 // UndeployWebSubAPIDeploymentByHandle undeploys a deployment using WebSub API handle
-func (s *WebSubAPIDeploymentService) UndeployWebSubAPIDeploymentByHandle(apiHandle, deploymentID, gatewayID, orgUUID string) (*api.DeploymentResponse, error) {
+func (s *WebSubAPIDeploymentService) UndeployWebSubAPIDeploymentByHandle(apiHandle, deploymentID, gatewayID, orgUUID, actor string) (*api.DeploymentResponse, error) {
 	apiUUID, err := s.getWebSubAPIUUIDByHandle(apiHandle, orgUUID)
 	if err != nil {
 		return nil, err
 	}
-	return s.undeployWebSubAPIDeployment(apiUUID, &deploymentID, &gatewayID, orgUUID)
+	return s.undeployWebSubAPIDeployment(apiUUID, &deploymentID, &gatewayID, orgUUID, actor)
 }
 
 // DeleteWebSubAPIDeploymentByHandle deletes a deployment using WebSub API handle
-func (s *WebSubAPIDeploymentService) DeleteWebSubAPIDeploymentByHandle(apiHandle, deploymentID, orgUUID string) error {
+func (s *WebSubAPIDeploymentService) DeleteWebSubAPIDeploymentByHandle(apiHandle, deploymentID, orgUUID, actor string) error {
 	apiUUID, err := s.getWebSubAPIUUIDByHandle(apiHandle, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.deleteWebSubAPIDeployment(apiUUID, deploymentID, orgUUID)
+	if err := s.deleteWebSubAPIDeployment(apiUUID, deploymentID, orgUUID); err != nil {
+		return err
+	}
+	if s.auditService != nil {
+		_ = s.auditService.Record("DELETE", deploymentID, "deployment", orgUUID, actor)
+	}
+	return nil
 }
 
 // GetWebSubAPIDeploymentByHandle retrieves a single deployment using WebSub API handle
@@ -279,6 +292,10 @@ func (s *WebSubAPIDeploymentService) deployWebSubAPI(apiUUID string, req *api.De
 		coreservice.BackfillAPIKeysToGateway(s.apiKeyRepo, s.gatewayRepo, s.gatewayEventsService, s.slogger, apiUUID, gatewayID, createdBy)
 	}
 
+	if s.auditService != nil {
+		_ = s.auditService.Record("DEPLOY", deploymentID, "deployment", orgID, createdBy)
+	}
+
 	return toAPIDeploymentResponse(
 		s.gatewayRepo,
 		deployment.DeploymentID,
@@ -294,7 +311,7 @@ func (s *WebSubAPIDeploymentService) deployWebSubAPI(apiUUID string, req *api.De
 }
 
 // undeployWebSubAPIDeployment undeploys a WebSub API from a gateway
-func (s *WebSubAPIDeploymentService) undeployWebSubAPIDeployment(apiUUID string, deploymentId *string, gatewayId *string, orgID string) (*api.DeploymentResponse, error) {
+func (s *WebSubAPIDeploymentService) undeployWebSubAPIDeployment(apiUUID string, deploymentId *string, gatewayId *string, orgID, actor string) (*api.DeploymentResponse, error) {
 	// DP-originated artifacts are read-only in the control plane: their deploy/undeploy
 	// lifecycle is owned by the data-plane gateway, so the control plane must not
 	// initiate an undeployment for them.
@@ -378,6 +395,10 @@ func (s *WebSubAPIDeploymentService) undeployWebSubAPIDeployment(apiUUID string,
 		}
 	}
 
+	if s.auditService != nil {
+		_ = s.auditService.Record("UNDEPLOY", deployment.DeploymentID, "deployment", orgID, actor)
+	}
+
 	return toAPIDeploymentResponse(
 		s.gatewayRepo,
 		deployment.DeploymentID,
@@ -393,7 +414,7 @@ func (s *WebSubAPIDeploymentService) undeployWebSubAPIDeployment(apiUUID string,
 }
 
 // restoreWebSubAPIDeployment restores a previously undeployed WebSub API deployment
-func (s *WebSubAPIDeploymentService) restoreWebSubAPIDeployment(apiUUID string, deploymentId *string, gatewayId *string, orgID string) (*api.DeploymentResponse, error) {
+func (s *WebSubAPIDeploymentService) restoreWebSubAPIDeployment(apiUUID string, deploymentId *string, gatewayId *string, orgID, actor string) (*api.DeploymentResponse, error) {
 	// DP-originated artifacts are read-only in the control plane; their deployment
 	// lifecycle is owned by the data-plane gateway, so restore cannot be CP-initiated.
 	if err := ensureArtifactMutableByUUID(s.artifactRepo, apiUUID, orgID); err != nil {
@@ -461,6 +482,10 @@ func (s *WebSubAPIDeploymentService) restoreWebSubAPIDeployment(apiUUID string, 
 
 		// Backfill existing active API keys to the gateway (see BackfillAPIKeysToGateway).
 		coreservice.BackfillAPIKeysToGateway(s.apiKeyRepo, s.gatewayRepo, s.gatewayEventsService, s.slogger, apiUUID, targetDeployment.GatewayID, "")
+	}
+
+	if s.auditService != nil {
+		_ = s.auditService.Record("RESTORE", targetDeployment.DeploymentID, "deployment", orgID, actor)
 	}
 
 	return toAPIDeploymentResponse(

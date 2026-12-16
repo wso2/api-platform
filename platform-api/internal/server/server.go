@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package server
@@ -71,6 +72,7 @@ type Server struct {
 	timeoutService *service.DeploymentTimeoutService
 	dispatcher     *service.EventDispatcher
 	eventHub       eventhub.EventHub
+	auditService   *service.AuditService
 	logger         *slog.Logger
 	plugins        []plugin.Plugin // internal plugins + wrapped external plugins
 	listeners      *listenerSet    // bound during startup, before the database is reached
@@ -313,6 +315,10 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 
 	// Initialize services
 	identityService := service.NewIdentityService(userIdentityMappingRepo)
+	auditService, err := service.NewAuditService(auditRepo, identityService, orgRepo, cfg.Audit, slogger)
+	if err != nil {
+		return nil, fmt.Errorf("failed to initialize audit outputs: %w", err)
+	}
 	orgService := service.NewOrganizationService(
 		orgRepo,
 		projectRepo,
@@ -323,28 +329,29 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		llmProxyRepo,
 		mcpProxyRepo,
 		llmTemplateSeeder,
-		auditRepo,
+		auditService,
 		userOrgMappingRepo,
 		identityService,
 		cfg,
 		slogger,
 	)
-	projectService := service.NewProjectService(projectRepo, orgRepo, apiRepo, graphqlAPIRepo, llmProxyRepo, mcpProxyRepo, agentProxyRepo, appRepo, auditRepo, identityService, cfg, slogger)
+	projectService := service.NewProjectService(projectRepo, orgRepo, apiRepo, graphqlAPIRepo, llmProxyRepo, mcpProxyRepo, agentProxyRepo, appRepo, auditService, identityService, cfg, slogger)
 	gatewayEventsService := service.NewGatewayEventsService(eventHub, identityService, slogger)
-	appService := service.NewApplicationService(appRepo, projectRepo, orgRepo, apiRepo, gatewayEventsService, auditRepo, identityService, slogger)
+	appService := service.NewApplicationService(appRepo, projectRepo, orgRepo, apiRepo, gatewayEventsService, auditService, identityService, slogger)
 	apiService := service.NewAPIService(apiRepo, projectRepo, orgRepo, gatewayRepo, deploymentRepo,
-		subscriptionPlanRepo, customPolicyRepo, gatewayEventsService, apiUtil, slogger, auditRepo, identityService)
-	apiDocumentService := service.NewAPIDocumentService(documentRepo, artifactRepo, auditRepo, slogger)
-	gatewayService := service.NewGatewayService(gatewayRepo, orgRepo, apiRepo, customPolicyRepo, gatewayEventsService, slogger, cfg.Gateway.EnableVersionVerification, cfg.Gateway.EnableFunctionalityTypeVerification, auditRepo, identityService)
-	subscriptionService := service.NewSubscriptionService(apiRepo, artifactRepo, subscriptionRepo, subscriptionPlanRepo, orgRepo, gatewayEventsService, auditRepo, slogger)
+		subscriptionPlanRepo, customPolicyRepo, gatewayEventsService, apiUtil, slogger, auditService, identityService)
+	apiDocumentService := service.NewAPIDocumentService(documentRepo, artifactRepo, auditService, slogger)
+	gatewayService := service.NewGatewayService(gatewayRepo, orgRepo, apiRepo, customPolicyRepo, gatewayEventsService, slogger, cfg.Gateway.EnableVersionVerification, cfg.Gateway.EnableFunctionalityTypeVerification, auditService, identityService)
+	subscriptionService := service.NewSubscriptionService(apiRepo, artifactRepo, subscriptionRepo, subscriptionPlanRepo, orgRepo, gatewayEventsService, auditService, slogger)
 	subscriptionBillingRepo := repository.NewSubscriptionBillingRepo(db)
 	subscriptionService.SetBillingRepository(subscriptionBillingRepo)
-	subscriptionPlanService := service.NewSubscriptionPlanService(subscriptionPlanRepo, gatewayRepo, orgRepo, gatewayEventsService, auditRepo, slogger)
+	subscriptionPlanService := service.NewSubscriptionPlanService(subscriptionPlanRepo, gatewayRepo, orgRepo, gatewayEventsService, auditService, slogger)
 	subscriptionPlanService.SetPricingRepositories(meterRepo, subscriptionPlanPricingRepo)
 	monetizationService := service.NewMonetizationService(meterRepo, subscriptionPlanPricingRepo, slogger)
+	monetizationService.SetAuditRepository(auditService)
 	internalGatewayService := service.NewGatewayInternalAPIService(apiRepo, subscriptionRepo, subscriptionPlanRepo, llmProviderRepo, llmProxyRepo, mcpProxyRepo, agentProxyRepo, graphqlAPIRepo, deploymentRepo, gatewayRepo, orgRepo, projectRepo, apiKeyRepo, artifactRepo, secretRepo, cfg, slogger)
 	internalGatewayService.SetBillingRepository(subscriptionBillingRepo)
-	apiKeyService := service.NewAPIKeyService(apiRepo, artifactRepo, apiKeyRepo, gatewayEventsService, auditRepo, cfg.Security.APIKey.HashingAlgorithms, slogger)
+	apiKeyService := service.NewAPIKeyService(apiRepo, artifactRepo, apiKeyRepo, gatewayEventsService, auditService, cfg.Security.APIKey.HashingAlgorithms, slogger)
 	// One definition per artifact kind, indexed by the kind the artifact row
 	// carries. Builds and deployments are shared across kinds; rendering is the
 	// one thing that is not, so this is where each kind supplies its own.
@@ -356,14 +363,14 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		service.NewAgentProxyDefinition(agentProxyRepo, &utils.AgentProxyUtils{}),
 		service.NewGraphQLAPIDefinition(graphqlAPIRepo, projectRepo),
 	)
-	deploymentService := service.NewDeploymentService(apiRepo, artifactRepo, deploymentRepo, gatewayRepo, orgRepo, apiKeyRepo, gatewayEventsService, auditRepo, apiUtil, artifactDefinitions, identityService, cfg, slogger)
-	llmTemplateService := service.NewLLMProviderTemplateService(llmTemplateRepo, auditRepo, identityService)
-	llmProviderService := service.NewLLMProviderService(llmProviderRepo, llmTemplateRepo, orgRepo, llmTemplateSeeder, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditRepo, cfg, identityService)
+	deploymentService := service.NewDeploymentService(apiRepo, artifactRepo, deploymentRepo, gatewayRepo, orgRepo, apiKeyRepo, gatewayEventsService, auditService, apiUtil, artifactDefinitions, identityService, cfg, slogger)
+	llmTemplateService := service.NewLLMProviderTemplateService(llmTemplateRepo, auditService, identityService)
+	llmProviderService := service.NewLLMProviderService(llmProviderRepo, llmTemplateRepo, orgRepo, llmTemplateSeeder, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditService, cfg, identityService)
 	llmProviderService.SetCustomPolicyRepository(customPolicyRepo)
-	llmProxyService := service.NewLLMProxyService(llmProxyRepo, llmProviderRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditRepo, cfg, identityService)
-	mcpProxyService := service.NewMCPProxyService(mcpProxyRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditRepo, cfg, identityService)
-	agentProxyService := service.NewAgentProxyService(agentProxyRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditRepo, cfg, identityService)
-	graphqlAPIService := service.NewGraphQLAPIService(graphqlAPIRepo, projectRepo, auditRepo, deploymentRepo, gatewayRepo, orgRepo, gatewayEventsService, identityService, slogger)
+	llmProxyService := service.NewLLMProxyService(llmProxyRepo, llmProviderRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditService, cfg, identityService)
+	mcpProxyService := service.NewMCPProxyService(mcpProxyRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditService, cfg, identityService)
+	agentProxyService := service.NewAgentProxyService(agentProxyRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditService, cfg, identityService)
+	graphqlAPIService := service.NewGraphQLAPIService(graphqlAPIRepo, projectRepo, auditService, deploymentRepo, gatewayRepo, orgRepo, gatewayEventsService, identityService, slogger)
 
 	// The single configured encryption key (APIP_CP_ENCRYPTION_KEY) is used for all encrypted DB
 	// columns (secrets, subscription tokens, WebSub HMAC secrets)
@@ -382,8 +389,8 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		cfg,
 		slogger,
 	)
-	llmProviderAPIKeyService := service.NewLLMProviderAPIKeyService(llmProviderRepo, apiRepo, apiKeyRepo, gatewayEventsService, identityService, slogger)
-	llmProxyAPIKeyService := service.NewLLMProxyAPIKeyService(llmProxyRepo, apiRepo, apiKeyRepo, gatewayEventsService, identityService, slogger)
+	llmProviderAPIKeyService := service.NewLLMProviderAPIKeyService(llmProviderRepo, apiRepo, apiKeyRepo, gatewayEventsService, auditService, identityService, slogger)
+	llmProxyAPIKeyService := service.NewLLMProxyAPIKeyService(llmProxyRepo, apiRepo, apiKeyRepo, gatewayEventsService, auditService, identityService, slogger)
 	agentProxyAPIKeyService := service.NewAgentProxyAPIKeyService(agentProxyRepo, apiKeyRepo, identityService)
 	apiKeyUserService := service.NewAPIKeyUserService(apiKeyRepo, identityService, slogger)
 	llmProxyDeploymentService := service.NewLLMProxyDeploymentService(
@@ -424,6 +431,10 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		cfg,
 		slogger,
 	)
+	llmProviderDeploymentService.SetAuditRepository(auditService)
+	llmProxyDeploymentService.SetAuditRepository(auditService)
+	mcpDeploymentService.SetAuditRepository(auditService)
+	agentDeploymentService.SetAuditRepository(auditService)
 	graphqlAPIDeploymentService := service.NewGraphQLAPIDeploymentService(
 		graphqlAPIRepo,
 		deploymentRepo,
@@ -436,6 +447,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		identityService,
 		cfg,
 		slogger,
+		auditService,
 	)
 	// One place that knows which service serves which artifact kind, so plugins and
 	// the per-kind paths reach the same code.
@@ -464,6 +476,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		mcpProxyService,
 		agentProxyService,
 	)
+	artifactImportService.SetAuditRepository(auditService)
 
 	// Initialize secret vault and service using the single configured encryption key.
 	secretKey, keyErr := utils.DeriveEncryptionKey(cfg.Security.EncryptionKey)
@@ -474,10 +487,10 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	if vaultErr != nil {
 		return nil, fmt.Errorf("failed to initialize secret vault: %w", vaultErr)
 	}
-	secretService := service.NewSecretService(secretRepo, secretVault, identityService)
-	webhookSecretService := service.NewWebhookSecretService(repository.NewWebhookSecretRepo(db), secretVault, identityService, cfg.Security.WebhookSecretMaxVersions)
+	secretService := service.NewSecretService(secretRepo, secretVault, identityService, auditService)
+	webhookSecretService := service.NewWebhookSecretService(repository.NewWebhookSecretRepo(db), secretVault, identityService, auditService, cfg.Security.WebhookSecretMaxVersions)
 	apiPortalAuthRegistry := service.NewAPIPortalAuthRegistry(apiPortalRepo, secretVault)
-	apiPortalService := service.NewAPIPortalService(apiPortalRepo, orgRepo, auditRepo, secretVault, apiPortalAuthRegistry, identityService, slogger)
+	apiPortalService := service.NewAPIPortalService(apiPortalRepo, orgRepo, auditService, secretVault, apiPortalAuthRegistry, identityService, slogger)
 	apiPortalService.SetWebhookSecrets(webhookSecretService)
 	portalPublisher, err := newPortalPublisher(apiPortalAuthRegistry, &cfg.APIPortalPublication, slogger)
 	if err != nil {
@@ -503,7 +516,9 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	subscriptionPlanHandler.SetPricingRepository(subscriptionPlanPricingRepo)
 	publicationService.SetPricingRepository(subscriptionPlanPricingRepo)
 	publicationService.SetMeterRepository(meterRepo)
-	monetizationHandler := handler.NewMonetizationHandler(monetizationAdminService, slogger)
+	publicationService.SetAuditRepository(auditService)
+	monetizationAdminService.SetAuditRepository(auditService)
+	monetizationHandler := handler.NewMonetizationHandler(monetizationAdminService, identityService, slogger)
 	publicationHandler := handler.NewPublicationHandler(publicationService, identityService, cfg.PublicationContentMaxBytes, cfg.PublicationThumbnailMaxBytes, slogger)
 	appHandler := handler.NewApplicationHandler(appService, identityService, cfg.Auth.Authorization.Mode, slogger)
 	apiPortalHandler := handler.NewAPIPortalHandler(apiPortalService, identityService, slogger)
@@ -636,12 +651,13 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		ArtifactRepo:          artifactRepo,
 		DeploymentRepo:        deploymentRepo,
 		APIKeyRepo:            apiKeyRepo,
-		AuditRepo:             auditRepo,
+		AuditRepo:             auditService,
 		SecretRepo:            secretRepo,
 		APIRepo:               apiRepo,
 		GatewayEventsService:  gatewayEventsService,
 		APIKeyService:         apiKeyService,
 		IdentityService:       identityService,
+		AuditService:          auditService,
 		DBEncryptionKey:       dbEncryptionKey,
 	}
 
@@ -734,7 +750,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 			saSigner = service.NewSATokenSigner(saKeys, cfg)
 			saPublicKeys = saKeys.Keys
 		}
-		serviceAccountService := service.NewServiceAccountService(serviceAccountRepo, orgRepo, auditRepo, identityService,
+		serviceAccountService := service.NewServiceAccountService(serviceAccountRepo, orgRepo, auditService, identityService,
 			roleScopeMap, saSigner, saCfg.TokenTTL, cfg.Auth.Authorization.Mode, slogger)
 		serviceAccountService.SetRevocationCache(revocations)
 		handler.NewServiceAccountHandler(serviceAccountService, identityService, saPublicKeys,
@@ -937,6 +953,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		Routes:         mux,
 		SkipPaths:      cfg.Auth.SkipPaths,
 		ExemptRoutes:   scopeExtra,
+		OnAccessDenied: auditService.RecordAccessDenied,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build scope enforcer: %w", err)
@@ -1026,6 +1043,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		timeoutService: timeoutService,
 		dispatcher:     dispatcher,
 		eventHub:       eventHub,
+		auditService:   auditService,
 		logger:         slogger,
 		plugins:        plugins,
 		listeners:      serving.listeners,
@@ -1345,8 +1363,8 @@ func (s *Server) Start() error {
 
 // teardown shuts down everything the server runs, in order: the listeners first, so no
 // request is served any more, then the health refresher, the usage reporter, the
-// plugins, the WebSocket manager, the event dispatcher and the event hub, and last the
-// database pool every one of them may use until it stops.
+// plugins, the WebSocket manager, the event dispatcher, the event hub and the audit
+// outputs, and last the database pool every one of them may use until it stops.
 func (s *Server) teardown() {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer shutdownCancel()
@@ -1375,6 +1393,16 @@ func (s *Server) teardown() {
 	s.dispatcher.Shutdown()
 	if err := s.eventHub.Close(); err != nil {
 		s.logger.Error("EventHub close error", "error", err)
+	}
+	// After everything that can still record, so records from requests and plugins
+	// that just finished are flushed. Its own bound: the servers may have used the
+	// whole budget above.
+	if s.auditService != nil {
+		auditCtx, auditCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := s.auditService.Close(auditCtx); err != nil {
+			s.logger.Error("Audit output close error", "error", err)
+		}
+		auditCancel()
 	}
 	if s.db != nil {
 		if err := s.db.Close(); err != nil {

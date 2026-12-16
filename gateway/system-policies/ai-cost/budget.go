@@ -40,6 +40,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -276,8 +277,11 @@ func (p *BudgetSystemPolicy) OnRequestHeaders(_ context.Context, reqCtx *policy.
 		start := periodStart(b.period, now)
 		used := false
 		for _, a := range usages {
+			a = b.capped(a, start)
 			key := spendKey{budget: b.key, usage: a.id, periodStart: start}
-			keys = append(keys, key)
+			if !slices.Contains(keys, key) { // values charged together are one usage
+				keys = append(keys, key)
+			}
 			if b.action == actionBlock && p.tracker.spentIn(key) >= b.blockPoint() {
 				used = true
 			}
@@ -318,6 +322,15 @@ func (p *BudgetSystemPolicy) OnResponseBody(_ context.Context, respCtx *policy.R
 		p.charge(respCtx.SharedContext, respCtx.ResponseStatus)
 	}
 	return policy.DownstreamResponseModifications{}
+}
+
+// OnResponseAborted settles a request whose response never ended: the client left or the stream
+// was cancelled before the last chunk, so llm-cost published no cost. The request is counted as
+// unpriced, as charge does for a response without one, and only once: a request charge already
+// settled is left alone. responseStatus is the response's HTTP status, 0 before it started.
+// The policy engine calls it; it is not part of the SDK's policy contract.
+func (p *BudgetSystemPolicy) OnResponseAborted(shared *policy.SharedContext, responseStatus int) {
+	p.charge(shared, responseStatus)
 }
 
 // charge adds the cost llm-cost published to every usage the request was admitted

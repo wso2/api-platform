@@ -317,6 +317,10 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 		return
 	}
 
+	// Templates refreshed in this batch, so a template shared by several
+	// providers is fetched once.
+	refreshedTemplates := map[string]struct{}{}
+
 	// Process each deployment in the batch
 	for _, dep := range batch {
 		yamlData, ok := yamlMap[dep.DeploymentID]
@@ -339,6 +343,7 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 				)
 				continue
 			}
+			c.ensureLLMProviderTemplateFromYAML(yamlData, correlationID, refreshedTemplates)
 			_, err = c.apiUtilsService.CreateLLMProviderFromYAML(yamlData, dep.ArtifactID,
 				dep.DeploymentID, &deployedAt, correlationID, c.llmDeploymentService)
 
@@ -625,7 +630,7 @@ func (c *Client) processSyncDeletion(artifactID, kind, gatewayID string) {
 				)
 				return
 			}
-			_, err = c.llmDeploymentService.DeleteLLMProvider(cfg.Handle, correlationID, c.logger)
+			_, err = c.llmDeploymentService.DeleteLLMProvider(cfg.Handle, correlationID, "", c.logger)
 			if err != nil {
 				c.logger.Error("Failed to delete LLM provider during sync",
 					slog.String("artifact_id", artifactID),
@@ -645,7 +650,7 @@ func (c *Client) processSyncDeletion(artifactID, kind, gatewayID string) {
 				)
 				return
 			}
-			_, err = c.llmDeploymentService.DeleteLLMProxy(cfg.Handle, correlationID, c.logger)
+			_, err = c.llmDeploymentService.DeleteLLMProxy(cfg.Handle, correlationID, "", c.logger)
 			if err != nil {
 				c.logger.Error("Failed to delete LLM proxy during sync",
 					slog.String("artifact_id", artifactID),
@@ -685,7 +690,7 @@ func (c *Client) processSyncDeletion(artifactID, kind, gatewayID string) {
 				)
 				return
 			}
-			_, err = c.mcpDeploymentService.DeleteMCPProxy(cfg.Handle, correlationID, c.logger)
+			_, err = c.mcpDeploymentService.DeleteMCPProxy(cfg.Handle, correlationID, "", c.logger)
 			if err != nil {
 				c.logger.Error("Failed to delete MCP proxy during sync",
 					slog.String("artifact_id", artifactID),
@@ -780,6 +785,9 @@ func (c *Client) pushGatewayArtifacts() {
 		if err != nil || cfg == nil {
 			c.logger.Warn("Failed to load full config for control plane push",
 				slog.String("artifact_id", meta.UUID), slog.Any("error", err))
+			continue
+		}
+		if isTemplateFromControlPlane(cfg) {
 			continue
 		}
 		full = append(full, cfg)
