@@ -2903,10 +2903,11 @@ paths:
         the policy engine applies the withdrawal of the Backend's record, a request that a custom policy routes to the
         deleted Backend by a name it chooses per request no longer reaches its endpoints,
         and gets `503` unless the policy routes it elsewhere. If sending the withdrawal
-        fails, the delete still succeeds, and the Backend's record and cluster stay in
-        service until the gateway next sends the policy engine its Backend records, after
-        another Backend change or a configuration update that changes the Backends it
-        serves.
+        fails, the delete still succeeds and the gateway controller logs "Failed to publish
+        backend records to the policy engine". The Backend's record and cluster then stay in
+        service until the gateway next sends the policy engine its Backend records: after
+        the next create, update or delete of any Backend, or a restart of the gateway
+        controller.
       operationId: deleteBackend
       x-basicauth-roles: [admin]
       tags:
@@ -6235,9 +6236,9 @@ components:
             status:
               readOnly: true
               description: >
-                Server-managed lifecycle fields. Populated on responses. status.id is
-                the Backend's metadata.name. Create and update responses add
-                status.warnings when the Backend's tls settings warrant one, and an
+                Server-managed lifecycle fields. Populated on responses. `status.id` is
+                the Backend's `metadata.name`. Create and update responses add
+                `status.warnings` when the Backend's `tls` settings warrant one, and an
                 update's when it makes templated a Backend that deployed REST APIs use
                 as their own upstream.
               allOf:
@@ -6267,13 +6268,13 @@ components:
       required:
         - endpoints
       description: >
-        A gateway-wide backend. It carries the fields of an upstreamDefinitions entry,
-        with its target URLs under `endpoints`. metadata.name names it: 3 to 40
-        characters matching ^[a-z0-9]+(-[a-z0-9]+)*$ (lowercase letters and digits, with
-        single hyphens between them); an API's upstream.main.ref and upstream.sandbox.ref,
-        and dynamic-endpoint's targetUpstream, refer to a Backend by it. metadata.labels are optional,
-        for organizing Backends. Routing by name, through an upstream ref or targetUpstream, does
-        not read them; a custom policy can read them to choose a Backend.
+        A gateway-wide backend. It carries the fields of an `upstreamDefinitions` entry,
+        with its target URLs under `endpoints`. `metadata.name` names it: 3 to 40
+        characters matching `^[a-z0-9]+(-[a-z0-9]+)*$` (lowercase letters and digits, with
+        single hyphens between them); an API's `upstream.main.ref` and `upstream.sandbox.ref`,
+        and dynamic-endpoint's `targetUpstream`, refer to a Backend by it. `metadata.labels` are
+        optional, for organizing Backends. Routing by name, through an upstream `ref` or
+        `targetUpstream`, does not read them; a custom policy can read them to choose a Backend.
       properties:
         displayName:
           type: string
@@ -6286,7 +6287,7 @@ components:
           maxLength: 1023
         basePath:
           type: string
-          description: Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with '/', must not end with '/', and holds path characters only ('?', '#' and spaces are refused); omit for root.
+          description: Base path prefixed to every request routed to this Backend, after the API context is stripped. Must start with `/`, must not end with `/`, and holds path characters only (`?`, `#` and spaces are refused); omit for root.
           pattern: '^/[a-zA-Z0-9\-._~!$&''()*+,;=:@%/]*[a-zA-Z0-9\-._~!$&''()*+,;=:@%]$'
           example: /v1
         timeout:
@@ -6295,8 +6296,8 @@ components:
           type: array
           description: >
             The Backend's endpoint URLs, with optional weights for load balancing. All
-            endpoints of a Backend must use the same scheme, all http:// or all https://,
-            with or without `tls`; a Backend carrying `tls` must use https://. A templated
+            endpoints of a Backend must use the same scheme, all `http://` or all `https://`,
+            with or without `tls`; a Backend carrying `tls` must use `https://`. A templated
             Backend has a single endpoint whose host contains one placeholder, such as `{env}`,
             which each request fills with the key a custom policy computes; the
             dynamic-endpoint policy supplies no key.
@@ -6309,7 +6310,7 @@ components:
               url:
                 type: string
                 description: >
-                  Backend URL (host and port only, path comes from basePath). For a templated
+                  Backend URL (host and port only, path comes from `basePath`). For a templated
                   Backend, one placeholder sits in the host's first label, between optional fixed
                   text, followed by at least one fixed label, for example
                   `https://api-{env}.example.com`. The Backend's author names the placeholder: a
@@ -6321,7 +6322,7 @@ components:
                 example: http://prod-backend-1:5000
               weight:
                 type: integer
-                description: Relative weight of this endpoint. Omitted or 0 counts as 1. The gateway gives this weight to each address its DNS lookup returns for the endpoint's host name, which are the name's IPv4 addresses, or its IPv6 addresses when it has none, and spreads requests across all of the Backend's addresses in proportion to their weights. Of two endpoints with the same weight, one whose name has two IPv4 addresses gets about twice the requests of one whose name has one.
+                description: Relative weight of this endpoint, from 0 to 100. Omitted or 0 counts as 1. The gateway gives this weight to each address its DNS lookup returns for the endpoint's host name, which are the name's IPv4 addresses, or its IPv6 addresses when it has none, and spreads requests across all of the Backend's addresses in proportion to their weights. Of two endpoints with the same weight, one whose name has two IPv4 addresses gets about twice the requests of one whose name has one.
                 minimum: 0
                 maximum: 100
                 example: 80
@@ -6329,9 +6330,9 @@ components:
           type: object
           description: >
             Optional mutual-TLS presentation and trust for this backend, with the
-            same keys as an upstreamDefinitions entry: `identity`, `trustedCAs` and
+            same keys as an `upstreamDefinitions` entry: `identity`, `trustedCAs` and
             `verifyHostName`. Every endpoint of a Backend carrying `tls` must use
-            https://. Unknown keys are rejected.
+            `https://`. Unknown keys are rejected.
           additionalProperties: true
       example:
         displayName: Billing backend (EU)
@@ -6394,10 +6395,10 @@ components:
           description: >
             Reference to a predefined upstreamDefinition. Only in a RestApi can it name a
             gateway-wide Backend: there, a name that is not one of the API's
-            upstreamDefinitions refers to the Backend of that name, which must exist;
+            `upstreamDefinitions` refers to the Backend of that name, which must exist;
             otherwise the API is refused (`400`). The other kinds that use this field, such as
             an MCP proxy, an Agent or an LLM provider, must name one of their own
-            upstreamDefinitions, and a GraphQLApi, which has none, rejects it. Requests go to
+            `upstreamDefinitions`, and a GraphQLApi, which has none, rejects it. Requests go to
             the Backend's current endpoints. A templated Backend's key comes only from a
             policy, so a RestApi whose upstream names one deploys with a `BACKEND_TEMPLATED`
             warning, and requests that use that upstream get `503` unless a custom policy

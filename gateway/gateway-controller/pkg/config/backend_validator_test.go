@@ -96,6 +96,28 @@ func TestBackendValidator_EndpointPortRange(t *testing.T) {
 	}
 }
 
+// An endpoint weight is 0 to 100, as for an upstream definition; an omitted weight stays valid.
+func TestBackendValidator_EndpointWeightRange(t *testing.T) {
+	weight := func(w int) *int { return &w }
+	for _, tc := range []struct {
+		weight *int
+		ok     bool
+	}{
+		{nil, true}, {weight(0), true}, {weight(100), true}, {weight(-1), false}, {weight(101), false},
+	} {
+		b := validBackend()
+		b.Spec.Endpoints = []backendEndpoint{{Url: "http://orders:9080", Weight: tc.weight}}
+		errs := NewBackendValidator(nil).Validate(b)
+		if tc.ok {
+			assert.Empty(t, errs, tc.weight)
+			continue
+		}
+		require.Len(t, errs, 1, *tc.weight)
+		assert.Equal(t, "spec.endpoints[0].weight", errs[0].Field)
+		assert.Equal(t, "Weight must be between 0 and 100", errs[0].Message)
+	}
+}
+
 func TestBackendValidator_NameRule(t *testing.T) {
 	for _, name := range []string{"ab", strings.Repeat("a", 41), "Tenant-A", "tenant_a", "tenant--a", "-a1", "a1-", "backend.x"} {
 		e := validBackend()
