@@ -262,8 +262,8 @@ func (s *Steps) awaitWebhookEvent(ctx context.Context, eventType, marker string)
 
 // assertNoWebhookEvent watches the scenario's partition for webhookQuietWindow and fails as soon as
 // a delivery of the event type whose body holds the marker arrives. It is the counterpart of an
-// action that should report nothing, so it follows that action. The window passes only when the
-// mock was read at least once.
+// action that should report nothing, so it follows that action. It also fails when the last read
+// of the mock failed, since the window's end was then not observed.
 func (s *Steps) assertNoWebhookEvent(ctx context.Context, eventType, marker string) error {
 	eventType, marker, err := expandPair(ctx, eventType, marker)
 	if err != nil {
@@ -275,35 +275,29 @@ func (s *Steps) assertNoWebhookEvent(ctx context.Context, eventType, marker stri
 	if err != nil {
 		return err
 	}
-	deadline := time.Now().Add(webhookQuietWindow)
-	read := false
 	var lastErr error
-	for {
-		deliveries, err := s.fetchDeliveries(ctx, endpoint)
-		switch {
-		case err == nil:
-			read = true
-			for _, d := range deliveries {
-				if accept(d) {
-					return fmt.Errorf("a %q event containing %q was delivered: %s", eventType, marker, d.Body)
+	delivered, err := retry.Never(ctx, retry.Options{Fast: true, Interval: webhookPollInterval}, webhookQuietWindow,
+		func(ctx context.Context) (*webhookDelivery, error) {
+			deliveries, err := s.fetchDeliveries(ctx, endpoint)
+			lastErr = err
+			if err != nil {
+				return nil, err
+			}
+			for i := range deliveries {
+				if accept(deliveries[i]) {
+					return &deliveries[i], nil
 				}
 			}
-		case retry.IsTransient(err):
-			lastErr = err
-		default:
-			return err
-		}
-		if !time.Now().Before(deadline) {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(min(webhookPollInterval, time.Until(deadline))):
-		}
+			return nil, nil
+		}, func(d *webhookDelivery) bool { return d != nil })
+	if delivered != nil {
+		return fmt.Errorf("a %q event containing %q was delivered: %s", eventType, marker, delivered.Body)
 	}
-	if !read {
-		return fmt.Errorf("the webhook mock could not be read for %s: %w", webhookQuietWindow, lastErr)
+	if err != nil {
+		return fmt.Errorf("watching for a %q event containing %q: %w", eventType, marker, err)
+	}
+	if lastErr != nil {
+		return fmt.Errorf("the webhook mock's last read failed, so the quiet window was not observed to its end: %w", lastErr)
 	}
 	return nil
 }
