@@ -139,6 +139,7 @@ Feature: Meters and priced plans made in the API Portal reach the control plane
       """
     Then the response status code should be 200
 
+    # An API Portal that predates deprecation sends subscription_plan.deleted, which deprecates too.
     When the API Portal sends the "subscription_plan.deleted" event to the control plane with data:
       """
       {"handle":"${CTX:planId}"}
@@ -171,9 +172,9 @@ Feature: Meters and priced plans made in the API Portal reach the control plane
 
     And the JSON response field "origin" should be "api-portal"
 
-    # Deleting a plan at the portal deprecates it here, in use or not: plans are never deleted, so
+    # Deprecating a plan at the portal deprecates it here, in use or not: plans are never deleted, so
     # its subscribers keep working, and the API keeps offering it until it is removed.
-    When the API Portal sends the "subscription_plan.deleted" event to the control plane with data:
+    When the API Portal sends the "subscription_plan.deprecated" event to the control plane with data:
       """
       {"handle":"${CTX:planId}"}
       """
