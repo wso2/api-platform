@@ -34,13 +34,13 @@ import (
 const (
 	CreateCmdLiteral = "create"
 	CreateCmdExample = `# Create an application
-ap devportal application create --name "Weather App" --type WEB
+ap devportal application create --name "Weather App"
 
 # Create an application with a description
-ap devportal application create --name "Weather App" --type WEB --description "Calls the Weather APIs"
+ap devportal application create --name "Weather App" --description "Calls the Weather APIs"
 
 # Create using a specific devportal
-ap devportal application create --name "Weather App" --type WEB --display-name my-portal --platform eu`
+ap devportal application create --name "Weather App" --display-name my-portal --platform eu`
 )
 
 var (
@@ -54,16 +54,16 @@ var (
 
 // applicationRequest is the ApplicationRequest payload defined in
 // docs/devportal-openapi-spec-v1.yaml.
+// applicationRequest is the API Portal's application body; description is required there.
 type applicationRequest struct {
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	Description string `json:"description,omitempty"`
+	DisplayName string `json:"displayName"`
+	Description string `json:"description"`
 }
 
 var createCmd = &cobra.Command{
 	Use:     CreateCmdLiteral,
 	Short:   "Create a DevPortal application",
-	Long:    "Creates an application in the selected DevPortal. Only --name and --type are required.",
+	Long:    "Creates an application in the selected DevPortal. Only --name is required.",
 	Example: CreateCmdExample,
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := runCreateCommand(); err != nil {
@@ -75,17 +75,17 @@ var createCmd = &cobra.Command{
 
 func init() {
 	utils.AddStringFlag(createCmd, utils.FlagPropertyName, &createAppName, "", "Application name")
-	utils.AddStringFlag(createCmd, utils.FlagType, &createType, "", "Application type (e.g. WEB)")
+	utils.AddStringFlag(createCmd, utils.FlagType, &createType, "", "Unused; the API Portal has no application type")
 	utils.AddStringFlag(createCmd, utils.FlagDescription, &createDescription, "", "Application description (optional)")
 	utils.AddStringFlag(createCmd, utils.FlagName, &createName, "", "DevPortal display name")
 	utils.AddStringFlag(createCmd, utils.FlagPlatform, &createPlatform, "", "Platform name")
 	utils.AddBoolFlag(createCmd, utils.FlagInsecure, &createInsecure, false, "Skip TLS certificate verification")
 	_ = createCmd.MarkFlagRequired(utils.FlagPropertyName)
-	_ = createCmd.MarkFlagRequired(utils.FlagType)
+	_ = createCmd.Flags().MarkDeprecated(utils.FlagType, "the API Portal has no application type; the flag is ignored")
 }
 
 func runCreateCommand() error {
-	payload, err := buildApplicationPayload(createAppName, createType, createDescription)
+	payload, err := buildApplicationPayload(createAppName, createDescription)
 	if err != nil {
 		return err
 	}
@@ -114,21 +114,15 @@ func runCreateCommand() error {
 	return internaldevportal.PrintJSONResponse(resp)
 }
 
-// buildApplicationPayload builds the ApplicationRequest JSON body. Name and
-// type are required; description is optional and omitted when empty.
-func buildApplicationPayload(name, appType, description string) ([]byte, error) {
+// buildApplicationPayload builds the API Portal application body from the name
+// (sent as displayName) and description.
+func buildApplicationPayload(name, description string) ([]byte, error) {
 	request := applicationRequest{
-		Name: strings.TrimSpace(name),
-		Type: strings.TrimSpace(appType),
+		DisplayName: strings.TrimSpace(name),
+		Description: strings.TrimSpace(description),
 	}
-	if request.Name == "" {
+	if request.DisplayName == "" {
 		return nil, fmt.Errorf("application name is required")
-	}
-	if request.Type == "" {
-		return nil, fmt.Errorf("application type is required")
-	}
-	if desc := strings.TrimSpace(description); desc != "" {
-		request.Description = desc
 	}
 
 	data, err := json.Marshal(request)

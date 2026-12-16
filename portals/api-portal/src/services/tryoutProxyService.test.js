@@ -43,7 +43,7 @@ const STUBBED = {
 for (const [p, exports] of Object.entries(STUBBED)) {
     require.cache[p] = { id: p, filename: p, loaded: true, exports };
 }
-const { selectAllowedTarget, resolveAllowedEndpoints, proxyTryout } = require('./tryoutProxyService');
+const { selectAllowedTarget, resolveAllowedEndpoints, proxyTryout, relayableResponseHeaders } = require('./tryoutProxyService');
 
 function setup(t, tryout, accessControl) {
     portalConfig.tryout = tryout;
@@ -107,6 +107,17 @@ test('the try-it client is not routed through an environment proxy', async (t) =
     const res = await getClient().get(`http://localhost:${targetPort}/`);
     assert.equal(Buffer.from(res.data).toString(), 'direct');
     assert.equal(proxied, 0, 'the try-it request went to the proxy');
+});
+
+test('upstream responses do not replace the portal\'s own response headers', () => {
+    const relayed = relayableResponseHeaders({
+        'Content-Type': 'application/json',
+        'Strict-Transport-Security': 'max-age=0',
+        'Referrer-Policy': 'unsafe-url',
+        'X-Frame-Options': 'ALLOWALL',
+        'X-Request-Id': 'abc',
+    });
+    assert.deepEqual(relayed, { 'Content-Type': 'application/json', 'X-Request-Id': 'abc' });
 });
 
 /*

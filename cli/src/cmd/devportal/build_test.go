@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -201,7 +202,7 @@ func TestRunBuildCommand_StampsReferenceIDAndGatewayTypeIntoArchiveOnly(t *testi
 	if readErr != nil {
 		t.Fatalf("failed to read source manifest: %v", readErr)
 	}
-	for _, unwanted := range []string{"referenceID", "gatewayType"} {
+	for _, unwanted := range []string{"referenceID", "referenceId", "gatewayType"} {
 		if strings.Contains(string(sourceData), unwanted) {
 			t.Fatalf("source manifest should not be mutated by build, but contains %q: %s", unwanted, sourceData)
 		}
@@ -210,11 +211,93 @@ func TestRunBuildCommand_StampsReferenceIDAndGatewayTypeIntoArchiveOnly(t *testi
 	// The stamped values must be present in the archived (staged) manifest.
 	archived := readFileFromZip(t, filepath.Join(projectRoot, "build", "devportal.zip"), archiveMetadataFileName)
 	for _, want := range []string{
-		"referenceID: 1ba42a09-45c0-40f8-a1bf-e4aa7cde1575",
+		"referenceId: 1ba42a09-45c0-40f8-a1bf-e4aa7cde1575",
 		"gatewayType: wso2/api-platform",
 	} {
 		if !strings.Contains(archived, want) {
 			t.Fatalf("expected archived manifest to contain %q, got %q", want, archived)
+		}
+	}
+}
+
+func TestRunBuildCommand_PacksPortalArtifactLayout(t *testing.T) {
+	projectRoot := createProjectFixture(t)
+	createDevPortalFolderFixture(t, projectRoot, "devportal")
+	portalRoot := filepath.Join(projectRoot, "devportal")
+	for path, content := range map[string]string{
+		filepath.Join(portalRoot, "content", "api-content.md"): "# Petstore\n",
+		filepath.Join(portalRoot, "docs", "guide.md"):          "# Guide\n",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	buildProjectDir = projectRoot
+
+	if err := runBuildCommand(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	reader, err := zip.OpenReader(filepath.Join(projectRoot, "build", "devportal.zip"))
+	if err != nil {
+		t.Fatalf("open archive: %v", err)
+	}
+	defer reader.Close()
+	var files []string
+	for _, file := range reader.File {
+		if !strings.HasSuffix(file.Name, "/") {
+			files = append(files, file.Name)
+		}
+	}
+	sort.Strings(files)
+	want := []string{"definition.yaml", "docs/guide.md", "metadata.yaml", "web/api-content.md"}
+	if strings.Join(files, ",") != strings.Join(want, ",") {
+		t.Fatalf("archive files = %v, want %v", files, want)
+	}
+}
+
+func TestRunBuildCommand_RenamesLegacyReferenceIDInArchive(t *testing.T) {
+	projectRoot := createProjectFixture(t)
+	createDevPortalFolderFixture(t, projectRoot, "devportal")
+	manifest := filepath.Join(projectRoot, "devportal", "devportal.yaml")
+	legacy := "kind: RestApi\nmetadata:\n  name: foo-1.0.0\nspec:\n  displayName: Petstore API\n  referenceID: ref-1\n"
+	if err := os.WriteFile(manifest, []byte(legacy), 0644); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+	buildProjectDir = projectRoot
+
+	if err := runBuildCommand(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	archived := readFileFromZip(t, filepath.Join(projectRoot, "build", "devportal.zip"), archiveMetadataFileName)
+	if !strings.Contains(archived, "referenceId: ref-1") || strings.Contains(archived, "referenceID") {
+		t.Fatalf("expected referenceId in archived manifest, got %q", archived)
+	}
+	source, _ := os.ReadFile(manifest)
+	if string(source) != legacy {
+		t.Fatalf("source manifest changed: %q", source)
+	}
+}
+
+func TestRunBuildCommand_DropsBlankReferenceIDFromArchive(t *testing.T) {
+	for _, value := range []string{"", `""`} {
+		projectRoot := createProjectFixture(t)
+		createDevPortalFolderFixture(t, projectRoot, "devportal")
+		manifest := filepath.Join(projectRoot, "devportal", "devportal.yaml")
+		content := "kind: RestApi\nmetadata:\n  name: foo-1.0.0\nspec:\n  displayName: Petstore API\n  referenceId: " + value + "\n"
+		if err := os.WriteFile(manifest, []byte(content), 0644); err != nil {
+			t.Fatalf("write manifest: %v", err)
+		}
+		buildProjectDir = projectRoot
+
+		if err := runBuildCommand(); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		archived := readFileFromZip(t, filepath.Join(projectRoot, "build", "devportal.zip"), archiveMetadataFileName)
+		if strings.Contains(archived, "referenceId") || !strings.Contains(archived, "displayName: Petstore API") {
+			t.Fatalf("referenceId %q: expected it left out of %q", value, archived)
 		}
 	}
 }
