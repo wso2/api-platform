@@ -321,19 +321,25 @@ func TestSubscriptionPlanCreated_RejectsMalformedPricing(t *testing.T) {
 	}
 }
 
-func TestSubscriptionPlanDeleted_DeletesByHandle(t *testing.T) {
-	r, plans, cfg := newPlanTestReceiver(t)
+// subscription_plan.deprecated, and subscription_plan.deleted from a portal that predates it, both
+// deprecate the plan by handle.
+func TestSubscriptionPlanDeprecated_DeprecatesByHandle(t *testing.T) {
+	for _, eventType := range []string{EventSubscriptionPlanDeprecated, EventSubscriptionPlanDeleted} {
+		t.Run(eventType, func(t *testing.T) {
+			r, plans, cfg := newPlanTestReceiver(t)
 
-	rec, err := postPlanEvent(t, r, cfg, EventSubscriptionPlanDeleted, `{"handle":"silver"}`)
-	if err != nil || rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, err = %v", rec.Code, err)
-	}
-	if len(plans.deletes) != 1 || plans.deletes[0] != planTestOrgUUID+"/silver" {
-		t.Errorf("deletes = %v", plans.deletes)
-	}
-	// The deletion carries the time the API Portal made it.
-	if want := time.Date(2026, 10, 11, 9, 30, 0, 0, time.UTC); !plans.deleteOccurredAt.Equal(want) {
-		t.Errorf("occurredAt = %v, want %v", plans.deleteOccurredAt, want)
+			rec, err := postPlanEvent(t, r, cfg, eventType, `{"handle":"silver"}`)
+			if err != nil || rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, err = %v", rec.Code, err)
+			}
+			if len(plans.deletes) != 1 || plans.deletes[0] != planTestOrgUUID+"/silver" {
+				t.Errorf("deprecations = %v", plans.deletes)
+			}
+			// The deprecation carries the time the API Portal made it.
+			if want := time.Date(2026, 10, 11, 9, 30, 0, 0, time.UTC); !plans.deleteOccurredAt.Equal(want) {
+				t.Errorf("occurredAt = %v, want %v", plans.deleteOccurredAt, want)
+			}
+		})
 	}
 }
 

@@ -32,12 +32,16 @@ import (
 const (
 	EventSubscriptionPlanCreated = "subscription_plan.created"
 	EventSubscriptionPlanUpdated = "subscription_plan.updated"
+	// EventSubscriptionPlanDeprecated is what the API Portal sends when it deprecates a plan.
+	EventSubscriptionPlanDeprecated = "subscription_plan.deprecated"
+	// EventSubscriptionPlanDeleted is sent by API Portals that predate deprecation; it is handled as
+	// a deprecation too, because plans are never deleted here.
 	EventSubscriptionPlanDeleted = "subscription_plan.deleted"
 )
 
 // subscriptionPlanData is the data payload for subscription_plan.* events. handle is the handle
 // the Platform API knows the plan by (the API Portal's ref_id for the plan); it is the only field
-// on subscription_plan.deleted.
+// on subscription_plan.deprecated and subscription_plan.deleted.
 type subscriptionPlanData struct {
 	Handle      string                  `json:"handle"`
 	DisplayName string                  `json:"display_name"`
@@ -117,10 +121,11 @@ func (r *Receiver) handleSubscriptionPlanUpserted(ctx context.Context, env *Enve
 	return err
 }
 
-// handleSubscriptionPlanDeleted follows a plan deprecated in the API Portal (its DELETE deprecates):
-// the plan is deprecated here too, and keeps its API offers and subscriptions. A plan that is not
-// here, or an event older than the plan's last change, answers 200 and changes nothing.
-func (r *Receiver) handleSubscriptionPlanDeleted(ctx context.Context, env *Envelope) error {
+// handleSubscriptionPlanDeprecated follows a plan deprecated in the API Portal
+// (subscription_plan.deprecated, or subscription_plan.deleted from an older portal): the plan is
+// deprecated here too, and keeps its API offers and subscriptions. A plan that is not here, or an
+// event older than the plan's last change, answers 200 and changes nothing.
+func (r *Receiver) handleSubscriptionPlanDeprecated(ctx context.Context, env *Envelope) error {
 	var d subscriptionPlanData
 	if err := env.decodeData(&d); err != nil {
 		return err

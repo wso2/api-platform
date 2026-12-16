@@ -463,7 +463,8 @@ func (s *SubscriptionPlanService) deprecate(plan *model.SubscriptionPlan, orgUUI
 		return planStorageError(err)
 	}
 	if !deprecated {
-		// A concurrent request deprecated it first.
+		// A concurrent request deprecated it first, or, for a portal deprecation, the plan changed at the
+		// portal after it (out of date).
 		return nil
 	}
 	plan.DeprecatedAt = &now

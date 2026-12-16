@@ -807,7 +807,10 @@ func (r *SubscriptionPlanRepo) Update(plan *model.SubscriptionPlan) error {
 
 // Deprecate marks the plan deprecated at the given time, with the actor that did it, and returns
 // false when the plan doesn't exist or is already deprecated (the earlier time is kept). sourceChangedAt
-// is when an API Portal deprecated it, by the portal's clock; nil for a deprecation made here.
+// is when an API Portal deprecated it, by the portal's clock; nil for a deprecation made here. A portal
+// deprecation older than the plan's last change at the portal is out of date: it changes nothing and
+// returns false. That is part of the update itself, so a change that lands after the caller read the
+// plan is never undone, and source_changed_at never moves back.
 func (r *SubscriptionPlanRepo) Deprecate(planUUID, orgUUID, actor string, at time.Time, sourceChangedAt *time.Time) (bool, error) {
 	schema, err := r.schema()
 	if err != nil {
@@ -823,8 +826,12 @@ func (r *SubscriptionPlanRepo) Deprecate(planUUID, orgUUID, actor string, at tim
 		args = append(args, sourceChangedAt.UTC())
 	}
 	args = append(args, planUUID, orgUUID)
-	result, err := r.db.Exec(r.db.Rebind(`UPDATE subscription_plans SET `+set+`
-		WHERE uuid = ? AND organization_uuid = ? AND deprecated_at IS NULL`), args...)
+	where := "uuid = ? AND organization_uuid = ? AND deprecated_at IS NULL"
+	if sourceChangedAt != nil {
+		where += " AND (source_changed_at IS NULL OR source_changed_at <= ?)"
+		args = append(args, sourceChangedAt.UTC())
+	}
+	result, err := r.db.Exec(r.db.Rebind(`UPDATE subscription_plans SET `+set+` WHERE `+where), args...)
 	if err != nil {
 		return false, fmt.Errorf("failed to deprecate subscription plan: %w", err)
 	}
