@@ -137,3 +137,54 @@ test('a plan from YAML without metadata.name gets a generated id', async (t) => 
     assert.strictEqual(handles.length, 1);
     assert.match(handles[0], /^[0-9a-f-]{36}$/);
 });
+
+// A plan with no displayName cannot be saved, so the request is a 400 before the DAO is reached.
+const daoNotCalled = (t) => {
+    t.mock.method(subscriptionPlanDao, 'create', async () => assert.fail('create called'));
+    t.mock.method(subscriptionPlanDao, 'put', async () => assert.fail('put called'));
+};
+
+for (const [name, handler] of [['create', addSubscriptionPlans], ['upsert', putSubscriptionPlans]]) {
+    test(`${name} refuses a plan without a displayName with 400`, async (t) => {
+        daoNotCalled(t);
+        for (const body of [{}, { id: 'gold' }, { displayName: '  ' }, null]) {
+            const res = await call(handler, body);
+            assert.strictEqual(res.status, 400, JSON.stringify(body));
+            assert.match(res.body.errors[0].message, /displayName is required/);
+        }
+    });
+
+    test(`${name} names each listed plan without a displayName`, async (t) => {
+        daoNotCalled(t);
+        const res = await call(handler, [{ displayName: 'Gold' }, { id: 'silver' }]);
+        assert.strictEqual(res.status, 400);
+        assert.deepStrictEqual(res.body.errors.map((e) => e.message), ['[1]: displayName is required']);
+    });
+
+    test(`${name} refuses a YAML plan without spec.displayName with 400`, async (t) => {
+        daoNotCalled(t);
+        const res = await call(handler, {}, yamlFile('kind: SubscriptionPlan\nmetadata:\n  name: gold\n'));
+        assert.strictEqual(res.status, 400);
+        assert.match(res.body.errors[0].message, /spec\.displayName is required/);
+    });
+
+    test(`${name} refuses a multipart request without the subscriptionPlan part with 400`, async (t) => {
+        daoNotCalled(t);
+        const res = await new Promise((resolve) => {
+            const req = {
+                orgId: 'org-1', user: { sub: 'admin-1' }, query: {}, params: {}, body: {},
+                headers: { 'content-type': 'multipart/form-data; boundary=x' },
+                files: { subscriptionPolicy: [{ buffer: Buffer.from('kind: SubscriptionPlan\n') }] },
+            };
+            const res = {
+                statusCode: 200,
+                status(code) { this.statusCode = code; return this; },
+                json(payload) { resolve({ status: this.statusCode, body: payload }); return this; },
+                send(payload) { resolve({ status: this.statusCode, body: payload }); return this; },
+            };
+            handler(req, res);
+        });
+        assert.strictEqual(res.status, 400);
+        assert.match(res.body.errors[0].message, /'subscriptionPlan' field/);
+    });
+}
