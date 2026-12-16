@@ -597,3 +597,5 @@ Removal checklist (once the migration is done):
 ## Documentation
 
 See [spec/](spec/) for product, architecture, design, and implementation documentation.
+
+The Platform API cloud image is built from the `platform-api/0.17.x` branch by the Azure DevOps pipeline, which a merge to this branch triggers through a webhook.
