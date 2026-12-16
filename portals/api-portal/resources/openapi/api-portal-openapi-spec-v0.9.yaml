@@ -4087,7 +4087,9 @@ components:
         the `subscriptionPlan` multipart field; use `kind: SubscriptionPlan` for a single plan or
         `kind: SubscriptionPlanList` with an `items` array for bulk operations. YAML uploads may use the legacy
         `type: requestcount` or `type: eventcount` shorthand, which is converted into `limits` before storage. A
-        paid plan's `spec.pricing` takes the same fields as `pricing` in JSON and follows the same rules.
+        paid plan's `spec.pricing` takes the same fields as `pricing` in JSON and follows the same rules. A plan
+        without a `displayName` (`spec.displayName` in YAML), or a multipart request without the `subscriptionPlan`
+        field, is refused with `400`.
       content:
         application/json:
           schema:

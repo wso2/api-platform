@@ -43,7 +43,7 @@ var genProjectDir string
 var genCmd = &cobra.Command{
 	Use:     GenCmdLiteral,
 	Short:   "Generate the default devportal artifact for the project",
-	Long:    "Generate a default devportal artifact (devportal directory with devportal.yaml, definition.yaml, docs and content) inside the project located in the specified directory (or current directory if not specified).",
+	Long:    "Generate a default devportal artifact (devportal directory with devportal.yaml, definition.yaml, docs and content; build packs them as metadata.yaml, definition.yaml, docs/ and web/) inside the project located in the specified directory (or current directory if not specified).",
 	Example: GenCmdExample,
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := runGenCommand(); err != nil {
@@ -244,7 +244,7 @@ spec:
   description:
   provider: WSO2
   gatewayType: wso2/api-platform
-  referenceID:
+  referenceId:
 
   tags: []
 

@@ -31,15 +31,26 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Standard names every devportal artifact takes inside the archive, regardless
-// of the source paths configured in .api-platform/config.yaml. Standardizing
-// here gives the published zip a predictable layout for the devportal to
-// unpack, while letting authors keep arbitrary on-disk filenames.
+// Names inside the archive, as the API Portal reads a full API artifact
+// (metadata file, definition, docs/ and web/ at the top level). Source paths
+// in .api-platform/config.yaml stay free; the configured content folder is
+// packed as web/.
 const (
-	archiveMetadataFileName   = "devportal.yaml"
+	archiveMetadataFileName   = "metadata.yaml"
 	archiveDefinitionFileName = "definition.yaml"
 	archiveDocsDirName        = "docs"
-	archiveContentDirName     = "content"
+	archiveContentDirName     = "web"
+)
+
+// archiveMetadataNames are the top-level metadata files the API Portal accepts.
+var archiveMetadataNames = map[string]bool{
+	"metadata.yaml": true, "metadata.yml": true, "api.yaml": true, "mcp.yaml": true,
+}
+
+// manifestReferenceIDKey is the spec field the API Portal reads the gateway API ID from.
+const (
+	manifestReferenceIDKey       = "referenceId"
+	legacyManifestReferenceIDKey = "referenceID"
 )
 
 const (
@@ -75,7 +86,7 @@ var buildCmd = &cobra.Command{
 
 func init() {
 	utils.AddStringFlag(buildCmd, utils.FlagFile, &buildProjectDir, "", "Path to the project directory (defaults to current directory)")
-	utils.AddStringFlag(buildCmd, utils.FlagReferenceID, &buildReferenceID, "", "Reference ID to set under spec.referenceID in every devportal manifest")
+	utils.AddStringFlag(buildCmd, utils.FlagReferenceID, &buildReferenceID, "", "Reference ID to set under spec.referenceId in every devportal manifest")
 	utils.AddStringFlag(buildCmd, utils.FlagGatewayType, &buildGatewayType, "", "Gateway type to set under spec.gatewayType in every devportal manifest")
 }
 
@@ -293,18 +304,14 @@ func buildSingleDevPortalArchive(projectRoot, buildDir string, portalConfig *pro
 
 // applyManifestOverrides stamps the build-time --reference-id / --gateway-type
 // flags into the staged devportal manifest at manifestPath, under
-// spec.referenceID / spec.gatewayType. It operates on the archive's staged copy,
-// never the project's source manifest, so the flags do not leak back into the
-// workspace. The manifest carries no reference ID by default; supplying one at
-// build time lets the same artifact be published to different devportals (each
-// wired to a different gateway). Existing manifest fields and ordering are
-// preserved.
+// spec.referenceId / spec.gatewayType, renames a legacy spec.referenceID to
+// spec.referenceId (the key the API Portal reads), and drops a blank
+// spec.referenceId so the portal keeps the API's current reference. It operates on the archive's
+// staged copy, never the project's source manifest, so the flags do not leak
+// back into the workspace. Existing manifest fields and ordering are preserved.
 func applyManifestOverrides(manifestPath, portalName string) error {
 	referenceID := strings.TrimSpace(buildReferenceID)
 	gatewayType := strings.TrimSpace(buildGatewayType)
-	if referenceID == "" && gatewayType == "" {
-		return nil
-	}
 
 	data, err := os.ReadFile(manifestPath)
 	if err != nil {
@@ -325,15 +332,38 @@ func applyManifestOverrides(manifestPath, portalName string) error {
 	}
 
 	spec := mappingValueNode(root, "spec")
-	if spec == nil {
-		spec = &yaml.Node{Kind: yaml.MappingNode}
-		setMappingChild(root, "spec", spec)
+	changed := false
+	if spec != nil && spec.Kind == yaml.MappingNode {
+		if legacy := mappingKeyNode(spec, legacyManifestReferenceIDKey); legacy != nil {
+			if mappingValueNode(spec, manifestReferenceIDKey) == nil {
+				legacy.Value = manifestReferenceIDKey
+			} else {
+				removeMappingKey(spec, legacyManifestReferenceIDKey)
+			}
+			changed = true
+		}
+		// The portal clears the API's reference for a blank referenceId; leave it out instead.
+		if value := mappingValueNode(spec, manifestReferenceIDKey); value != nil && referenceID == "" &&
+			value.Kind == yaml.ScalarNode && strings.TrimSpace(value.Value) == "" {
+			removeMappingKey(spec, manifestReferenceIDKey)
+			changed = true
+		}
 	}
-	if referenceID != "" {
-		setMappingScalar(spec, "referenceID", referenceID)
+	if referenceID != "" || gatewayType != "" {
+		if spec == nil {
+			spec = &yaml.Node{Kind: yaml.MappingNode}
+			setMappingChild(root, "spec", spec)
+		}
+		if referenceID != "" {
+			setMappingScalar(spec, manifestReferenceIDKey, referenceID)
+		}
+		if gatewayType != "" {
+			setMappingScalar(spec, "gatewayType", gatewayType)
+		}
+		changed = true
 	}
-	if gatewayType != "" {
-		setMappingScalar(spec, "gatewayType", gatewayType)
+	if !changed {
+		return nil
 	}
 
 	out, err := marshalNode(&doc)
@@ -655,6 +685,26 @@ func setMappingChild(mapping *yaml.Node, key string, value *yaml.Node) {
 	mapping.Content = append(mapping.Content,
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key},
 		value)
+}
+
+// mappingKeyNode returns the key node for key in a mapping node, or nil.
+func mappingKeyNode(mapping *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			return mapping.Content[i]
+		}
+	}
+	return nil
+}
+
+// removeMappingKey drops key from a mapping node, if present.
+func removeMappingKey(mapping *yaml.Node, key string) {
+	for i := 0; i+1 < len(mapping.Content); i += 2 {
+		if mapping.Content[i].Value == key {
+			mapping.Content = append(mapping.Content[:i], mapping.Content[i+2:]...)
+			return
+		}
+	}
 }
 
 // setMappingScalar sets a string-valued key in a mapping node, updating it in
