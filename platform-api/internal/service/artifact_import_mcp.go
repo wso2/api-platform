@@ -82,7 +82,7 @@ func (i *mcpProxyImporter) Import(ctx *ImportContext) (*ImportResult, error) {
 		if err := i.mcpProxyRepo.Create(proxy); err != nil {
 			return nil, fmt.Errorf("failed to create MCP proxy from gateway import: %w", err)
 		}
-		return &ImportResult{ID: proxy.UUID, DeployedVersion: version, Deployable: true}, nil
+		return &ImportResult{ID: proxy.UUID, DeployedVersion: version, Deployable: true, Created: true}, nil
 	}
 
 	existing, err := i.mcpProxyRepo.GetByUUID(ctx.ID, ctx.OrgID)

@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -78,6 +79,8 @@ type ImportResult struct {
 	// Deployable indicates the artifact has a per-gateway deployment lifecycle and
 	// therefore a deployment record + status row should be written by the orchestrator.
 	Deployable bool
+	// Created reports that this push created the artifact rather than updating it.
+	Created bool
 }
 
 // GatewayArtifactImporter is the contract every artifact kind implements so the
@@ -105,8 +108,26 @@ type ArtifactImportService struct {
 	artifactRepo   repository.ArtifactRepository
 	deploymentRepo repository.DeploymentRepository
 	apiRepo        repository.APIRepository
+	auditRepo      repository.AuditRepository
 	cfg            *config.Server
 	slogger        *slog.Logger
+}
+
+// importAuditResourceTypes maps an imported kind to the audit resource type its
+// own create path records.
+var importAuditResourceTypes = map[string]string{
+	constants.RestApi:             "rest_api",
+	constants.LLMProvider:         "llm_provider",
+	constants.LLMProviderTemplate: "llm_provider_template",
+	constants.LLMProxy:            "llm_proxy",
+	constants.MCPProxy:            "mcp_proxy",
+	constants.GatewayKindAgent:    agentProxyAuditResource,
+	constants.GraphQLApi:          "graphql_api",
+}
+
+// SetAuditRepository sets where imports that create an artifact are recorded.
+func (s *ArtifactImportService) SetAuditRepository(auditRepo repository.AuditRepository) {
+	s.auditRepo = auditRepo
 }
 
 // NewArtifactImportService builds the import service and registers an importer for
@@ -315,6 +336,14 @@ func (s *ArtifactImportService) importValidated(orgID, gatewayID string, req dto
 			continue
 		}
 		return nil, err
+	}
+
+	// Recorded before the deployment write: the artifact is already persisted, and a retry
+	// after a failed write takes the update path. A gateway push carries no user.
+	if result.Created && s.auditRepo != nil {
+		if resourceType, ok := importAuditResourceTypes[kind]; ok {
+			_ = s.auditRepo.Record("CREATE", result.ID, resourceType, orgID, "")
+		}
 	}
 
 	// Persist deployment + status for deployable kinds (everything except templates).

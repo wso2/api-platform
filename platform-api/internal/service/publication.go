@@ -40,6 +40,8 @@ import (
 // api_publications column widths. A longer value is rejected up front: the
 // PostgreSQL and SQL Server columns would otherwise fail the insert with an
 // unhandled error, while SQLite would store it silently.
+const auditResourcePublication = "publication"
+
 const (
 	publicationDisplayNameMaxLength = 255
 	publicationVersionMaxLength     = 30
@@ -72,6 +74,7 @@ type PublicationService struct {
 	pricingRepo repository.SubscriptionPlanPricingRepository
 	// meterRepo gives the meters such a plan's prices charge for, which the portal needs first.
 	meterRepo repository.MeterRepository
+	auditRepo repository.AuditRepository
 
 	portalOperationTimeout time.Duration
 	// archiveMaxBytes bounds the content ZIP pushed to the portal.
@@ -87,6 +90,17 @@ func (s *PublicationService) SetPricingRepository(repo repository.SubscriptionPl
 // sent: a meter made here reaches a portal only with a plan published there.
 func (s *PublicationService) SetMeterRepository(repo repository.MeterRepository) {
 	s.meterRepo = repo
+}
+
+// SetAuditRepository records draft saves and lifecycle changes in the audit trail.
+func (s *PublicationService) SetAuditRepository(repo repository.AuditRepository) {
+	s.auditRepo = repo
+}
+
+func (s *PublicationService) recordAudit(action, publicationUUID, orgUUID, actor string) {
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record(action, publicationUUID, auditResourcePublication, orgUUID, actor)
+	}
 }
 
 // NewPublicationService creates a new API Publication service.
@@ -336,6 +350,7 @@ func (s *PublicationService) SaveDraftDetails(apiType, apiId, apiPortalId, orgUU
 	// Echo back exactly what was validated and stored, rather than a second
 	// round trip through the mapping tables.
 	applySelections(saved, plans, docs)
+	s.recordAudit("UPDATE", saved.UUID, orgUUID, actor)
 	return saved, nil
 }
 
@@ -609,6 +624,7 @@ func (s *PublicationService) SaveDraftDefinition(apiType, apiId, apiPortalId, or
 	if err := s.publicationRepo.SaveContent(content, actor); err != nil {
 		return fmt.Errorf("failed to save publication draft definition: %w", err)
 	}
+	s.recordAudit("UPDATE", pub.UUID, orgUUID, actor)
 	return nil
 }
 
@@ -636,6 +652,7 @@ func (s *PublicationService) SaveDraftLandingPage(apiType, apiId, apiPortalId, o
 	if err := s.publicationRepo.SaveContent(content, actor); err != nil {
 		return fmt.Errorf("failed to save publication draft landing page: %w", err)
 	}
+	s.recordAudit("UPDATE", pub.UUID, orgUUID, actor)
 	return nil
 }
 
@@ -669,6 +686,7 @@ func (s *PublicationService) SaveDraftThumbnail(apiType, apiId, apiPortalId, org
 	if err := s.publicationRepo.SaveContent(content, actor); err != nil {
 		return fmt.Errorf("failed to save publication draft thumbnail: %w", err)
 	}
+	s.recordAudit("UPDATE", pub.UUID, orgUUID, actor)
 	return nil
 }
 
@@ -881,6 +899,7 @@ func (s *PublicationService) Publish(ctx context.Context, apiType, apiId, apiPor
 	published.APIPortalHandle = portal.Handle
 	published.APIPortalName = portal.Name
 	applySelections(published, pushedPlans, pushedDocs)
+	s.recordAudit("PUBLISH", published.UUID, orgUUID, actor)
 	return published, wasReplace, nil
 }
 
@@ -926,6 +945,7 @@ func (s *PublicationService) Unpublish(ctx context.Context, apiType, apiId, apiP
 		// same defensive precondition failure, not a normal outcome.
 		return apperror.APIPublicationStateConflict.New("This API was already unpublished by another request. No changes were made.")
 	}
+	s.recordAudit("UNPUBLISH", live.UUID, orgUUID, actor)
 	return nil
 }
 
@@ -969,6 +989,7 @@ func (s *PublicationService) Deprecate(ctx context.Context, apiType, apiId, apiP
 		// The row changed since the check above (for example, a concurrent unpublish).
 		return nil, apperror.APIPublicationStateConflict.New("The API status changed during the request. No changes were made.")
 	}
+	s.recordAudit("DEPRECATE", live.UUID, orgUUID, actor)
 	return s.getPublicationRow(apiType, apiId, apiPortalId, orgUUID)
 }
 

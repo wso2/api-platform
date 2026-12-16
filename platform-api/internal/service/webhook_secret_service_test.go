@@ -125,7 +125,7 @@ func (f *fakeWebhookSecretRepo) ListVersions(string) ([]*model.WebhookSecret, er
 }
 
 func newTestWebhookSecretService(repo repository.WebhookSecretRepository, max int) *WebhookSecretService {
-	return NewWebhookSecretService(repo, &mockVault{}, newTestIdentityService(), max)
+	return NewWebhookSecretService(repo, &mockVault{}, newTestIdentityService(), nil, max)
 }
 
 func TestWebhookSecretService_CreateReturnsValueOnceAndStoresOnlyEncrypted(t *testing.T) {
@@ -308,7 +308,7 @@ func TestWebhookSecretService_PortalSecretsSkipsOnlyTheVersionThatCannotBeRead(t
 			return "", errors.New("corrupt ciphertext")
 		}
 		return strings.TrimPrefix(string(ct), "enc:"), nil
-	}}, newTestIdentityService(), 3)
+	}}, newTestIdentityService(), nil, 3)
 	repo.info = &model.WebhookSecretMetadata{UUID: "info-1", OrganizationID: "org-1", Handle: "p", Type: model.WebhookSecretMetadataTypePortal}
 	repo.versions = []*model.WebhookSecret{{Version: 3, SecretEnc: []byte("enc:good-new")}, {Version: 2, SecretEnc: []byte("enc:broken")}, {Version: 1, SecretEnc: []byte("enc:good-old")}}
 	svc.repo = repoWithOrgVersions{fakeWebhookSecretRepo: repo}
@@ -408,7 +408,7 @@ func portalSecretFixture(t *testing.T) (*WebhookSecretService, *fakeWebhookSecre
 	svc := NewWebhookSecretService(repo, &mockVault{decryptFn: func(ct []byte) (string, error) {
 		decrypts++
 		return strings.TrimPrefix(string(ct), "enc:"), nil
-	}}, newTestIdentityService(), 3)
+	}}, newTestIdentityService(), nil, 3)
 	repo.info = &model.WebhookSecretMetadata{UUID: "info-1", OrganizationID: "org-1", Handle: "p", Type: model.WebhookSecretMetadataTypePortal}
 	repo.versions = []*model.WebhookSecret{{Version: 1, SecretEnc: []byte("enc:whsec_a"), SecretHash: "h1"}}
 	return svc, repo, &decrypts
@@ -440,5 +440,47 @@ func TestWebhookSecretService_PortalSecretByHashReturnsAStoreFailure(t *testing.
 	repo.lookupErr = errors.New("db down")
 	if got, err := svc.PortalSecretByHash(context.Background(), "org-1", "h1"); err == nil || got != "" {
 		t.Fatalf("a store failure must be an error, not a secret: %q, %v", got, err)
+	}
+}
+
+func TestWebhookSecretService_RecordsAudit(t *testing.T) {
+	repo := &fakeWebhookSecretRepo{}
+	audit := &mockAPIPortalAuditRepository{}
+	svc := NewWebhookSecretService(repo, &mockVault{}, newTestIdentityService(), audit, 3)
+	ctx := context.Background()
+
+	if _, err := svc.Create(ctx, "org-1", "user-1", &dto.CreateWebhookSecretRequest{Handle: "portal-a", Name: "Portal A"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := svc.Rotate(ctx, "org-1", "portal-a", "user-2"); err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	if err := svc.DeleteVersion("org-1", "portal-a", "user-3", 1); err != nil {
+		t.Fatalf("delete version: %v", err)
+	}
+	if err := svc.Delete("org-1", "portal-a", "user-4"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	// Failed changes record nothing.
+	if err := svc.Delete("org-1", "portal-a", "user-4"); err == nil {
+		t.Fatal("deleting a missing secret must fail")
+	}
+	if err := svc.Delete("org-1", "portal-a", ""); err == nil {
+		t.Fatal("delete with empty actor must fail")
+	}
+
+	want := []auditRecord{
+		{"CREATE", "info-1", "webhook_secret", "org-1", "user-1"},
+		{"ROTATE", "info-1", "webhook_secret", "org-1", "user-2"},
+		{"DELETE_VERSION", "info-1", "webhook_secret", "org-1", "user-3"},
+		{"DELETE", "info-1", "webhook_secret", "org-1", "user-4"},
+	}
+	if len(audit.records) != len(want) {
+		t.Fatalf("audit records = %+v, want %+v", audit.records, want)
+	}
+	for i := range want {
+		if audit.records[i] != want[i] {
+			t.Errorf("record %d = %+v, want %+v", i, audit.records[i], want[i])
+		}
 	}
 }

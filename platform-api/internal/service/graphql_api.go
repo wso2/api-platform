@@ -958,11 +958,16 @@ func (s *GraphQLAPIService) AddGatewaysToAPI(handle string, gatewayIds []string,
 	for _, assoc := range existingAssociations {
 		existingGatewayIds[assoc.GatewayID] = true
 	}
-	for _, gateway := range validGateways {
+	recordLink := func() {
+		if s.auditRepo != nil {
+			_ = s.auditRepo.Record("LINK", apiModel.ID, "graphql_api", orgUUID, createdBy)
+		}
+	}
+	// Each write commits on its own, so links made before a failure are still recorded.
+	for i, gateway := range validGateways {
+		var err error
 		if existingGatewayIds[gateway.ID] {
-			if err := s.repo.UpdateAPIAssociation(apiModel.ID, gateway.ID, constants.AssociationTypeGateway, orgUUID, createdBy); err != nil {
-				return nil, err
-			}
+			err = s.repo.UpdateAPIAssociation(apiModel.ID, gateway.ID, constants.AssociationTypeGateway, orgUUID, createdBy)
 		} else {
 			association := &model.APIAssociation{
 				ArtifactID:     apiModel.ID,
@@ -970,12 +975,18 @@ func (s *GraphQLAPIService) AddGatewaysToAPI(handle string, gatewayIds []string,
 				GatewayID:      gateway.ID,
 				CreatedBy:      createdBy,
 			}
-			if err := s.repo.CreateAPIAssociation(association); err != nil {
-				return nil, err
+			if err = s.repo.CreateAPIAssociation(association); err == nil {
+				existingGatewayIds[gateway.ID] = true
 			}
-			existingGatewayIds[gateway.ID] = true
+		}
+		if err != nil {
+			if i > 0 {
+				recordLink()
+			}
+			return nil, err
 		}
 	}
+	recordLink()
 
 	return s.getAPIGateways(apiModel.ID, orgUUID)
 }
