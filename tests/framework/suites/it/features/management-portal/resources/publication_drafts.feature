@@ -140,8 +140,8 @@ Feature: API publication drafts are prepared and validated before anything reach
     Then the response status code should be 200
     And the JSON response field "subscriptionPlans[0].sourceStatus" should be "UNCHANGED"
 
-    # The API Portal deleting a plan deprecates it here: the draft keeps it, marked DEPRECATED.
-    When the API Portal sends the "subscription_plan.deleted" event to the control plane with data:
+    # The API Portal deprecating a plan deprecates it here: the draft keeps it, marked DEPRECATED.
+    When the API Portal sends the "subscription_plan.deprecated" event to the control plane with data:
       """
       {"handle":"${CTX:plan}"}
       """
