@@ -147,7 +147,8 @@ type EventPublisher interface {
 
 // DeployedRestAPIs returns every deployed configuration that can route to a Backend, rendered as
 // the gateway routes it: each kind deployed as a REST API with its Configuration in that REST API
-// form, and each Agent in its own form.
+// form, and each Agent in its own form. When one can't be read, the others are returned with an
+// *UnreadableAPIError naming it.
 type DeployedRestAPIs func() ([]*models.StoredConfig, error)
 
 // HydrateRestAPI puts a stored configuration of another kind into the REST API form it is
@@ -481,11 +482,14 @@ func (s *Service) templatedUpstreamWarnings(stored *models.StoredBackend) []clie
 	}
 	name := stored.GetHandle()
 	refs, err := s.References(name)
+	var unreadable *UnreadableAPIError
 	if err != nil {
 		// The Backend is already stored; a warning that can't be computed must not fail the write.
 		s.logger.Warn("Could not check which APIs use a templated Backend as their upstream",
 			slog.String("backend", name), slog.Any("error", err))
-		return nil
+		if !errors.As(err, &unreadable) {
+			return nil
+		}
 	}
 	var warnings []clientca.Warning
 	for _, ref := range refs {
@@ -495,6 +499,12 @@ func (s *Service) templatedUpstreamWarnings(stored *models.StoredBackend) []clie
 		warnings = append(warnings, clientca.Warning{Code: WarningBackendTemplated, Field: "spec.endpoints[0].url",
 			Message: fmt.Sprintf("API '%s' uses this Backend as its own upstream (%s). The Backend is templated: only a "+
 				"policy can supply the key its host needs, so those requests get 503", ref.APIHandle, ref.FieldPath)})
+	}
+	if unreadable != nil {
+		// Only the API's kind and name: what made it unreadable can name a secret.
+		warnings = append(warnings, clientca.Warning{Code: WarningBackendTemplated, Field: "spec.endpoints[0].url",
+			Message: fmt.Sprintf("Not every deployed API was checked: %s '%s' can't be read. If it uses this Backend as its "+
+				"own upstream, its requests get 503", unreadable.Kind, unreadable.Handle)})
 	}
 	return warnings
 }
@@ -542,13 +552,16 @@ func (s *Service) UpstreamWarnings(spec api.APIConfigData) []clientca.Warning {
 // References returns every deployed RestApi field that names the Backend as a fixed target: the
 // API's own upstream (upstream.main.ref or upstream.sandbox.ref), and policy parameters at API or
 // operation level. An API with an upstream definition of the same name is skipped: its references
-// resolve to that definition, never to the Backend.
+// resolve to that definition, never to the Backend. When a deployed API can't be read, the
+// references of the others are returned with an *UnreadableAPIError naming it, so the list may be
+// incomplete.
 func (s *Service) References(name string) ([]Reference, error) {
 	if s.deployedAPIs == nil {
 		return nil, nil
 	}
 	configs, err := s.deployedAPIs()
-	if err != nil {
+	var unreadable *UnreadableAPIError
+	if err != nil && !errors.As(err, &unreadable) {
 		return nil, err
 	}
 	var refs []Reference
@@ -583,7 +596,7 @@ func (s *Service) References(name string) ([]Reference, error) {
 		}
 	}
 	sort.SliceStable(refs, func(i, j int) bool { return refs[i].APIHandle < refs[j].APIHandle })
-	return refs, nil
+	return refs, err
 }
 
 // agentRefs returns the Agent's policy parameters that name the Backend as a fixed target. Only an
@@ -695,23 +708,28 @@ func (s *Service) propagate(action, entityID, correlationID string) {
 // DeployedRestAPIsFrom lists the deployed configurations the delete guard checks: every RestApi;
 // every MCP proxy, LLM provider and LLM proxy, which are deployed as REST APIs and can name a
 // Backend the same way; and every Agent, read in its own form. hydrate puts one of the REST API
-// kinds into its REST API form; a configuration that can't be read that way refuses the check, as
-// a failed read does. It reads the database, the
-// source of truth, whenever there is one: an API is written there before any replica applies it,
-// so nothing deployed is missed. The in-memory store converges from the database asynchronously
-// and would still hold an API for a moment after it is deleted, refusing a delete that is safe.
-// The store is read only when the controller runs without a database.
+// kinds into its REST API form. It reads the database, the source of truth, whenever there is
+// one: an API is written there before any replica applies it, so nothing deployed is missed. The
+// in-memory store converges from the database asynchronously and would still hold an API for a
+// moment after it is deleted, refusing a delete that is safe. The store is read only when the
+// controller runs without a database.
 //
 // The database keeps an API's templates ({{ env "..." }}, {{ secret "..." }}) as written, and the
 // gateway routes by what they render to, so each configuration is rendered with secrets, as
-// deployment and every replica render it, before its references are read. One that can't be
-// rendered refuses the check too. That rendering is what the API's next deployment routes by. The
-// route in place was rendered when the API was applied, and changing a secret doesn't redeploy
-// the API, so for each API the database holds as deployed, the configuration this controller
-// applied (its store copy, already rendered) is checked as well, until the API is deployed again.
+// deployment and every replica render it, before its references are read. That rendering is what
+// the API's next deployment routes by. The route in place was rendered when the API was applied,
+// and changing a secret doesn't redeploy the API, so for each API the database holds as deployed,
+// the configuration this controller applied (its store copy, already rendered) is checked as
+// well, until the API is deployed again.
+//
+// A configuration that can't be rendered, or put in its REST API form, is left out, and the
+// configurations that could be read are returned with an *UnreadableAPIError naming the first one
+// left out. The delete guard refuses on that error; update warnings still use what was read. A
+// failed database read returns no configurations.
 func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, secrets funcs.SecretResolver, hydrate HydrateRestAPI) DeployedRestAPIs {
 	return func() ([]*models.StoredConfig, error) {
 		var deployed []*models.StoredConfig
+		var unreadable *UnreadableAPIError
 		for _, kind := range guardedKinds {
 			var configs []*models.StoredConfig
 			if db != nil {
@@ -727,26 +745,13 @@ func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, secret
 				if cfg.DesiredState != models.StateDeployed {
 					continue
 				}
-				// A copy: the store's own configuration is never changed.
-				read := *cfg
-				if !inGuardForm(read.Configuration) {
-					if hydrate == nil {
-						return nil, &UnreadableAPIError{Kind: cfg.Kind, Handle: cfg.Handle,
-							Cause: errors.New("it can't be read as a REST API")}
+				if read, err := readForGuard(cfg, secrets, hydrate); err != nil {
+					if unreadable == nil {
+						unreadable = err
 					}
-					if err := hydrate(&read); err != nil {
-						return nil, &UnreadableAPIError{Kind: cfg.Kind, Handle: cfg.Handle,
-							Cause: fmt.Errorf("it can't be read as a REST API: %w", err)}
-					}
+				} else {
+					deployed = append(deployed, read)
 				}
-				// Rendered for reading: the network access control check that deployment runs
-				// on a rendering resolves every upstream host, and says nothing about which
-				// Backends the API names.
-				if err := templateengine.RenderSpecForReading(&read, secrets, nil); err != nil {
-					return nil, &UnreadableAPIError{Kind: cfg.Kind, Handle: cfg.Handle,
-						Cause: fmt.Errorf("its templates can't be rendered: %w", err)}
-				}
-				deployed = append(deployed, &read)
 				if db != nil && store != nil {
 					if applied, err := store.Get(cfg.UUID); err == nil && applied.DesiredState == models.StateDeployed {
 						// Applied configurations are kept rendered, in their REST API form or, for
@@ -759,8 +764,34 @@ func DeployedRestAPIsFrom(db storage.Storage, store *storage.ConfigStore, secret
 				}
 			}
 		}
+		if unreadable != nil {
+			return deployed, unreadable
+		}
 		return deployed, nil
 	}
+}
+
+// readForGuard returns a rendered copy of a deployed configuration in the form the guard reads:
+// the store's own configuration is never changed.
+func readForGuard(cfg *models.StoredConfig, secrets funcs.SecretResolver, hydrate HydrateRestAPI) (*models.StoredConfig, *UnreadableAPIError) {
+	read := *cfg
+	if !inGuardForm(read.Configuration) {
+		if hydrate == nil {
+			return nil, &UnreadableAPIError{Kind: cfg.Kind, Handle: cfg.Handle,
+				Cause: errors.New("it can't be read as a REST API")}
+		}
+		if err := hydrate(&read); err != nil {
+			return nil, &UnreadableAPIError{Kind: cfg.Kind, Handle: cfg.Handle,
+				Cause: fmt.Errorf("it can't be read as a REST API: %w", err)}
+		}
+	}
+	// Rendered for reading: the network access control check that deployment runs on a rendering
+	// resolves every upstream host, and says nothing about which Backends the API names.
+	if err := templateengine.RenderSpecForReading(&read, secrets, nil); err != nil {
+		return nil, &UnreadableAPIError{Kind: cfg.Kind, Handle: cfg.Handle,
+			Cause: fmt.Errorf("its templates can't be rendered: %w", err)}
+	}
+	return &read, nil
 }
 
 // inGuardForm reports whether a configuration is in the form the delete guard reads: a REST API,

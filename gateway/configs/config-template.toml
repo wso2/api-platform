@@ -410,8 +410,7 @@ format = "text"
 # GraphQL APIs, LLM providers, proxies and provider templates, Models, model
 # endpoints, MCP proxies, agents, API keys, certificates, subscription plans,
 # subscriptions, budgets and Backends; not secrets, certificate reloads,
-# control-plane pushes, startup changes, or the keys and subscriptions a delete
-# removes.
+# control-plane pushes, startup, or keys and subscriptions a delete removes.
 [controller.audit]
 enabled = false
 # true writes "****" instead of the sensitive fields in the output lines: the
