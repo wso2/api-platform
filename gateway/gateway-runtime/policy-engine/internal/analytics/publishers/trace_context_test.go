@@ -57,7 +57,7 @@ func TestOTelLogRecord_OmitsAbsentTraceContext(t *testing.T) {
 }
 
 func TestTrafficLog_CarriesTraceID(t *testing.T) {
-	l, err := NewLog(bothFlowsConfig())
+	l, err := NewLog(bothFlowsConfig(), nil)
 	require.NoError(t, err)
 	var buf bytes.Buffer
 	useWriterSink(l, &buf)
