@@ -13,7 +13,6 @@ import {
   CLOUD_INSIGHTS_EXTENSION_IDS,
   filterExtensionsForRuntime,
   isAnalyticsEnabledForOrg,
-  readMoesifIngestUrl,
 } from './runtimeFlags';
 
 const setRuntimeConfig = (config: Record<string, unknown>) => {
@@ -91,33 +90,5 @@ describe('isAnalyticsEnabledForOrg', () => {
     setRuntimeConfig({ analyticsEnabledOrgs: [ACME] });
 
     expect(isAnalyticsEnabledForOrg(ACME)).toBe(false);
-  });
-});
-
-describe('readMoesifIngestUrl', () => {
-  it('is empty when moesifIngestUrl is unset', () => {
-    expect(readMoesifIngestUrl()).toBe('');
-  });
-
-  it.each([
-    ['https://api-dev.moesif.net', 'https://api-dev.moesif.net'],
-    ['https://eu.api.moesif.net/', 'https://eu.api.moesif.net'],
-    ['https://collector.example.com:9443/moesif', 'https://collector.example.com:9443/moesif'],
-  ])('reads %j as %j', (configured, expected) => {
-    setRuntimeConfig({ moesifIngestUrl: configured });
-
-    expect(readMoesifIngestUrl()).toBe(expected);
-  });
-
-  it.each([
-    'http://api-dev.moesif.net',
-    'api-dev.moesif.net',
-    'https://api-dev.moesif.net/$(id)',
-    'https://api-dev.moesif.net" && id',
-    'https://api-dev.moesif.net?x=1',
-  ])('rejects %j', (configured) => {
-    setRuntimeConfig({ moesifIngestUrl: configured });
-
-    expect(readMoesifIngestUrl()).toBe('');
   });
 });

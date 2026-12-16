@@ -40,7 +40,7 @@ const drawer = (props: Partial<SelfHostedSetupDrawerProps> = {}) => (
     onReconfigureToken={async () => 'gw-token'}
     onError={() => {}}
     onClose={() => {}}
-    moesifAnalytics={{ ingestUrl: 'https://api-dev.moesif.net', collectorKey }}
+    moesifAnalytics={{ collectorKey }}
     {...props}
   />
 );
@@ -62,17 +62,13 @@ afterEach(() => {
 });
 
 describe('SelfHostedSetupDrawer Moesif analytics', () => {
-  it('adds the environment key and the address edit to the setup commands', async () => {
+  it('adds the environment key to the setup commands', async () => {
     render(drawer());
 
     expect(await screen.findByText(/MOESIF_KEY=<your-moesif-key>/)).toBeTruthy();
     expect(collectorKey).toHaveBeenCalledWith('development');
     expect(await copied('Configure command')).toContain(`APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN=gw-token\nMOESIF_KEY=${KEY}\nENVFILE`);
-
-    writeText.mockClear();
-    expect(await copied('Analytics address command')).toContain(
-      `moesif_base_url = "https://api-dev.moesif.net"' configs/config.toml`
-    );
+    expect(screen.queryByText(/moesif_base_url/)).toBeNull();
   });
 
   it('holds the configure command back while the key is loading', async () => {

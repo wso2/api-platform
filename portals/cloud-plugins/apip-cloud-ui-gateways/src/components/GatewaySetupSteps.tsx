@@ -66,7 +66,7 @@ export type GatewaySetupStepsProps = {
   onRegenerateToken: () => void;
   /** Called after a step's command reaches the clipboard, with the step it belongs to. */
   onCommandCopied?: (step: SetupCommandStep) => void;
-  /** Adds the analytics key and address to the commands; absent for an organization without analytics. */
+  /** Adds the analytics key to the commands; absent for an organization without analytics. */
   moesif?: MoesifSetup | null;
   /** The analytics settings are still loading; the command waits for them. */
   moesifLoading?: boolean;
@@ -86,18 +86,13 @@ const ACCENT = '#f7882f';
  */
 export const CONTROL_PLANE_HOST_PLACEHOLDER = '<control-plane-host:port>';
 
-/** The Moesif collector key and address a self-hosted gateway publishes analytics with. */
+/** The Moesif collector key a self-hosted gateway publishes analytics with. */
 export type MoesifSetup = {
   key: string;
-  ingestUrl: string;
 };
 
-/** The address a gateway publishes to when its config sets none. */
-export const DEFAULT_MOESIF_INGEST_URL = 'https://api.moesif.net';
-
-/** Where a host's Moesif analytics come from: the address gateways publish to, and a key read. */
+/** Where a host's Moesif collector keys come from. */
 export type MoesifAnalyticsSource = {
-  ingestUrl: string;
   collectorKey: (environment: string) => Promise<string>;
 };
 
@@ -107,23 +102,6 @@ const SHELL_SAFE_MOESIF_KEY = /^[A-Za-z0-9._+/=-]+$/;
 
 /** Whether a collector key can be pasted into a heredoc or a Helm `--set` value as is. */
 export const isShellSafeMoesifKey = (key: string): boolean => SHELL_SAFE_MOESIF_KEY.test(key);
-
-const MOESIF_TABLE_PATTERN = '^[[:space:]]*\\[analytics\\.publishers\\.moesif\\][[:space:]]*\\(#.*\\)*$';
-
-/** `moesif_base_url`, bare or quoted, at the start of an assignment. */
-const MOESIF_ADDRESS_PATTERN =
-  '^[[:space:]]*[^[:alnum:]_=[:space:]]\\{0,1\\}moesif_base_url[^[:alnum:]_=[:space:]]\\{0,1\\}[[:space:]]*=';
-
-/**
- * Sets `moesif_base_url` in the gateway's config.toml, replacing any earlier value, and leaves
- * the file unchanged when it has no Moesif publisher table. The first run keeps the original as
- * config.toml.orig. Null when the address is the gateway's default, which needs no edit.
- */
-export const buildMoesifAddressCommand = (configPath: string, ingestUrl: string): string | null =>
-  ingestUrl === DEFAULT_MOESIF_INGEST_URL
-    ? null
-    : `grep -q '${MOESIF_TABLE_PATTERN}' ${configPath} && { [ -e ${configPath}.orig ] || cp ${configPath} ${configPath}.orig; } && sed -i.bak -e '/${MOESIF_ADDRESS_PATTERN}/d' -e '/${MOESIF_TABLE_PATTERN}/a\\
-moesif_base_url = "${ingestUrl}"' ${configPath} || echo "No [analytics.publishers.moesif] table in ${configPath}; the address was not set."`;
 
 /** The `MOESIF_KEY` line of an env file, or nothing without Moesif. */
 const moesifKeyLine = (moesif: MoesifSetup | null | undefined, key: string): string =>
@@ -141,16 +119,15 @@ export function useMoesifSetup(
 ): { moesif: MoesifSetup | null; moesifLoading: boolean; moesifUnavailable: boolean } {
   const [moesif, setMoesif] = useState<MoesifSetup | null>(null);
   const [moesifUnavailable, setMoesifUnavailable] = useState(false);
-  const ingestUrl = source?.ingestUrl;
   const collectorKey = source?.collectorKey;
 
   useEffect(() => {
-    if (!ingestUrl || !collectorKey || !environment) return undefined;
+    if (!collectorKey || !environment) return undefined;
     let cancelled = false;
     collectorKey(environment).then(
       (key) => {
         if (cancelled) return;
-        if (isShellSafeMoesifKey(key)) setMoesif({ key, ingestUrl });
+        if (isShellSafeMoesifKey(key)) setMoesif({ key });
         else setMoesifUnavailable(true);
       },
       () => {
@@ -160,9 +137,9 @@ export function useMoesifSetup(
     return () => {
       cancelled = true;
     };
-  }, [collectorKey, environment, ingestUrl]);
+  }, [collectorKey, environment]);
 
-  const reads = Boolean(ingestUrl && collectorKey && environment);
+  const reads = Boolean(collectorKey && environment);
   return { moesif, moesifLoading: reads && !moesif && !moesifUnavailable, moesifUnavailable };
 }
 
@@ -172,26 +149,6 @@ export const MoesifUnavailableNote = () => (
     Analytics settings could not be loaded, so these commands set up the gateway without analytics.
   </Alert>
 );
-
-/** Asks for the address edit when the gateway's default address is not this deployment's. */
-function MoesifAddressStep({
-  moesif,
-  configPath,
-  onCopied,
-}: {
-  moesif: MoesifSetup | null | undefined;
-  configPath: string;
-  onCopied?: () => void;
-}) {
-  const command = moesif ? buildMoesifAddressCommand(configPath, moesif.ingestUrl) : null;
-  if (!command) return null;
-  return (
-    <Box sx={{ mt: 2 }}>
-      <StepText>Run this command to send the gateway's analytics to {moesif?.ingestUrl}:</StepText>
-      <CommandField value={command} copyLabel="Analytics address command" onCopied={onCopied} />
-    </Box>
-  );
-}
 
 type GatewayKind = 'ai' | 'regular' | 'event';
 
@@ -440,19 +397,12 @@ ENVFILE`;
             {moesifLoading ? (
               <MoesifLoadingNote />
             ) : (
-              <>
-                <CommandField
-                  value={buildConfigureCommand('<your-gateway-token>', MOESIF_KEY_PLACEHOLDER)}
-                  copyValue={buildConfigureCommand(registrationToken, moesif?.key ?? '')}
-                  copyLabel="Configure command"
-                  onCopied={() => onCommandCopied?.('configure')}
-                />
-                <MoesifAddressStep
-                  moesif={moesif}
-                  configPath="configs/config.toml"
-                  onCopied={() => onCommandCopied?.('configure')}
-                />
-              </>
+              <CommandField
+                value={buildConfigureCommand('<your-gateway-token>', MOESIF_KEY_PLACEHOLDER)}
+                copyValue={buildConfigureCommand(registrationToken, moesif?.key ?? '')}
+                copyLabel="Configure command"
+                onCopied={() => onCommandCopied?.('configure')}
+              />
             )}
           </>
         ) : (
@@ -514,19 +464,12 @@ ENVFILE`;
             {moesifLoading ? (
               <MoesifLoadingNote />
             ) : (
-              <>
-                <CommandField
-                  value={buildConfigureCommand('<your-gateway-token>', MOESIF_KEY_PLACEHOLDER)}
-                  copyValue={buildConfigureCommand(registrationToken, moesif?.key ?? '')}
-                  copyLabel="Configure command"
-                  onCopied={() => onCommandCopied?.('configure')}
-                />
-                <MoesifAddressStep
-                  moesif={moesif}
-                  configPath={`${gatewayFolderName}/configs/config.toml`}
-                  onCopied={() => onCommandCopied?.('configure')}
-                />
-              </>
+              <CommandField
+                value={buildConfigureCommand('<your-gateway-token>', MOESIF_KEY_PLACEHOLDER)}
+                copyValue={buildConfigureCommand(registrationToken, moesif?.key ?? '')}
+                copyLabel="Configure command"
+                onCopied={() => onCommandCopied?.('configure')}
+              />
             )}
           </>
         ) : (
@@ -560,24 +503,19 @@ export type GatewaySetupStepsKubernetesProps = {
   onRegenerateToken: () => void;
   /** Called after the install command reaches the clipboard. */
   onCommandCopied?: (step: SetupCommandStep) => void;
-  /** Adds the analytics key and address to the install; absent for an organization without analytics. */
+  /** Adds the analytics key to the install; absent for an organization without analytics. */
   moesif?: MoesifSetup | null;
   /** The analytics settings are still loading; the command waits for them. */
   moesifLoading?: boolean;
 };
 
 /** The `--set` lines that turn on Moesif analytics, or nothing without Moesif. */
-const helmMoesifValues = (moesif: MoesifSetup | null | undefined, key: string): string => {
-  if (!moesif) return '';
-  const address =
-    moesif.ingestUrl === DEFAULT_MOESIF_INGEST_URL
-      ? ''
-      : ` \\
-  --set gateway.config.analytics.publishers.moesif.moesif_base_url="${moesif.ingestUrl}"`;
-  return ` \\
-  --set gateway.config.analytics.enabled=true${address} \\
-  --set gateway.gatewayRuntime.deployment.env.moesifKey="${key}"`;
-};
+const helmMoesifValues = (moesif: MoesifSetup | null | undefined, key: string): string =>
+  moesif
+    ? ` \\
+  --set gateway.config.analytics.enabled=true \\
+  --set gateway.gatewayRuntime.deployment.env.moesifKey="${key}"`
+    : '';
 
 const HELM_CHART_REF = 'oci://ghcr.io/wso2/api-platform/helm-charts/gateway';
 

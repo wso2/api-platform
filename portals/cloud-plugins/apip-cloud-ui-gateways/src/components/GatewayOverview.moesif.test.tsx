@@ -55,7 +55,7 @@ const overview = (props: Partial<GatewayOverviewProps> = {}) => (
     onGenerateRegistrationToken={async () => 'gw-token'}
     onReconfigureRegistrationToken={async () => 'gw-token'}
     notify={() => {}}
-    moesifAnalytics={{ ingestUrl: 'https://api-dev.moesif.net', collectorKey }}
+    moesifAnalytics={{ collectorKey }}
     {...props}
   />
 );
@@ -83,28 +83,19 @@ describe('GatewayOverview Moesif analytics', () => {
     await waitFor(() => expect(collectorKey).toHaveBeenCalledWith('development'));
   });
 
-  it('adds the key to the v1.2 env file and asks for the address edit', async () => {
+  it('adds the key to the v1.2 env file and sets no address', async () => {
     render(overview());
 
     expect(await screen.findByText(/MOESIF_KEY=<your-moesif-key>/)).toBeTruthy();
     expect(await copied('Configure command')).toContain(`APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN=gw-token\nMOESIF_KEY=${KEY}\nENVFILE`);
-
-    writeText.mockClear();
-    expect(await copied('Analytics address command')).toContain(
-      `moesif_base_url = "https://api-dev.moesif.net"' configs/config.toml`
-    );
+    expect(screen.queryByText(/moesif_base_url/)).toBeNull();
   });
 
-  it('writes the key to keys.env and edits the folder config before v1.2', async () => {
+  it('writes the key to keys.env before v1.2', async () => {
     render(overview({ gateway: { ...selfHosted, version: '1.1' } }));
 
     expect(await screen.findByText(/MOESIF_KEY=<your-moesif-key>/)).toBeTruthy();
     expect(await copied('Configure command')).toContain(`GATEWAY_REGISTRATION_TOKEN=gw-token\nMOESIF_KEY=${KEY}\nENVFILE`);
-
-    writeText.mockClear();
-    expect(await copied('Analytics address command')).toContain(
-      `' wso2apip-api-gateway-1.1/configs/config.toml`
-    );
   });
 
   it('turns on analytics in the Helm install', async () => {
@@ -114,17 +105,8 @@ describe('GatewayOverview Moesif analytics', () => {
     await screen.findByText(/moesifKey="your-moesif-key"/);
     const command = await copied('Helm install command');
     expect(command).toContain('--set gateway.config.analytics.enabled=true');
-    expect(command).toContain(
-      '--set gateway.config.analytics.publishers.moesif.moesif_base_url="https://api-dev.moesif.net"'
-    );
+    expect(command).not.toContain('moesif_base_url');
     expect(command).toContain(`--set gateway.gatewayRuntime.deployment.env.moesifKey="${KEY}"`);
-  });
-
-  it('leaves the address alone where the gateway default already matches', async () => {
-    render(overview({ moesifAnalytics: { ingestUrl: 'https://api.moesif.net', collectorKey } }));
-
-    expect(await screen.findByText(/MOESIF_KEY=<your-moesif-key>/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Copy Analytics address command' })).toBeNull();
   });
 
   it('holds the Helm install back while the key is loading', async () => {
@@ -150,7 +132,6 @@ describe('GatewayOverview Moesif analytics', () => {
 
     expect(await screen.findByText(/Analytics settings could not be loaded/)).toBeTruthy();
     expect(screen.queryByText(/MOESIF_KEY/)).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Copy Analytics address command' })).toBeNull();
   });
 
   it('refuses a key that is not safe to paste into a shell', async () => {

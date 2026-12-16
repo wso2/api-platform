@@ -16,10 +16,9 @@
  * under the License.
  */
 
-import { isAnalyticsEnabledForOrg, readMoesifIngestUrl } from './runtimeFlags';
+import { isAnalyticsEnabledForOrg } from './runtimeFlags';
 
 export type MoesifAnalytics = {
-  ingestUrl: string;
   collectorKey: (environment: string) => Promise<string>;
 };
 
@@ -56,10 +55,7 @@ const collectorKeyReader = (proxyBase: string): MoesifAnalytics['collectorKey'] 
 
 /**
  * Moesif analytics for the organization's self-hosted gateways: present only when the
- * organization is in `analyticsEnabledOrgs` and `moesifIngestUrl` is set.
+ * organization is in `analyticsEnabledOrgs`.
  */
-export const moesifAnalyticsFor = (orgId: string | undefined, proxyBase: string): MoesifAnalytics | undefined => {
-  const ingestUrl = readMoesifIngestUrl();
-  if (!ingestUrl || !isAnalyticsEnabledForOrg(orgId)) return undefined;
-  return { ingestUrl, collectorKey: collectorKeyReader(proxyBase) };
-};
+export const moesifAnalyticsFor = (orgId: string | undefined, proxyBase: string): MoesifAnalytics | undefined =>
+  isAnalyticsEnabledForOrg(orgId) ? { collectorKey: collectorKeyReader(proxyBase) } : undefined;

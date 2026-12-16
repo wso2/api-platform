@@ -42,18 +42,6 @@ export const isAnalyticsEnabledForOrg = (orgId: string | undefined): boolean => 
   return orgs.includes('*') || (!!id && orgs.includes(id));
 };
 
-const MOESIF_INGEST_URL = /^https:\/\/[A-Za-z0-9.-]+(:\d{1,5})?(\/[A-Za-z0-9._~-]+)*$/;
-
-/**
- * The Moesif address self-hosted gateways publish analytics to
- * (`moesifIngestUrl`), without a trailing slash. Empty when unset or not a
- * plain https URL, since it is copied into shell commands.
- */
-export const readMoesifIngestUrl = (): string => {
-  const url = readRuntimeString('moesifIngestUrl').replace(/\/+$/, '');
-  return MOESIF_INGEST_URL.test(url) ? url : '';
-};
-
 /** Cloud Insights sidebar entries require the BFF "cloud" named upstream. */
 export const CLOUD_INSIGHTS_EXTENSION_IDS = new Set([
   'organization-insights',

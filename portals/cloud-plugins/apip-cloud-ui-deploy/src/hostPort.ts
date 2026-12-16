@@ -85,12 +85,10 @@ export type CloudHostPort = {
   /** `host:port` a self-hosted gateway's controller dials; falls back to this page's own host. */
   gatewayControlPlaneHost?: string;
   /**
-   * Moesif analytics for self-hosted gateways, when the organization has it: the address
-   * gateways publish to, and a read of an environment's collector key. `collectorKey` must
-   * keep its identity across renders.
+   * Moesif analytics for self-hosted gateways, when the organization has it: a read of an
+   * environment's collector key. `collectorKey` must keep its identity across renders.
    */
   moesifAnalytics?: {
-    ingestUrl: string;
     collectorKey: (environment: string) => Promise<string>;
   };
   /**

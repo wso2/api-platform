@@ -22,12 +22,11 @@ portal's native extension contract.
   panels for MCP, LLM proxy, LLM provider and agent proxy.
 - `src/runtimeFlags.ts` drops the Insights entries unless the `cloudProxyEnabled`
   runtime flag is set. It also reads `analyticsEnabledOrgs` (comma-separated
-  organization ids, or `*`) and `moesifIngestUrl`.
+  organization ids, or `*`).
 - In the API Control Plane, an organization in `analyticsEnabledOrgs` sees the
   Insights embed (others see Coming Soon). Its self-hosted gateways' setup
   commands, on the Gateways page and in the Deploy page's setup drawer, carry the
-  environment's Moesif collector key and, when it is not the gateway default, the
-  `moesifIngestUrl` address (`src/moesifAnalytics.ts`).
+  environment's Moesif collector key (`src/moesifAnalytics.ts`).
 - The feature packages are siblings under `portals/cloud-plugins`, each a
   `file:` dependency of this package: `apip-cloud-ui-deploy`,
   `apip-cloud-ui-entitlements`, `apip-cloud-ui-gateways`,
