@@ -420,6 +420,8 @@ describe('SubscriptionPlansPage', () => {
     const message = 'The specified subscription plan could not be found.';
     server.use(
       collection(PLANS, plans),
+      // The deprecate dialog reads the plan's usage for its message.
+      planRead(plans.find((plan) => plan.id === 'bronze')!),
       failure('delete', `${PLANS}/bronze`, 404, 'SUBSCRIPTION_PLAN_NOT_FOUND', {
         message,
         record: requests,
