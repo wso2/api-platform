@@ -48,9 +48,12 @@ ap gateway subscription-plan create -f subscription-plan.json
 #   spec:
 #     planName: Bronze
 #     status: ACTIVE
-#     stopOnQuotaReach: true
-#     throttleLimitCount: 1000
-#     throttleLimitUnit: Min`
+#     conditions:
+#       - type: request-count
+#         params:
+#           limits:
+#             - { count: 1000, timeAmount: 1, timeUnit: MINUTE }
+#           onExceed: reject`
 )
 
 var createFilePath string
@@ -88,6 +91,10 @@ func runCreateCommand(cmd *cobra.Command) error {
 		return fmt.Errorf("invalid %s: spec.planName is required", kindSubscriptionPlan)
 	}
 
+	if err := checkConditionsAlone(cr.Spec); err != nil {
+		return err
+	}
+
 	data, err := json.Marshal(cr.Spec)
 	if err != nil {
 		return fmt.Errorf("failed to build subscription plan payload: %w", err)
@@ -98,15 +105,31 @@ func runCreateCommand(cmd *cobra.Command) error {
 		return err
 	}
 
+	// A gateway controller from before plan conditions would create the plan without them, so it
+	// is asked first when it can tell (it has plans to show).
+	if sendsConditions(cr.Spec) && supportsConditions(client, utils.GatewaySubscriptionPlansPath) == conditionsUnsupported {
+		return errUnsupportedBeforeSending()
+	}
 	resp, err := client.Post(utils.GatewaySubscriptionPlansPath, bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("failed to create subscription plan: %w", err)
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return fmt.Errorf("failed to create subscription plan: received status code %d", resp.StatusCode)
+		return utils.FormatHTTPError("create subscription plan", resp, "Gateway Controller")
+	}
+
+	body, err := readPlanResponse(resp)
+	if err != nil {
+		return err
+	}
+	if sendsConditions(cr.Spec) && conditionsIgnored(body) {
+		// The gateway couldn't be asked first. The plan was created a moment ago without its
+		// conditions, so nothing can be subscribed to it yet: it is deleted again.
+		return removeCreatedPlan(client, body)
 	}
 
 	fmt.Printf("Subscription plan %q created successfully.\n", cr.Metadata.Name)
-	return gateway.PrintJSONResponse(resp)
+	printPlanResponse(body)
+	return nil
 }
