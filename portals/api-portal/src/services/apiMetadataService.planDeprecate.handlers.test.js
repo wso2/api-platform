@@ -22,7 +22,7 @@
  * Deprecating a subscription plan (DELETE /subscription-plans/{planId}), against a real database.
  * Plans are never deleted: a deprecated plan is kept with its conditions, offers and subscriptions,
  * which keep working; it can't be edited, subscribed to or newly offered by an API, and one
- * subscription_plan.deleted event tells the Platform API, which deprecates it too. A database not
+ * subscription_plan.deprecated event tells the Platform API, which deprecates it too. A database not
  * upgraded yet (no subscription_plans.deprecated_at) reads every plan as current and refuses to
  * deprecate one with 503, until the column is added.
  *
@@ -98,6 +98,7 @@ const platformApi = (extra) => as({ ...extra, auth: { mode: 'shared-key', userId
 
 const db = new Database(DB_FILE);
 const count = (q, ...p) => db.prepare(q).get(...p).n;
+const deprecatedEvents = () => count("SELECT COUNT(*) AS n FROM events WHERE type = 'subscription_plan.deprecated'");
 const deletedEvents = () => count("SELECT COUNT(*) AS n FROM events WHERE type = 'subscription_plan.deleted'");
 const deprecate = (planId, req) => call(plans.deleteSubscriptionPlan, (req || as)({ params: { planId } }));
 // Reads the plan back; a mutation answers before its transaction commits, and this waits for it.
@@ -129,13 +130,14 @@ const UPGRADED_PROBE = `
     out.goldConditionRows = count("SELECT COUNT(*) AS n FROM subscription_plan_conditions WHERE plan_uuid = 'plan-gold'");
     out.goldSubs = db.prepare("SELECT uuid, plan_uuid, status FROM subscriptions WHERE plan_uuid = 'plan-gold' ORDER BY uuid").all();
     out.offeredByWeather = offeredBy('api-1');
+    out.deprecatedEventsAfterGold = deprecatedEvents();
     out.deletedEventsAfterGold = deletedEvents();
     out.lastEvent = db.prepare('SELECT type, aggregate_type, aggregate_uuid, payload FROM events ORDER BY rowid DESC LIMIT 1').get();
 
     // --- again: nothing changes ---------------------------------------------
     out.goldAgain = await deprecate('gold');
     out.deprecatedAtAfterAgain = db.prepare("SELECT deprecated_at FROM subscription_plans WHERE handle = 'gold'").get().deprecated_at;
-    out.deletedEventsAfterAgain = deletedEvents();
+    out.deprecatedEventsAfterAgain = deprecatedEvents();
     out.missing = await deprecate('no-such-plan');
 
     // --- listed after the current plans --------------------------------------
@@ -189,7 +191,7 @@ const UPGRADED_PROBE = `
     out.silverByPlatform = await deprecate('silver', platformApi);
     out.silverAfter = await getPlan('silver');
     out.undoEvents = count('SELECT COUNT(*) AS n FROM events') - eventsBeforeUndo;
-    out.deletedEventsAfterSilver = deletedEvents();
+    out.deprecatedEventsAfterSilver = deprecatedEvents();
     out.eventsTotal = count('SELECT COUNT(*) AS n FROM events') - eventsBefore;
 
     process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n');
@@ -204,7 +206,7 @@ const NOT_UPGRADED_PROBE = `
     out.list = await call(plans.listSubscriptionPlans, as());
     out.refused = await deprecate('gold');
     out.goldAfterRefusal = await getPlan('gold');
-    out.eventsAfterRefusal = deletedEvents();
+    out.eventsAfterRefusal = deprecatedEvents();
     out.subscribeSilver = await subscribe('user-9', 'silver');
     // What SQLite does at startup; the migration steps add the column on the other databases.
     out.added = await sqliteColumns.ensureColumns(portalDb);
@@ -310,10 +312,11 @@ test('a deprecated plan keeps its conditions, its subscriptions and the APIs tha
     assert.deepEqual(r.offeredByWeather, ['free', 'gold', 'silver']);
 });
 
-test('deprecating a plan publishes one subscription_plan.deleted event for the Platform API', () => {
+test('deprecating a plan publishes one subscription_plan.deprecated event and no deleted event', () => {
     const r = upgraded();
-    assert.equal(r.deletedEventsAfterGold, 1);
-    assert.equal(r.lastEvent.type, 'subscription_plan.deleted');
+    assert.equal(r.deprecatedEventsAfterGold, 1);
+    assert.equal(r.deletedEventsAfterGold, 0);
+    assert.equal(r.lastEvent.type, 'subscription_plan.deprecated');
     assert.equal(r.lastEvent.aggregate_type, 'subscription_plan');
     assert.equal(r.lastEvent.aggregate_uuid, 'plan-gold');
     assert.deepEqual(JSON.parse(r.lastEvent.payload), { handle: 'gold' });
@@ -323,7 +326,7 @@ test('deprecating a deprecated plan answers 204 and changes nothing', () => {
     const r = upgraded();
     assert.equal(r.goldAgain.status, 204);
     assert.equal(r.deprecatedAtAfterAgain, r.goldRow.deprecated_at);
-    assert.equal(r.deletedEventsAfterAgain, 1);
+    assert.equal(r.deprecatedEventsAfterAgain, 1);
 });
 
 test('deprecating a plan that does not exist answers 404', () => {
@@ -350,7 +353,7 @@ test('the Platform API\'s DELETE keeps a plan an API offers, as it is: 409 PLAN_
     assert.equal(r.silverByPlatform.status, 409);
     assert.equal(r.silverByPlatform.body.code, 'PLAN_IN_USE');
     assert.equal(r.silverAfter.body.deprecated, false);
-    assert.equal(r.deletedEventsAfterSilver, 1, 'only gold\'s deprecation was sent');
+    assert.equal(r.deprecatedEventsAfterSilver, 1, 'only gold\'s deprecation was sent');
 });
 
 // ---------------------------------------------------------------------------

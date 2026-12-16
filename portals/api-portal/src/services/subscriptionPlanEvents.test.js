@@ -166,8 +166,8 @@ test('a plan loaded with conditions sends them; one loaded without leaves them o
     assert.strictEqual('conditions' in events.buildPlanPayload({ handle: 'gold', display_name: 'Gold', limits }), false);
 });
 
-test('a deleted plan is sent with only its Platform API handle', async () => {
+test('a deprecated plan is sent with only its Platform API handle', async () => {
     const { events, calls } = load();
-    await events.publishPlanDeleted('org-1', { uuid: 'p3', handle: 'h', ref_id: 'silver' }, {});
-    assert.deepStrictEqual(calls.published.map((c) => [c.eventType, c.payload]), [['subscription_plan.deleted', { handle: 'silver' }]]);
+    await events.publishPlanDeprecated('org-1', { uuid: 'p3', handle: 'h', ref_id: 'silver' }, {});
+    assert.deepStrictEqual(calls.published.map((c) => [c.eventType, c.payload]), [['subscription_plan.deprecated', { handle: 'silver' }]]);
 });

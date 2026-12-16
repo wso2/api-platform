@@ -40,7 +40,7 @@ In [multi-organization mode](multi-organization.md#webhooks) one portal delivers
 | `application.deleted` | An application was deleted | — |
 | `subscription_plan.created` | An administrator created a subscription plan | — |
 | `subscription_plan.updated` | A subscription plan's name, description or limits changed | — |
-| `subscription_plan.deleted` | A subscription plan was deprecated (plans are never deleted) | — |
+| `subscription_plan.deprecated` | A subscription plan was deprecated (plans are never deleted) | — |
 | `meter.created` | An administrator created a meter | — |
 | `meter.updated` | A meter's name, description, type, event key or filter fields changed | — |
 | `meter.deleted` | A meter was deleted | — |
@@ -627,9 +627,11 @@ A paid plan is either a flat rate or usage based. Amounts are decimal strings in
 - Values are not checked against what the property holds. A filter that can't match the event field, such as text on a number field, counts nothing. Our gateway's API types are `RestApi`, `WebSubApi`, `LlmProvider`, `LlmProxy`, `Mcp` and `Agent`, and an MCP method is a JSON-RPC method such as `tools/call`.
 - `pricing_model` is `PER_UNIT`, `VOLUME` or `GRADUATED`. `PER_UNIT` charges `unit_amount` per `unit_quantity` units. The tiered models carry `tiers` as `[{ "up_to", "unit_amount", "flat_amount" }]`, with `up_to` null on the last tier; `VOLUME` prices all the units at the tier their total falls in, and `GRADUATED` prices the units in each tier at that tier's price.
 
-### `subscription_plan.deleted`
+### `subscription_plan.deprecated`
 
-Fired when a subscription plan is deprecated (`DELETE /subscription-plans/{planId}`): the plan is kept for its subscriptions and no longer offered for new ones. The event keeps its name for the Platform API, which deprecates the plan on it. `data` carries only `handle`.
+Fired when a subscription plan is deprecated (`DELETE /subscription-plans/{planId}`): the plan is kept for its subscriptions and no longer offered for new ones. The Platform API deprecates the plan too. `data` carries only `handle`.
+
+Plans are never deleted, so the portal doesn't send `subscription_plan.deleted`, and the webhook settings page doesn't offer it. A subscriber that selected `subscription_plan.deleted` earlier also receives `subscription_plan.deprecated`, and its edit form shows **Deprecated** ticked, so saving it keeps the deprecations. One that subscribes to `subscription_plan.*` or to all events receives them already.
 
 ### `meter.created` / `meter.updated`
 

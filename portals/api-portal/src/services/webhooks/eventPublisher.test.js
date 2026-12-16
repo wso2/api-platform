@@ -112,3 +112,11 @@ test('secret field values are stored sealed at rest, never plaintext and never u
     }]);
     assert.ok(!JSON.stringify(calls.stored).includes('secret-s1'), 'the subscriber secret must not seal stored values');
 });
+
+test('plans are reported as deprecated; the deleted plan event stays valid but is not offered', () => {
+    const { VALID_EVENT_TYPES, HIDDEN_EVENT_TYPES } = loadPublisher({ subscribers: [], unreadable: [] }).publisher;
+    assert.ok(VALID_EVENT_TYPES.has('subscription_plan.deprecated'));
+    assert.ok(VALID_EVENT_TYPES.has('subscription_plan.deleted'));
+    assert.deepStrictEqual([...HIDDEN_EVENT_TYPES], ['subscription_plan.deleted']);
+    for (const type of HIDDEN_EVENT_TYPES) assert.ok(VALID_EVENT_TYPES.has(type), type);
+});

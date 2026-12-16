@@ -808,9 +808,9 @@ test('every successful change leaves exactly one event, in order; refused ones l
         'subscription_plan.updated',
         'subscription_plan.updated',
         'subscription_plan.updated',
-        // Deprecating a plan is sent as subscription_plan.deleted; the Platform API deprecates it too.
-        'subscription_plan.deleted',
-        'subscription_plan.deleted',
+        // Deprecating a plan is sent as subscription_plan.deprecated; the Platform API deprecates it too.
+        'subscription_plan.deprecated',
+        'subscription_plan.deprecated',
         'meter.created',
         'meter.deleted',
     ]);
@@ -917,7 +917,7 @@ test('a plan\'s created event carries its pricing, naming each price\'s meter by
         assert.deepEqual(e.payload.pricing, createdPricing.get(e.payload.handle), e.payload.handle);
     }
     assert.ok(updates.some((e) => e.payload.pricing), 'a paid plan was updated');
-    assert.deepEqual(events.find((e) => e.type === 'subscription_plan.deleted').payload, { handle: 'gold' });
+    assert.deepEqual(events.find((e) => e.type === 'subscription_plan.deprecated').payload, { handle: 'gold' });
 });
 
 // ---------------------------------------------------------------------------
