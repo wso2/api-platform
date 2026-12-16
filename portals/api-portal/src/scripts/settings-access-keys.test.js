@@ -114,10 +114,12 @@ function openPanel({ groups = [], limit = 10, answer = () => ({ status: 500, bod
         querySelector: () => description,
         querySelectorAll: (selector) => (selector.includes('.cfg-access-key-row') ? groups.map(() => new FakeEl('tr')) : []),
         addEventListener: () => {},
+        execCommand: () => page.legacyCopyWorks,
     };
+    page.legacyCopyWorks = true;
     global.fetch = async (path, { method, body }) => {
         page.requests.push({ method, path, body: body && JSON.parse(body) });
-        const { status, body: answered } = answer(method, path);
+        const { status, body: answered } = await answer(method, path);
         const res = {
             status, ok: status >= 200 && status < 300, statusText: String(status),
             json: async () => answered, clone: () => res,
@@ -261,4 +263,62 @@ test('a name is written as text, never as markup', async () => {
 
     assert.equal(page.el('cfg-access-key-detail-title').textContent, name);
     assert.equal(page.el('cfg-access-key-detail-title').innerHTML, undefined);
+});
+
+test('Copied is shown only when the key was copied', async () => {
+    const page = openPanel({ answer: () => ({ status: 201, body: { ...GROUP, key: OLD_KEY, keyId: 'key-1' } }) });
+    const label = new FakeEl('span');
+    label.textContent = 'Copy';
+    page.el('cfg-access-key-copy').querySelector = () => label;
+    page.el('access-key-name').value = 'AI Control Plane';
+    await page.el('cfg-access-key-modal-save').click();
+
+    page.legacyCopyWorks = false;
+    await page.el('cfg-access-key-copy').click();
+    assert.equal(label.textContent, 'Copy');
+
+    page.legacyCopyWorks = true;
+    await page.el('cfg-access-key-copy').click();
+    assert.equal(label.textContent, 'Copied');
+});
+
+test('an older read of a key that answers last does not replace a newer one', async () => {
+    const pending = [];
+    const page = openPanel({
+        groups: [GROUP],
+        answer: (method) => (method === 'GET' ? new Promise((resolve) => pending.push(resolve)) : { status: 204, body: null }),
+    });
+    await page.openKey('group-1');
+    await page.el('cfg-access-key-detail-done').click();
+    await page.openKey('group-1');
+    assert.equal(pending.length, 2);
+
+    const used = { ...GROUP, keys: [{ ...GROUP.keys[0], lastUsedAt: '2026-12-16T10:00:00Z' }] };
+    pending[1]({ status: 200, body: used });
+    await settle(); await settle();
+    pending[0]({ status: 200, body: GROUP });
+    await settle(); await settle();
+
+    const times = page.el('cfg-access-key-detail-keys').find('time').map((t) => t.getAttribute('datetime'));
+    assert.deepEqual(times, ['2026-12-01T10:00:00Z', '2026-12-16T10:00:00Z']);
+});
+
+test('a rotation answered without its key list still shows the new key, then reads the list', async () => {
+    const page = openPanel({
+        groups: [GROUP],
+        answer: portalWith({ status: 201, body: { id: 'group-1', key: NEW_KEY, keyId: 'key-2' } }),
+    });
+    await page.openKey('group-1');
+    const before = page.requests.filter((r) => r.method === 'GET').length;
+    await page.el('cfg-access-key-detail-rotate').click();
+
+    assert.equal(page.el('access-key-rotated-value').value, NEW_KEY);
+    assert.equal(page.el('cfg-access-key-detail-issued').style.display, '');
+    assert.equal(page.requests.filter((r) => r.method === 'GET').length, before + 1);
+});
+
+test('each key row carries its id', async () => {
+    const page = openPanel({ groups: [GROUP], answer: portalWith(ROTATED) });
+    await page.openKey('group-1');
+    assert.deepEqual(page.el('cfg-access-key-detail-keys').find('tr').map((r) => r.dataset.keyId), ['key-1']);
 });

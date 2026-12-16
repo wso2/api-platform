@@ -21,7 +21,11 @@ All endpoints are on the API Portal's REST API, base path `/api-portal/api/v0.9`
 | Authentication | OAuth2 bearer token, or an administrator's browser session (a changing request then needs the `X-CSRF-Token` header). A shared key is always refused with 403. |
 | Tenant scoping | The organization the portal resolved for the signed-in caller. No path or body field selects it. |
 
-Every error has the body `{"status": "error", "code": "...", "message": "...", "errors": []}`, except that an error raised before the endpoint runs (401, a scope 403) has no `status`.
+Every error has the body `{"status": "error", "code": "...", "message": "...", "errors": []}`, with these exceptions, which come from the portal's shared middleware:
+
+* An error raised before the endpoint runs (401, a scope 403) has no `status`.
+* A missing or wrong `X-CSRF-Token` answers 403 with only `description` and `message`.
+* A request the OpenAPI validation refuses answers 400 with a numeric `code`, `message` and `errors`, and no `status`.
 
 # 2. Create a Portal Access Key
 
@@ -69,6 +73,8 @@ POST /api-portal/api/v0.9/portal-access-keys
 ```
 
 `key` is the raw key. It is returned only here.
+
+If the key was made but the portal couldn't read the Portal Access Key back, the answer is still `201`, with only `id`, `displayName`, `key` and `keyId`. The key works: keep it, and read the Portal Access Key again for the rest. Rotate (§5) does the same.
 
 **Error responses**
 
@@ -156,6 +162,8 @@ POST /api-portal/api/v0.9/portal-access-keys/{portalAccessKeyId}/rotate
 **Response** — `201 Created`, with `Location` naming the Portal Access Key, because a single key has no URL of its own
 
 The body of §2, with the new key in `key` and its id in `keyId`.
+
+If the key was made but the portal couldn't read the Portal Access Key back, the answer is still `201`, with only `id`, `key` and `keyId` (see §2).
 
 **Error responses**
 

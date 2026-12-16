@@ -133,13 +133,12 @@ func (s *Steps) publishWithAccessKey(ctx context.Context, portal, key, header, v
 	if err != nil {
 		return err
 	}
-	return tcontext.Set(ctx, httpx.ResponseKey, response)
+	return s.portalFunnel().Publish(ctx, response)
 }
 
 // sendWithSharedKey issues one request authenticated with a shared key and publishes its
 // response.
 func (s *Steps) sendWithSharedKey(ctx context.Context, method, path, portal, key string) error {
-	tcontext.Remove(ctx, httpx.ResponseKey)
 	path, err := stepscommon.Expand(ctx, path)
 	if err != nil {
 		return err
@@ -152,14 +151,13 @@ func (s *Steps) sendWithSharedKey(ctx context.Context, method, path, portal, key
 	if err != nil {
 		return err
 	}
-	response, err := s.client.Do(ctx, httpx.Request{
+	if _, err := s.portalFunnel().Send(ctx, httpx.Request{
 		Method: strings.ToUpper(method), URL: s.portalRequestURL(base, path),
 		Headers: map[string]string{"Authorization": "SharedKey " + key},
-	}, 0, 0)
-	if err != nil {
+	}); err != nil {
 		return fmt.Errorf("API Portal %s %s with a shared key: %w", method, path, err)
 	}
-	return tcontext.Set(ctx, httpx.ResponseKey, response)
+	return nil
 }
 
 // hashAccessKey is the form the portal stores a Portal Access Key in.

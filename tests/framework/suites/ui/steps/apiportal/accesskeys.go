@@ -52,6 +52,9 @@ const (
 	keyAccessKeyName   = "uiAPIPortalAccessKeyName"
 	keyAccessKeyFirst  = "uiAPIPortalAccessKeyFirst"
 	keyAccessKeySecond = "uiAPIPortalAccessKeySecond"
+	// The ids of those two keys: two keys may end in the same four characters.
+	keyAccessKeyFirstID  = "uiAPIPortalAccessKeyFirstID"
+	keyAccessKeySecondID = "uiAPIPortalAccessKeySecondID"
 )
 
 // rawAccessKey is the form of a key the portal shows once.
@@ -74,10 +77,25 @@ func accessKeyRow(page playwright.Page, id string) playwright.Locator {
 	return page.Locator("#cfg-access-key-row-" + id)
 }
 
-// accessKeyCell finds the dialog's row of the raw key, which the portal names by its last four
-// characters.
-func accessKeyCell(page playwright.Page, raw string) playwright.Locator {
-	return page.Locator("#cfg-access-key-detail-keys tr").Filter(playwright.LocatorFilterOptions{HasText: "••••" + raw[len(raw)-4:]})
+// accessKeyCell finds the dialog's row of a key by its id. The row shows only the key's last four
+// characters, which two keys may share.
+func accessKeyCell(page playwright.Page, keyID string) playwright.Locator {
+	return page.Locator(fmt.Sprintf(`#cfg-access-key-detail-keys tr[data-key-id=%q]`, keyID))
+}
+
+// issuedKey returns the id of the Portal Access Key and of the key a create or rotate response
+// names.
+func issuedKey(response playwright.Response) (string, string, error) {
+	body, err := response.Body()
+	if err != nil {
+		return "", "", fmt.Errorf("reading the %s response: %w", response.Request().Method(), err)
+	}
+	id, err := createdID(body, "id")
+	if err != nil {
+		return "", "", err
+	}
+	keyID, err := createdID(body, "keyId")
+	return id, keyID, err
 }
 
 // reloads runs a click that makes the page reload, and waits for the new page.
@@ -87,6 +105,23 @@ func reloads(page playwright.Page, selector string) error {
 		return fmt.Errorf("clicking %s: %w", selector, err)
 	}
 	return nil
+}
+
+// registerAccessKeyByName registers a Portal Access Key by its display name before the request that
+// creates it, so it is cleaned up even if its id never arrives. forgetName drops that record once
+// the key is registered by id, or the portal made no key.
+func (u *Steps) registerAccessKeyByName(ctx context.Context, name string) (forgetName func() error, err error) {
+	if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalAccessKeyByName, ID: name, Actor: u.topo.Admin.Username}); err != nil {
+		return nil, fmt.Errorf("registering Portal Access Key %q for cleanup: %w", name, err)
+	}
+	return func() error {
+		registry, err := cleanup.Of(ctx)
+		if err != nil {
+			return err
+		}
+		registry.Deregister(KindAPIPortalAccessKeyByName, name)
+		return nil
+	}, nil
 }
 
 // registerAccessKey registers a Portal Access Key for deletion at cleanup. If it cannot, it deletes
@@ -131,13 +166,28 @@ func shownKey(page playwright.Page, selector string) (string, error) {
 	return raw, nil
 }
 
-// copyKey clicks a Copy button and checks that it says the key was copied.
-func (u *Steps) copyKey(page playwright.Page, selector string) error {
+// copyKey clicks a Copy button, checks that it says the key was copied, and that the clipboard
+// holds the key the dialog shows.
+func (u *Steps) copyKey(page playwright.Page, selector, raw string) error {
+	if err := page.Context().GrantPermissions([]string{"clipboard-read", "clipboard-write"}); err != nil {
+		return fmt.Errorf("allowing the clipboard: %w", err)
+	}
 	button := page.Locator(selector)
 	if err := button.Click(); err != nil {
 		return fmt.Errorf("copying the key: %w", err)
 	}
-	return u.expect.Locator(button).ToContainText("Copied")
+	if err := u.expect.Locator(button).ToContainText("Copied"); err != nil {
+		return err
+	}
+	copied, err := page.Evaluate(`() => navigator.clipboard.readText()`)
+	if err != nil {
+		return fmt.Errorf("reading the clipboard: %w", err)
+	}
+	// The key is a secret: a mismatch is reported without it.
+	if copied != raw {
+		return errors.New("the clipboard does not hold the key the dialog shows")
+	}
+	return nil
 }
 
 // createAccessKey creates a Portal Access Key in the panel, copies its key, and checks that the key
@@ -160,22 +210,25 @@ func (u *Steps) createAccessKey(ctx context.Context) error {
 		return err
 	}
 	// Registered by name before the click, and by id once the portal has answered.
-	if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalAccessKeyByName, ID: name, Actor: u.topo.Admin.Username}); err != nil {
-		return fmt.Errorf("registering Portal Access Key %q for cleanup: %w", name, err)
+	forgetName, err := u.registerAccessKeyByName(ctx, name)
+	if err != nil {
+		return err
 	}
-	id, err := createdBy(page, http.MethodPost, portalPath(accessKeysPath), "id",
+	response, err := awaitCreate(page, http.MethodPost, portalPath(accessKeysPath),
 		func() error { return page.Locator("#cfg-access-key-modal-save").Click() })
+	if err != nil {
+		return err
+	}
+	id, keyID, err := issuedKey(response)
 	if err != nil {
 		return err
 	}
 	if err := u.registerAccessKey(ctx, page, id); err != nil {
 		return err
 	}
-	registry, err := cleanup.Of(ctx)
-	if err != nil {
+	if err := forgetName(); err != nil {
 		return err
 	}
-	registry.Deregister(KindAPIPortalAccessKeyByName, name)
 
 	if err := u.expect.Locator(page.Locator("#access-key-created-name")).ToHaveText(name); err != nil {
 		return err
@@ -184,7 +237,7 @@ func (u *Steps) createAccessKey(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := u.copyKey(page, "#cfg-access-key-copy"); err != nil {
+	if err := u.copyKey(page, "#cfg-access-key-copy", raw); err != nil {
 		return err
 	}
 	if err := u.expectAccessKeyStatus(page, raw, http.StatusOK); err != nil {
@@ -199,7 +252,7 @@ func (u *Steps) createAccessKey(ctx context.Context) error {
 	if err := keyIsNotInPage(page, raw); err != nil {
 		return err
 	}
-	for key, value := range map[string]string{keyAccessKey: id, keyAccessKeyName: name, keyAccessKeyFirst: raw} {
+	for key, value := range map[string]string{keyAccessKey: id, keyAccessKeyName: name, keyAccessKeyFirst: raw, keyAccessKeyFirstID: keyID} {
 		if err := tcontext.Set(ctx, key, value); err != nil {
 			return err
 		}
@@ -242,7 +295,7 @@ func (u *Steps) openAccessKey(ctx context.Context) (playwright.Page, error) {
 
 // onlyAccessKeyStays checks that the dialog lists the one key with its Remove button off.
 func (u *Steps) onlyAccessKeyStays(ctx context.Context) error {
-	first, err := contextString(ctx, keyAccessKeyFirst)
+	firstID, err := contextString(ctx, keyAccessKeyFirstID)
 	if err != nil {
 		return err
 	}
@@ -253,7 +306,7 @@ func (u *Steps) onlyAccessKeyStays(ctx context.Context) error {
 	if err := u.expect.Locator(page.Locator("#cfg-access-key-detail-keys tr")).ToHaveCount(1); err != nil {
 		return err
 	}
-	return u.expect.Locator(accessKeyCell(page, first).Locator("button")).ToBeDisabled()
+	return u.expect.Locator(accessKeyCell(page, firstID).Locator("button")).ToBeDisabled()
 }
 
 // rotateAccessKey rotates the key in its dialog. The new key is shown until the dialog is closed,
@@ -263,12 +316,26 @@ func (u *Steps) rotateAccessKey(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	firstID, err := contextString(ctx, keyAccessKeyFirstID)
+	if err != nil {
+		return err
+	}
+	id, err := contextString(ctx, keyAccessKey)
+	if err != nil {
+		return err
+	}
 	page, err := u.openAccessKey(ctx)
 	if err != nil {
 		return err
 	}
-	if err := page.Locator("#cfg-access-key-detail-rotate").Click(); err != nil {
+	response, err := awaitCreate(page, http.MethodPost, portalPath(accessKeysPath+"/"+regexp.QuoteMeta(id)+"/rotate"),
+		func() error { return page.Locator("#cfg-access-key-detail-rotate").Click() })
+	if err != nil {
 		return fmt.Errorf("rotating the Portal Access Key: %w", err)
+	}
+	_, secondID, err := issuedKey(response)
+	if err != nil {
+		return err
 	}
 	if err := u.expect.Locator(page.Locator("#cfg-access-key-detail-issued")).ToBeVisible(); err != nil {
 		return err
@@ -280,7 +347,7 @@ func (u *Steps) rotateAccessKey(ctx context.Context) error {
 	if second == first {
 		return errors.New("rotating the Portal Access Key showed the old key")
 	}
-	if err := u.copyKey(page, "#cfg-access-key-rotated-copy"); err != nil {
+	if err := u.copyKey(page, "#cfg-access-key-rotated-copy", second); err != nil {
 		return err
 	}
 	// The bottom left corner of the backdrop: the page's header covers the top.
@@ -297,8 +364,8 @@ func (u *Steps) rotateAccessKey(ctx context.Context) error {
 	if err := u.expect.Locator(page.Locator("#cfg-access-key-detail-keys tr")).ToHaveCount(2); err != nil {
 		return err
 	}
-	for _, raw := range []string{first, second} {
-		if err := u.expect.Locator(accessKeyCell(page, raw)).ToHaveCount(1); err != nil {
+	for raw, keyID := range map[string]string{first: firstID, second: secondID} {
+		if err := u.expect.Locator(accessKeyCell(page, keyID)).ToHaveCount(1); err != nil {
 			return err
 		}
 		if err := u.expectAccessKeyStatus(page, raw, http.StatusOK); err != nil {
@@ -314,6 +381,9 @@ func (u *Steps) rotateAccessKey(ctx context.Context) error {
 	if err := keyIsNotInPage(page, second); err != nil {
 		return err
 	}
+	if err := tcontext.Set(ctx, keyAccessKeySecondID, secondID); err != nil {
+		return err
+	}
 	return tcontext.Set(ctx, keyAccessKeySecond, second)
 }
 
@@ -327,11 +397,19 @@ func (u *Steps) removeOldAccessKey(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	firstID, err := contextString(ctx, keyAccessKeyFirstID)
+	if err != nil {
+		return err
+	}
+	secondID, err := contextString(ctx, keyAccessKeySecondID)
+	if err != nil {
+		return err
+	}
 	page, err := u.openAccessKey(ctx)
 	if err != nil {
 		return err
 	}
-	if err := accessKeyCell(page, first).Locator("button").Click(); err != nil {
+	if err := accessKeyCell(page, firstID).Locator("button").Click(); err != nil {
 		return fmt.Errorf("removing the old key: %w", err)
 	}
 	if err := u.expect.Locator(page.Locator("#cfg-rem-access-key-hint-txt")).ToHaveText("••••" + first[len(first)-4:]); err != nil {
@@ -343,7 +421,7 @@ func (u *Steps) removeOldAccessKey(ctx context.Context) error {
 	if err := u.expect.Locator(page.Locator("#cfg-access-key-detail-keys tr")).ToHaveCount(1); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(accessKeyCell(page, second)).ToHaveCount(1); err != nil {
+	if err := u.expect.Locator(accessKeyCell(page, secondID)).ToHaveCount(1); err != nil {
 		return err
 	}
 	if err := u.expectAccessKeyStatus(page, first, http.StatusUnauthorized); err != nil {
@@ -433,6 +511,10 @@ func (u *Steps) fillAccessKeys(ctx context.Context) error {
 	}
 	for i := existing; i < accessKeysPerOrganization; i++ {
 		name := fmt.Sprintf("IT Access Key %s %d", suffix, i)
+		forgetName, err := u.registerAccessKeyByName(ctx, name)
+		if err != nil {
+			return err
+		}
 		status, body, err := u.portalCall(page, http.MethodPost, accessKeysPath, map[string]string{"displayName": name})
 		if err != nil {
 			return err
@@ -447,6 +529,9 @@ func (u *Steps) fillAccessKeys(ctx context.Context) error {
 			return fmt.Errorf("decoding the created Portal Access Key: %w", err)
 		}
 		if err := u.registerAccessKey(ctx, page, created.ID); err != nil {
+			return err
+		}
+		if err := forgetName(); err != nil {
 			return err
 		}
 		if err := tcontext.Set(ctx, keyAccessKey, created.ID); err != nil {
@@ -475,13 +560,32 @@ func (u *Steps) createAccessKeyIsOff(ctx context.Context) error {
 	if err := u.expect.Locator(page.Locator("#cfg-access-keys .cfg-panel-desc")).ToContainText("has reached the limit"); err != nil {
 		return err
 	}
-	status, body, err := u.portalCall(page, http.MethodPost, accessKeysPath, map[string]string{"displayName": "IT one too many"})
+	suffix, err := unique.Unique(ctx, "access-key-past-limit")
+	if err != nil {
+		return err
+	}
+	name := "IT Access Key " + suffix
+	forgetName, err := u.registerAccessKeyByName(ctx, name)
+	if err != nil {
+		return err
+	}
+	status, body, err := u.portalCall(page, http.MethodPost, accessKeysPath, map[string]string{"displayName": name})
 	if err != nil {
 		return err
 	}
 	if status == http.StatusCreated {
 		id, idErr := createdID([]byte(body), "id")
-		return errors.Join(errors.New("the portal created a Portal Access Key past the limit"), idErr, u.registerAccessKey(ctx, page, id))
+		if idErr != nil {
+			return errors.Join(errors.New("the portal created a Portal Access Key past the limit"), idErr)
+		}
+		regErr := u.registerAccessKey(ctx, page, id)
+		if regErr == nil {
+			regErr = forgetName()
+		}
+		return errors.Join(errors.New("the portal created a Portal Access Key past the limit"), regErr)
+	}
+	if err := forgetName(); err != nil {
+		return err
 	}
 	if status != http.StatusConflict {
 		return fmt.Errorf("creating a Portal Access Key past the limit: status %d, want 409", status)

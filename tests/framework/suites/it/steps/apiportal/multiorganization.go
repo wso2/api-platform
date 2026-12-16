@@ -243,11 +243,10 @@ func (s *Steps) tokenRequest(ctx context.Context, method, path, portal, tokenKey
 	if err != nil {
 		return err
 	}
-	response, err := s.client.Do(ctx, request, 0, 0)
-	if err != nil {
+	if _, err := s.portalFunnel().Send(ctx, request); err != nil {
 		return fmt.Errorf("API Portal %s %s: %w", method, path, err)
 	}
-	return tcontext.Set(ctx, httpx.ResponseKey, response)
+	return nil
 }
 
 func (s *Steps) bearerRequest(ctx context.Context, method, path, portal, tokenKey string, body []byte) (httpx.Request, error) {

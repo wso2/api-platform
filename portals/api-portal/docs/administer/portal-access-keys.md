@@ -69,8 +69,9 @@ An organization can have up to 10 Portal Access Keys (groups).
 What the instance key can do: a Portal Access Key authenticates with the same role,
 `platform-api-system` in `role-to-scope-mapping.yaml`. That is publishing APIs and MCP servers and
 their content, subscription plans and meters, and webhook subscribers. A key can't create, list or
-delete Portal Access Keys (refused even when `auth.authorization.enabled` is false), or do anything
-else an admin does.
+delete Portal Access Keys, even when `auth.authorization.enabled` is false. It can't do anything
+else an admin does either, as long as authorization is on: with `auth.authorization.enabled = false`
+scopes aren't checked, so a key can reach the other admin operations of its organization.
 
 These rights cover the whole organization, not only what this key created: a key can change or
 remove listings and webhook subscribers that another control plane, or an admin, made in the same

@@ -27,6 +27,7 @@ Feature: API Portal access keys for control planes
   Scenario: A control plane publishes with a Portal Access Key that is rotated, removed and deleted
     # The key is returned once, when it is created
     Given I generate a unique resource name from "keys" and store it as "org"
+    And the API Portal "api-portal-multi-organization" organization with IDP reference "${CTX:org}" is removed after the scenario
     And I mint an API Portal IDP token stored as "admin" with claims:
       | sub      | kim |
       | org_id   | ${CTX:org} |
@@ -106,7 +107,9 @@ Feature: API Portal access keys for control planes
   @APIP-057 @type:security
   Scenario: A Portal Access Key acts only in its organization, and only an administrator manages keys
     Given I generate a unique resource name from "keys-a" and store it as "orgA"
+    And the API Portal "api-portal-multi-organization" organization with IDP reference "${CTX:orgA}" is removed after the scenario
     And I generate a unique resource name from "keys-b" and store it as "orgB"
+    And the API Portal "api-portal-multi-organization" organization with IDP reference "${CTX:orgB}" is removed after the scenario
     And I mint an API Portal IDP token stored as "adminA" with claims:
       | sub      | ann |
       | org_id   | ${CTX:orgA} |

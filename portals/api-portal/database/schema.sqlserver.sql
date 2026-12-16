@@ -903,8 +903,6 @@ CREATE TABLE dbo.portal_access_key_groups (
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_portal_access_key_group_org' AND object_id = OBJECT_ID(N'dbo.portal_access_key_groups'))
-CREATE INDEX idx_portal_access_key_group_org ON dbo.portal_access_key_groups(portal_id, org_uuid);
 IF OBJECT_ID(N'dbo.portal_access_keys', N'U') IS NULL
 CREATE TABLE dbo.portal_access_keys (
     uuid VARCHAR(40) NOT NULL,
@@ -918,6 +916,8 @@ CREATE TABLE dbo.portal_access_keys (
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, group_uuid) REFERENCES portal_access_key_groups(portal_id, uuid) ON DELETE CASCADE
 );
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_portal_access_key_group_org' AND object_id = OBJECT_ID(N'dbo.portal_access_key_groups'))
+CREATE INDEX idx_portal_access_key_group_org ON dbo.portal_access_key_groups(portal_id, org_uuid);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_portal_access_key_hash' AND object_id = OBJECT_ID(N'dbo.portal_access_keys'))
 CREATE UNIQUE INDEX uq_portal_access_key_hash ON dbo.portal_access_keys(portal_id, key_hash);
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_portal_access_key_group' AND object_id = OBJECT_ID(N'dbo.portal_access_keys'))

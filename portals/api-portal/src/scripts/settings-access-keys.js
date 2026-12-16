@@ -84,11 +84,17 @@
       var input = el(inputId);
       var label = this.querySelector('span');
       function copied() { label.textContent = 'Copied'; setTimeout(function () { label.textContent = 'Copy'; }, 1600); }
-      try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          navigator.clipboard.writeText(input.value).then(copied, function () { input.select(); document.execCommand('copy'); copied(); });
-        } else { input.select(); document.execCommand('copy'); copied(); }
-      } catch (e) { input.select(); }
+      /* The older copy reports failure by returning false: say "Copied" only when it worked, and
+         otherwise leave the key selected for the admin to copy. */
+      function legacyCopy() {
+        input.select();
+        var ok;
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+        if (ok) copied();
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(input.value).then(copied, legacyCopy);
+      } else { legacyCopy(); }
     });
   }
   bindCopy('cfg-access-key-copy', 'access-key-value');
@@ -211,6 +217,9 @@
   var issued = null;
   /* Counts changes made here: a read started before one is out of date. */
   var changes = 0;
+  /* Counts reads of a key: only the latest one's answer is shown, so an older read that answers
+     later can't put back an older Last used. */
+  var reads = 0;
   function dropKey(groupId, keyId) {
     changes++;
     if (issued && issued.id === keyId) issued = null;
@@ -260,11 +269,13 @@
     if (!group) return;
     renderDetail(group);
     var started = changes;
+    var read = ++reads;
     api('GET', '/' + encodeURIComponent(id)).then(function (res) {
+      if (read !== reads) return null;
       if (res.status === 404) { reloadPanel(); return null; } // deleted elsewhere
       return res.ok ? res.json() : null;
     }).then(function (fresh) {
-      if (!fresh || !fresh.keys || started !== changes) return;
+      if (!fresh || !fresh.keys || started !== changes || read !== reads) return;
       fresh.lastUsedAt = fresh.keys.map(function (k) { return k.lastUsedAt; }).filter(Boolean).sort().pop() || null;
       groups = groups.map(function (g) { return g.id === id ? fresh : g; });
       var open = el('cfg-access-key-detail-modal').style.display === 'flex';
@@ -282,6 +293,7 @@
     var several = current.keys.length > 1;
     current.keys.forEach(function (k) {
       var tr = document.createElement('tr');
+      tr.dataset.keyId = k.id;
       tr.appendChild(cell('••••' + k.keyHint, { mono: true }));
       tr.appendChild(cell(k.createdBy || 'unknown'));
       tr.appendChild(timeCell(k.createdAt));
@@ -359,10 +371,14 @@
     if (!body) { openDetail(target.id); return; } // it may have changed elsewhere: read it again
     changes++;
     issued = { group: target.id, id: body.keyId, key: body.key };
-    var rotated = Object.assign({}, target, { keys: body.keys });
+    /* The key is made even if the portal couldn't read the key list back: show the new key with
+       the list as it was, then read the list again. */
+    var complete = Array.isArray(body.keys);
+    var rotated = complete ? Object.assign({}, target, { keys: body.keys }) : target;
     groups = groups.map(function (g) { return g.id === target.id ? rotated : g; });
     renderDetail(rotated);
     el('access-key-rotated-value').select();
+    if (!complete) openDetail(target.id);
   });
 
   /* ── rows: Delete on the row; anywhere else on it (or its name) opens its dialog ── */

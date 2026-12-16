@@ -803,7 +803,6 @@ CREATE TABLE IF NOT EXISTS portal_access_key_groups (
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
-CREATE INDEX IF NOT EXISTS idx_portal_access_key_group_org ON portal_access_key_groups(portal_id, org_uuid);
 CREATE TABLE IF NOT EXISTS portal_access_keys (
     uuid VARCHAR(40) NOT NULL,
     group_uuid VARCHAR(40) NOT NULL,
@@ -816,6 +815,7 @@ CREATE TABLE IF NOT EXISTS portal_access_keys (
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, group_uuid) REFERENCES portal_access_key_groups(portal_id, uuid) ON DELETE CASCADE
 );
+CREATE INDEX IF NOT EXISTS idx_portal_access_key_group_org ON portal_access_key_groups(portal_id, org_uuid);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_portal_access_key_hash ON portal_access_keys(portal_id, key_hash);
 CREATE INDEX IF NOT EXISTS idx_portal_access_key_group ON portal_access_keys(portal_id, group_uuid);
 
