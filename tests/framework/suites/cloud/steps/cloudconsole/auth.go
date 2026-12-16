@@ -98,6 +98,10 @@ func (s *Steps) sendAuthenticatedRequest(ctx context.Context, method, path strin
 	if err != nil {
 		return err
 	}
+	// A path may name a value an earlier step stored, such as /projects/${CTX:cloudPlatformProject}.
+	if path, err = expandCloudValue(ctx, path); err != nil {
+		return err
+	}
 	_, err = s.sendAndPublish(ctx, method, path, headers)
 	return err
 }

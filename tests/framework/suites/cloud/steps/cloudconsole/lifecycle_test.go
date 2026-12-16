@@ -14650,6 +14650,155 @@ func TestReadPortalUntilReportedKeepsTheErrorThatStoppedIt(t *testing.T) {
 	require.ErrorContains(t, err, "the answer before it")
 }
 
+func TestPlatformProjectOf(t *testing.T) {
+	project, err := platformProjectOf(" development ")
+	require.NoError(t, err)
+	require.Equal(t, "api-portal-development", project)
+	for _, environment := range []string{"", "   "} {
+		_, err := platformProjectOf(environment)
+		require.ErrorContains(t, err, "no login environment")
+	}
+}
+
+func TestCheckListed(t *testing.T) {
+	items := []map[string]any{{"id": "apip-test-project-2"}, {"id": "p-1", "name": "release"}, {"name": 7}}
+	require.NoError(t, checkListed("project list", "apip-test-project-2", true, items), "matched by id")
+	require.NoError(t, checkListed("pipeline list", "release", true, items), "matched by name")
+	require.NoError(t, checkListed("project list", "api-portal-development", false, items))
+	require.ErrorContains(t, checkListed("project list", "api-portal-development", true, items), "does not include")
+	require.ErrorContains(t, checkListed("project list", "release", false, items), "should leave out")
+	require.NoError(t, checkListed("project list", "x", false, nil), "an empty listing names nothing")
+	require.ErrorContains(t, checkListed("project list", "x", true, nil), "among the 0 items")
+}
+
+func TestFindPortalPlatformProject(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	environment := "development"
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, http.MethodGet, r.Method)
+		require.Equal(t, "/managed-api-portals/portal-1", r.URL.Path)
+		writeJSON(w, http.StatusOK, map[string]string{"id": "portal-1", "loginEnvironment": environment})
+	})
+	require.ErrorContains(t, steps.findPortalPlatformProject(ctx), "no managed API Portal")
+	local.Set(keyAPIPortalID, "portal-1")
+	require.NoError(t, steps.findPortalPlatformProject(ctx))
+	project, err := requiredValue(ctx, keyPlatformProject)
+	require.NoError(t, err)
+	require.Equal(t, "api-portal-development", project)
+
+	environment = ""
+	require.ErrorContains(t, steps.findPortalPlatformProject(ctx), "no login environment")
+}
+
+func TestAssertListedForProjectReadsEveryPage(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	page := func(w http.ResponseWriter, r *http.Request, all []map[string]any) {
+		offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		end := min(offset+2, len(all))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"count": end - offset, "list": all[offset:end],
+			"pagination": map[string]int{"total": len(all), "offset": offset, "limit": 2},
+		})
+	}
+	projects := []map[string]any{{"id": "a"}, {"id": "b"}, {"id": "c"}, {"id": "apip-test-project-2"}}
+	pipelines := []map[string]any{{"id": "default", "name": "default"}, {"id": "release", "name": "Release"}}
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/projects":
+			page(w, r, projects)
+		case "/pipelines":
+			page(w, r, pipelines)
+		case "/projects/apip-test-project-2/deployment-pipeline":
+			writeJSON(w, http.StatusOK, map[string]string{"pipeline": "release"})
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+	})
+	require.ErrorContains(t, steps.assertListedForProject(ctx, "APIP project", "include", "APIP test project"),
+		"not found the APIP test project")
+	local.Set(keyScenarioProject, "apip-test-project-2")
+	local.Set(keyPlatformProject, "api-portal-development")
+
+	require.NoError(t, steps.assertListedForProject(ctx, "APIP project", "include", "APIP test project"),
+		"the project is on the second page")
+	require.NoError(t, steps.assertListedForProject(ctx, "APIP project", "not include", "platform project"))
+	require.NoError(t, steps.assertListedForProject(ctx, "deployment pipeline", "include", "APIP test project"),
+		"the bound pipeline is listed")
+	require.NoError(t, steps.assertListedForProject(ctx, "deployment pipeline", "not include", "platform project"))
+
+	projects = append(projects, map[string]any{"id": "api-portal-development"})
+	pipelines = append(pipelines, map[string]any{"id": "api-portal-development", "name": "api-portal-development"})
+	require.ErrorContains(t, steps.assertListedForProject(ctx, "APIP project", "not include", "platform project"),
+		"should leave out")
+	require.ErrorContains(t, steps.assertListedForProject(ctx, "deployment pipeline", "not include", "platform project"),
+		"should leave out")
+	require.ErrorContains(t, steps.assertListedForProject(ctx, "APIP project", "include", "other project"), "unknown project")
+}
+
+func TestCreateProjectForPlatformProjectIsNeverRegistered(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	status := http.StatusConflict
+	listed := []map[string]any{{"id": "apip-test-project-2"}}
+	var body map[string]string
+	posts := 0
+	steps, ctx, local, registry := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/projects", r.URL.Path)
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, map[string]any{"count": len(listed), "list": listed,
+				"pagination": map[string]int{"total": len(listed), "offset": 0, "limit": 20}})
+			return
+		}
+		require.Equal(t, http.MethodPost, r.Method)
+		posts++
+		body = nil
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		if status == http.StatusCreated {
+			writeJSON(w, status, map[string]string{"id": "api-portal-development-1"})
+			return
+		}
+		writeJSON(w, status, map[string]string{"code": "conflict"})
+	})
+	const byHandle, byName = "under the platform project's handle", "named after the platform project"
+	require.ErrorContains(t, steps.createProjectForPlatformProject(ctx, byHandle), "not found the platform project")
+	local.Set(keyPlatformProject, "api-portal-development")
+
+	require.NoError(t, steps.createProjectForPlatformProject(ctx, byHandle))
+	require.Equal(t, "api-portal-development", body["id"])
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusConflict))
+
+	require.NoError(t, steps.createProjectForPlatformProject(ctx, byName))
+	_, hasID := body["id"]
+	require.False(t, hasID, "a create by name names no id")
+	require.Equal(t, "api-portal-development", body["displayName"])
+	require.NoError(t, steps.assertCloudResponseStatus(ctx, http.StatusConflict), "the create's answer, not the list's, is published")
+
+	status = http.StatusCreated
+	require.ErrorContains(t, steps.createProjectForPlatformProject(ctx, byHandle), "remove its APIP record by hand")
+	require.ErrorContains(t, steps.createProjectForPlatformProject(ctx, byName), `"api-portal-development-1"`,
+		"the created project is named for removal")
+
+	sent := posts
+	listed = append(listed, map[string]any{"id": "api-portal-development"})
+	require.ErrorContains(t, steps.createProjectForPlatformProject(ctx, byName), "remove the record first")
+	require.Equal(t, sent, posts, "no create by name is sent while the organisation holds a record under the handle")
+	require.Empty(t, registry.Pending(), "the platform project's handle is never registered for cleanup")
+}
+
+func TestSendAuthenticatedRequestExpandsStoredValuesInThePath(t *testing.T) {
+	t.Setenv(cloudConsoleAccessTokenEnv, "console-token")
+	var seen []string
+	steps, ctx, local, _ := cloudSteps(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.URL.Path)
+		writeJSON(w, http.StatusNotFound, map[string]string{})
+	})
+	local.Set(keyPlatformProject, "api-portal-development")
+	require.NoError(t, steps.sendAuthenticatedRequest(ctx, http.MethodGet, "/projects/${CTX:"+keyPlatformProject+"}/deployment-pipeline"))
+	require.NoError(t, steps.sendAuthenticatedRequest(ctx, http.MethodGet, "/projects"), "a path without a placeholder is sent as it is")
+	require.Equal(t, []string{"/projects/api-portal-development/deployment-pipeline", "/projects"}, seen)
+	require.Error(t, steps.sendAuthenticatedRequest(ctx, http.MethodGet, "/projects/${CTX:cloudNeverStored}"),
+		"an unknown value is an error, not an empty segment")
+}
+
 // The restore puts back what the organization had, as the portal writes an update: every field it
 // names, an absent one as NULL, and the configuration only when it is sent.
 func TestOrganizationRestoreKeepsEmptyAndNullSettings(t *testing.T) {
