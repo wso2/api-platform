@@ -231,9 +231,9 @@ func ExtractTraceContext(ctx context.Context, carrier propagation.TextMapCarrier
 
 	span := trace.SpanContextFromContext(newCtx)
 	if span.IsValid() {
-		slog.DebugContext(ctx, "Extracted trace context", "trace_id", span.TraceID().String())
+		slog.DebugContext(ctx, "Extracted trace context from request headers", "trace_id", span.TraceID().String())
 	} else {
-		slog.DebugContext(ctx, "No trace context found; starting a new root trace")
+		slog.DebugContext(ctx, "No trace context in request headers; starting a new root trace")
 	}
 
 	return newCtx

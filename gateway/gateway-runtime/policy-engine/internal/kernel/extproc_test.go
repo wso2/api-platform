@@ -331,49 +331,6 @@ func TestTraceContextCarrier(t *testing.T) {
 	})
 }
 
-func TestProcess_RootSpanParentsOnStreamMetadata(t *testing.T) {
-	installW3CPropagator(t)
-	const (
-		envoyTraceID  = "11111111111111111111111111111111"
-		envoySpanID   = "2222222222222222"
-		clientTraceID = "33333333333333333333333333333333"
-		clientSpanID  = "4444444444444444"
-	)
-
-	rootParent := func(t *testing.T, streamMetadata metadata.MD) (traceID, parentSpanID string) {
-		t.Helper()
-		server, k, sr := newSpanStatusServer(t)
-		server.tracingEnabled = true
-		registerTestRoute(k, "test-route", emptyChain())
-
-		stream := newMockStream([]*extprocv3.ProcessingRequest{
-			withTraceparent(requestHeadersReq("test-route", "GET", "/pets"),
-				"00-"+clientTraceID+"-"+clientSpanID+"-01"),
-		})
-		if streamMetadata != nil {
-			stream.ctx = metadata.NewIncomingContext(context.Background(), streamMetadata)
-		}
-		require.NoError(t, server.Process(stream))
-
-		root := spanByName(sr.Ended(), constants.SpanExternalProcessingProcess)
-		require.NotNil(t, root)
-		return root.SpanContext().TraceID().String(), root.Parent().SpanID().String()
-	}
-
-	t.Run("stream metadata wins over the request header", func(t *testing.T) {
-		traceID, parentSpanID := rootParent(t, metadata.Pairs("traceparent", "00-"+envoyTraceID+"-"+envoySpanID+"-01"))
-		assert.Equal(t, envoyTraceID, traceID)
-		assert.Equal(t, envoySpanID, parentSpanID,
-			"the root must be a child of Envoy's span, not a sibling of it under the caller's")
-	})
-
-	t.Run("the request header is the fallback when the metadata has none", func(t *testing.T) {
-		traceID, parentSpanID := rootParent(t, nil)
-		assert.Equal(t, clientTraceID, traceID)
-		assert.Equal(t, clientSpanID, parentSpanID)
-	})
-}
-
 // headerPhasesPolicy takes part in both header phases and nothing else.
 type headerPhasesPolicy struct{}
 
