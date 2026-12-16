@@ -556,10 +556,14 @@ Notes:
 - `conditions` cannot be sent with the throttle limit fields or `stopOnQuotaReach`; the CLI refuses that before calling the gateway.
 - When the gateway refuses a plan, the CLI shows the gateway's message.
 - A gateway controller from before plan conditions ignores `conditions`. Before `create` or `update` sends conditions, the
-  CLI reads the plan (or the plan list) and, when the gateway can't take conditions, stops without sending anything. A
-  gateway with no plans yet can't be asked this way: when its `create` response comes back without the conditions, the CLI
-  deletes the plan it just created and fails. `conditions: []` is sent as usual. Set the request limit with the throttle limit
-  fields on such a gateway.
+  CLI reads the plan (or the plan list). When that read shows the gateway can't take conditions, the CLI stops without
+  sending anything. When the read can't tell, because the gateway has no plans yet or the read fails, the CLI sends the
+  request and checks the response:
+  - `create`: when the plan comes back without its conditions, the CLI deletes the plan it just created and fails.
+  - `update`: when the plan comes back without its conditions, the gateway has already applied the request's other
+    fields, such as the name or status. The CLI fails and says the conditions are unchanged.
+
+  `conditions: []` is sent as usual. Set the request limit with the throttle limit fields on such a gateway.
 
 ### `ap gateway subscription-plan delete`
 

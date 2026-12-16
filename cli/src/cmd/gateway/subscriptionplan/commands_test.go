@@ -356,6 +356,39 @@ func TestRunUpdate_ConditionsOnAGatewayWithoutThem(t *testing.T) {
 	}
 }
 
+// conditions that aren't a list still count as sent: a gateway from before plan conditions would
+// ignore them and report success, so it is asked first.
+func TestRunUpdate_MappingConditionsOnAGatewayWithoutThem(t *testing.T) {
+	testutil.WithTempHome(t)
+	g := planServer(t, http.StatusOK, oldGatewayPlan)
+	file := writePlanFile(t, "apiVersion: gateway.api-platform.wso2.com/v1\nkind: SubscriptionPlan\nmetadata:\n  name: gold\nspec:\n  conditions:\n    type: request-count\n")
+	err := runUpdateCommand(newPlanUpdateTestCommand(t, "gold-plan", file))
+	if err == nil || !strings.Contains(err.Error(), "does not support plan conditions, so nothing was sent") {
+		t.Fatalf("expected the update to be refused before sending, got %v", err)
+	}
+	if g.called(http.MethodPut) {
+		t.Fatalf("nothing should have been sent, got %v", g.calls)
+	}
+}
+
+func TestSendsConditions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		payload map[string]interface{}
+		want    bool
+	}{
+		"absent":  {map[string]interface{}{"planName": "Gold"}, false},
+		"null":    {map[string]interface{}{"conditions": nil}, false},
+		"empty":   {map[string]interface{}{"conditions": []interface{}{}}, false},
+		"list":    {map[string]interface{}{"conditions": []interface{}{map[string]interface{}{"type": "request-count"}}}, true},
+		"mapping": {map[string]interface{}{"conditions": map[string]interface{}{"type": "request-count"}}, true},
+		"string":  {map[string]interface{}{"conditions": "request-count"}, true},
+	} {
+		if got := sendsConditions(tc.payload); got != tc.want {
+			t.Errorf("%s: sendsConditions = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
 // When the plan can't be read first, the update is sent, and dropped conditions are still reported.
 func TestRunUpdate_ConditionsDroppedAfterAFailedCheck(t *testing.T) {
 	testutil.WithTempHome(t)

@@ -19,7 +19,11 @@
 package gateway
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -58,15 +62,16 @@ func ParseResourceCR(filePath, expectedKind string) (*ResourceCR, error) {
 		return nil, fmt.Errorf("failed to read resource file: %w", err)
 	}
 
-	// Accept JSON input by converting it to YAML first.
-	content, err = utils.ConvertJSONToYAMLIfNeeded(content)
-	if err != nil {
-		return nil, fmt.Errorf("failed to process file content: %w", err)
-	}
-
-	var cr ResourceCR
-	if err := yaml.Unmarshal(content, &cr); err != nil {
-		return nil, fmt.Errorf("invalid resource YAML: %w", err)
+	cr, isJSON := parseJSONResourceCR(content)
+	if !isJSON {
+		// Accept JSON input by converting it to YAML first.
+		content, err = utils.ConvertJSONToYAMLIfNeeded(content)
+		if err != nil {
+			return nil, fmt.Errorf("failed to process file content: %w", err)
+		}
+		if err := yaml.Unmarshal(content, &cr); err != nil {
+			return nil, fmt.Errorf("invalid resource YAML: %w", err)
+		}
 	}
 
 	if strings.TrimSpace(cr.Kind) == "" {
@@ -83,4 +88,37 @@ func ParseResourceCR(filePath, expectedKind string) (*ResourceCR, error) {
 	}
 
 	return &cr, nil
+}
+
+// parseJSONResourceCR decodes a CR file written as one JSON object, keeping its numbers exact:
+// the JSON-to-YAML conversion goes through float64, which changes an integer above 2^53, such
+// as a value in a custom condition's params. False when the content isn't a JSON object, so the
+// caller reads it as YAML, as before.
+func parseJSONResourceCR(content []byte) (ResourceCR, bool) {
+	trimmed := bytes.TrimSpace(content)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return ResourceCR{}, false
+	}
+	var doc struct {
+		APIVersion string `json:"apiVersion"`
+		Kind       string `json:"kind"`
+		Metadata   struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+		Spec map[string]interface{} `json:"spec"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
+		return ResourceCR{}, false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return ResourceCR{}, false
+	}
+	return ResourceCR{
+		APIVersion: doc.APIVersion,
+		Kind:       doc.Kind,
+		Metadata:   CRMetadata{Name: doc.Metadata.Name},
+		Spec:       doc.Spec,
+	}, true
 }

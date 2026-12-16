@@ -112,11 +112,19 @@ func checkConditionsAlone(payload map[string]interface{}) error {
 	return nil
 }
 
-// sendsConditions reports whether a payload sets at least one condition. [] (no conditions) is
-// the same as what a gateway controller without plan conditions keeps, so it is not checked.
+// sendsConditions reports whether a payload sets conditions. [] (no conditions) is the same as
+// what a gateway controller without plan conditions keeps, so it is not checked. Any other
+// non-null value counts, a list or not: a current gateway refuses a value that isn't a list, and
+// one from before plan conditions would ignore it and report success.
 func sendsConditions(payload map[string]interface{}) bool {
-	conditions, ok := payload["conditions"].([]interface{})
-	return ok && len(conditions) > 0
+	value, ok := payload["conditions"]
+	if !ok || value == nil {
+		return false
+	}
+	if list, isList := value.([]interface{}); isList {
+		return len(list) > 0
+	}
+	return true
 }
 
 type conditionsSupport int

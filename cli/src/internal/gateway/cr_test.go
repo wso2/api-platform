@@ -19,8 +19,10 @@
 package gateway
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -65,6 +67,40 @@ func TestParseResourceCR_ValidJSON(t *testing.T) {
 	}
 	if cr.Metadata.Name != "gold" {
 		t.Errorf("metadata.name = %q, want gold", cr.Metadata.Name)
+	}
+}
+
+// A JSON file's numbers reach the gateway as written: going through YAML would turn an integer
+// above 2^53 into the nearest float64.
+func TestParseResourceCR_JSONKeepsExactNumbers(t *testing.T) {
+	path := writeTempCR(t, "plan.json", `{"kind":"SubscriptionPlan","metadata":{"name":"gold"},"spec":{"planName":"Gold",`+
+		`"conditions":[{"id":"quota","type":"custom","params":{"n":9007199254740993,"ratio":0.5}}]}}`)
+
+	cr, err := ParseResourceCR(path, "SubscriptionPlan")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	out, err := json.Marshal(cr.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"n":9007199254740993`, `"ratio":0.5`} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("spec sent as %s, want it to contain %s", out, want)
+		}
+	}
+}
+
+// A file that starts with { but isn't one JSON object is still read as YAML, as before.
+func TestParseResourceCR_NotOneJSONObjectIsReadAsYAML(t *testing.T) {
+	path := writeTempCR(t, "plan.yaml", `{kind: SubscriptionPlan, metadata: {name: gold}, spec: {planName: Gold}}`)
+
+	cr, err := ParseResourceCR(path, "SubscriptionPlan")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cr.Spec["planName"] != "Gold" {
+		t.Errorf("spec.planName = %v, want Gold", cr.Spec["planName"])
 	}
 }
 
