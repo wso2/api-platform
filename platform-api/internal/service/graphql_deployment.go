@@ -64,7 +64,7 @@ type GraphQLAPIDeploymentService struct {
 	builds               *BuildService
 	cfg                  *config.Server
 	slogger              *slog.Logger
-	auditService         *AuditService
+	auditService         repository.AuditRepository
 }
 
 // SetSubscriptionBackfiller sets what sends the artifact's subscriptions to a gateway it is deployed to.
@@ -87,15 +87,20 @@ func NewGraphQLAPIDeploymentService(
 	slogger *slog.Logger,
 	auditService *AuditService,
 ) *GraphQLAPIDeploymentService {
+	// A nil *AuditService must stay a nil interface for the nil checks.
+	var buildAudit repository.AuditRepository
+	if auditService != nil {
+		buildAudit = auditService
+	}
 	return &GraphQLAPIDeploymentService{
-		auditService:         auditService,
+		auditService:         buildAudit,
 		graphqlRepo:          graphqlRepo,
 		deploymentRepo:       deploymentRepo,
 		gatewayRepo:          gatewayRepo,
 		orgRepo:              orgRepo,
 		apiKeyRepo:           apiKeyRepo,
 		gatewayEventsService: gatewayEventsService,
-		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, cfg, slogger),
+		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, buildAudit, cfg, slogger),
 		cfg:                  cfg,
 		slogger:              slogger,
 	}
@@ -226,12 +231,12 @@ func (s *GraphQLAPIDeploymentService) GetBuildsByHandle(apiHandle, orgUUID strin
 }
 
 // DeleteBuildByHandle removes one of a GraphQL API's builds.
-func (s *GraphQLAPIDeploymentService) DeleteBuildByHandle(apiHandle, buildID, orgUUID string) error {
+func (s *GraphQLAPIDeploymentService) DeleteBuildByHandle(apiHandle, buildID, orgUUID, actor string) error {
 	apiUUID, err := s.getGraphQLAPIUUIDByHandle(apiHandle, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.builds.Delete(apiUUID, buildID, orgUUID, constants.GraphQLApi)
+	return s.builds.Delete(apiUUID, buildID, orgUUID, constants.GraphQLApi, actor)
 }
 
 // DeployGraphQLAPI creates a new immutable deployment artifact and deploys it to a
@@ -590,7 +595,7 @@ func (s *GraphQLAPIDeploymentService) UndeployGraphQLAPIDeployment(apiID, deploy
 
 // DeleteGraphQLAPIDeployment permanently deletes an undeployed deployment
 // artifact. Mirrors LLMProviderDeploymentService.DeleteLLMProviderDeployment.
-func (s *GraphQLAPIDeploymentService) DeleteGraphQLAPIDeployment(apiID, deploymentID, orgUUID string) error {
+func (s *GraphQLAPIDeploymentService) DeleteGraphQLAPIDeployment(apiID, deploymentID, orgUUID, actor string) error {
 	apiModel, err := s.graphqlRepo.GetByHandle(apiID, orgUUID)
 	if err != nil {
 		return err
@@ -614,6 +619,9 @@ func (s *GraphQLAPIDeploymentService) DeleteGraphQLAPIDeployment(apiID, deployme
 		return fmt.Errorf("failed to delete deployment: %w", err)
 	}
 
+	if s.auditService != nil {
+		_ = s.auditService.Record("DELETE", deploymentID, "deployment", orgUUID, actor)
+	}
 	return nil
 }
 

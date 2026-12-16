@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 )
 
 const planConditionsBody = `{"planName":"Agents","conditions":[
@@ -199,4 +200,20 @@ func TestSubscriptionPlan_EventCountRefused(t *testing.T) {
 		{"type":"event-count","params":{"limits":[{"count":500,"timeUnit":"MINUTE"}]}}]}`)
 	require.Equal(t, http.StatusBadRequest, code, string(body))
 	assert.Contains(t, errorMessage(t, body), "type must be one of request-count, tool-call-count, token-count or custom")
+}
+
+// A large integer in a custom condition's params comes back as stored, not rounded through float64.
+func TestGetSubscriptionPlan_KeepsLargeIntegerParams(t *testing.T) {
+	server, _ := newPlanTestServer(t)
+	require.NoError(t, server.db.SaveSubscriptionPlan(&models.SubscriptionPlan{
+		ID: "p-big", PlanName: "Big", Status: models.SubscriptionPlanStatusActive,
+		Conditions: []models.SubscriptionPlanCondition{
+			{ID: "quota", Type: models.ConditionTypeCustom, Params: json.RawMessage(`{"limit":9007199254740993}`)},
+		},
+	}))
+
+	w, r := createTestContextWithHeader("GET", "/subscription-plans/p-big", nil, nil)
+	server.GetSubscriptionPlan(w, r, "p-big")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), `"limit":9007199254740993`)
 }

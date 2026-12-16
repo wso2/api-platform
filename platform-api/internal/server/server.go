@@ -315,7 +315,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 
 	// Initialize services
 	identityService := service.NewIdentityService(userIdentityMappingRepo)
-	auditService, err := service.NewAuditService(auditRepo, identityService, cfg.Audit, slogger)
+	auditService, err := service.NewAuditService(auditRepo, identityService, orgRepo, cfg.Audit, slogger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize audit outputs: %w", err)
 	}
@@ -349,6 +349,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	subscriptionPlanService.SetPricingRepositories(meterRepo, subscriptionPlanPricingRepo)
 	orgService.SetDefaultPlanSeeder(subscriptionPlanService.SeedDefaultPlans)
 	monetizationService := service.NewMonetizationService(meterRepo, subscriptionPlanPricingRepo, slogger)
+	monetizationService.SetAuditRepository(auditService)
 	internalGatewayService := service.NewGatewayInternalAPIService(apiRepo, subscriptionRepo, subscriptionPlanRepo, llmProviderRepo, llmProxyRepo, mcpProxyRepo, agentProxyRepo, graphqlAPIRepo, deploymentRepo, gatewayRepo, orgRepo, projectRepo, apiKeyRepo, artifactRepo, secretRepo, cfg, slogger)
 	internalGatewayService.SetBillingRepository(subscriptionBillingRepo)
 	apiKeyService := service.NewAPIKeyService(apiRepo, artifactRepo, apiKeyRepo, gatewayEventsService, auditService, cfg.Security.APIKey.HashingAlgorithms, slogger)
@@ -394,8 +395,8 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		slogger,
 	)
 	deploymentService.SetSubscriptionBackfiller(subscriptionService)
-	llmProviderAPIKeyService := service.NewLLMProviderAPIKeyService(llmProviderRepo, apiRepo, apiKeyRepo, gatewayEventsService, identityService, slogger)
-	llmProxyAPIKeyService := service.NewLLMProxyAPIKeyService(llmProxyRepo, apiRepo, apiKeyRepo, gatewayEventsService, identityService, slogger)
+	llmProviderAPIKeyService := service.NewLLMProviderAPIKeyService(llmProviderRepo, apiRepo, apiKeyRepo, gatewayEventsService, auditService, identityService, slogger)
+	llmProxyAPIKeyService := service.NewLLMProxyAPIKeyService(llmProxyRepo, apiRepo, apiKeyRepo, gatewayEventsService, auditService, identityService, slogger)
 	agentProxyAPIKeyService := service.NewAgentProxyAPIKeyService(agentProxyRepo, apiKeyRepo, identityService)
 	apiKeyUserService := service.NewAPIKeyUserService(apiKeyRepo, identityService, slogger)
 	llmProxyDeploymentService := service.NewLLMProxyDeploymentService(
@@ -437,6 +438,10 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		cfg,
 		slogger,
 	)
+	llmProviderDeploymentService.SetAuditRepository(auditService)
+	llmProxyDeploymentService.SetAuditRepository(auditService)
+	mcpDeploymentService.SetAuditRepository(auditService)
+	agentDeploymentService.SetAuditRepository(auditService)
 	graphqlAPIDeploymentService := service.NewGraphQLAPIDeploymentService(
 		graphqlAPIRepo,
 		deploymentRepo,
@@ -479,6 +484,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		mcpProxyService,
 		agentProxyService,
 	)
+	artifactImportService.SetAuditRepository(auditService)
 
 	// Initialize secret vault and service using the single configured encryption key.
 	secretKey, keyErr := utils.DeriveEncryptionKey(cfg.Security.EncryptionKey)
@@ -490,7 +496,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		return nil, fmt.Errorf("failed to initialize secret vault: %w", vaultErr)
 	}
 	secretService := service.NewSecretService(secretRepo, secretVault, identityService, auditService)
-	webhookSecretService := service.NewWebhookSecretService(repository.NewWebhookSecretRepo(db), secretVault, identityService, cfg.Security.WebhookSecretMaxVersions)
+	webhookSecretService := service.NewWebhookSecretService(repository.NewWebhookSecretRepo(db), secretVault, identityService, auditService, cfg.Security.WebhookSecretMaxVersions)
 	apiPortalAuthRegistry := service.NewAPIPortalAuthRegistry(apiPortalRepo, secretVault)
 	apiPortalService := service.NewAPIPortalService(apiPortalRepo, orgRepo, auditService, secretVault, apiPortalAuthRegistry, identityService, slogger)
 	apiPortalService.SetWebhookSecrets(webhookSecretService)
@@ -518,7 +524,9 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	subscriptionPlanHandler.SetPricingRepository(subscriptionPlanPricingRepo)
 	publicationService.SetPricingRepository(subscriptionPlanPricingRepo)
 	publicationService.SetMeterRepository(meterRepo)
-	monetizationHandler := handler.NewMonetizationHandler(monetizationAdminService, slogger)
+	publicationService.SetAuditRepository(auditService)
+	monetizationAdminService.SetAuditRepository(auditService)
+	monetizationHandler := handler.NewMonetizationHandler(monetizationAdminService, identityService, slogger)
 	publicationHandler := handler.NewPublicationHandler(publicationService, identityService, cfg.PublicationContentMaxBytes, cfg.PublicationThumbnailMaxBytes, slogger)
 	appHandler := handler.NewApplicationHandler(appService, identityService, cfg.Auth.Authorization.Mode, slogger)
 	apiPortalHandler := handler.NewAPIPortalHandler(apiPortalService, identityService, slogger)
@@ -954,6 +962,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		Routes:         mux,
 		SkipPaths:      cfg.Auth.SkipPaths,
 		ExemptRoutes:   scopeExtra,
+		OnAccessDenied: auditService.RecordAccessDenied,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build scope enforcer: %w", err)

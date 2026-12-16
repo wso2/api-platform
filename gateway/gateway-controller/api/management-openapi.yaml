@@ -2585,6 +2585,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The template comes from the control plane and is read-only here
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error
           content:
@@ -2626,6 +2632,12 @@ paths:
                     example: openai
         '404':
           description: LLM provider template not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The template comes from the control plane and is read-only here
           content:
             application/json:
               schema:
@@ -6476,13 +6488,15 @@ components:
           nullable: true
           description: |
             Set together with throttleLimitUnit. Send an explicit null for both fields to remove the
-            limit, which makes the plan unlimited.
+            request limit. On a plan with conditions this removes only its request-count condition;
+            other conditions, such as tool-call-count, stay. To remove every limit, send conditions: [].
         throttleLimitUnit:
           type: string
           nullable: true
           enum: [Min, Hour, Day, Month]
           description: |
-            Set together with throttleLimitCount. Send an explicit null for both fields to remove the limit.
+            Set together with throttleLimitCount. Send an explicit null for both fields to remove the
+            request limit (see throttleLimitCount).
         conditions:
           type: array
           maxItems: 20

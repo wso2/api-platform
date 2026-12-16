@@ -347,6 +347,16 @@ async function resolveScopedApiId(req, orgId, apiHandle) {
 }
 
 /**
+ * The type predicate resolveScopedApiId applies, in the form apiDao.getIdInView and
+ * apiDao.getIdInAnyView take — for the lookups that also check view membership.
+ */
+function scopedTypeFilter(req) {
+    return req.__forceApiType === constants.API_TYPE.MCP
+        ? { type: constants.API_TYPE.MCP }
+        : { excludeType: constants.API_TYPE.MCP };
+}
+
+/**
  * Resolves a caller-supplied `type` against the resource family the request came in on,
  * requiring an explicit match rather than silently defaulting or coercing it — symmetric
  * with resolveScopedApiId's read-side scoping. `forceType` is `req.__forceApiType`:
@@ -991,7 +1001,17 @@ const getAPIFile = async (req, res) => {
             // No session org and a non-image type — non-image content is session-scoped.
             return util.sendError(res, 401, 'Authentication required');
         }
-        apiId = await resolveScopedApiId(req, orgId, apiHandle);
+        // A session in the organization being read resolves the handle organization-wide,
+        // as every signed-in route does. Anything else — no session, or a session in another
+        // organization reading this one's icons in multi-organization mode — is a public
+        // read, and a public read reaches only what the public pages show: an API that is
+        // in one of the organization's views (apiDao.getIdInAnyView, the membership the
+        // pages check through getIdInView). An API in no view is on no public page, so a
+        // request naming its handle and filename gets the 404 an unknown handle gets.
+        const sessionRead = Boolean(req.orgId) && req.orgId === orgId;
+        apiId = sessionRead
+            ? await resolveScopedApiId(req, orgId, apiHandle)
+            : await apiDao.getIdInAnyView(orgId, apiHandle, scopedTypeFilter(req));
         if (!apiId) {
             return util.sendError(res, 404, 'API not found');
         }
@@ -1093,14 +1113,37 @@ const deleteAPIFile = async (req, res) => {
     }
 };
 
+/**
+ * Sets req.body to the plans a POST or PUT /subscription-plans carries: the JSON body, or the YAML in
+ * the `subscriptionPlan` part. Throws ValidationError (400) for a multipart request without that part
+ * and for a plan without a displayName, which the plan cannot be saved without.
+ */
+function readSubscriptionPlanRequest(req) {
+    const yamlFile = req.files?.subscriptionPlan?.[0];
+    if (yamlFile) {
+        const plans = parseSubscriptionPlansFromYamlFile(yamlFile.buffer);
+        req.body = plans.length === 1 ? plans[0] : plans;
+    } else if (/^multipart\/form-data/i.test(req.headers?.['content-type'] || '')) {
+        throw new ValidationError("Send the plan YAML file in the 'subscriptionPlan' field");
+    }
+    const plans = Array.isArray(req.body) ? req.body : [req.body];
+    const missing = plans
+        .map((plan, i) => (plan && typeof plan === 'object' && typeof plan.displayName === 'string'
+            && plan.displayName.trim() ? null : i))
+        .filter((i) => i !== null);
+    if (missing.length) {
+        const field = yamlFile ? 'spec.displayName' : 'displayName';
+        throw new ValidationError(`Subscription plan ${field} is required`, Array.isArray(req.body)
+            ? missing.map((i) => ({ message: `[${i}]: ${field} is required` }))
+            : undefined);
+    }
+}
+
 const addSubscriptionPlans = async (req, res) => {
-    if (req.files?.subscriptionPlan?.[0]) {
-        try {
-            const plans = parseSubscriptionPlansFromYamlFile(req.files.subscriptionPlan[0].buffer);
-            req.body = plans.length === 1 ? plans[0] : plans;
-        } catch (error) {
-            return util.handleError(res, error);
-        }
+    try {
+        readSubscriptionPlanRequest(req);
+    } catch (error) {
+        return util.handleError(res, error);
     }
     if (Array.isArray(req.body)) {
         await createSubscriptionPlans(req, res);
@@ -1110,13 +1153,10 @@ const addSubscriptionPlans = async (req, res) => {
 }
 
 const putSubscriptionPlans = async (req, res) => {
-    if (req.files?.subscriptionPlan?.[0]) {
-        try {
-            const plans = parseSubscriptionPlansFromYamlFile(req.files.subscriptionPlan[0].buffer);
-            req.body = plans.length === 1 ? plans[0] : plans;
-        } catch (error) {
-            return util.handleError(res, error);
-        }
+    try {
+        readSubscriptionPlanRequest(req);
+    } catch (error) {
+        return util.handleError(res, error);
     }
     if (Array.isArray(req.body)) {
         await updateSubscriptionPlans(req, res);

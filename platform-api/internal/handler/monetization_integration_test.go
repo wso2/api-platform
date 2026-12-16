@@ -130,7 +130,7 @@ func setupMonetizationHandlerTestEnv(t *testing.T) http.Handler {
 	planHandler := NewSubscriptionPlanHandler(planService, identityService, slog.Default())
 	planHandler.SetPricingRepository(pricingRepo)
 	planHandler.RegisterRoutes(mux)
-	NewMonetizationHandler(adminService, slog.Default()).RegisterRoutes(mux)
+	NewMonetizationHandler(adminService, identityService, slog.Default()).RegisterRoutes(mux)
 	receiver.RegisterRoutes(mux)
 	return middleware.NewTestContextMiddleware(mux)
 }

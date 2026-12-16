@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -53,6 +54,8 @@ func TestGraphQLAddGatewaysToAPI_CreatesAssociationAndReturnsList(t *testing.T) 
 	orgRepo := &mockOrganizationRepo{org: &model.Organization{ID: "org-1", Handle: "acme"}}
 
 	svc := newGraphQLTestServiceWithGateways(repo, nil, gatewayRepo, orgRepo)
+	audit := &mockAPIPortalAuditRepository{}
+	svc.auditRepo = audit
 
 	resp, err := svc.AddGatewaysToAPI("countries-graphql-api", []string{"prod-gateway"}, "org-1", "creator-uuid")
 	if err != nil {
@@ -74,6 +77,10 @@ func TestGraphQLAddGatewaysToAPI_CreatesAssociationAndReturnsList(t *testing.T) 
 	if len(resp.List) != 1 || resp.List[0].Id == nil || *resp.List[0].Id != "prod-gateway" {
 		t.Errorf("expected the returned gateway list to include prod-gateway, got: %+v", resp.List)
 	}
+	want := auditRecord{"LINK", stored.ID, "graphql_api", "org-1", "creator-uuid"}
+	if len(audit.records) != 1 || audit.records[0] != want {
+		t.Errorf("audit records = %+v, want [%+v]", audit.records, want)
+	}
 }
 
 // TestGraphQLAddGatewaysToAPI_UnknownGateway_NotFound verifies a gateway handle
@@ -88,6 +95,8 @@ func TestGraphQLAddGatewaysToAPI_UnknownGateway_NotFound(t *testing.T) {
 	orgRepo := &mockOrganizationRepo{}
 
 	svc := newGraphQLTestServiceWithGateways(repo, nil, gatewayRepo, orgRepo)
+	audit := &mockAPIPortalAuditRepository{}
+	svc.auditRepo = audit
 
 	_, err := svc.AddGatewaysToAPI("countries-graphql-api", []string{"does-not-exist"}, "org-1", "creator-uuid")
 	if err == nil {
@@ -98,6 +107,9 @@ func TestGraphQLAddGatewaysToAPI_UnknownGateway_NotFound(t *testing.T) {
 	}
 	if len(repo.createdAssociations) != 0 {
 		t.Error("expected no association to be created for an unknown gateway")
+	}
+	if len(audit.records) != 0 {
+		t.Errorf("audit records = %+v, want none", audit.records)
 	}
 }
 

@@ -3404,9 +3404,7 @@ func (s *sqlStore) GetSubscriptionPlanByID(id, gatewayID string) (*models.Subscr
 		}
 		return nil, err
 	}
-	if plan.Conditions, err = parseConditionsColumn(conditions); err != nil {
-		return nil, fmt.Errorf("subscription plan %s: %w", plan.ID, err)
-	}
+	s.setPlanConditions(plan, conditions)
 	return plan, nil
 }
 
@@ -3435,13 +3433,7 @@ func (s *sqlStore) ListSubscriptionPlans(gatewayID string) ([]*models.Subscripti
 		); err != nil {
 			return nil, err
 		}
-		var err error
-		if plan.Conditions, err = parseConditionsColumn(conditions); err != nil {
-			// One bad row shouldn't hide every other plan; reading it by ID still fails.
-			s.logger.Warn("Skipping subscription plan with unreadable conditions",
-				slog.String("plan_id", plan.ID), slog.Any("error", err))
-			continue
-		}
+		s.setPlanConditions(plan, conditions)
 		list = append(list, plan)
 	}
 	return list, rows.Err()
@@ -3501,6 +3493,21 @@ func conditionsColumn(conditions []models.SubscriptionPlanCondition) ([]byte, er
 		return nil, fmt.Errorf("failed to encode subscription plan conditions: %w", err)
 	}
 	return data, nil
+}
+
+// setPlanConditions sets a plan's conditions from its stored column. A column that can't be read
+// leaves the plan held by its throttle fields, as on a gateway that predates conditions, and is
+// logged: failing the read instead would stop the subscription snapshot (a subscription on a plan
+// it can't find aborts it), and would drop the control plane's next update of the plan, the one
+// that would repair it.
+func (s *sqlStore) setPlanConditions(plan *models.SubscriptionPlan, column []byte) {
+	conditions, err := parseConditionsColumn(column)
+	if err != nil {
+		s.logger.Error("Subscription plan has unreadable conditions; enforcing only its throttle limit",
+			slog.String("plan_id", plan.ID), slog.Any("error", err))
+		conditions = nil
+	}
+	plan.Conditions = conditions
 }
 
 // parseConditionsColumn decodes the conditions column; NULL (or empty) stays nil.
@@ -3791,16 +3798,18 @@ func (s *sqlStore) DeleteSubscriptionsForAPINotIn(apiID string, ids []string) er
 }
 
 // DeleteSubscriptionsOfRemovedArtifact removes the subscriptions keyed by apiID unless the artifact
-// artifactUUID exists on this gateway. The check and the delete are one statement, so there is no gap
-// between them: a same-ID redeployment committed first keeps its subscriptions, and subscriptions
-// committed after the statement starts aren't seen by it.
+// artifactUUID, or a local artifact whose ID is apiID, exists on this gateway. The second check keeps
+// the subscriptions of another live artifact when apiID is the removed artifact's control-plane ID and
+// that ID is also another artifact's local ID. The checks and the delete are one statement, so there is
+// no gap between them: a same-ID redeployment committed first keeps its subscriptions, and
+// subscriptions committed after the statement starts aren't seen by it.
 func (s *sqlStore) DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID string) error {
 	if apiID == "" || artifactUUID == "" {
 		return fmt.Errorf("apiID and artifactUUID are required for DeleteSubscriptionsOfRemovedArtifact")
 	}
 	query := `DELETE FROM subscriptions WHERE gateway_id = ? AND api_id = ?
-		AND NOT EXISTS (SELECT 1 FROM artifacts WHERE uuid = ? AND gateway_id = ?)`
-	if _, err := s.exec(query, s.gatewayId, apiID, artifactUUID, s.gatewayId); err != nil {
+		AND NOT EXISTS (SELECT 1 FROM artifacts WHERE uuid IN (?, ?) AND gateway_id = ?)`
+	if _, err := s.exec(query, s.gatewayId, apiID, artifactUUID, apiID, s.gatewayId); err != nil {
 		return fmt.Errorf("failed to delete the subscriptions of a removed artifact: %w", err)
 	}
 	return nil

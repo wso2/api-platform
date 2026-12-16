@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @platform-api-audit-masked
 Feature: Audit records with mask_sensitive_fields
@@ -39,14 +37,14 @@ Feature: Audit records with mask_sensitive_fields
       | CREATE |
       | REVOKE |
     And the platform-api log should have exactly these audit records for "${CTX:token}":
-      | action | performedBy |
-      | CREATE | ****        |
-      | REVOKE | ****        |
+      | action | actorId |
+      | CREATE | ****    |
+      | REVOKE | ****    |
     And the platform-api audit file should have exactly these audit records for "${CTX:token}":
-      | action | performedBy |
-      | CREATE | ****        |
-      | REVOKE | ****        |
+      | action | actorId |
+      | CREATE | ****    |
+      | REVOKE | ****    |
     And the platform-api audit receiver should have exactly these audit records for "${CTX:token}":
-      | action | performedBy |
-      | CREATE | ****        |
-      | REVOKE | ****        |
+      | action | actorId |
+      | CREATE | ****    |
+      | REVOKE | ****    |

@@ -152,20 +152,42 @@ func TestSQLite_UpgradeFromV7AddsPlanConditions(t *testing.T) {
 	assert.Equal(t, string(effective[0].Params), `{"limits":[{"count":50,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}`)
 }
 
-// A conditions column that can't be read fails the read of that plan, rather than reading it as no
-// conditions; the plan list skips it and returns the others.
+// A conditions column that can't be read leaves the plan held by its throttle fields, both by ID and
+// in the list, so the subscription snapshot still finds every plan and an update can repair the row.
 func TestSubscriptionPlan_UnreadableConditionsColumn(t *testing.T) {
 	store := setupTestStorage(t)
 	defer store.db.Close()
-	assert.NilError(t, store.SaveSubscriptionPlan(&models.SubscriptionPlan{ID: "p-bad", PlanName: "Bad", Status: models.SubscriptionPlanStatusActive}))
+	count, unit := 50, "Min"
+	assert.NilError(t, store.SaveSubscriptionPlan(&models.SubscriptionPlan{ID: "p-bad", PlanName: "Bad",
+		ThrottleLimitCount: &count, ThrottleLimitUnit: &unit, StopOnQuotaReach: true, Status: models.SubscriptionPlanStatusActive}))
 	_, err := store.db.Exec(`UPDATE subscription_plans SET conditions = 'not json' WHERE uuid = 'p-bad'`)
 	assert.NilError(t, err)
 
-	_, err = store.GetSubscriptionPlanByID("p-bad", "")
-	assert.ErrorContains(t, err, "unreadable conditions")
+	single, err := store.GetSubscriptionPlanByID("p-bad", "")
+	assert.NilError(t, err)
+	assert.Assert(t, single.Conditions == nil)
+	assert.Equal(t, *single.ThrottleLimitCount, 50)
 	assert.NilError(t, store.SaveSubscriptionPlan(&models.SubscriptionPlan{ID: "p-good", PlanName: "Good", Status: models.SubscriptionPlanStatusActive}))
 	plans, err := store.ListSubscriptionPlans("")
 	assert.NilError(t, err)
-	assert.Equal(t, len(plans), 1)
-	assert.Equal(t, plans[0].ID, "p-good")
+	assert.Equal(t, len(plans), 2)
+	byID := map[string]*models.SubscriptionPlan{}
+	for _, p := range plans {
+		byID[p.ID] = p
+	}
+	bad := byID["p-bad"]
+	assert.Assert(t, bad != nil)
+	assert.Assert(t, bad.Conditions == nil)
+	effective := bad.EffectiveConditions()
+	assert.Equal(t, len(effective), 1)
+	assert.Equal(t, effective[0].ID, models.ConditionIDRequests)
+	assert.Assert(t, byID["p-good"] != nil)
+
+	// An update, such as the control plane's next subscriptionPlan.updated, replaces the bad column.
+	bad.Conditions = []models.SubscriptionPlanCondition{}
+	assert.NilError(t, store.UpdateSubscriptionPlan(bad))
+	repaired, err := store.GetSubscriptionPlanByID("p-bad", "")
+	assert.NilError(t, err)
+	assert.Assert(t, repaired.Conditions != nil)
+	assert.Equal(t, len(repaired.Conditions), 0)
 }

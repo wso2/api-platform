@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,8 +13,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
-#
+
 # Debug overlay for the event-gateway-runtime service.
 #
 # Usage (combine with docker-compose.dev.yaml):
@@ -45,7 +43,7 @@ services:
     # Delve manages the entrypoint; clear the base image command override if any
     command: []
     ports:
-      - "2345:2345"   # Delve remote debugger
+      - "127.0.0.1:2345:2345"   # Delve remote debugger
     # Allow Delve to use ptrace (required for process attach inside the container)
     security_opt:
       - seccomp:unconfined

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -45,14 +45,23 @@ const (
 	auditFilePath = "/app/data/audit/audit.log"
 )
 
-// auditFields maps each record field to the audit table column that holds it. The table keeps
-// the internal user id in performed_by; the output lines show the user's identity.
+// auditFields maps each record field to the audit table column that holds it; an empty column
+// marks a field only the output lines carry. The table keeps the internal user id in
+// performed_by and the platform's organization id in organization_uuid; neither leaves the
+// process, so organizationId is read from the table only, and the output lines show the
+// user's subject and the organization reference instead.
 var auditFields = []struct{ field, column string }{
 	{"action", "action"},
+	{"status", ""},
 	{"resourceType", "resource_type"},
 	{"resourceId", "resource_uuid"},
+	{"orgId", ""},
 	{"organizationId", "organization_uuid"},
-	{"performedBy", "performed_by"},
+	{"actorId", ""},
+}
+
+func auditTableFields() []struct{ field, column string } {
+	return slices.DeleteFunc(slices.Clone(auditFields), func(f struct{ field, column string }) bool { return f.column == "" })
 }
 
 // RegisterAudit registers the steps that read platform-api's audit records.
@@ -71,6 +80,11 @@ func (s *Steps) auditRecordsAre(ctx context.Context, place, resource string, tab
 	want, err := auditExpectations(ctx, table)
 	if err != nil {
 		return err
+	}
+	if place == auditPlaceTable {
+		if err := want.checkTableColumns(); err != nil {
+			return err
+		}
 	}
 	var last []map[string]string
 	err = retry.Await(ctx, retry.Options{},
@@ -155,8 +169,9 @@ func (s *Steps) auditTableRecords(ctx context.Context, key string) ([]map[string
 	if !ok {
 		return nil, fmt.Errorf("platform-api has no assigned store")
 	}
-	columns := make([]string, len(auditFields))
-	for i, f := range auditFields {
+	fields := auditTableFields()
+	columns := make([]string, len(fields))
+	for i, f := range fields {
 		columns[i] = f.column
 	}
 	query := fmt.Sprintf("SELECT %s FROM audit WHERE resource_uuid = %s",
@@ -175,7 +190,7 @@ func (s *Steps) auditTableRecords(ctx context.Context, key string) ([]map[string
 
 	var records []map[string]string
 	for rows.Next() {
-		values := make([]sql.NullString, len(auditFields))
+		values := make([]sql.NullString, len(fields))
 		dest := make([]any, len(values))
 		for i := range values {
 			dest[i] = &values[i]
@@ -183,8 +198,8 @@ func (s *Steps) auditTableRecords(ctx context.Context, key string) ([]map[string
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("reading an audit row for %q: %w", key, err)
 		}
-		record := make(map[string]string, len(auditFields))
-		for i, f := range auditFields {
+		record := make(map[string]string, len(fields))
+		for i, f := range fields {
 			record[f.field] = values[i].String
 		}
 		records = append(records, record)
@@ -219,7 +234,7 @@ func auditLogRecords(logs string) []map[string]string {
 
 func decodeAuditRecord(raw []byte) (map[string]string, bool) {
 	var fields map[string]any
-	if json.Unmarshal(raw, &fields) != nil || fields["logType"] != "audit" {
+	if json.Unmarshal(raw, &fields) != nil || fields["msg"] != "AUDIT" || fields["logger"] != "audit" {
 		return nil, false
 	}
 	record := make(map[string]string, len(auditFields))
@@ -267,6 +282,16 @@ func auditExpectations(ctx context.Context, table *godog.Table) (auditExpectatio
 		want.rows = append(want.rows, values)
 	}
 	return want, nil
+}
+
+// checkTableColumns rejects a field the audit table has no column for.
+func (want auditExpectation) checkTableColumns() error {
+	for _, column := range want.columns {
+		if !slices.ContainsFunc(auditTableFields(), func(f struct{ field, column string }) bool { return f.field == column }) {
+			return fmt.Errorf("audit record field %q is only in the output lines, not the audit table", column)
+		}
+	}
+	return nil
 }
 
 func (want auditExpectation) match(records []map[string]string) error {

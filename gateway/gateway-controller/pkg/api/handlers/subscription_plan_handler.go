@@ -19,6 +19,7 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -179,7 +180,7 @@ func (s *APIServer) CreateSubscriptionPlan(w http.ResponseWriter, r *http.Reques
 		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{Status: "error", Message: "Failed to create subscription plan"})
 		return
 	}
-	httputil.WriteJSON(w, http.StatusCreated, subscriptionPlanToResponse(plan))
+	httputil.WriteJSON(w, http.StatusCreated, subscriptionPlanToResponse(plan, log))
 }
 
 // ListSubscriptionPlans implements ServerInterface.ListSubscriptionPlans (GET /subscription-plans)
@@ -194,7 +195,7 @@ func (s *APIServer) ListSubscriptionPlans(w http.ResponseWriter, r *http.Request
 	}
 	items := make([]api.SubscriptionPlanResponse, 0, len(list))
 	for _, p := range list {
-		items = append(items, subscriptionPlanToResponse(p))
+		items = append(items, subscriptionPlanToResponse(p, log))
 	}
 	count := len(items)
 	httputil.WriteJSON(w, http.StatusOK, api.SubscriptionPlanListResponse{SubscriptionPlans: &items, Count: &count})
@@ -218,7 +219,7 @@ func (s *APIServer) GetSubscriptionPlan(w http.ResponseWriter, r *http.Request, 
 		httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: "Subscription plan not found"})
 		return
 	}
-	httputil.WriteJSON(w, http.StatusOK, subscriptionPlanToResponse(plan))
+	httputil.WriteJSON(w, http.StatusOK, subscriptionPlanToResponse(plan, log))
 }
 
 // UpdateSubscriptionPlan implements ServerInterface.UpdateSubscriptionPlan (PUT /subscription-plans/{planId})
@@ -387,7 +388,7 @@ func (s *APIServer) UpdateSubscriptionPlan(w http.ResponseWriter, r *http.Reques
 		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{Status: "error", Message: "Failed to update subscription plan"})
 		return
 	}
-	httputil.WriteJSON(w, http.StatusOK, subscriptionPlanToResponse(&updated))
+	httputil.WriteJSON(w, http.StatusOK, subscriptionPlanToResponse(&updated, log))
 }
 
 // DeleteSubscriptionPlan implements ServerInterface.DeleteSubscriptionPlan (DELETE /subscription-plans/{planId})
@@ -415,7 +416,7 @@ func (s *APIServer) DeleteSubscriptionPlan(w http.ResponseWriter, r *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func subscriptionPlanToResponse(plan *models.SubscriptionPlan) api.SubscriptionPlanResponse {
+func subscriptionPlanToResponse(plan *models.SubscriptionPlan, log *slog.Logger) api.SubscriptionPlanResponse {
 	resp := api.SubscriptionPlanResponse{
 		Id:               ptr(plan.ID),
 		PlanName:         ptr(plan.PlanName),
@@ -442,8 +443,15 @@ func subscriptionPlanToResponse(plan *models.SubscriptionPlan) api.SubscriptionP
 	}
 	conditions := make([]api.SubscriptionPlanCondition, 0)
 	for _, c := range plan.EffectiveConditions() {
+		// UseNumber keeps a custom value such as 9007199254740993 as sent, instead of rounding it
+		// through float64.
 		var params map[string]interface{}
-		_ = json.Unmarshal(c.Params, &params)
+		dec := json.NewDecoder(bytes.NewReader(c.Params))
+		dec.UseNumber()
+		if err := dec.Decode(&params); err != nil {
+			log.Error("Subscription plan condition has unreadable params",
+				slog.String("plan_id", plan.ID), slog.String("condition_id", c.ID), slog.Any("error", err))
+		}
 		if params == nil {
 			params = map[string]interface{}{}
 		}
