@@ -124,6 +124,11 @@ func (a *subscriptionPlanAdapter) Deploy(ctx context.Context, _ client.Client, g
 			ThrottleLimitUnit:  cr.Spec.ThrottleLimitUnit,
 			Conditions:         planConditions(cr.Spec.Conditions),
 		}
+		if payload.Conditions != nil {
+			// The gateway refuses stopOnQuotaReach next to conditions: onExceed on the
+			// request-count condition says what happens at the limit.
+			payload.StopOnQuotaReach = nil
+		}
 		if cr.Spec.ExpiryTime != nil {
 			t := cr.Spec.ExpiryTime.Time
 			payload.ExpiryTime = (*time.Time)(&t)
@@ -158,6 +163,9 @@ func (a *subscriptionPlanAdapter) Deploy(ctx context.Context, _ client.Client, g
 			conditions = []gatewayclient.SubscriptionPlanCondition{}
 		}
 		updatePayload.Conditions = &conditions
+		// The gateway refuses stopOnQuotaReach next to conditions, [] included. With conditions,
+		// onExceed decides what happens at the limit; without a limit, stopOnQuotaReach does nothing.
+		updatePayload.StopOnQuotaReach = nil
 	}
 	if cr.Spec.ExpiryTime != nil {
 		t := cr.Spec.ExpiryTime.Time

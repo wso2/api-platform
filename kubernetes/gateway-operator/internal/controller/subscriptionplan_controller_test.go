@@ -156,6 +156,40 @@ func TestSubscriptionPlanDeploy_UpdateLegacyOnly(t *testing.T) {
 	require.Equal(t, float64(10), body["throttleLimitCount"])
 }
 
+// The gateway refuses stopOnQuotaReach next to conditions, so a resource that still sets it (one
+// stored before the CRD refused that) is sent without it: onExceed decides what happens at the limit.
+func TestSubscriptionPlanDeploy_ConditionsAreSentWithoutStopOnQuotaReach(t *testing.T) {
+	stop := true
+	cr := planWithConditions()
+	cr.Spec.StopOnQuotaReach = &stop
+	require.NotContains(t, deployPlan(t, cr), "stopOnQuotaReach")
+	cr.Status.Id = "plan-1"
+	require.NotContains(t, deployPlan(t, cr), "stopOnQuotaReach")
+}
+
+// An unlimited plan's update sends conditions: [] to clear removed conditions; the gateway refuses
+// that next to stopOnQuotaReach, which does nothing without a limit, so it is left out.
+func TestSubscriptionPlanDeploy_UnlimitedUpdateLeavesOutStopOnQuotaReach(t *testing.T) {
+	stop := true
+	cr := &apiv1.SubscriptionPlan{}
+	cr.Spec.PlanName = "Free"
+	cr.Spec.StopOnQuotaReach = &stop
+	cr.Status.Id = "plan-1"
+	body := deployPlan(t, cr)
+	require.Equal(t, []any{}, body["conditions"])
+	require.NotContains(t, body, "stopOnQuotaReach")
+}
+
+// With the legacy throttle fields, stopOnQuotaReach is still sent.
+func TestSubscriptionPlanDeploy_LegacyKeepsStopOnQuotaReach(t *testing.T) {
+	stop := false
+	cr := legacyPlan()
+	cr.Spec.StopOnQuotaReach = &stop
+	require.Equal(t, false, deployPlan(t, cr)["stopOnQuotaReach"])
+	cr.Status.Id = "plan-1"
+	require.Equal(t, false, deployPlan(t, cr)["stopOnQuotaReach"])
+}
+
 func TestPlanConditions_EmptyParamsSentAsObject(t *testing.T) {
 	out := planConditions([]apiv1.SubscriptionPlanCondition{{Id: "flag", Type: "custom"}})
 	require.Equal(t, []gatewayclient.SubscriptionPlanCondition{{Id: "flag", Type: "custom", Params: json.RawMessage("{}")}}, out)

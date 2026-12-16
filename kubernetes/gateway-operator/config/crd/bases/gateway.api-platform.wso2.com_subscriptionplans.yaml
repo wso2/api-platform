@@ -141,6 +141,9 @@ spec:
                 keep using conditions
               rule: '!has(oldSelf.conditions) || size(oldSelf.conditions) == 0 ||
                 (!has(self.throttleLimitCount) && !has(self.throttleLimitUnit))'
+            - message: 'set conditions or stopOnQuotaReach, not both: with conditions,
+                set onExceed on the request-count condition'
+              rule: '!has(self.conditions) || !has(self.stopOnQuotaReach)'
           status:
             description: |-
               ResourceStatus carries the controller-managed lifecycle fields shared by
@@ -352,6 +355,9 @@ spec:
                 keep using conditions
               rule: '!has(oldSelf.conditions) || size(oldSelf.conditions) == 0 ||
                 (!has(self.throttleLimitCount) && !has(self.throttleLimitUnit))'
+            - message: 'set conditions or stopOnQuotaReach, not both: with conditions,
+                set onExceed on the request-count condition'
+              rule: '!has(self.conditions) || !has(self.stopOnQuotaReach)'
           status:
             description: |-
               ResourceStatus carries the controller-managed lifecycle fields shared by

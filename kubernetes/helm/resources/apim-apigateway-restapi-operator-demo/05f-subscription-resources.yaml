@@ -11,8 +11,9 @@ spec:
   stopOnQuotaReach: true
   throttleLimitCount: 1000
   throttleLimitUnit: Min
-  # Or, on gateways that support plan conditions, replace throttleLimitCount and
-  # throttleLimitUnit with conditions (not both); onExceed replaces stopOnQuotaReach:
+  # Or, on gateways that support plan conditions, replace stopOnQuotaReach,
+  # throttleLimitCount and throttleLimitUnit with conditions (not both); onExceed
+  # replaces stopOnQuotaReach:
   # conditions:
   #   - id: requests
   #     type: request-count
