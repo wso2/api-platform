@@ -113,6 +113,45 @@ func TestSubscriptionPlanRepo_Deprecate(t *testing.T) {
 	}
 }
 
+// A portal deprecation older than the plan's last change at the portal changes nothing, even when the
+// caller read the plan before that change: the plan stays current and keeps its source time. A current
+// one deprecates it.
+func TestSubscriptionPlanRepo_DeprecateIgnoresAnOutOfDatePortalDeprecation(t *testing.T) {
+	repo := NewSubscriptionPlanRepo(newPlanTestDB(t))
+	made := time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC)
+	plan := newPlan("portal-gold")
+	plan.Origin = model.SubscriptionPlanOriginAPIPortal
+	plan.SourceChangedAt = &made
+	if err := repo.Create(plan); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	read, _ := repo.GetByHandleAndOrg("portal-gold", "org-1")
+
+	changed := made.Add(2 * time.Hour)
+	updated, _ := repo.GetByHandleAndOrg("portal-gold", "org-1")
+	updated.SourceChangedAt = &changed
+	if err := repo.Update(updated); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+
+	between := made.Add(time.Hour)
+	if ok, err := repo.Deprecate(read.UUID, "org-1", "", time.Now(), &between); err != nil || ok {
+		t.Fatalf("Deprecate out of date: %v, %v, want nothing changed", ok, err)
+	}
+	got, _ := repo.GetByHandleAndOrg("portal-gold", "org-1")
+	if got.Deprecated() || got.SourceChangedAt == nil || !got.SourceChangedAt.Equal(changed) {
+		t.Fatalf("plan = %+v, want current with source time %v", got, changed)
+	}
+
+	current := made.Add(3 * time.Hour)
+	if ok, err := repo.Deprecate(read.UUID, "org-1", "", time.Now(), &current); err != nil || !ok {
+		t.Fatalf("Deprecate current: %v, %v, want deprecated", ok, err)
+	}
+	if got, _ = repo.GetByHandleAndOrg("portal-gold", "org-1"); !got.Deprecated() || !got.SourceChangedAt.Equal(current) {
+		t.Fatalf("plan = %+v, want deprecated with source time %v", got, current)
+	}
+}
+
 // A database whose upgrade script hasn't run has none of origin, source_changed_at and deprecated_at:
 // plans still save and read, as made here and current, and deprecating is refused with a clear error.
 func TestSubscriptionPlanRepo_WithoutLifecycleColumns(t *testing.T) {
