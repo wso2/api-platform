@@ -141,12 +141,13 @@ it between test sessions.
 At 64 vCPU, with four kept for the system: the gateway is tested at 4, 8 and 16 vCPU, fortio
 gets 24 and the backend 12.
 
-**Images.** The published results use the WSO2 gateway built from `main` at commit
-`27d1192b7`, tag `main-27d1192`. Its images are public on Docker Hub for linux/amd64 and
-linux/arm64: `docker.io/sampathrajapakse/apip-perf-gateway-runtime`,
-`apip-perf-gateway-controller` and `apip-perf-gateway-operator`, with the charts at
+**Images.** Two builds of the WSO2 gateway from `main` are public on Docker Hub for
+linux/amd64 and linux/arm64: tag `main-363d301` (commit `363d30113`, the latest) and tag
+`main-27d1192` (commit `27d1192b7`, which the published results below use). The images are
+`docker.io/sampathrajapakse/apip-perf-gateway-runtime`, `apip-perf-gateway-controller` and
+`apip-perf-gateway-operator`, with the charts at
 `oci://registry-1.docker.io/sampathrajapakse/gateway` and `.../gateway-operator`, version
-`0.0.0-main-27d1192`. To use them, set `<user>` below to `sampathrajapakse` and skip to the VM.
+`0.0.0-<tag>`. To use them, set `<user>` below to `sampathrajapakse` and skip to the VM.
 
 To build and publish another commit, from a checkout that has this kit, with Docker
 (buildx), make, git and helm. Building the architecture your machine is not needs QEMU:
@@ -177,10 +178,10 @@ export KUBECONFIG=$HOME/.kube/config
 
 export LOADGEN=pod CPU_READER=daemonset GATEWAY_SERVICE_TYPE=ClusterIP
 export WSO2_GW_REGISTRY=docker.io/<user> WSO2_GW_IMAGE_PREFIX=apip-perf-
-export WSO2_OPERATOR_CHART=oci://registry-1.docker.io/<user>/gateway-operator WSO2_OPERATOR_VERSION=0.0.0-main-27d1192
-export WSO2_OPERATOR_IMAGE=docker.io/<user>/apip-perf-gateway-operator:main-27d1192
+export WSO2_OPERATOR_CHART=oci://registry-1.docker.io/<user>/gateway-operator WSO2_OPERATOR_VERSION=0.0.0-main-363d301
+export WSO2_OPERATOR_IMAGE=docker.io/<user>/apip-perf-gateway-operator:main-363d301
 export WSO2_GW_CHART=oci://registry-1.docker.io/<user>/gateway
-export WSO2_GW_TAG=main-27d1192 WSO2_GW_CHART_VERSION=0.0.0-main-27d1192
+export WSO2_GW_TAG=main-363d301 WSO2_GW_CHART_VERSION=0.0.0-main-363d301
 
 ./install/install.sh
 LOADGEN_CPUS=24 ./install/loadgen.sh

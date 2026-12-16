@@ -45,13 +45,13 @@ from this directory.
 
 ## 2. Choose the images
 
-**Option A: the published images** of `main` at commit `27d1192b7` (public, amd64 and
+**Option A: the published images** of `main` at commit `363d30113` (public, amd64 and
 arm64):
 
 ```sh
 cat > wso2.env <<'EOF'
 export WSO2_GW_REGISTRY=docker.io/sampathrajapakse WSO2_GW_IMAGE_PREFIX=apip-perf-
-export WSO2_GW_TAG=main-27d1192
+export WSO2_GW_TAG=main-363d301
 EOF
 ```
 

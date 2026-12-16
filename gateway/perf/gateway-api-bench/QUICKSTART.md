@@ -31,17 +31,17 @@ directory.
 
 ## 2. Choose the images
 
-**Option A: the published images** of `main` at commit `27d1192b7` (public, amd64 and
+**Option A: the published images** of `main` at commit `363d30113` (public, amd64 and
 arm64). On the VM:
 
 ```sh
 cat > wso2.env <<'EOF'
 export WSO2_GW_REGISTRY=docker.io/sampathrajapakse WSO2_GW_IMAGE_PREFIX=apip-perf-
-export WSO2_GW_TAG=main-27d1192 WSO2_GW_CHART_VERSION=0.0.0-main-27d1192
+export WSO2_GW_TAG=main-363d301 WSO2_GW_CHART_VERSION=0.0.0-main-363d301
 export WSO2_GW_CHART=oci://registry-1.docker.io/sampathrajapakse/gateway
 export WSO2_OPERATOR_CHART=oci://registry-1.docker.io/sampathrajapakse/gateway-operator
-export WSO2_OPERATOR_VERSION=0.0.0-main-27d1192
-export WSO2_OPERATOR_IMAGE=docker.io/sampathrajapakse/apip-perf-gateway-operator:main-27d1192
+export WSO2_OPERATOR_VERSION=0.0.0-main-363d301
+export WSO2_OPERATOR_IMAGE=docker.io/sampathrajapakse/apip-perf-gateway-operator:main-363d301
 EOF
 ```
 
@@ -116,6 +116,7 @@ the VM when you are done.
 
 | Symptom | Fix |
 |---|---|
+| The build fails at `apt-get update` with `Mirror sync in progress?` | The Ubuntu package mirror was updating while the image was built. Wait a few minutes, then run the `build` command again. |
 | An image pull fails with `toomanyrequests` | Docker Hub limits anonymous pulls. Add your Docker Hub login to `/etc/rancher/k3s/registries.yaml` and run `sudo systemctl restart k3s`. |
 | A pod stays `Pending` with `Insufficient cpu` | The sizes add up to more than the node has. Lower `LOADGEN_CPUS`, `BACKEND_CPUS` or the largest value in `CPUS`. |
 | The run stops while the gateway is reinstalled | Check `kubectl get pods -n wso2` and `kubectl get gateway -n wso2`, then run `./tests/run-matrix.sh` again: it rolls back a gateway release left mid-upgrade. |
