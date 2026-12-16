@@ -169,6 +169,20 @@ func (s *GraphQLAPIService) toGraphQLAPIDetail(m *model.GraphQLAPI) (*api.GraphQ
 	return resp, nil
 }
 
+// suppliedGraphQLContext reports the context a caller supplied, or "" when the caller supplied
+// none. A blank value — nil, empty, or whitespace-only — is an omission rather than a context:
+// the documented contract derives the default for a blank context, so it must not reach the
+// leading-slash check below as if it were a malformed path.
+func suppliedGraphQLContext(context *string) string {
+	if context == nil {
+		return ""
+	}
+	if strings.TrimSpace(*context) == "" {
+		return ""
+	}
+	return *context
+}
+
 // defaultGraphQLContext derives the routing context a GraphQL API gets when
 // the caller doesn't supply one on create/update. Unlike REST, a GraphQL API
 // serves every operation from a single path a client discovers via
@@ -214,7 +228,7 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 	// nothing later reports it — the create succeeds, the deploy succeeds, and the API is
 	// unreachable. The REST side refuses the same string, so a GraphQL API must not be the way
 	// in for it. An omitted context keeps the documented default (see defaultGraphQLContext).
-	if req.Context != nil && *req.Context != "" && !strings.HasPrefix(*req.Context, "/") {
+	if supplied := suppliedGraphQLContext(req.Context); supplied != "" && !strings.HasPrefix(supplied, "/") {
 		return nil, apperror.ValidationFailed.New("Invalid API context format.")
 	}
 
@@ -316,7 +330,7 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 		return nil, fmt.Errorf("failed to look up the subscription plans: %w", err)
 	}
 
-	apiContext := utils.ValueOrEmpty(req.Context)
+	apiContext := suppliedGraphQLContext(req.Context)
 	if apiContext == "" {
 		apiContext = defaultGraphQLContext(handle, req.Version)
 	}
@@ -757,7 +771,7 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 	}
 	// Same rule as Create: a context the gateway cannot serve is refused before it reaches a
 	// deployment. An omitted context keeps the documented default (see defaultGraphQLContext).
-	if req.Context != nil && *req.Context != "" && !strings.HasPrefix(*req.Context, "/") {
+	if supplied := suppliedGraphQLContext(req.Context); supplied != "" && !strings.HasPrefix(supplied, "/") {
 		return nil, apperror.ValidationFailed.New("Invalid API context format.")
 	}
 
@@ -834,7 +848,7 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 		return nil, fmt.Errorf("failed to look up the subscription plans: %w", err)
 	}
 
-	apiContext := utils.ValueOrEmpty(req.Context)
+	apiContext := suppliedGraphQLContext(req.Context)
 	if apiContext == "" {
 		apiContext = defaultGraphQLContext(handle, req.Version)
 	}
