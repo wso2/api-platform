@@ -46,6 +46,38 @@ tags:
   - name: MCP Server Content
   - name: MCP Server Keys
   - name: Agents
+    description: |
+      ## The flat JSON form
+
+      The `metadata` JSON string of `POST /agents` and `PUT /agents/{agentId}` is the flat form, as for
+      `/mcp-servers`. It maps onto the `kind: Agent` document like this:
+
+      |Flat field|Document field|
+      |---|---|
+      |`id`|`metadata.name`|
+      |`name`|`spec.displayName`|
+      |`version`, `description`, `status`, `agentVisibility`, `labels`, `tags`|the `spec` field of the same name|
+      |`referenceId` (or `refId`)|`spec.referenceId`|
+      |`owners`|`spec.businessInformation`|
+      |`subscriptionPlans` (`{ "id" }` objects, as for MCP servers)|`spec.subscriptionPlans`|
+      |`agent.types`, `agent.interfaces`, `agent.skills`, `agent.models`, `agent.provider`, `agent.agentId`|the `spec` field of the same name|
+      |`agent.annotations`|`metadata.annotations`|
+
+      As for MCP servers:
+
+      - Unknown top-level fields and read-only response fields (`type`, `title`, `remotes`, `apiImageMetadata`,
+        `endPoints`, audit fields, `dataSource`) are ignored, and `refId` is read as `referenceId`, so a
+        `GET /agents/{agentId}` response can be sent back as is. A `type` other than `Agent` is rejected.
+      - `id` is optional. On create the handle is made from `name` and `version`; on update it is the agent's.
+      - `docsToRemove` and `removeThumbnail` may be sent in the JSON.
+      - Without `subscriptionPlans`, an update keeps the agent's plans.
+
+      For agents, `docsToRemove` and `removeThumbnail` may also be sent as their own form fields.
+
+      An unknown field under `agent` is rejected, and so is `kind`: the `kind: Agent` document is uploaded as a
+      file or in a ZIP, not sent as a JSON string. A name, version, description or provider that the Agent Card
+      filled and that is sent back unchanged stays filled from the card. Both forms are checked by the same
+      rules. Errors in the flat form name the fields as they were sent (`id`, `name`, `owners`, `agent.types`).
   - name: Agent Content
   - name: Subscription Plans
   - name: Labels
@@ -2646,7 +2678,7 @@ paths:
       tags:
         - Agents
       summary: Delete an agent
-      description: Deletes an agent that has no subscriptions or active API keys.
+      description: Deletes agent metadata when the agent has no active subscriptions.
       operationId: deleteAgent
       responses:
         "200":
@@ -2672,7 +2704,8 @@ paths:
       summary: Add agent content
       description: >-
         Adds new content (documents, landing page, images) to an agent; existing content is never
-        changed or removed, and any clash rejects the whole request with `409`. Mirrors
+        changed or removed, and any clash rejects the whole request with `409`. The agent page shows
+        `web/api-content.md` as its landing page; `web/api-content.hbs` is stored but not shown. Mirrors
         `POST /api-portal/api/v0.9/mcp-servers/{mcpServerId}/assets`.
       operationId: createAgentContent
       requestBody:
@@ -2697,8 +2730,9 @@ paths:
         - Agent Content
       summary: Replace agent content
       description: >-
-        Replaces all of an agent's content (documents, landing page, images) with the ZIP's. The
-        definition files are never changed. Returns `201` when the agent had no content and the
+        Replaces all of an agent's content (documents, landing page, images) with the upload; anything not in
+        it is removed, and an empty ZIP with no `docMetadata` links removes all content. The definition files
+        are never changed. Returns `201` when the agent had no content and the
         upload adds some, and `200` otherwise. Mirrors the MCP server operation.
       operationId: replaceAgentContent
       requestBody:
@@ -4863,7 +4897,7 @@ components:
                   The agent, as a JSON string in the flat form `/mcp-servers` takes, or as an uploaded
                   YAML or JSON file holding the `kind: Agent` document. The flat form: `id`, `name`,
                   `version`, `description`, `referenceId` (or `refId`), `status`, `agentVisibility`,
-                  `tags`, `labels`, `owners`, `subscriptionPlans` (plan IDs, or `{ id }` objects), and
+                  `tags`, `labels`, `owners`, `subscriptionPlans` (`{ "id" }` objects), and
                   `agent` with `types`, `interfaces`, `skills`, `models`, `provider`, `agentId` and
                   `annotations`. A JSON string with `kind` is rejected: the document is uploaded as a
                   file or in a ZIP. As for MCP servers, in the flat form unknown top-level fields and read-only
@@ -4874,8 +4908,13 @@ components:
                   and `removeThumbnail` may be sent in it; and without `subscriptionPlans` an update keeps
                   the agent's plans. An unknown field under `agent` is rejected. A name, version,
                   description or provider that the Agent Card filled and that is sent back unchanged
-                  stays filled from the card. Both forms are checked by the same rules, and errors name
-                  the document field (`spec.*`), except the handle, named `id`.
+                  stays filled from the card. Both forms are checked by the same rules. Errors in the
+                  flat form name the fields as they were sent (`id`, `name`, `owners`, `agent.types`).
+                example: >-
+                  {"id":"invoice-agent","name":"Invoice agent","version":"1.0.0","description":"Sorts
+                  invoices.","agentVisibility":"VISIBLE","status":"PUBLISHED","tags":["finance"],
+                  "labels":["default"],"subscriptionPlans":[{"id":"Gold"}],"agent":{"types":["API"],
+                  "interfaces":[{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.com/invoice"}}]}}
               a2aDefinition:
                 type: string
                 format: binary
@@ -5725,6 +5764,29 @@ components:
                 example: 1
               pagination:
                 $ref: "#/components/schemas/Pagination"
+          example:
+            list:
+              - id: invoice-agent
+                name: Invoice agent
+                version: "1.0.0"
+                status: PUBLISHED
+                description: Sorts invoices.
+                type: Agent
+                agentVisibility: VISIBLE
+                labels:
+                  - default
+                agent:
+                  types:
+                    - API
+                  interfaces:
+                    - type: A2A
+                      endpoints:
+                        productionUrl: https://agents.example.com/invoice
+            count: 1
+            pagination:
+              total: 1
+              limit: 20
+              offset: 0
     SubscriptionPlanResponse:
       description: Subscription plan DTO.
       content:

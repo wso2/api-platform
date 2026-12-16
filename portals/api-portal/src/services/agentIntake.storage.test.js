@@ -116,7 +116,7 @@ test('JSON metadata with no kind is the flat form, mapped as a kind: Agent docum
         name: 'Invoice agent',
         version: '1.0.0',
         refId: 'ref-1',
-        subscriptionPlans: ['Gold', { id: 'Silver' }],
+        subscriptionPlans: [{ id: 'Gold' }, { id: 'Silver' }],
         agent: { types: ['API'], interfaces: [{ type: 'A2A', endpoints: { productionUrl: 'https://a.example.com' } }] },
     };
     const mapped = flatToAgentDocument(flat);
@@ -233,8 +233,13 @@ test('flat JSON refuses unknown agent fields by name and ignores unknown top-lev
 test('flat JSON without plans leaves them unset, so an update keeps them', () => {
     assert.equal(mapAgentJsonMetadata({ id: 'a' }, asMetadata).subscriptionPlans, undefined);
     assert.deepEqual(mapAgentJsonMetadata({ id: 'a', subscriptionPlans: [] }, asMetadata).subscriptionPlans, []);
-    assert.deepEqual(mapAgentJsonMetadata({ id: 'a', subscriptionPlans: ['Gold'] }, asMetadata).subscriptionPlans,
+    assert.deepEqual(mapAgentJsonMetadata({ id: 'a', subscriptionPlans: [{ id: 'Gold' }] }, asMetadata).subscriptionPlans,
         [{ id: 'Gold' }]);
+    // As for APIs and MCP servers, a plan is an { "id" } object, never a bare name.
+    for (const plans of [['Gold'], [{}], [{ id: ' ' }], [null]]) {
+        assert.throws(() => mapAgentJsonMetadata({ id: 'a', subscriptionPlans: plans }, asMetadata),
+            { message: 'Each entry in subscriptionPlans must be an object with a non-empty plan id, e.g. {"id": "gold"}' });
+    }
 });
 
 test('flat JSON without an id uses the agent being updated, or on create a handle from name and version', () => {

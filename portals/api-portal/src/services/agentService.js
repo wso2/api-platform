@@ -111,7 +111,10 @@ const getAgentContentFile = async (req, res) => {
     }
     try {
         const apiId = await apiDao.getIdByType(orgId, req.params.agentId, constants.API_TYPE.AGENT);
-        const row = apiId ? await apiFileDao.getByType(req.query.type, orgId, apiId) : null;
+        if (!apiId) {
+            return util.sendError(res, 404, 'Agent not found');
+        }
+        const row = await apiFileDao.getByType(req.query.type, orgId, apiId);
         if (!row) {
             return util.sendError(res, 404, 'Agent definition not found');
         }

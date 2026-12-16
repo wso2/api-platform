@@ -427,7 +427,7 @@ const getAPIMetadata = async (req, res) => {
             // Create response object
             res.status(200).send(retrievedAPI);
         } else {
-            util.sendError(res, 404, 'API not found');
+            util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
     } catch (error) {
         logger.error('API metadata retrieval failed', {
@@ -528,7 +528,7 @@ const updateAPIMetadata = async (req, res) => {
     try {
         apiId = await resolveScopedApiId(req, orgId, apiHandle);
         if (!apiId) {
-            return util.sendError(res, 404, 'API not found');
+            return util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
         // `type` is immutable after creation — resolveTypeOrReject below only enforces the
         // /apis-vs-/mcp-servers family boundary, not that the value matches this specific
@@ -882,7 +882,7 @@ const deleteAPIMetadata = async (req, res) => {
         try {
             apiId = await resolveScopedApiId(req, orgId, apiHandle);
             if (!apiId) {
-                return util.sendError(res, 404, 'API not found');
+                return util.sendError(res, 404, `${kindNoun(req)} not found`);
             }
             const subApis = await subDao.listByApi(orgId, apiId);
             if (subApis.length > 0) {
@@ -949,7 +949,7 @@ const createAPIContent = async (req, res) => {
         const { apiId: apiHandle } = req.params;
         const apiId = await resolveScopedApiId(req, orgId, apiHandle);
         if (!apiId) {
-            return util.sendError(res, 404, 'API not found');
+            return util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
         const userId = util.resolveActor(req);
         const apiContent = await readContentUpload(req, uploadedFile, orgId, apiId);
@@ -997,7 +997,7 @@ const updateAPIContent = async (req, res) => {
         const { apiId: apiHandle } = req.params;
         const apiId = await resolveScopedApiId(req, orgId, apiHandle);
         if (!apiId) {
-            return util.sendError(res, 404, 'API not found');
+            return util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
         const userId = util.resolveActor(req);
         const apiContent = await readContentUpload(req, uploadedFile, orgId, apiId);
@@ -1076,12 +1076,12 @@ const getAPIFile = async (req, res) => {
         }
         apiId = await resolveScopedApiId(req, orgId, apiHandle);
         if (!apiId) {
-            return util.sendError(res, 404, 'API not found');
+            return util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
         const fileExtension = path.extname(apiFileName).toLowerCase();
         apiFileResponse = await apiFileDao.get(apiFileName, type, orgId, apiId);
         if (!apiFileResponse) {
-            return util.sendError(res, 404, 'API File not found');
+            return util.sendError(res, 404, kindNoun(req) === 'Agent' ? 'Agent file not found' : 'API File not found');
         }
         apiFile = apiFileResponse.file_content;
         //convert to text to check if link
@@ -1151,7 +1151,7 @@ const deleteAPIFile = async (req, res) => {
         }
         const apiId = await resolveScopedApiId(req, orgId, apiHandle);
         if (!apiId) {
-            return util.sendError(res, 404, 'API not found');
+            return util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
         let apiFileResponse;
         if (apiFileName) {
@@ -1163,7 +1163,7 @@ const deleteAPIFile = async (req, res) => {
             res.status(204).send();
             logUserAction('API_CONTENT_DELETED', req, { orgId, apiId, fileName: apiFileName, fileType, resourceUuid: apiId, resourceType: 'api_content' });
         } else {
-            util.sendError(res, 404, 'API Content not found');
+            util.sendError(res, 404, kindNoun(req) === 'Agent' ? 'Agent content not found' : 'API Content not found');
         }
     } catch (error) {
         logger.error('API content deletion failed', {

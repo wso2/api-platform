@@ -75,6 +75,7 @@ Base URLs:
 
 ### [Agents](agents.md)
 
+- [The flat JSON form](agents.md#the-flat-json-form)
 - [Create an agent](agents.md#create-an-agent)
 - [List agents](agents.md#list-agents)
 - [Get an agent](agents.md#get-an-agent)

@@ -70,9 +70,12 @@ Rules that apply everywhere:
 - Unknown fields are rejected. Use `metadata.annotations` for anything extra.
 - Problems in the document are reported together, in the `errors` list of the `400` response. A request that
   cannot be read as an agent (for example, unknown `agent` keys in the flat JSON form) is refused first, on its own.
-- An empty list, an empty object or an empty string counts as absent, except on an update: there an empty `labels`
-  or `subscriptionPlans` list removes them all, and an empty `referenceId` clears it. Leaving `labels` out keeps
-  them; leaving plans out keeps them only in flat JSON (see [Uploading](#uploading)).
+- An empty list, an empty object or an empty string counts as absent, with these exceptions, as for APIs. An empty
+  `labels` list means no labels, so the agent is in no view (leave `labels` out on create for the default view, and on
+  an update to keep them). On an update an empty `subscriptionPlans` list removes them all and an empty `referenceId`
+  clears it; leaving plans out keeps them only in flat JSON (see [Uploading](#uploading)).
+- In flat JSON, each plan is a `{ "id": "Gold" }` object, as for APIs and MCP servers. In the document,
+  `spec.subscriptionPlans` lists plan IDs.
 - Errors name the field and say what to do, never the field's value.
 - URLs are `http` or `https`, at most 255 characters, with no user name or password in them.
 - Quote a version that looks like a number (`version: "1.0"`): YAML reads `1.0` as the number 1, as for APIs and MCP servers.
@@ -172,10 +175,11 @@ Other operations:
   the `agent.yaml` document can also be sent again as it is.
 - `GET /agents/{agentId}/assets?type=AGENT_CARD` (or `API_DEFINITION`, `AGENT_EVENT_DEFINITION`,
   `AGENT_LOCAL_DEFINITION`): the stored file, exactly as uploaded.
-- `DELETE /agents/{agentId}` (refused while the agent has subscriptions or active keys), and `/agents/{agentId}/assets`
-  for documents and images.
+- `DELETE /agents/{agentId}` (refused while the agent has active subscriptions), and `/agents/{agentId}/assets`
+  for documents and images. The landing page is `web/api-content.md`; a `web/api-content.hbs` is stored but not
+  shown, as for MCP servers.
 
-`spec.referenceId` is stored as the reference ID that subscription and key events carry (`api.ref_id`), as for APIs. An
+`spec.referenceId` is stored as the reference ID that subscription events carry (`api.ref_id`), as for APIs. An
 agent added in the portal without one has none.
 
 ## What Developers See

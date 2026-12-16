@@ -89,8 +89,14 @@ const sameValue = (sent, stored) => isDeepStrictEqual(sent, stored)
 function flatToAgentDocument(flat, options = {}) {
     const agent = isPlainObject(flat.agent) ? flat.agent : {};
     const owners = isPlainObject(flat.owners) ? withoutEmpty(flat.owners) : flat.owners;
+    // As for APIs and MCP servers, each plan is an { "id" } object.
+    if (Array.isArray(flat.subscriptionPlans) && flat.subscriptionPlans.some((plan) =>
+        !isPlainObject(plan) || typeof plan.id !== 'string' || !plan.id.trim())) {
+        throw new ValidationError(
+            'Each entry in subscriptionPlans must be an object with a non-empty plan id, e.g. {"id": "gold"}');
+    }
     const plans = Array.isArray(flat.subscriptionPlans)
-        ? flat.subscriptionPlans.map((plan) => (typeof plan === 'string' ? plan : plan?.id))
+        ? flat.subscriptionPlans.map((plan) => plan.id)
         : flat.subscriptionPlans;
     const listing = {
         displayName: flat.name,
@@ -265,9 +271,24 @@ function assignSkillIds(skills, card, existingIds) {
     return Object.keys(ids).length ? ids : undefined;
 }
 
-// Flat JSON names the handle `id`.
+// Document fields under their flat JSON names, as the caller sent them.
+const FLAT_NAMES = {
+    'metadata.name': 'id',
+    'metadata.annotations': 'agent.annotations',
+    'spec.displayName': 'name',
+    'spec.businessInformation': 'owners',
+    'spec.types': 'agent.types',
+    'spec.interfaces': 'agent.interfaces',
+    'spec.skills': 'agent.skills',
+    'spec.models': 'agent.models',
+    'spec.provider': 'agent.provider',
+    'spec.agentId': 'agent.agentId',
+};
+
+// Errors in the flat form name the flat fields: `spec.version` is `version`, and so on.
 function withFlatNames(error) {
-    const rename = (message) => String(message).replaceAll("'metadata.name'", "'id'");
+    const rename = (message) => String(message).replace(/\b(?:spec|metadata)\.[A-Za-z]+\b/g,
+        (field) => FLAT_NAMES[field] || (field.startsWith('spec.') ? field.slice('spec.'.length) : field));
     return new ValidationError(rename(error.message),
         error.errors?.map((entry) => ({ ...entry, message: rename(entry.message) })));
 }
@@ -289,10 +310,6 @@ function prepareAgentArtifact(apiMetadata, uploads, existing) {
     }
     const doc = result.spec;
     const card = result.card;
-    // On create, `labels: []` gets the default view; on update it removes every label, as for APIs.
-    if (!existing && Array.isArray(apiMetadata.labels) && !apiMetadata.labels.length) {
-        apiMetadata.labels = undefined;
-    }
     if (!existing && typeof apiMetadata.referenceId === 'string' && !apiMetadata.referenceId.trim()) {
         apiMetadata.referenceId = undefined;
     }

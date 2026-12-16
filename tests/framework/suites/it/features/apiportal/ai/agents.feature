@@ -749,3 +749,79 @@ Feature: Agents are managed through the API Portal's /agents API
     When I send an authenticated API Portal "DELETE" request to "/agents/${CTX:agentId}" as "publisher"
     Then the response status code should be 200
     And I deregister API Portal resource "${CTX:agentId}" at "/agents" from cleanup
+
+  @APIP-069
+  Scenario: An agent's content is added and removed as an MCP server's is, and only its images are public
+    Given I generate a unique resource name from "portal-agent-content" and store it as "agentId"
+    And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["LOCAL"]            |
+    And the response status code should be 201
+    When I POST API Portal content "default" for agent "${CTX:agentId}" as "publisher"
+    Then the response status code should be 201
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=MARKETING&fileName=api-content.hbs" as "publisher"
+    Then the response status code should be 200
+    And the response body should contain "API Portal content"
+    # A second POST of the same content clashes and changes nothing
+    When I POST API Portal content "default" for agent "${CTX:agentId}" as "publisher"
+    Then the response status code should be 409
+    # Like an MCP server's, an agent's images are public; its other content needs a signed-in caller
+    When I send an unauthenticated API Portal public "GET" request to "/agents/${CTX:agentId}/assets?type=IMAGE&fileName=api-icon.png"
+    Then the response status code should be 200
+    When I send an unauthenticated API Portal public "GET" request to "/agents/${CTX:agentId}/assets?type=MARKETING&fileName=api-content.hbs"
+    Then the response status code should be 401
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=IMAGE&fileName=api-icon.png" as "developer"
+    Then the response status code should be 200
+    And the response header "Content-Type" should contain "image"
+    When I POST API Portal content "default" for agent "${CTX:agentId}" as "developer"
+    Then the response status code should be 403
+    When I send an authenticated API Portal "DELETE" request to "/agents/${CTX:agentId}/assets?type=IMAGE&fileName=api-icon.png" as "publisher"
+    Then the response status code should be 204
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=IMAGE&fileName=api-icon.png" as "publisher"
+    Then the response status code should be 404
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=MARKETING&fileName=api-content.hbs" as "publisher"
+    Then the response status code should be 200
+
+  @APIP-070 @type:negative
+  Scenario: Updating or deleting an agent that does not exist answers 404, and adding an agent twice answers 409
+    Given I generate a unique resource name from "portal-agent-missing" and store it as "missingId"
+    When I update the API Portal agent "${CTX:missingId}" from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
+      | name             | ${CTX:missingId}       |
+      | spec.displayName | Agent ${CTX:missingId} |
+      | spec.version     | v1.0                   |
+      | types            | ["LOCAL"]              |
+    Then the response status code should be 404
+    And the response body should contain "Agent not found"
+    When I send an authenticated API Portal "DELETE" request to "/agents/${CTX:missingId}" as "publisher"
+    Then the response status code should be 404
+    And the response body should contain "Agent not found"
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:missingId}/assets?type=AGENT_LOCAL_DEFINITION" as "publisher"
+    Then the response status code should be 404
+    And the response body should contain "Agent not found"
+    # The same requests on an agent that exists succeed, and a second add of it is refused
+    Given I generate a unique resource name from "portal-agent-twice" and store it as "agentId"
+    When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["LOCAL"]            |
+    Then the response status code should be 201
+    When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.0                 |
+      | types            | ["LOCAL"]            |
+    Then the response status code should be 409
+    When I update the API Portal agent "${CTX:agentId}" from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
+      | name             | ${CTX:agentId}       |
+      | spec.displayName | Agent ${CTX:agentId} |
+      | spec.version     | v1.1                 |
+      | types            | ["LOCAL"]            |
+    Then the response status code should be 200
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=AGENT_LOCAL_DEFINITION" as "publisher"
+    Then the response status code should be 200
+    When I send an authenticated API Portal "DELETE" request to "/agents/${CTX:agentId}" as "publisher"
+    Then the response status code should be 200
+    And I deregister API Portal resource "${CTX:agentId}" at "/agents" from cleanup

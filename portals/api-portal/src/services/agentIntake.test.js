@@ -92,9 +92,9 @@ test('on update, empty labels and reference id clear them', () => {
     assert.equal(meta.referenceId, '');
 });
 
-test('on create, empty labels and reference id count as absent', () => {
+test('on create, empty labels stay empty, as for APIs; an empty reference id counts as absent', () => {
     const meta = prepare({ labels: [], referenceId: '  ' });
-    assert.equal(meta.labels, undefined);
+    assert.deepEqual(meta.labels, []);
     assert.equal(meta.referenceId, undefined);
     const kept = prepare({ labels: ['partners'], referenceId: 'ref-1' });
     assert.deepEqual(kept.labels, ['partners']);
@@ -221,6 +221,27 @@ test('flat JSON errors name the handle id', () => {
     const meta = mapAgentJsonMetadata({ id: 'Not A Handle', name: 'x', version: '1', agent: { types: ['LOCAL'] } }, mapDocument);
     assert.throws(() => prepareAgentArtifact(meta, { localDefinition: { fileName: 'run-locally.md', buffer: Buffer.from('# Run') } }, null),
         { message: "Field 'id' is invalid." });
+});
+
+test('flat JSON errors name the fields as the caller sent them, not the document fields', () => {
+    const { mapAgentJsonMetadata } = require('./agentIntake');
+    const local = { localDefinition: { fileName: 'run-locally.md', buffer: Buffer.from('# Run') } };
+    const messagesOf = (flat) => {
+        try {
+            prepareAgentArtifact(mapAgentJsonMetadata(flat, mapDocument), local, null);
+        } catch (error) {
+            return [error.message, ...(error.errors || []).map((entry) => entry.message)].join(' | ');
+        }
+        assert.fail('expected a validation error');
+    };
+    const long = messagesOf({ id: 'invoice-agent', name: 'n'.repeat(256), version: '1'.repeat(31), agent: { types: ['LOCAL'] } });
+    assert.ok(long.includes("Field 'name' is too long."), long);
+    assert.ok(long.includes("Field 'version' is too long."), long);
+    assert.ok(!long.includes('spec.'), long);
+
+    const types = messagesOf({ id: 'invoice-agent', name: 'x', version: '1', agent: { types: ['API'] } });
+    assert.ok(types.includes("'agent.types'") && types.includes('agent.interfaces'), types);
+    assert.ok(!types.includes('spec.'), types);
 });
 
 test('a GET response sent back keeps the values the card filled linked to the card', () => {
