@@ -50,8 +50,8 @@ spec:
       params:
         zone: eu
 ---
-# Example 2: legacy throttle fields, still supported. Do not combine them with
-# conditions; the CRD rejects a plan that sets both.
+# Example 2: legacy throttle fields, still supported. Do not combine them, or
+# stopOnQuotaReach, with conditions; the CRD rejects a plan that sets both.
 apiVersion: gateway.api-platform.wso2.com/v1
 kind: SubscriptionPlan
 metadata:

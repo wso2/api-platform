@@ -41,7 +41,6 @@ metadata:
   name: gold
 spec:
   planName: Gold
-  stopOnQuotaReach: true
   conditions:
     - id: requests
       type: request-count
@@ -84,6 +83,16 @@ func TestSubscriptionPlanCRDConditions(t *testing.T) {
 			mutate:  func(spec map[string]interface{}) { spec["throttleLimitUnit"] = "Min" },
 			wantErr: "not both",
 		},
+		"conditions with stopOnQuotaReach rejected": {
+			mutate:  func(spec map[string]interface{}) { spec["stopOnQuotaReach"] = true },
+			wantErr: "set conditions or stopOnQuotaReach, not both",
+		},
+		"legacy fields with stopOnQuotaReach accepted": {mutate: func(spec map[string]interface{}) {
+			delete(spec, "conditions")
+			spec["stopOnQuotaReach"] = true
+			spec["throttleLimitCount"] = int64(10)
+			spec["throttleLimitUnit"] = "Min"
+		}},
 		"unknown type rejected": {
 			mutate:  func(spec map[string]interface{}) { conditionAt(spec, 0)["type"] = "byte-count" },
 			wantErr: "Unsupported value",
