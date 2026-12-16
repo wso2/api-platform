@@ -514,7 +514,7 @@ const helmMoesifValues = (moesif: MoesifSetup | null | undefined, key: string): 
   moesif
     ? ` \\
   --set gateway.config.analytics.enabled=true \\
-  --set gateway.gatewayRuntime.deployment.env.moesifKey="${key}"`
+  --set gateway.config.analytics.publishers.moesif.application_id="${key}"`
     : '';
 
 const HELM_CHART_REF = 'oci://ghcr.io/wso2/api-platform/helm-charts/gateway';

@@ -102,11 +102,11 @@ describe('GatewayOverview Moesif analytics', () => {
     render(overview());
     fireEvent.click(await screen.findByText('Kubernetes'));
 
-    await screen.findByText(/moesifKey="your-moesif-key"/);
+    await screen.findByText(/application_id="your-moesif-key"/);
     const command = await copied('Helm install command');
     expect(command).toContain('--set gateway.config.analytics.enabled=true');
     expect(command).not.toContain('moesif_base_url');
-    expect(command).toContain(`--set gateway.gatewayRuntime.deployment.env.moesifKey="${KEY}"`);
+    expect(command).toContain(`--set gateway.config.analytics.publishers.moesif.application_id="${KEY}"`);
   });
 
   it('holds the Helm install back while the key is loading', async () => {
