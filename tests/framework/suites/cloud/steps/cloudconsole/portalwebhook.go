@@ -68,6 +68,10 @@ const (
 // webhookWaitTimeout bounds the wait for a delivery the portal sends asynchronously.
 var webhookWaitTimeout = 2 * time.Minute
 
+// webhookQuietWindow is how long a step watches for a delivery that should not come. The portal
+// polls for events every 2 seconds and sends each once, with a 10-second request timeout.
+var webhookQuietWindow = 20 * time.Second
+
 // webhookPollInterval is how often the mock or the portal is asked again while a step waits.
 var webhookPollInterval = 2 * time.Second
 
@@ -167,9 +171,9 @@ func (d webhookDelivery) header(name string) string {
 }
 
 // awaitDeliveries asks the scenario's partition of the mock for its deliveries of an event type
-// until accept finds one, and returns that delivery. A type ending in ".*", such as
-// "subscription.*", matches every event type with that prefix.
-func (s *Steps) awaitDeliveries(ctx context.Context, eventType string, accept func(webhookDelivery) bool) (webhookDelivery, error) {
+// until accept finds one or the timeout passes, and returns that delivery. A type ending in ".*",
+// such as "subscription.*", matches every event type with that prefix.
+func (s *Steps) awaitDeliveries(ctx context.Context, eventType string, timeout time.Duration, accept func(webhookDelivery) bool) (webhookDelivery, error) {
 	base, partition, err := webhookReceiver(ctx)
 	if err != nil {
 		return webhookDelivery{}, err
@@ -189,7 +193,7 @@ func (s *Steps) awaitDeliveries(ctx context.Context, eventType string, accept fu
 		delivery webhookDelivery
 		ok       bool
 	}
-	result, err := retry.Until(ctx, retry.Options{Timeout: webhookWaitTimeout, Interval: webhookPollInterval},
+	result, err := retry.Until(ctx, retry.Options{Timeout: timeout, Interval: webhookPollInterval},
 		func(ctx context.Context) (found, error) {
 			deliveries, err := s.fetchDeliveries(ctx, endpoint)
 			if err != nil {
@@ -236,7 +240,7 @@ func (s *Steps) awaitWebhookEvent(ctx context.Context, eventType, marker string)
 		return err
 	}
 	httpx.ClearPublished(ctx)
-	delivery, err := s.awaitDeliveries(ctx, eventType, func(d webhookDelivery) bool {
+	delivery, err := s.awaitDeliveries(ctx, eventType, webhookWaitTimeout, func(d webhookDelivery) bool {
 		return bytes.Contains(d.Body, []byte(marker))
 	})
 	if err != nil {
@@ -246,7 +250,7 @@ func (s *Steps) awaitWebhookEvent(ctx context.Context, eventType, marker string)
 		URL: "webhook receiver", Body: delivery.Body})
 }
 
-// assertNoWebhookEvent watches the scenario's partition for the whole wait and fails if a delivery
+// assertNoWebhookEvent watches the scenario's partition for the quiet window and fails if a delivery
 // of the event type whose body holds the marker arrives. It is the counterpart of an action that
 // should report nothing, so it follows that action.
 func (s *Steps) assertNoWebhookEvent(ctx context.Context, eventType, marker string) error {
@@ -254,7 +258,7 @@ func (s *Steps) assertNoWebhookEvent(ctx context.Context, eventType, marker stri
 	if err != nil {
 		return err
 	}
-	delivery, err := s.awaitDeliveries(ctx, eventType, func(d webhookDelivery) bool {
+	delivery, err := s.awaitDeliveries(ctx, eventType, webhookQuietWindow, func(d webhookDelivery) bool {
 		return bytes.Contains(d.Body, []byte(marker))
 	})
 	if err == nil {
@@ -289,7 +293,7 @@ func (s *Steps) assertWebhookSigned(ctx context.Context, eventType, marker, secr
 	if secret == "" {
 		return fmt.Errorf("a webhook signature is checked against a secret")
 	}
-	if _, err := s.awaitDeliveries(ctx, eventType, func(d webhookDelivery) bool {
+	if _, err := s.awaitDeliveries(ctx, eventType, webhookWaitTimeout, func(d webhookDelivery) bool {
 		return bytes.Contains(d.Body, []byte(marker)) && validWebhookSignature(secret, d.Body, d.header(webhookSignatureHeader))
 	}); err != nil {
 		return fmt.Errorf("waiting for a %q event containing %q signed with the secret: %w", eventType, marker, err)
