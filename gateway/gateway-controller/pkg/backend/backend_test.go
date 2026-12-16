@@ -905,6 +905,39 @@ func TestService_WarnsWhenATemplatedBackendIsAnAPIsOwnUpstream(t *testing.T) {
 	assert.Empty(t, f.svc.Warnings(updated))
 }
 
+// An unrelated API that can't be read doesn't hide the APIs that use the Backend: the update
+// still warns about them, and says which API went unchecked. A delete is still refused.
+func TestService_WarnsAboutTheReadableAPIsWhenAnotherCantBeRead(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.svc.Create(yamlReq(tenantA))
+	require.NoError(t, err)
+	saveRestAPI(t, f, "0000-orders-1-0000-000000000000", "orders-api", func(spec *api.APIConfigData) {
+		spec.Upstream.Main = api.Upstream{Ref: api.Ptr("tenant-a")}
+	})
+	saveRestAPI(t, f, "0000-billing-1-0000-00000000000", "billing-api", func(spec *api.APIConfigData) {
+		spec.Upstream.Main = api.Upstream{Ref: api.Ptr(`{{ secret "billing-backend" }}`)}
+	})
+	f.readDeployed = DeployedRestAPIsFrom(f.configs, nil, secretsOf{}, nil)
+
+	updated, err := f.svc.Update("tenant-a", yamlReq(strings.Replace(tenantA,
+		"http://orders-tenant-a:9080", "http://orders-{env}.example.com:9080", 1)))
+	require.NoError(t, err, "the update is not refused")
+
+	warnings := f.svc.Warnings(updated)
+	require.Len(t, warnings, 2)
+	for _, w := range warnings {
+		assert.Equal(t, WarningBackendTemplated, w.Code)
+		assert.NotContains(t, w.Message, "billing-backend", "the secret's name stays out of the response")
+	}
+	assert.Contains(t, warnings[0].Message, "API 'orders-api' uses this Backend as its own upstream (spec.upstream.main.ref)")
+	assert.Contains(t, warnings[1].Message, "Not every deployed API was checked: RestApi 'billing-api' can't be read")
+
+	_, err = f.svc.Delete("tenant-a", "corr-14")
+	var unverified *ReferenceCheckError
+	require.ErrorAs(t, err, &unverified, "the delete guard stays closed")
+	assert.Equal(t, "billing-api", unverified.API.Handle)
+}
+
 // Changing a secret doesn't redeploy the APIs that render it: the route in place keeps the
 // Backend the API rendered to when it was applied, while a fresh rendering names the new one. Both
 // are held until the API is applied again. An API only the in-memory store still holds, deleted
@@ -1116,14 +1149,15 @@ func TestSyncer_LoadAllAndPublishAtStartup(t *testing.T) {
 	assert.False(t, ok)
 
 	// The first applied snapshot installs the loaded Backends; the next publish reconciles.
-	syncer.ClusterView().ListBackends()
-	syncer.markInstalled()
+	freshRec.wire(syncer)
+	require.NoError(t, freshRec.UpdateSnapshot(context.Background(), ""))
 	require.NoError(t, publisher.Publish(""))
 
 	_, ok = freshRec.resources["tenant-a"]
 	assert.True(t, ok)
 	_, ok = freshRec.resources["gone"]
 	assert.False(t, ok)
+	assert.Empty(t, freshRec.violations, "the record names a cluster the applied snapshot holds")
 }
 
 // An API the database no longer holds can linger in the in-memory store until the replica

@@ -274,6 +274,7 @@ func TestBackendRouting_BodyPoliciesSeeTheBackendAHeaderPolicyChose(t *testing.T
 
 	// A missing Backend is decided in the body phase, so nothing is published for it.
 	execCtx = newBufferedExecCtx(bufferedChain)
+	execCtx.defaultUpstream = original
 	execCtx.requestBodyCtx.UpstreamInfo = original
 	execCtx.requestBodyCtx.Upstream = toRequestUpstream(original)
 	_, err = TranslateRequestHeaderActions(
@@ -281,6 +282,60 @@ func TestBackendRouting_BodyPoliciesSeeTheBackendAHeaderPolicyChose(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, "/original", execCtx.requestBodyCtx.Upstream.BasePath)
 	assert.Same(t, original, execCtx.requestBodyCtx.UpstreamInfo)
+}
+
+// A header policy's choice of an upstream definition is shown to later policies as soon as it is
+// made. When a later header policy replaces it with a Backend that does not resolve, the request
+// is not routed to that definition, so the body policies see the route's own upstream again, on
+// both the deferred translation path and the path that runs body policies before translation.
+func TestBackendRouting_BodyPoliciesDontSeeAReplacedUpstreamDefinition(t *testing.T) {
+	withBackends(t, map[string]string{"tenant-a": "/v2"})
+	bufferedChain := &registry.PolicyChain{RequiresRequestBody: true}
+	original := &policyenginev1.UpstreamInfo{ClusterName: "upstream_main_orders", URL: "http://orders:8080/original", BasePath: "/original"}
+	replaced := headerPhase(
+		policy.UpstreamRequestHeaderModifications{UpstreamName: strPtr("alt-upstream")},
+		policy.UpstreamRequestHeaderModifications{BackendName: strPtr("tenant-gone")},
+	)
+	// newExecCtx is a context whose redirect hook has already shown the first policy's choice.
+	newExecCtx := func(t *testing.T) *PolicyExecutionContext {
+		execCtx := newBufferedExecCtx(bufferedChain)
+		execCtx.defaultUpstream = original
+		execCtx.upstreamDefinitionURLs = map[string]string{"alt-upstream": "http://alt:8080/alternate"}
+		execCtx.requestBodyCtx.UpstreamInfo = original
+		execCtx.requestBodyCtx.Upstream = toRequestUpstream(original)
+		execCtx.requestStreamContext = &policy.RequestStreamContext{Upstream: toRequestUpstream(original)}
+		execCtx.noteUpstreamRedirect("alt-upstream")
+		require.Equal(t, "/alternate", execCtx.requestBodyCtx.Upstream.BasePath)
+		return execCtx
+	}
+
+	t.Run("translated before the body phase", func(t *testing.T) {
+		execCtx := newExecCtx(t)
+		_, err := TranslateRequestHeaderActions(replaced, bufferedChain, execCtx)
+		require.NoError(t, err)
+		assert.Same(t, original, execCtx.requestBodyCtx.UpstreamInfo)
+		assert.Equal(t, "/original", execCtx.requestBodyCtx.Upstream.BasePath)
+		assert.Equal(t, "/original", execCtx.requestStreamContext.Upstream.BasePath)
+		require.NotNil(t, execCtx.routing.backend, "the failed choice is still decided in the body phase")
+		assert.Equal(t, "tenant-gone", *execCtx.routing.backend)
+	})
+
+	t.Run("body policies run before translation", func(t *testing.T) {
+		execCtx := newExecCtx(t)
+		execCtx.noteHeaderBackendChoice(replaced)
+		assert.Same(t, original, execCtx.requestBodyCtx.UpstreamInfo)
+		assert.Equal(t, "/original", execCtx.requestStreamContext.Upstream.BasePath)
+	})
+
+	t.Run("a Backend that resolves is still shown", func(t *testing.T) {
+		execCtx := newExecCtx(t)
+		execCtx.noteHeaderBackendChoice(headerPhase(
+			policy.UpstreamRequestHeaderModifications{UpstreamName: strPtr("alt-upstream")},
+			policy.UpstreamRequestHeaderModifications{BackendName: strPtr("tenant-a")},
+		))
+		assert.Equal(t, "/v2", execCtx.requestBodyCtx.Upstream.BasePath)
+		assert.Equal(t, "backend_tenant-a", execCtx.requestBodyCtx.UpstreamInfo.ClusterName)
+	})
 }
 
 func TestBackendRouting_NoDirectiveKeepsTheRouteDefault(t *testing.T) {
@@ -424,11 +479,14 @@ func TestBackendRouting_MissingHeaderPhaseBackendIsDecidedInABufferedBodyPhase(t
 		require.NotNil(t, execCtx.routing.backend, "the choice is carried into the body phase")
 		assert.Equal(t, "tenant-gone", *execCtx.routing.backend)
 
-		_, err = translateRequestActionsCore(&executor.RequestExecutionResult{
+		out, err := translateRequestActionsCore(&executor.RequestExecutionResult{
 			Results: []executor.RequestPolicyResult{{Action: policy.UpstreamRequestModifications{UpstreamName: strPtr("alt-upstream")}}},
 		}, execCtx)
 		require.NoError(t, err)
 		assert.Equal(t, "alt-upstream", execCtx.dynamicMetadata[constants.ExtProcFilterName][constants.TargetUpstreamNameKey])
+		target, ok := headerSet(out.HeaderMutation, constants.TargetUpstreamHeader)
+		assert.True(t, ok, "the body phase routes the request to the replacement")
+		assert.Equal(t, constants.UpstreamDefinitionClusterPrefix+"API_api-123_"+sanitizeUpstreamDefinitionName("alt-upstream"), target)
 	})
 
 	t.Run("nothing replaces it, so the body phase fails closed", func(t *testing.T) {
@@ -987,6 +1045,9 @@ func TestDefaultBackend_AMissingBackendIsDecidedInABufferedBodyPhase(t *testing.
 		require.NoError(t, err)
 		assert.Equal(t, "backend_tenant-a",
 			out.DynamicMetadata[constants.ExtProcFilterName][constants.CurrentUpstreamKey].(map[string]interface{})["cluster_name"])
+		target, ok := headerSet(out.HeaderMutation, constants.TargetUpstreamHeader)
+		assert.True(t, ok, "the body phase routes the request to the replacement")
+		assert.Equal(t, "backend_tenant-a", target)
 	})
 
 	t.Run("nothing does, so the body phase fails closed", func(t *testing.T) {

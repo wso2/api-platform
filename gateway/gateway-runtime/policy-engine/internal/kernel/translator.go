@@ -910,8 +910,10 @@ func TranslateRequestHeaderActions(result *executor.RequestHeaderExecutionResult
 			// A body-phase policy runs before the request is forwarded and may still choose
 			// another target, so the missing Backend is decided there: execCtx.routing carries
 			// the choice and its pin into the body phase, which fails closed if nothing
-			// replaced it.
+			// replaced it. Until then the body policies see the route's own upstream, not an
+			// upstream definition an earlier header policy chose.
 			execCtx.routing = directive
+			execCtx.noteRouteDefault()
 		case err != nil:
 			return nil, err
 		case ok:
