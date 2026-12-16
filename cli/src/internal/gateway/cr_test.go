@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs LLC licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -22,8 +22,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wso2/api-platform/cli/utils"
+	"gopkg.in/yaml.v3"
 )
 
 func writeTempCR(t *testing.T, name, content string) string {
@@ -152,5 +156,78 @@ func TestParseResourceCR_Errors(t *testing.T) {
 func TestParseResourceCR_FileNotFound(t *testing.T) {
 	if _, err := ParseResourceCR(filepath.Join(t.TempDir(), "nope.yaml"), "SubscriptionPlan"); err == nil {
 		t.Error("expected error for missing file, got nil")
+	}
+}
+
+// oldJSONSpec reads a JSON CR the way ParseResourceCR did before it kept integers exact: JSON to
+// YAML through float64, then YAML.
+func oldJSONSpec(t *testing.T, content string) string {
+	t.Helper()
+	converted, err := utils.ConvertJSONToYAMLIfNeeded([]byte(content))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cr ResourceCR
+	if err := yaml.Unmarshal(converted, &cr); err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(cr.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+// A JSON CR sends every number as before, except an integer above 2^53, which is now exact. A
+// gateway field that takes an integer still gets 1000 for 1e3 and 1 for 1.0.
+func TestParseResourceCR_JSONNumbersAreSentAsBefore(t *testing.T) {
+	sameAsBefore := []string{"0", "-0", "50", "-7", "1e3", "1E3", "1.0", "1000.0", "0.5", "-2.5", "1e-3",
+		"1.5e2", "9007199254740992", "1e21", "1e300", "12345678901234567890", "1e400"}
+	nowExact := []string{"9007199254740993", "9223372036854775807", "-9007199254740993"}
+
+	for _, number := range append(sameAsBefore, nowExact...) {
+		content := `{"kind":"SubscriptionPlan","metadata":{"name":"gold"},"spec":{"throttleLimitCount":` + number +
+			`,"conditions":[{"id":"quota","type":"custom","params":{"n":[` + number + `]}}]}}`
+		path := writeTempCR(t, "plan.json", content)
+		cr, err := ParseResourceCR(path, "SubscriptionPlan")
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", number, err)
+		}
+		got, err := json.Marshal(cr.Spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := oldJSONSpec(t, content)
+		exact := `{"conditions":[{"id":"quota","params":{"n":[` + number + `]},"type":"custom"}],"throttleLimitCount":` + number + `}`
+
+		switch {
+		case slices.Contains(nowExact, number):
+			if string(got) != exact {
+				t.Errorf("%s: spec sent as %s, want %s", number, got, exact)
+			}
+			if old == exact {
+				t.Errorf("%s: the old path was already exact; move it to sameAsBefore", number)
+			}
+		case string(got) != old:
+			t.Errorf("%s: spec sent as %s, before it was %s", number, got, old)
+		}
+	}
+}
+
+// 1e3 and 1.0 reach the gateway as integers, which its integer fields need.
+func TestParseResourceCR_JSONIntegerSpellingsStayIntegers(t *testing.T) {
+	path := writeTempCR(t, "plan.json", `{"kind":"SubscriptionPlan","metadata":{"name":"gold"},`+
+		`"spec":{"throttleLimitCount":1e3,"timeAmount":1.0}}`)
+
+	cr, err := ParseResourceCR(path, "SubscriptionPlan")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	out, err := json.Marshal(cr.Spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"throttleLimitCount":1000,"timeAmount":1}`; string(out) != want {
+		t.Errorf("spec sent as %s, want %s", out, want)
 	}
 }

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs LLC licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/wso2/api-platform/cli/utils"
@@ -90,10 +91,11 @@ func ParseResourceCR(filePath, expectedKind string) (*ResourceCR, error) {
 	return &cr, nil
 }
 
-// parseJSONResourceCR decodes a CR file written as one JSON object, keeping its numbers exact:
+// parseJSONResourceCR decodes a CR file written as one JSON object, keeping its integers exact:
 // the JSON-to-YAML conversion goes through float64, which changes an integer above 2^53, such
-// as a value in a custom condition's params. False when the content isn't a JSON object, so the
-// caller reads it as YAML, as before.
+// as a value in a custom condition's params. Every other number is read as that conversion read
+// it (see jsonSpecValue). False when the content isn't a JSON object, so the caller reads it as
+// YAML, as before.
 func parseJSONResourceCR(content []byte) (ResourceCR, bool) {
 	trimmed := bytes.TrimSpace(content)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -115,10 +117,63 @@ func parseJSONResourceCR(content []byte) (ResourceCR, bool) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return ResourceCR{}, false
 	}
+	if doc.Spec != nil && !jsonSpecValue(doc.Spec) {
+		return ResourceCR{}, false
+	}
 	return ResourceCR{
 		APIVersion: doc.APIVersion,
 		Kind:       doc.Kind,
 		Metadata:   CRMetadata{Name: doc.Metadata.Name},
 		Spec:       doc.Spec,
 	}, true
+}
+
+// jsonSpecValue replaces, in place, the json.Numbers in a decoded spec with the values the
+// JSON-to-YAML path gave. An integer written as one, within int64, stays exact as an int. Any
+// other number, such as 1e3, 1.0 or 0.5, goes through float64 and YAML as before, so 1e3 is still
+// sent as 1000 to a gateway field that takes an integer. False when a number doesn't fit a
+// float64 (1e400): the JSON-to-YAML path couldn't decode that file either, so the caller reads
+// it as YAML, as before.
+func jsonSpecValue(spec map[string]interface{}) bool {
+	ok := true
+	var convert func(value interface{}) interface{}
+	convert = func(value interface{}) interface{} {
+		switch v := value.(type) {
+		case map[string]interface{}:
+			for key, item := range v {
+				v[key] = convert(item)
+			}
+		case []interface{}:
+			for i, item := range v {
+				v[i] = convert(item)
+			}
+		case json.Number:
+			if i, err := strconv.ParseInt(v.String(), 10, 64); err == nil {
+				return int(i)
+			}
+			f, err := v.Float64()
+			if err != nil {
+				ok = false
+				return value
+			}
+			return viaYAML(f)
+		}
+		return value
+	}
+	convert(spec)
+	return ok
+}
+
+// viaYAML returns a float64 as the JSON-to-YAML conversion read it back: an integral value
+// becomes an int, so 1000.0 is sent as 1000.
+func viaYAML(f float64) interface{} {
+	encoded, err := yaml.Marshal(f)
+	if err != nil {
+		return f
+	}
+	var decoded interface{}
+	if err := yaml.Unmarshal(encoded, &decoded); err != nil {
+		return f
+	}
+	return decoded
 }
