@@ -208,6 +208,16 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 		return nil, apperror.ValidationFailed.New("The projectId field is required.")
 	}
 
+	// A supplied context has to be one the gateway can serve: the controller compiles it into
+	// the route regex "^" + QuoteMeta(context) + "/?$", and every request path starts with
+	// "/". A context without a leading slash produces a route that can never match, and
+	// nothing later reports it — the create succeeds, the deploy succeeds, and the API is
+	// unreachable. The REST side refuses the same string, so a GraphQL API must not be the way
+	// in for it. An omitted context keeps the documented default (see defaultGraphQLContext).
+	if req.Context != nil && *req.Context != "" && !strings.HasPrefix(*req.Context, "/") {
+		return nil, apperror.ValidationFailed.New("Invalid API context format.")
+	}
+
 	// Validate {{ secret "..." }} placeholders anywhere in the request — the
 	// gateway-controller's template engine resolves placeholders generically
 	// across the whole artifact (upstream auth and policies alike), so
@@ -744,6 +754,11 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 	}
 	if req.DisplayName == "" || req.Version == "" {
 		return nil, apperror.ValidationFailed.New("The displayName and version fields are required.")
+	}
+	// Same rule as Create: a context the gateway cannot serve is refused before it reaches a
+	// deployment. An omitted context keeps the documented default (see defaultGraphQLContext).
+	if req.Context != nil && *req.Context != "" && !strings.HasPrefix(*req.Context, "/") {
+		return nil, apperror.ValidationFailed.New("Invalid API context format.")
 	}
 
 	// Validate {{ secret "..." }} placeholders anywhere in the request — see
