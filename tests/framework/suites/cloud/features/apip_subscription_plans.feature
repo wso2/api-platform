@@ -73,10 +73,12 @@ Feature: APIP cloud subscription plan conditions
     And the cloud API error code should be "VALIDATION_FAILED"
     When I read the synthetic subscription plan
     Then the cloud API response status code should be 404
-    # The positive control: the same plan with conditions alone is stored
+    # The positive control: the same plan with conditions alone is stored, and reads back
     When I create a synthetic subscription plan with:
       | conditions | [{"type":"request-count","params":{"limits":[{"count":10,"timeUnit":"MINUTE"}]}}] |
     Then the cloud API response status code should be 201
+    When I read the synthetic subscription plan
+    Then the cloud API response status code should be 200
 
   @ID_APIP_PLANS_005 @ID_APIP_PLANS_011
   Scenario: A consumer subscribes on the managed API Portal with a plan that has conditions
@@ -97,9 +99,11 @@ Feature: APIP cloud subscription plan conditions
     Then the cloud API response status code should be 200
     And the cloud API response's "conditions" should hold 2 items
     And the cloud API response's "conditions" item with "id" "requests" should report:
-      | type | request-count |
+      | type   | request-count                                                                        |
+      | params | {"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"} |
     And the cloud API response's "conditions" item with "id" "region-limit" should report:
-      | type | custom |
+      | type   | custom                    |
+      | params | {"regions":["eu","us"]}   |
     When the consumer subscribes to the synthetic REST API on the managed API Portal with the synthetic subscription plan
     Then the cloud API response status code should be 201
     When the consumer reads the synthetic subscription on the managed API Portal
@@ -143,13 +147,21 @@ Feature: APIP cloud subscription plan conditions
       | deprecated  | true                        |
       | description | Deprecated in this scenario |
     And the cloud API response field "deprecatedAt" should match "^20[0-9]{2}-"
-    And the cloud API response's "conditions" should hold 1 item
+    And the cloud API response should report:
+      | conditions | [{"id":"requests","type":"request-count","params":{"limits":[{"count":10,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}}] |
+    And I remember the cloud API response field "deprecatedAt" as "firstDeprecatedAt"
     When I update the synthetic subscription plan with:
       | description | Changed after deprecation |
     Then the cloud API response status code should be 409
     And the cloud API error code should be "SUBSCRIPTION_PLAN_DEPRECATED"
     When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
     Then the cloud API response status code should be 204
+    # The second delete leaves the plan as the first one left it
+    When I read the synthetic subscription plan
+    Then the cloud API response should report:
+      | deprecated   | true                        |
+      | deprecatedAt | ${CTX:firstDeprecatedAt}    |
+      | description  | Deprecated in this scenario |
 
   @ID_APIP_PLANS_008 @type:negative
   Scenario: A plan name can't be reused in the organisation, even the name of a deprecated plan
@@ -214,10 +226,18 @@ Feature: APIP cloud subscription plan conditions
       | displayName | Renamed ${CTX:cloudSubscriptionPlanID} |
     Then the cloud API response status code should be 409
     And the cloud API error code should be "SUBSCRIPTION_PLAN_IN_USE"
+    When I read the synthetic subscription plan
+    Then the cloud API response should report:
+      | displayName | Synthetic ${CTX:cloudSubscriptionPlanID} |
+      | conditions  | [{"id":"requests","type":"request-count","params":{"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}}] |
     When I update the synthetic subscription plan with:
       | conditions | [{"type":"request-count","params":{"limits":[{"count":5,"timeUnit":"MINUTE"}]}}] |
     Then the cloud API response status code should be 409
     And the cloud API error code should be "SUBSCRIPTION_PLAN_IN_USE"
+    When I read the synthetic subscription plan
+    Then the cloud API response should report:
+      | displayName | Synthetic ${CTX:cloudSubscriptionPlanID} |
+      | conditions  | [{"id":"requests","type":"request-count","params":{"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}}] |
     When I update the synthetic subscription plan with:
       | description | Changed while subscribed |
       | conditions  | [{"type":"request-count","params":{"limits":[{"count":100,"timeUnit":"MINUTE"}]}}] |
