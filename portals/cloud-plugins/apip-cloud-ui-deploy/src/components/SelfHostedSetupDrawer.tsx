@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -39,7 +39,9 @@ import {
   GatewaySetupStepsPreV1_2,
   GatewaySetupStepsV1_2Plus,
   isGatewayV12OrAbove,
+  MoesifUnavailableNote,
   RELEASE_PATH,
+  useMoesifSetup,
   type SetupCommandStep,
 } from './GatewaySetupSteps';
 import { GATEWAY_SETUP_COMMAND_COPY, GATEWAY_TOKEN_REGENERATE_CLICK } from '../featureUsage';
@@ -67,6 +69,8 @@ export type SelfHostedSetupDrawerProps = {
   onClose: () => void;
   /** The host's feature-usage reporter, when it has one; see `CloudHostPort.trackFeature`. */
   trackFeature?: CloudHostPort['trackFeature'];
+  /** Adds analytics to the setup commands; see `CloudHostPort.moesifAnalytics`. */
+  moesifAnalytics?: CloudHostPort['moesifAnalytics'];
 };
 
 const SUCCESS = '#5cc98f';
@@ -117,6 +121,7 @@ const SelfHostedSetupDrawer: FC<SelfHostedSetupDrawerProps> = ({
   onError,
   onClose,
   trackFeature,
+  moesifAnalytics,
 }) => {
   const [token, setToken] = useState<string | null>(initialToken);
   const [regenerated, setRegenerated] = useState(false);
@@ -124,6 +129,7 @@ const SelfHostedSetupDrawer: FC<SelfHostedSetupDrawerProps> = ({
   const [confirmOpen, setConfirmOpen] = useState(false);
   // The first-token check runs once per drawer, not again on a re-render.
   const firstTokenCheckedRef = useRef(false);
+  const { moesif, moesifLoading, moesifUnavailable } = useMoesifSetup(moesifAnalytics, environment);
 
   const gatewayVersion = versionEntry?.latestVersion ?? `v${versionEntry?.version ?? '1.0.0'}`;
   const distVersion = versionEntry?.distVersion ?? gatewayVersion.replace(/^v/, '');
@@ -182,6 +188,8 @@ const SelfHostedSetupDrawer: FC<SelfHostedSetupDrawerProps> = ({
     // default Quick Start, and reported as that.
     onCommandCopied: (step: SetupCommandStep) =>
       trackFeature?.(GATEWAY_SETUP_COMMAND_COPY, { install_method: 'quick-start', setup_step: step }),
+    moesif,
+    moesifLoading,
   };
 
   return (
@@ -224,6 +232,7 @@ const SelfHostedSetupDrawer: FC<SelfHostedSetupDrawerProps> = ({
             ))}
           </Box>
         </Box>
+        {moesifUnavailable ? <MoesifUnavailableNote /> : null}
         {isGatewayV12OrAbove(distVersion) ? (
           <GatewaySetupStepsV1_2Plus {...stepsProps} />
         ) : (
