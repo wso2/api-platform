@@ -262,6 +262,25 @@ describe('AuthProvider in external mode', { timeout: 30_000 }, () => {
       expect(screen.getByTestId('status')).toHaveTextContent('authenticated');
     });
 
+    // The GraphQL Test console's persisted tabs name the API, not the user:
+    // the plain navigation to the gateway still removes them first.
+    it('logout removes the GraphQL console entries before navigating to the gateway', async () => {
+      answer(SDK_CONFIG.authSessionUrl, { isSignedIn: true, user: { name: 'Alice' } });
+      const assign = vi.fn();
+      vi.stubGlobal('location', { ...window.location, assign });
+      window.localStorage.setItem('wso2-graphql-console:v3:pets:tabState', '{"tabs":[]}');
+      window.localStorage.setItem('apicp.test.callMode', 'direct');
+      onTestFinished(() => window.localStorage.clear());
+      await renderProvider(SDK_CONFIG);
+      await waitForStatus('authenticated');
+
+      fireEvent.click(screen.getByText('logout'));
+
+      expect(assign).toHaveBeenCalledWith('/api-platform/auth/logout');
+      expect(window.localStorage.getItem('wso2-graphql-console:v3:pets:tabState')).toBeNull();
+      expect(window.localStorage.getItem('apicp.test.callMode')).toBe('direct');
+    });
+
     it('logout posts to the gateway and follows the redirectUrl it answers', async () => {
       answer(SDK_CONFIG.authSessionUrl, { isSignedIn: true, user: { name: 'Alice' } });
       let csrfHeader: string | null = null;
