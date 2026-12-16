@@ -18,6 +18,8 @@
 
 'use strict';
 
+const { columnExists } = require('./schemaProbe');
+
 /*
  * Columns added to tables that SQLite databases from earlier releases already have. The startup
  * schema script (database/schema.sqlite.sql) only creates missing tables, and SQLite has no
@@ -32,9 +34,7 @@ const ADDED_COLUMNS = Object.freeze([
 async function ensureColumns(db, columns = ADDED_COLUMNS) {
     const added = [];
     for (const { table, column, definition } of columns) {
-        const found = await db.queryOne(
-            'SELECT 1 AS found FROM pragma_table_info(?) WHERE name = ?', [table, column]);
-        if (found) continue;
+        if (await columnExists(db, table, column, 'sqlite')) continue;
         await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
         added.push(`${table}.${column}`);
     }

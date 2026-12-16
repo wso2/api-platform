@@ -22,6 +22,7 @@ const crypto = require('crypto');
 const db = require('../db/driver');
 const logger = require('../config/logger');
 const { groupBy } = require('../db/rows');
+const { tableExists, columnExists } = require('../db/schemaProbe');
 const { CustomError, ValidationError } = require('../utils/errors/customErrors');
 const { getPortalId } = require('../utils/orgContext');
 const { bufferToUtf8 } = require('../utils/cryptoUtil');
@@ -86,23 +87,13 @@ const normalizeLimits = (limits) => {
  */
 let planTables = null;
 
-const hasTable = async (name, exec) => {
-  const dialect = db.getDialect();
-  const sql = dialect === 'postgres'
-    ? 'SELECT 1 AS found FROM information_schema.tables WHERE table_schema = current_schema() AND table_name = ?'
-    : dialect === 'mssql'
-      ? 'SELECT 1 AS found FROM sys.tables WHERE name = ?'
-      : "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = ?";
-  return Boolean(await exec.queryOne(sql, [name]));
-};
-
 let schemaWarned = false;
 
 const planSchema = async (exec) => {
   if (planTables) return planTables;
   const tables = {
-    conditions: await hasTable(SUBSCRIPTION_PLAN_CONDITIONS_TABLE, exec),
-    legacyLimits: await hasTable(SUBSCRIPTION_PLAN_LIMITS_TABLE, exec),
+    conditions: await tableExists(exec, SUBSCRIPTION_PLAN_CONDITIONS_TABLE, db.getDialect()),
+    legacyLimits: await tableExists(exec, SUBSCRIPTION_PLAN_LIMITS_TABLE, db.getDialect()),
   };
   if (tables.conditions) planTables = tables;
   else if (!schemaWarned) {
@@ -391,13 +382,7 @@ let hasDeprecatedAt = false;
 
 const deprecatedAtExists = async (exec) => {
   if (hasDeprecatedAt) return true;
-  const dialect = db.getDialect();
-  const sql = dialect === 'postgres'
-    ? 'SELECT 1 AS found FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?'
-    : dialect === 'mssql'
-      ? 'SELECT 1 AS found FROM sys.columns WHERE object_id = OBJECT_ID(?) AND name = ?'
-      : 'SELECT 1 AS found FROM pragma_table_info(?) WHERE name = ?';
-  hasDeprecatedAt = Boolean(await exec.queryOne(sql, [SUBSCRIPTION_PLANS_TABLE, 'deprecated_at']));
+  hasDeprecatedAt = await columnExists(exec, SUBSCRIPTION_PLANS_TABLE, 'deprecated_at', db.getDialect());
   return hasDeprecatedAt;
 };
 
