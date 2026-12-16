@@ -32,7 +32,6 @@ import { ErrorState, LoadingState } from './components/StateViews';
 import { insightsRuntimeConfig } from './config/runtimeConfig';
 import type { InsightsEmbedProfile, InsightsEmbedScope } from './types';
 import {
-  ALLOWED_MOESIF_ORIGINS,
   MOESIF_EMBEDDED_POST_MESSAGE_TYPES,
   buildAiWorkspaceIframeSrc,
   buildBasicIframeSrc,
@@ -200,7 +199,7 @@ const InsightsEmbedConfigured: FC<
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (!ALLOWED_MOESIF_ORIGINS.has(event.origin)) return;
+      if (event.origin !== embeddingOrigin) return;
 
       const type = event.data?.type;
       if (isMoesifHandshakeDone(type)) {
@@ -217,7 +216,7 @@ const InsightsEmbedConfigured: FC<
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [mintToken]);
+  }, [embeddingOrigin, mintToken]);
 
   const showLoader =
     tokenLoading ||
