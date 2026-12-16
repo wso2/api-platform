@@ -172,6 +172,8 @@ Behavior:
 - If `devportals` configuration is missing in the API project config, a default `devportal/` structure is created and added to the config.
 - The `build/` directory is cleaned before new artifacts are written.
 - One zip is generated per configured DevPortal entry.
+- The zip uses the API Portal's artifact layout: the manifest is packed as `metadata.yaml`, the definition as `definition.yaml`, the docs folder as `docs/`, and the content folder as `web/` (which holds `api-content.md` or `api-content.hbs` and images).
+- `--reference-id` sets `spec.referenceId` in the packed manifest. A manifest that still uses the older `spec.referenceID` key is packed with `spec.referenceId`, and a blank `spec.referenceId` is left out so the API keeps its current reference; the source file is not changed.
 
 Generated artifact names:
 
@@ -188,24 +190,24 @@ Generated artifact names:
 ap devportal apply -f <file> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
 ```
 
-The target endpoint is selected from the resource **kind**. For a YAML CR the top-level `kind` is read directly; for a `.zip` the `kind` is read from the artifact's `devportal.yaml`. The target organization is resolved server-side from the DevPortal credentials, so there is **no `--org` flag**.
+The target endpoint is selected from the resource **kind**. For a YAML CR the top-level `kind` is read directly; for a `.zip` the `kind` is read from the artifact's top-level `metadata.yaml` (or `api.yaml`). The target organization is resolved server-side from the DevPortal credentials, so there is **no `--org` flag**.
 
-For kinds that are addressable by their handle (`metadata.name`) and expose a `PUT` — `Organization` and `RestApi` — apply first **checks whether the resource exists** (`GET {resource}/{handle}`, like `ap gateway apply`) and then **updates** it (`PUT`, reported as `updated`) or **creates** it (`POST`, reported as `applied`). Subscription plans have no per-plan `PUT` — their publish endpoint upserts, and `SubscriptionPolicyList` is a bulk upload — so they are always `POST`ed.
+For kinds that are addressable by their handle (`metadata.name`) and expose a `PUT` — `Organization` and `RestApi` — apply first **checks whether the resource exists** (`GET {resource}/{handle}`, like `ap gateway apply`) and then **updates** it (`PUT`, reported as `updated`) or **creates** it (`POST`, reported as `applied`). Subscription plans are sent to `PUT /subscription-plans`, which creates or updates each plan by `metadata.name`, so applying the same file again updates the plan.
 
 | Kind (source) | Input | Create / update |
 | --- | --- | --- |
 | `Organization` (YAML CR) | `.yaml` | `GET /api/v0.9/organizations/{name}` → `PUT /api/v0.9/organizations/{name}` or `POST /api/v0.9/organizations` |
-| `SubscriptionPolicy` / `SubscriptionPolicyList` (YAML CR) | `.yaml` | `POST /api/v0.9/subscription-plans` (server upsert) |
-| `RestApi` (artifact `devportal.yaml`) | `.zip` | `GET /api/v0.9/apis/{name}` → `PUT /api/v0.9/apis/{name}` or `POST /api/v0.9/apis` |
+| `SubscriptionPlan` / `SubscriptionPlanList` (YAML CR) | `.yaml` | `PUT /api/v0.9/subscription-plans` (upsert; YAML in the `subscriptionPlan` multipart part) |
+| `RestApi` (artifact `metadata.yaml`) | `.zip` | `GET /api/v0.9/apis/{name}` → `PUT /api/v0.9/apis/{name}` or `POST /api/v0.9/apis` |
 
 Examples:
 
 ```shell
 
-# Subscription plan(s) — single (kind: SubscriptionPolicy) or bulk (kind: SubscriptionPolicyList)
+# Subscription plan(s) — single (kind: SubscriptionPlan) or bulk (kind: SubscriptionPlanList)
 ap devportal apply -f sub_plan.yaml
 
-# REST API from a built artifact zip (kind: RestApi read from devportal.yaml)
+# REST API from a built artifact zip (kind: RestApi read from metadata.yaml)
 ap devportal apply -f build/devportal.zip
 
 ```
@@ -223,26 +225,25 @@ These commands manage DevPortal applications using the `/api/v0.9/applications` 
 
 ### `ap devportal application create`
 
-Creates an application. Only `--name` and `--type` are required; `--description` is optional.
+Creates an application. Only `--name` is required; `--description` is optional. `--type` is deprecated and ignored, because the API Portal has no application type.
 
 ```shell
-ap devportal application create --name <name> --type <type> [--description <description>] [--display-name <devportal-name>] [--platform <platform>] [--insecure]
+ap devportal application create --name <name> [--description <description>] [--display-name <devportal-name>] [--platform <platform>] [--insecure]
 ```
 
 Examples:
 
 ```shell
-ap devportal application create --name "Weather App" --type WEB
-ap devportal application create --name "Weather App" --type WEB --description "Calls the Weather APIs"
-ap devportal application create --name "Weather App" --type WEB --display-name my-portal --platform eu
+ap devportal application create --name "Weather App"
+ap devportal application create --name "Weather App" --description "Calls the Weather APIs"
+ap devportal application create --name "Weather App" --display-name my-portal --platform eu
 ```
 
-Expected payload shape (`description` is omitted when `--description` is not provided):
+Request body (`description` is sent as `""` when `--description` is not provided):
 
 ```json
 {
-  "name": "Weather App",
-  "type": "WEB",
+  "displayName": "Weather App",
   "description": "Calls the Weather APIs"
 }
 ```
@@ -265,17 +266,17 @@ ap devportal application get --app-id app_1 --display-name my-portal --platform 
 
 ### `ap devportal application update`
 
-Updates an existing application. `--name` and `--type` are required in the body; `--description` is optional. (`edit` is accepted as an alias.)
+Updates an existing application. `--name` is required; `--description` is optional and replaces the current description, so leaving it out clears it. `--type` is deprecated and ignored. (`edit` is accepted as an alias.)
 
 ```shell
-ap devportal application update --app-id <app-id> --name <name> --type <type> [--description <description>] [--display-name <devportal-name>] [--platform <platform>] [--insecure]
+ap devportal application update --app-id <app-id> --name <name> [--description <description>] [--display-name <devportal-name>] [--platform <platform>] [--insecure]
 ```
 
 Examples:
 
 ```shell
-ap devportal application update --app-id app_1 --name "Weather App" --type WEB
-ap devportal application update --app-id app_1 --name "Weather App" --type WEB --description "Calls the Weather APIs"
+ap devportal application update --app-id app_1 --name "Weather App"
+ap devportal application update --app-id app_1 --name "Weather App" --description "Calls the Weather APIs"
 ```
 
 ### `ap devportal application delete`
@@ -397,27 +398,28 @@ ap devportal rest-api list --display-name my-portal --platform eu
 
 Behavior:
 
-- Prints a table with `API_ID`, `API_HANDLE`, `API_NAME`, and `API_VERSION`.
-- Use the `API_ID` value from the table with `ap devportal rest-api get`.
+- Prints a table with `ID`, `NAME`, `VERSION`, `TYPE`, and `STATUS`, reading every page of the list.
+- Use the `ID` value from the table with `ap devportal rest-api get`.
+- An error response from the DevPortal fails the command instead of printing an empty list.
 
 ### `ap devportal rest-api get`
 
 Gets a single API artifact from a DevPortal organization.
 
 ```shell
-ap devportal rest-api get --id <api-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
+ap devportal rest-api get --api-id <api-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
 ```
 
 Examples:
 
 ```shell
-ap devportal rest-api get --id api_1
-ap devportal rest-api get --id api_1 --display-name my-portal --platform eu
+ap devportal rest-api get --api-id api_1
+ap devportal rest-api get --api-id api_1 --display-name my-portal --platform eu
 ```
 
 ### Publishing a REST API
 
-A built REST API artifact zip is published with the unified [`ap devportal apply`](#ap-devportal-apply) command — `apply` reads `kind: RestApi` from the zip's `devportal.yaml` and routes it to the organization's `apis` endpoint:
+A built REST API artifact zip is published with the unified [`ap devportal apply`](#ap-devportal-apply) command — `apply` reads `kind: RestApi` from the zip's `metadata.yaml` and routes it to the organization's `apis` endpoint:
 
 ```shell
 ap devportal apply -f build/devportal.zip
@@ -430,15 +432,15 @@ Build the zip first with [`ap devportal build`](#ap-devportal-build). Use `ap de
 Updates an existing API artifact in a DevPortal organization.
 
 ```shell
-ap devportal rest-api edit [--file <zip-path>] --id <api-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
+ap devportal rest-api edit [--file <zip-path>] --api-id <api-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
 ```
 
 Examples:
 
 ```shell
-ap devportal rest-api edit --id api_1
-ap devportal rest-api edit -f fooapi/build/devportal.zip --id api_1
-ap devportal rest-api edit -f fooapi/build/devportal.zip --id api_1 --display-name my-portal --platform eu
+ap devportal rest-api edit --api-id api_1
+ap devportal rest-api edit -f fooapi/build/devportal.zip --api-id api_1
+ap devportal rest-api edit -f fooapi/build/devportal.zip --api-id api_1 --display-name my-portal --platform eu
 ```
 
 Behavior:
@@ -451,23 +453,23 @@ Behavior:
 Deletes an API artifact from a DevPortal organization.
 
 ```shell
-ap devportal rest-api delete --id <api-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
+ap devportal rest-api delete --api-id <api-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
 ```
 
 Examples:
 
 ```shell
-ap devportal rest-api delete --id api_1
-ap devportal rest-api delete --id api_1 --display-name my-portal --platform eu
+ap devportal rest-api delete --api-id api_1
+ap devportal rest-api delete --api-id api_1 --display-name my-portal --platform eu
 ```
 
-Current status:
+Notes:
 
-- The command exists in the CLI surface, but the apply flow is not implemented yet.
+- An error response, such as `404` for an unknown ID or `409` while the API has active keys, fails the command.
 
 ## API Key Commands
 
-These commands manage API keys using the `/api/v0.9/api-keys` endpoints. The organization is resolved from the DevPortal credentials.
+These commands manage an API's keys using the `/api/v0.9/apis/{apiId}/api-keys` endpoints, so each one takes `--api-id`. The organization is resolved from the DevPortal credentials.
 
 ### `ap devportal api-key generate`
 
@@ -495,8 +497,8 @@ ap devportal api-key generate --api-id api_1 --name weather_prod_key --no-intera
 
 Notes:
 
-- `--name` is the API key name and must match `^[a-z0-9][a-z0-9_-]{0,127}$` (lowercase letters, numbers, `_`, and `-`). The CLI validates this before sending the request.
-- `--expires-at` is optional.
+- `--name` is the API key name, sent as the key's `id`. It must match `^[a-z0-9][a-z0-9_-]{0,127}$` (lowercase letters, numbers, `_`, and `-`). The CLI validates this before sending the request.
+- `--expires-at` is optional. Epoch seconds or milliseconds are sent as a number; any other value is sent as an ISO-8601 string.
 - `generate` is the only API key command with interactive mode.
 
 ### `ap devportal api-key get`
@@ -519,14 +521,14 @@ ap devportal api-key get --api-id api_1 --display-name my-portal --platform eu
 Regenerates the secret for an existing API key. The old secret is invalidated at connected gateways and the new plaintext secret is returned once.
 
 ```shell
-ap devportal api-key regenerate --api-key-id <api-key-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
+ap devportal api-key regenerate --api-id <api-id> --api-key-id <api-key-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
 ```
 
 Examples:
 
 ```shell
-ap devportal api-key regenerate --api-key-id key_1
-ap devportal api-key regenerate --api-key-id key_1 --display-name my-portal --platform eu
+ap devportal api-key regenerate --api-id api_1 --api-key-id key_1
+ap devportal api-key regenerate --api-id api_1 --api-key-id key_1 --display-name my-portal --platform eu
 ```
 
 ### `ap devportal api-key revoke`
@@ -534,14 +536,14 @@ ap devportal api-key regenerate --api-key-id key_1 --display-name my-portal --pl
 Revokes an existing API key. Connected gateways immediately reject requests carrying the revoked key.
 
 ```shell
-ap devportal api-key revoke --api-key-id <api-key-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
+ap devportal api-key revoke --api-id <api-id> --api-key-id <api-key-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
 ```
 
 Examples:
 
 ```shell
-ap devportal api-key revoke --api-key-id key_1
-ap devportal api-key revoke --api-key-id key_1 --display-name my-portal --platform eu
+ap devportal api-key revoke --api-id api_1 --api-key-id key_1
+ap devportal api-key revoke --api-id api_1 --api-key-id key_1 --display-name my-portal --platform eu
 ```
 
 ## Subscription Plan Commands
@@ -550,20 +552,20 @@ These commands manage subscription plans using the `/api/v0.9/subscription-plans
 
 ### Publishing subscription plans
 
-Subscription plans are published with the unified [`ap devportal apply`](#ap-devportal-apply) command from a YAML CR — either a single plan (`kind: SubscriptionPolicy`) or a bulk list (`kind: SubscriptionPolicyList` with an `items` array).
+Subscription plans are published with the unified [`ap devportal apply`](#ap-devportal-apply) command from a YAML CR — either a single plan (`kind: SubscriptionPlan`) or a bulk list (`kind: SubscriptionPlanList` with an `items` array).
 
 ```shell
 ap devportal apply -f sub_plan_gold.yaml     # single plan
 ap devportal apply -f sub_plans.yaml         # bulk list
 ```
 
-The CLI validates the CR locally before upload: `kind` must be `SubscriptionPolicy` or `SubscriptionPolicyList`, and each plan must have `metadata.name`.
+The CLI validates the CR locally before upload: `kind` must be `SubscriptionPlan` or `SubscriptionPlanList`, and each plan must have `metadata.name`. The older `SubscriptionPolicy` and `SubscriptionPolicyList` kinds are refused with a message naming the new kind. The DevPortal refuses a plan without `spec.displayName` with `400`.
 
 Single plan CR shape (`sub_plan_gold.yaml`):
 
 ```yaml
 apiVersion: devportal.api-platform.wso2.com/v1
-kind: SubscriptionPolicy
+kind: SubscriptionPlan
 metadata:
   name: Gold
 spec:
@@ -579,7 +581,7 @@ Multiple plans in one file (`sub_plans.yaml`):
 
 ```yaml
 apiVersion: devportal.api-platform.wso2.com/v1
-kind: SubscriptionPolicyList
+kind: SubscriptionPlanList
 items:
   - metadata:
       name: Gold
