@@ -66,22 +66,27 @@ async function start({ trustProxy = false, includeClientIp = false, user, auth }
 
     const portal = express.Router();
     const pages = express.Router();
+    const registry = express.Router();
+    registry.get('/servers/:serverId', (req, res) => res.json({}));
     pages.get('/:orgName/applications/:appId', (req, res) => res.end('page'));
     pages.post('/:orgName/applications', (req, res) => res.status(201).json({ ok: true }));
     pages.get('/:orgName/sign-in/callback', (req, res) => {
         setAccessErrorCode(res, 'IDP_LOGIN_REJECTED');
         res.status(401).end('refused');
     });
+    pages.get('/:orgName/broken/:thing', (req, res, next) => next(new Error('boom')));
+    registry.get('/broken', (req, res, next) => next(new Error('boom')));
     pages.get('/:orgName/slow', async (req, res) => {
         await new Promise((resolve) => setTimeout(resolve, 20));
         res.end('done');
     });
-    const registry = express.Router();
-    registry.get('/servers/:serverId', (req, res) => res.json({}));
     portal.use('/registry/:orgHandle', accessLogMount(`${BP}/registry/:orgHandle`), registry);
     portal.use('/', pages);
     portal.get('/styles/main.css', (req, res) => res.end('css'));
     app.use(BP, portal);
+    // The app's central error handler answers errors a route passed on, after Express has
+    // left the routers (and restored req.baseUrl).
+    app.use((err, req, res, next) => res.status(500).json({ error: 'failed' }));
 
     const server = await new Promise((resolve) => {
         const s = app.listen(0, '127.0.0.1', () => resolve(s));
@@ -243,4 +248,24 @@ test('writes the operation pattern of a REST API request the validator refused',
     assert.equal(lines[0].line.status, 400);
     assert.equal(lines[0].line.route, `${BP}/api/v0.9/organizations/:orgId/apps`);
     assert.ok(!JSON.stringify(lines).includes('org-7'));
+});
+
+test('keeps the full route pattern when a route passes an error to the app error handler', async (t) => {
+    const app = await start();
+    t.after(app.close);
+    const res = await fetch(`${app.base}${BP}/acme/broken/b1`);
+    assert.equal(res.status, 500);
+    await app.settle();
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].line.route, `${BP}/:orgName/broken/:thing`);
+});
+
+test('keeps a parameter mount\'s pattern when its route passes an error on', async (t) => {
+    const app = await start();
+    t.after(app.close);
+    const res = await fetch(`${app.base}${BP}/registry/acme/broken`);
+    assert.equal(res.status, 500);
+    await app.settle();
+    assert.equal(lines[0].line.route, `${BP}/registry/:orgHandle/broken`);
+    assert.ok(!JSON.stringify(lines).includes('acme'));
 });

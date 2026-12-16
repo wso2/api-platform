@@ -61,18 +61,47 @@ function joinRoute(prefix, path) {
     return joined.length > 1 && joined.endsWith('/') ? joined.slice(0, -1) : joined || '/';
 }
 
+/** The mount pattern of the router the request is in now. */
+function currentMount(req) {
+    const mount = req.accessLogMount;
+    return mount && mount.baseUrl === req.baseUrl ? mount.pattern : req.baseUrl;
+}
+
+/**
+ * Records the router's mount at the moment a route matches.
+ *
+ * A route handler's pattern is relative to the router it sits in. Express sets req.route when the
+ * route matches, while req.baseUrl is that router's mount, but restores req.baseUrl when the
+ * request leaves the router: a route that passes an error to next() has its response sent by the
+ * app's error handler, after the mount is gone. So the mount is read when req.route is set.
+ */
+function recordRouteMounts(req) {
+    let route;
+    Object.defineProperty(req, 'route', {
+        configurable: true,
+        enumerable: true,
+        get() {
+            return route;
+        },
+        set(value) {
+            route = value;
+            req.accessLogRouteMount = value ? currentMount(req) : undefined;
+        },
+    });
+}
+
 /**
  * The route pattern that served the request, or null.
  *
- * A route handler's pattern is relative to the router it sits in, so it is joined to that router's
- * mount. A request the REST API's OpenAPI validator answered before any handler ran (a 400 for an
+ * A request the REST API's OpenAPI validator answered before any handler ran (a 400 for an
  * invalid body, for example) has no route, but the validator has matched its operation, and its
  * pattern is already complete.
  */
 function routeOf(req) {
-    const mount = req.accessLogMount;
-    const prefix = mount && mount.baseUrl === req.baseUrl ? mount.pattern : req.baseUrl;
-    if (req.route && req.route.path !== undefined) return joinRoute(prefix, req.route.path);
+    if (req.route && req.route.path !== undefined) {
+        const mount = req.accessLogRouteMount !== undefined ? req.accessLogRouteMount : currentMount(req);
+        return joinRoute(mount, req.route.path);
+    }
     if (req.openapi && typeof req.openapi.expressRoute === 'string') return joinRoute('', req.openapi.expressRoute);
     return null;
 }
@@ -96,6 +125,7 @@ function accessLogMiddleware(options = {}) {
             return next();
         }
         const start = process.hrtime.bigint();
+        recordRouteMounts(req);
         res.once('finish', () => {
             const route = routeOf(req);
             const line = {

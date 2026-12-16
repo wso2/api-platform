@@ -64,6 +64,17 @@ app.disable('x-powered-by');
 app.set('trust proxy', sessionCookies.TRUSTED_PROXY_HOPS);
 // Standard security headers on every response, set before any route can answer.
 app.use(securityHeaders);
+
+// Access log: one line per request. Registered ahead of every route that answers a request,
+// the payment webhook included, and it reads no body. Runs at the app level (before the BASE_PATH parent
+// router strips the prefix), so the static-asset exclude paths carry BASE_PATH to match
+// the real request paths; /health, /ready and /metrics stay at the true root.
+const BP = constants.ROUTE.BASE_PATH;
+app.use(accessLogMiddleware({
+    excludePaths: ['/health', '/ready', '/metrics', '/favicon.ico', `${BP}/health`, `${BP}/ready`,
+        `${BP}/styles`, `${BP}/scripts`, `${BP}/images`, `${BP}/technical-styles`, `${BP}/technical-scripts`],
+    includeClientIp: config.logging?.accessLog?.includeClientIp !== false,
+}));
 const sessionSecret = config.security.sessionSecret;
 
 const SERVER_ID = crypto.randomUUID();
@@ -185,16 +196,6 @@ require('./routes/billingWebhookRoute').mount(app);
 
 app.use(skipForTryoutProxy(express.json({ limit: bodyLimit })));
 app.use(skipForTryoutProxy(express.urlencoded({ extended: true, limit: bodyLimit })));
-
-// Access log: one line per request. Runs at the app level (before the BASE_PATH parent
-// router strips the prefix), so the static-asset exclude paths carry BASE_PATH to match
-// the real request paths; /health, /ready and /metrics stay at the true root.
-const BP = constants.ROUTE.BASE_PATH;
-app.use(accessLogMiddleware({
-    excludePaths: ['/health', '/ready', '/metrics', '/favicon.ico', `${BP}/health`, `${BP}/ready`,
-        `${BP}/styles`, `${BP}/scripts`, `${BP}/images`, `${BP}/technical-styles`, `${BP}/technical-scripts`],
-    includeClientIp: config.logging?.accessLog?.includeClientIp !== false,
-}));
 
 // Session and everything that reads it stay scoped to BASE_PATH. passport.session()
 // throws outright without req.session, and the XSRF cookie below is bound to the same
