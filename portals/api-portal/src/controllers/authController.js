@@ -20,6 +20,7 @@ const passport = require('passport');
 const axios = require('axios');
 const https = require('https');
 const logger = require('../config/logger');
+const { setAccessErrorCode } = require('../utils/accessErrorCode');
 const { logUserAction } = require('../middlewares/auditLogger');
 const { config } = require('../config/configLoader');
 const { buildOutboundAgents } = require('../config/httpClientOptions');
@@ -195,6 +196,7 @@ const handleCallback = async (req, res, next) => {
                 const idpError = idpAuthorizationError(req, err);
                 if (idpError) {
                     logger.warn('Identity provider returned an authorization error on login callback', idpError);
+                    setAccessErrorCode(res, 'IDP_LOGIN_REJECTED');
                     return next(signInFailure(idpError.error));
                 }
                 return next(err || new Error('Authentication failed'));
@@ -439,6 +441,7 @@ const handleLocalLogin = async (req, res) => {
             expected: orgContext.getHandle(),
         });
         logUserAction('USER_LOGIN_FAILED', req, { orgName, reason: 'organization_mismatch' });
+        setAccessErrorCode(res, 'LOGIN_ORG_MISMATCH');
         return res.redirect(`${baseUrl}/login?error=Invalid+username+or+password`);
     }
 

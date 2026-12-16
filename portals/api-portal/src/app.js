@@ -23,8 +23,8 @@ const passport = require('passport');
 const session = require('express-session');
 const path = require('path');
 const logger = require('./config/logger');
-const { auditMiddleware } = require('./middlewares/auditLogger');
-const { SENSITIVE_FIELDS, redactUrl } = require('./utils/logRedaction');
+const { accessLogMiddleware, accessLogMount } = require('./middlewares/accessLog');
+const { redactUrl } = require('./utils/logRedaction');
 const authRoute = require('./routes/pages/authRoute');
 const orgContent = require('./routes/pages/orgContentRoute');
 const apiContent = require('./routes/pages/apiContentRoute');
@@ -186,14 +186,14 @@ require('./routes/billingWebhookRoute').mount(app);
 app.use(skipForTryoutProxy(express.json({ limit: bodyLimit })));
 app.use(skipForTryoutProxy(express.urlencoded({ extended: true, limit: bodyLimit })));
 
-// Add audit logging middleware. Runs at the app level (before the BASE_PATH parent
+// Access log: one line per request. Runs at the app level (before the BASE_PATH parent
 // router strips the prefix), so the static-asset exclude paths carry BASE_PATH to match
 // the real request paths; /health, /ready and /metrics stay at the true root.
 const BP = constants.ROUTE.BASE_PATH;
-app.use(auditMiddleware({
+app.use(accessLogMiddleware({
     excludePaths: ['/health', '/ready', '/metrics', '/favicon.ico', `${BP}/health`, `${BP}/ready`,
         `${BP}/styles`, `${BP}/scripts`, `${BP}/images`, `${BP}/technical-styles`, `${BP}/technical-scripts`],
-    sensitiveFields: SENSITIVE_FIELDS,
+    includeClientIp: config.logging?.accessLog?.includeClientIp !== false,
 }));
 
 // Session and everything that reads it stay scoped to BASE_PATH. passport.session()
@@ -266,8 +266,9 @@ portal.use(constants.ROUTE.DEFAULT, apiPortalRouter);
 portal.use(require('./utils/requestContext').middleware);
 
 // MCP Server Registry (OpenAPI v0.1)
-portal.use('/registry/:orgHandle', mcpRegistryRoute);
-portal.use('/:orgHandle/registry', mcpRegistryRoute);
+// Mounted on paths with parameters: the access log is told the pattern (see accessLogMount).
+portal.use('/registry/:orgHandle', accessLogMount(`${BP}/registry/:orgHandle`), mcpRegistryRoute);
+portal.use('/:orgHandle/registry', accessLogMount(`${BP}/:orgHandle/registry`), mcpRegistryRoute);
 
 if (config.designMode?.enabled) {
     const sampleApiLoader = require('./utils/sampleApiLoader');

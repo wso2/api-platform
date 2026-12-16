@@ -273,6 +273,12 @@ const enhancedLogger = {
         logger.debug(message, { ...meta, ...caller });
     },
     
+    // Access log line (middlewares/accessLog.js): one per request. Written as it is given: no
+    // caller file and line, which would only ever name the middleware, and not to the audit file,
+    // which holds the audit events only.
+    access: (message, fields = {}) => {
+        logger.info(message, fields);
+    },
     // Special audit logging function
     audit: (message, meta = {}) => {
         const loggingConfig = config.logging || {};

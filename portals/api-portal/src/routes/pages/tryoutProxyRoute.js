@@ -20,6 +20,7 @@ const express = require('express');
 const router = express.Router();
 const { config } = require('../../config/configLoader');
 const logger = require('../../config/logger');
+const { setAccessErrorCode } = require('../../utils/accessErrorCode');
 const util = require('../../utils/util');
 const { ensureAuthenticated } = require('../../middlewares/ensureAuthenticated');
 const tryoutProxyController = require('../../controllers/tryoutProxyController');
@@ -46,6 +47,7 @@ function handleRawBodyError(req, res, next) {
             logger.warn('Try-it proxy request body exceeded the configured limit', {
                 operation: 'proxyTryoutRequest',
             });
+            setAccessErrorCode(res, 'TRYOUT_BODY_TOO_LARGE');
             // The configured ceiling is deliberately not echoed back.
             return res.status(413).json({
                 error: 'payload_too_large',

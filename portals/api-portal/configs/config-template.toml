@@ -142,6 +142,13 @@ level = "info"          # debug | info | warn | error
 format = "text"         # text | json
 console_only = true     # true: log to stdout only. false: also write rotating log files to disk
 
+# Access log: one line per request, with the method, the route pattern (never the URL),
+# the status, the duration, the signed-in user's identity provider subject and, when a
+# handler names one, an error code saying why the request failed. Request bodies, query
+# strings, headers and session identifiers are never written.
+[api_portal.logging.access_log]
+include_client_ip = true   # also write the client address (derived under trust_proxy)
+
 # =============================================================================
 # DATABASE CONFIGURATION
 # =============================================================================

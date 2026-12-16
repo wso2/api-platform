@@ -90,6 +90,11 @@ const DEFAULTS = {
         level: 'info',   // debug | info | warn | error
         format: 'text',  // text | json
         consoleOnly: true,
+        // One line per request (middlewares/accessLog.js).
+        accessLog: {
+            // Write the client address on each line, as Express derives it under trust_proxy.
+            includeClientIp: true,
+        },
     },
     // Outbound HTTP(S) client settings for this portal's own server-side calls to
     // other services: Platform API login, IDP/key-manager token endpoints, and

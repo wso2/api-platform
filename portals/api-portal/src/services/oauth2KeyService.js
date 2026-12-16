@@ -66,6 +66,7 @@ const oauth2KeyDao = require('../dao/oauth2ConsumerKeyDao');
 const constants = require('../utils/constants');
 const util = require('../utils/util');
 const logger = require('../config/logger');
+const { setAccessErrorCode } = require('../utils/accessErrorCode');
 const { logUserAction } = require('../middlewares/auditLogger');
 const { getFactory } = require('../keymanagers');
 const kmConfigDao = require('../dao/keyManagerConfigurationDao');
@@ -272,6 +273,8 @@ function _sendKeyManagerError(res, error, genericMessage, context) {
         ...context,
     });
 
+    // publicReason is a closed, coarse set (rejected, unavailable, ...), so it is safe on the access line.
+    setAccessErrorCode(res, `KEY_MANAGER_${String(error.publicReason).toUpperCase()}`);
     util.sendError(res, status, message, { trackingId });
     return true;
 }
