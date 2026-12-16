@@ -3401,34 +3401,14 @@ func expectCreatedInDump(ctx context.Context, collection, handle string) {
 //
 // A Backend's name can stay in the dump after a delete: an API whose own upstream definition has
 // that name still shows it, and a refused delete (409 while an API names the Backend) leaves the
-// Backend in place. Waiting for the name to vanish would then time out, so for a Backend the
-// expectation is dropped instead.
+// Backend in place. Waiting for the name to vanish would then time out, so deleting a Backend
+// sets no expectation, as creating one doesn't. It also leaves the expectations alone: one under
+// the same name belongs to another resource, such as an API with that name, and still holds.
 func expectDeletedInDump(ctx context.Context, collection, handle string) {
 	if collection == collBackends {
-		forgetInDump(ctx, handle)
 		return
 	}
 	expectInDump(ctx, handle, false)
-}
-
-// forgetInDump drops what the config dump was expected to show for handle.
-func forgetInDump(ctx context.Context, handle string) {
-	handle = strings.TrimSpace(handle)
-	v, ok := tcontext.Get(ctx, keyDumpExpectations)
-	if handle == "" || !ok {
-		return
-	}
-	existing, _ := v.(map[string]bool)
-	if _, tracked := existing[handle]; !tracked {
-		return
-	}
-	expectations := make(map[string]bool, len(existing))
-	for k, val := range existing {
-		if k != handle {
-			expectations[k] = val
-		}
-	}
-	_ = tcontext.Set(ctx, keyDumpExpectations, expectations)
 }
 
 // awaitDumpConsistent polls the config dump until it reflects everything this scenario has
