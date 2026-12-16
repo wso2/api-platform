@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 // A subscription token belongs to one subscriber, so a read returns it to that subscriber
@@ -141,5 +142,36 @@ func TestAddOwnerSubscriptionToken_WithholdsTheTokenFromEveryoneElse(t *testing.
 				t.Errorf("response carries subscriptionToken = %v, want the key to be absent", v)
 			}
 		})
+	}
+}
+
+// A list records a read for every token it discloses and none for the tokens it withholds.
+func TestAddOwnerSubscriptionTokens_RecordsEachDisclosedToken(t *testing.T) {
+	owned := subscriptionWithToken()
+	others := subscriptionWithToken()
+	others.UUID = "sub-2"
+	others.SubscriberID = "other-idp-subject"
+	noToken := subscriptionWithToken()
+	noToken.UUID = "sub-3"
+	noToken.SubscriptionToken = ""
+
+	list := []*model.Subscription{owned, others, noToken}
+	items := []map[string]any{{}, {}, {}}
+	var recorded []string
+	disclosed, withheld := addOwnerSubscriptionTokens(items, requestAs(ownerIdentity), list, func(subUUID string) {
+		recorded = append(recorded, subUUID)
+	})
+
+	if disclosed != 1 || withheld != 1 {
+		t.Errorf("disclosed, withheld = %d, %d, want 1, 1", disclosed, withheld)
+	}
+	if len(recorded) != 1 || recorded[0] != "sub-1" {
+		t.Errorf("recorded reads = %v, want [sub-1]", recorded)
+	}
+	if items[0]["subscriptionToken"] != storedToken {
+		t.Errorf("owned item token = %v, want %q", items[0]["subscriptionToken"], storedToken)
+	}
+	if _, present := items[1]["subscriptionToken"]; present {
+		t.Error("another subscriber's token was added to the list item")
 	}
 }

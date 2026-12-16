@@ -506,6 +506,10 @@ func (s *SubscriptionService) ApplyBillingFromWebhook(orgUUID, apiHandle, kind, 
 	if err := s.billingRepo.Upsert(billing); err != nil {
 		return err
 	}
+	// The billing state comes from the payment flow, not from a user action, so no actor is recorded.
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("UPDATE", sub.UUID, "subscription_billing", orgUUID, "")
+	}
 
 	if s.gatewayEvents != nil {
 		gateways, err := s.apiRepo.GetAPIGatewaysWithDetails(sub.ArtifactUUID, orgUUID)
@@ -583,6 +587,10 @@ func (s *SubscriptionService) ChangePlan(subscriptionId, orgUUID, subscriberID, 
 	sub.SubscriptionPlanID = &plan
 	if err := s.subscriptionRepo.Update(sub); err != nil {
 		return nil, err
+	}
+	if s.auditRepo != nil {
+		// A webhook carries no user, so the record has no actor.
+		_ = s.auditRepo.Record("CHANGE_PLAN", sub.UUID, "subscription", orgUUID, "")
 	}
 
 	if s.gatewayEvents != nil {

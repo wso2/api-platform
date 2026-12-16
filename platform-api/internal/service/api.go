@@ -799,11 +799,16 @@ func (s *APIService) AddGatewaysToAPI(apiUUID string, gatewayIds []string, orgUU
 	for _, assoc := range existingAssociations {
 		existingGatewayIds[assoc.GatewayID] = true
 	}
-	for _, gateway := range validGateways {
+	recordLink := func() {
+		if s.auditRepo != nil {
+			_ = s.auditRepo.Record("LINK", apiUUID, "rest_api", orgUUID, createdBy)
+		}
+	}
+	// Each write commits on its own, so links made before a failure are still recorded.
+	for i, gateway := range validGateways {
+		var err error
 		if existingGatewayIds[gateway.ID] {
-			if err := s.apiRepo.UpdateAPIAssociation(apiUUID, gateway.ID, constants.AssociationTypeGateway, orgUUID, createdBy); err != nil {
-				return nil, err
-			}
+			err = s.apiRepo.UpdateAPIAssociation(apiUUID, gateway.ID, constants.AssociationTypeGateway, orgUUID, createdBy)
 		} else {
 			association := &model.APIAssociation{
 				ArtifactID:     apiUUID,
@@ -811,12 +816,18 @@ func (s *APIService) AddGatewaysToAPI(apiUUID string, gatewayIds []string, orgUU
 				GatewayID:      gateway.ID,
 				CreatedBy:      createdBy,
 			}
-			if err := s.apiRepo.CreateAPIAssociation(association); err != nil {
-				return nil, err
+			if err = s.apiRepo.CreateAPIAssociation(association); err == nil {
+				existingGatewayIds[gateway.ID] = true
 			}
-			existingGatewayIds[gateway.ID] = true
+		}
+		if err != nil {
+			if i > 0 {
+				recordLink()
+			}
+			return nil, err
 		}
 	}
+	recordLink()
 	return s.GetAPIGateways(apiUUID, orgUUID)
 }
 

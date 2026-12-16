@@ -345,6 +345,7 @@ data:
     timeout_ms = {{ $router.policy_engine.timeout_ms }}
     route_cache_action = {{ $router.policy_engine.route_cache_action | quote }}
     message_timeout_ms = {{ $router.policy_engine.message_timeout_ms }}
+    enable_empty_chain_bypass = {{ ne $router.policy_engine.enable_empty_chain_bypass false }}
 
     {{- if $router.policy_engine.tls }}
     [router.policy_engine.tls]
@@ -808,6 +809,9 @@ data:
     {{- end }}
     {{- if .Values.gateway.config.traffic_logging.exclude_fields }}
     exclude_fields = [{{- range $i, $f := .Values.gateway.config.traffic_logging.exclude_fields }}{{- if gt $i 0 }}, {{ end }}{{ $f | quote }}{{- end }}]
+    {{- end }}
+    {{- if .Values.gateway.config.traffic_logging.template }}
+    template = {{ .Values.gateway.config.traffic_logging.template | quote }}
     {{- end }}
     {{- if .Values.gateway.config.traffic_logging.outputs }}
     outputs = [{{- range $i, $o := .Values.gateway.config.traffic_logging.outputs }}{{- if gt $i 0 }}, {{ end }}{{ $o | quote }}{{- end }}]

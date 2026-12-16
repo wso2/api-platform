@@ -2585,6 +2585,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The template comes from the control plane and is read-only here
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error
           content:
@@ -2626,6 +2632,12 @@ paths:
                     example: openai
         '404':
           description: LLM provider template not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: The template comes from the control plane and is read-only here
           content:
             application/json:
               schema:

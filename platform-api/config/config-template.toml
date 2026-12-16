@@ -1,12 +1,19 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
-# in compliance with the License. You may obtain a copy of the
-# License at http://www.apache.org/licenses/LICENSE-2.0
-# --------------------------------------------------------------------
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
 # Platform API configuration template
 #
 # Copy this file to your deployment's config location and edit the values.
@@ -117,13 +124,22 @@ allowed_clients = '{{ env "APIP_CP_HEALTH_ALLOWED_CLIENTS" "*" }}'
 # table; while it is false, nothing is recorded: no table rows and no output lines.
 [platform_api.audit]
 enabled = false
-# The output lines show who made the change as their identity (the token's sub,
-# or the username for file-based users). true writes "****" instead of the
-# sensitive fields: performedBy, the user who made the change. An empty value
-# stays empty. The audit table always keeps the internal user id.
+# The output lines show who made the change as actorId, the identity provider's
+# subject (the username for file-based users). true writes "****" instead of the
+# sensitive fields: actorId. An empty value stays empty. The audit table always
+# keeps the internal user id.
 mask_sensitive_fields = false
-# Also write each record as a JSON line tagged "logType":"audit" to any of
-# "stdout", "file" and "http". Outputs are additive and order is irrelevant.
+# Also write each record as a JSON line to any of "stdout", "file" and "http".
+# Outputs are additive and order is irrelevant. Each line carries the standard
+# structured audit fields log collectors and SIEMs filter on: "msg":"AUDIT",
+# "logger":"audit", time, eventId (the table row's id), action, status, actorId
+# (left out when unknown) and orgId (the identity provider's organization id;
+# with file-based auth, the organization's own id; left out when unknown), plus
+# resourceType and resourceId. A change is written with status "success". A
+# request the scope check refuses (the route's required scopes are missing) is
+# written with action "ACCESS_DENIED", status "denied", its method and route
+# pattern, to the outputs only: it never adds a table row. A 403 a handler
+# returns from its own checks is not recorded.
 # While enabled, an unknown or repeated name fails startup. Empty keeps records in
 # the table only.
 #

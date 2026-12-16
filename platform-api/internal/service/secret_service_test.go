@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -581,5 +582,47 @@ func TestCleanupRotatedSecret_NilLogger_DoesNotPanicOnDeleteFailure(t *testing.T
 
 	if got := repo.secrets["old-handle"].Status; got != model.SecretStatusActive {
 		t.Errorf("expected still-referenced secret to remain ACTIVE (Delete should have failed), got %q", got)
+	}
+}
+
+func TestSecretService_Delete_RecordsAudit(t *testing.T) {
+	repo := newMockRepo()
+	audit := &mockAPIPortalAuditRepository{}
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), audit)
+
+	if _, err := svc.Create("org1", "alice", &dto.CreateSecretRequest{Handle: "to-delete", Value: "v"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := svc.Delete("org1", "to-delete", "bob"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if err := svc.Delete("org1", "missing", "bob"); err == nil {
+		t.Fatal("deleting a missing secret must fail")
+	}
+
+	want := []auditRecord{
+		{"CREATE", "uuid-to-delete", "secret", "org1", "alice"},
+		{"DELETE", "uuid-to-delete", "secret", "org1", "bob"},
+	}
+	if len(audit.records) != len(want) || audit.records[0] != want[0] || audit.records[1] != want[1] {
+		t.Fatalf("audit records = %+v, want %+v", audit.records, want)
+	}
+}
+
+func TestSecretService_Delete_InUse_RecordsNoAudit(t *testing.T) {
+	repo := newMockRepo()
+	repo.findRefsFn = func(string, string) ([]model.SecretReference, error) {
+		return []model.SecretReference{{Handle: "api-a"}}, nil
+	}
+	audit := &mockAPIPortalAuditRepository{}
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), audit)
+	repo.secrets["in-use"] = &model.Secret{UUID: "uuid-in-use", Handle: "in-use"}
+
+	var inUse *SecretInUseError
+	if err := svc.Delete("org1", "in-use", "bob"); !errors.As(err, &inUse) {
+		t.Fatalf("Delete error = %v, want SecretInUseError", err)
+	}
+	if len(audit.records) != 0 {
+		t.Fatalf("audit records = %+v, want none", audit.records)
 	}
 }
