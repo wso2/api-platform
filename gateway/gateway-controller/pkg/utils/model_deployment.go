@@ -28,6 +28,7 @@ import (
 
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/modelgateway"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -197,18 +198,19 @@ func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentPara
 	storedCfg.Configuration = modelConfig
 	storedCfg.SensitiveValues = nil
 
+	action := "CREATE"
+	if isUpdate {
+		action = "UPDATE"
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
 	if err != nil {
+		s.auditService.Record(action, apiID, storedCfg.Handle, "model", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, fmt.Errorf("failed to save or update Model configuration: %w", err)
 	}
 	if !affected {
 		return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate, IsStale: true}, nil
 	}
 
-	action := "CREATE"
-	if isUpdate {
-		action = "UPDATE"
-	}
 	params.Logger.Info("Model configuration saved",
 		slog.String("model_uuid", apiID),
 		slog.String("handle", storedCfg.Handle),
@@ -216,6 +218,7 @@ func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentPara
 		slog.String("action", action),
 		slog.String("correlation_id", params.CorrelationID))
 	s.publishModelEvent(action, apiID, params.CorrelationID, params.Logger)
+	s.auditService.Record(action, apiID, storedCfg.Handle, "model", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate}, nil
 }
@@ -397,15 +400,19 @@ func (s *LLMDeploymentService) ListModels(params api.ListModelsParams) []*models
 
 // DeleteModel deletes the Model with the given handle. Its model name stops
 // resolving on every endpoint once replicas consume the event.
-func (s *LLMDeploymentService) DeleteModel(handle, correlationID string, logger *slog.Logger) (*models.StoredConfig, error) {
+func (s *LLMDeploymentService) DeleteModel(handle, correlationID, actor string, logger *slog.Logger) (*models.StoredConfig, error) {
 	cfg, err := s.GetModelByHandle(handle)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.db.DeleteConfig(cfg.UUID); err != nil {
+		if !storage.IsNotFoundError(err) {
+			s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "model", audit.OutcomeFailed, actor, correlationID)
+		}
 		return cfg, fmt.Errorf("failed to delete Model from database: %w", err)
 	}
 	s.publishModelEvent("DELETE", cfg.UUID, correlationID, logger)
+	s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "model", audit.OutcomeSucceeded, actor, correlationID)
 	return cfg, nil
 }
 

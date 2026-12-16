@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package mcpserver
@@ -265,8 +266,8 @@ func (l llmProviders) deploy(org, user, id string, req *api.DeployRequest) (*api
 	return l.deploys.DeployLLMProvider(id, req, org, user)
 }
 
-func (l llmProviders) undeploy(org, _, id, deploymentID, gatewayID string) (*api.DeploymentResponse, error) {
-	return l.deploys.UndeployLLMProviderDeployment(id, deploymentID, gatewayID, org)
+func (l llmProviders) undeploy(org, user, id, deploymentID, gatewayID string) (*api.DeploymentResponse, error) {
+	return l.deploys.UndeployLLMProviderDeployment(id, deploymentID, gatewayID, org, user)
 }
 
 // llmProxies is the llm-proxy type.
@@ -315,8 +316,8 @@ func (l llmProxies) deploy(org, user, id string, req *api.DeployRequest) (*api.D
 	return l.deploys.DeployLLMProxy(id, req, org, user)
 }
 
-func (l llmProxies) undeploy(org, _, id, deploymentID, gatewayID string) (*api.DeploymentResponse, error) {
-	return l.deploys.UndeployLLMProxyDeployment(id, deploymentID, gatewayID, org)
+func (l llmProxies) undeploy(org, user, id, deploymentID, gatewayID string) (*api.DeploymentResponse, error) {
+	return l.deploys.UndeployLLMProxyDeployment(id, deploymentID, gatewayID, org, user)
 }
 
 // mcpProxies is the mcp-proxy type.
@@ -365,8 +366,8 @@ func (m mcpProxies) deploy(org, user, id string, req *api.DeployRequest) (*api.D
 	return m.deploys.DeployMCPProxyByHandle(id, req, org, user)
 }
 
-func (m mcpProxies) undeploy(org, _, id, deploymentID, gatewayID string) (*api.DeploymentResponse, error) {
-	return m.deploys.UndeployDeploymentByHandle(id, deploymentID, gatewayID, org)
+func (m mcpProxies) undeploy(org, user, id, deploymentID, gatewayID string) (*api.DeploymentResponse, error) {
+	return m.deploys.UndeployDeploymentByHandle(id, deploymentID, gatewayID, org, user)
 }
 
 // agentProxies is the agent-proxy type. Its body is a union over protocols,
@@ -416,8 +417,8 @@ func (a agentProxies) deploy(org, user, id string, req *api.DeployRequest) (*api
 	return a.deploys.DeployByHandle(id, req, org, user)
 }
 
-func (a agentProxies) undeploy(org, _, id, deploymentID, gatewayID string) (*api.DeploymentResponse, error) {
-	return a.deploys.UndeployByHandle(id, deploymentID, gatewayID, org)
+func (a agentProxies) undeploy(org, user, id, deploymentID, gatewayID string) (*api.DeploymentResponse, error) {
+	return a.deploys.UndeployByHandle(id, deploymentID, gatewayID, org, user)
 }
 
 // anyList turns a typed list into the []any the adapters return.

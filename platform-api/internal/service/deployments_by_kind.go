@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -31,14 +32,13 @@ import (
 // The build half needs no adapting: every kind's service already exposes those four
 // identically, because they all delegate to the shared build store. The deployment
 // half does — the kinds spell the same operations differently (DeployAPIByHandle,
-// DeployMCPProxyByHandle, DeployLLMProxy) and only REST and GraphQL thread an actor through —
-// so the adapters below normalise that and nothing else.
+// DeployMCPProxyByHandle, DeployLLMProxy) — so the adapters below normalise that and nothing else.
 type ArtifactDeployments interface {
 	CreateBuildByHandle(handle, orgID, actor, description string,
 		metadata map[string]interface{}) (*api.BuildResponse, error)
 	GetBuildByHandle(handle, buildID, orgID string) (*api.BuildResponse, error)
 	GetBuildsByHandle(handle, orgID string, limit int) (*api.BuildListResponse, error)
-	DeleteBuildByHandle(handle, buildID, orgID string) error
+	DeleteBuildByHandle(handle, buildID, orgID, actor string) error
 
 	Deploy(handle string, req *api.DeployRequest, orgID, actor string) (*api.DeploymentResponse, error)
 	Undeploy(handle, deploymentID, gatewayHandle, orgID, actor string) (*api.DeploymentResponse, error)
@@ -112,19 +112,19 @@ func (a restDeployments) ListDeployments(handle, gatewayID, status, orgID string
 	return a.GetDeploymentsByHandle(handle, gatewayID, status, orgID)
 }
 
-// mcpDeployments adapts the MCP proxy service, which records no actor of its own.
+// mcpDeployments adapts the MCP proxy service.
 type mcpDeployments struct{ *MCPDeploymentService }
 
 func (a mcpDeployments) Deploy(handle string, req *api.DeployRequest, orgID, actor string) (*api.DeploymentResponse, error) {
 	return a.DeployMCPProxyByHandle(handle, req, orgID, actor)
 }
 
-func (a mcpDeployments) Undeploy(handle, deploymentID, gatewayHandle, orgID, _ string) (*api.DeploymentResponse, error) {
-	return a.UndeployDeploymentByHandle(handle, deploymentID, gatewayHandle, orgID)
+func (a mcpDeployments) Undeploy(handle, deploymentID, gatewayHandle, orgID, actor string) (*api.DeploymentResponse, error) {
+	return a.UndeployDeploymentByHandle(handle, deploymentID, gatewayHandle, orgID, actor)
 }
 
-func (a mcpDeployments) Restore(handle, deploymentID, gatewayHandle, orgID, _ string) (*api.DeploymentResponse, error) {
-	return a.RestoreMCPDeploymentByHandle(handle, deploymentID, gatewayHandle, orgID)
+func (a mcpDeployments) Restore(handle, deploymentID, gatewayHandle, orgID, actor string) (*api.DeploymentResponse, error) {
+	return a.RestoreMCPDeploymentByHandle(handle, deploymentID, gatewayHandle, orgID, actor)
 }
 
 func (a mcpDeployments) GetDeployment(handle, deploymentID, orgID string) (*api.DeploymentResponse, error) {
@@ -143,12 +143,12 @@ func (a llmProxyDeployments) Deploy(handle string, req *api.DeployRequest, orgID
 	return a.DeployLLMProxy(handle, req, orgID, actor)
 }
 
-func (a llmProxyDeployments) Undeploy(handle, deploymentID, gatewayHandle, orgID, _ string) (*api.DeploymentResponse, error) {
-	return a.UndeployLLMProxyDeployment(handle, deploymentID, gatewayHandle, orgID)
+func (a llmProxyDeployments) Undeploy(handle, deploymentID, gatewayHandle, orgID, actor string) (*api.DeploymentResponse, error) {
+	return a.UndeployLLMProxyDeployment(handle, deploymentID, gatewayHandle, orgID, actor)
 }
 
-func (a llmProxyDeployments) Restore(handle, deploymentID, gatewayHandle, orgID, _ string) (*api.DeploymentResponse, error) {
-	return a.RestoreLLMProxyDeployment(handle, deploymentID, gatewayHandle, orgID)
+func (a llmProxyDeployments) Restore(handle, deploymentID, gatewayHandle, orgID, actor string) (*api.DeploymentResponse, error) {
+	return a.RestoreLLMProxyDeployment(handle, deploymentID, gatewayHandle, orgID, actor)
 }
 
 func (a llmProxyDeployments) GetDeployment(handle, deploymentID, orgID string) (*api.DeploymentResponse, error) {
@@ -166,12 +166,12 @@ func (a llmProviderDeployments) Deploy(handle string, req *api.DeployRequest, or
 	return a.DeployLLMProvider(handle, req, orgID, actor)
 }
 
-func (a llmProviderDeployments) Undeploy(handle, deploymentID, gatewayHandle, orgID, _ string) (*api.DeploymentResponse, error) {
-	return a.UndeployLLMProviderDeployment(handle, deploymentID, gatewayHandle, orgID)
+func (a llmProviderDeployments) Undeploy(handle, deploymentID, gatewayHandle, orgID, actor string) (*api.DeploymentResponse, error) {
+	return a.UndeployLLMProviderDeployment(handle, deploymentID, gatewayHandle, orgID, actor)
 }
 
-func (a llmProviderDeployments) Restore(handle, deploymentID, gatewayHandle, orgID, _ string) (*api.DeploymentResponse, error) {
-	return a.RestoreLLMProviderDeployment(handle, deploymentID, gatewayHandle, orgID)
+func (a llmProviderDeployments) Restore(handle, deploymentID, gatewayHandle, orgID, actor string) (*api.DeploymentResponse, error) {
+	return a.RestoreLLMProviderDeployment(handle, deploymentID, gatewayHandle, orgID, actor)
 }
 
 func (a llmProviderDeployments) GetDeployment(handle, deploymentID, orgID string) (*api.DeploymentResponse, error) {
@@ -182,20 +182,19 @@ func (a llmProviderDeployments) ListDeployments(handle, gatewayID, status, orgID
 	return a.GetLLMProviderDeployments(handle, orgID, optionalFilter(gatewayID), optionalFilter(status))
 }
 
-// agentDeployments adapts the Agent proxy service, which records no actor on
-// undeploy or restore.
+// agentDeployments adapts the Agent proxy service.
 type agentDeployments struct{ *AgentDeploymentService }
 
 func (a agentDeployments) Deploy(handle string, req *api.DeployRequest, orgID, actor string) (*api.DeploymentResponse, error) {
 	return a.DeployByHandle(handle, req, orgID, actor)
 }
 
-func (a agentDeployments) Undeploy(handle, deploymentID, gatewayHandle, orgID, _ string) (*api.DeploymentResponse, error) {
-	return a.UndeployByHandle(handle, deploymentID, gatewayHandle, orgID)
+func (a agentDeployments) Undeploy(handle, deploymentID, gatewayHandle, orgID, actor string) (*api.DeploymentResponse, error) {
+	return a.UndeployByHandle(handle, deploymentID, gatewayHandle, orgID, actor)
 }
 
-func (a agentDeployments) Restore(handle, deploymentID, gatewayHandle, orgID, _ string) (*api.DeploymentResponse, error) {
-	return a.RestoreByHandle(handle, deploymentID, gatewayHandle, orgID)
+func (a agentDeployments) Restore(handle, deploymentID, gatewayHandle, orgID, actor string) (*api.DeploymentResponse, error) {
+	return a.RestoreByHandle(handle, deploymentID, gatewayHandle, orgID, actor)
 }
 
 func (a agentDeployments) GetDeployment(handle, deploymentID, orgID string) (*api.DeploymentResponse, error) {
@@ -272,12 +271,12 @@ func (d DeploymentsByKind) GetBuildsByHandle(handle, kind, orgID string, limit i
 }
 
 // DeleteBuildByHandle removes one of an artifact's builds.
-func (d DeploymentsByKind) DeleteBuildByHandle(handle, kind, buildID, orgID string) error {
+func (d DeploymentsByKind) DeleteBuildByHandle(handle, kind, buildID, orgID, actor string) error {
 	deployments, err := d.For(kind)
 	if err != nil {
 		return err
 	}
-	return deployments.DeleteBuildByHandle(handle, buildID, orgID)
+	return deployments.DeleteBuildByHandle(handle, buildID, orgID, actor)
 }
 
 // DeployByHandle deploys an artifact of the named kind onto one gateway.
