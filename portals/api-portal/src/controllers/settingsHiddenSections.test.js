@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -62,7 +62,7 @@ require.main.filename = ${MOD('server.js')};
 const express = require(${JSON.stringify(require.resolve('express'))});
 const { config } = require(${MOD('config/configLoader.js')});
 const db = require(${MOD('db/driver.js')});
-const keyDao = require(${MOD('dao/controlPlaneKeyDao.js')});
+const keyDao = require(${MOD('dao/portalAccessKeyDao.js')});
 const whDao = require(${MOD('dao/webhookSubscriberDao.js')});
 const portalAccessKeys = require(${MOD('utils/portalAccessKeys.js')});
 
@@ -139,7 +139,7 @@ test.after(() => {
 });
 
 const WEBHOOKS = ['data-panel="cfg-webhooks"', 'id="cfg-webhooks"', 'id="cfg-webhooks-data"', 'settings-webhooks.js'];
-const KEYS = ['data-panel="cfg-cpkeys"', 'id="cfg-cpkeys"', 'id="cfg-cpkeys-data"', 'settings-cpkeys.js', 'Named control plane'];
+const KEYS = ['data-panel="cfg-access-keys"', 'id="cfg-access-keys"', 'id="cfg-access-keys-data"', 'settings-access-keys.js', 'Named control plane'];
 
 for (const hidden of [[], ['webhooks'], ['portal-access-keys'], ['webhooks', 'portal-access-keys']]) {
     test(`Settings with hidden_sections = ${JSON.stringify(hidden)}`, () => {
@@ -167,8 +167,8 @@ test('Settings still loads when the webhooks or the keys cannot be read', () => 
     // Webhooks: an empty list; the keys are unaffected.
     assert.ok(webhooksFail.html.includes('Named control plane'));
     // Keys: the panel says the read failed.
-    assert.ok(keysFail.html.includes('id="cfg-cpkeys"') && keysFail.html.includes(FAILED));
+    assert.ok(keysFail.html.includes('id="cfg-access-keys"') && keysFail.html.includes(FAILED));
     assert.ok(!pages[''].html.includes(FAILED));
     // Can't tell whether keys are available: no panel.
-    assert.ok(!availabilityFails.html.includes('id="cfg-cpkeys"'));
+    assert.ok(!availabilityFails.html.includes('id="cfg-access-keys"'));
 });

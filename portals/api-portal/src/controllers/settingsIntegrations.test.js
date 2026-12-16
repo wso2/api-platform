@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -53,7 +53,7 @@ const renderPage = Handlebars.compile(page);
 
 function render({ webhooks, keys }) {
     const context = { basePath: '/portal', slots: {}, showMonetization: true, showWebhooks: webhooks,
-        showPortalAccessKeys: keys, showIntegrations: webhooks || keys, webhookSubscribers: [], controlPlaneKeys: [] };
+        showPortalAccessKeys: keys, showIntegrations: webhooks || keys, webhookSubscribers: [], portalAccessKeys: [] };
     const html = renderPage(context);
     return html + (context.slots.scripts || '');
 }
@@ -61,8 +61,8 @@ function render({ webhooks, keys }) {
 const HEADING = '>INTEGRATIONS<';
 const WEBHOOKS = ['data-panel="cfg-webhooks"', '[partial cfg-webhooks-panel]', 'id="cfg-webhooks-data"',
     'id="cfg-delete-webhook-modal"', '/technical-scripts/settings-webhooks.js'];
-const KEYS = ['data-panel="cfg-cpkeys"', '[partial cfg-cpkeys-panel]', '[partial cfg-cpkeys-modals]',
-    'id="cfg-cpkeys-data"', '/technical-scripts/settings-cpkeys.js'];
+const KEYS = ['data-panel="cfg-access-keys"', '[partial cfg-access-keys-panel]', '[partial cfg-access-keys-modals]',
+    'id="cfg-access-keys-data"', '/technical-scripts/settings-access-keys.js'];
 const links = (out) => [...out.matchAll(/data-panel="([^"]+)"/g)].map((m) => m[1]);
 
 for (const webhooks of [true, false]) {
@@ -73,7 +73,7 @@ for (const webhooks of [true, false]) {
             for (const part of KEYS) assert.equal(out.includes(part), keys, part);
             assert.equal(out.includes(HEADING), webhooks || keys, 'the heading');
             // Every other menu link stays.
-            const gone = [!webhooks && 'cfg-webhooks', !keys && 'cfg-cpkeys'];
+            const gone = [!webhooks && 'cfg-webhooks', !keys && 'cfg-access-keys'];
             assert.deepEqual(links(out), links(render({ webhooks: true, keys: true })).filter((id) => !gone.includes(id)));
         });
     }

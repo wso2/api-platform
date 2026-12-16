@@ -68,6 +68,7 @@ disabled = '{{ env "APIP_AP_MONETIZATION_DISABLED" "false" }}'
 
 [api_portal.portal_access_keys]
 enabled = '{{ env "APIP_AP_PORTAL_ACCESS_KEYS_ENABLED" "true" }}'
+max_keys_per_group = '{{ env "APIP_AP_PORTAL_ACCESS_KEYS_MAX_KEYS_PER_GROUP" "3" }}'
 
 [api_portal.settings]
 # Comma-separated, e.g. "webhooks,portal-access-keys"; empty hides nothing.

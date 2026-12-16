@@ -236,7 +236,6 @@ test('synthesiseSharedKeyPrincipal returns a fixed shape carrying the platform-a
     assert.deepEqual([...principal.scopes].sort(), [
         'dp:api:manage',
         'dp:api_content:manage',
-        'dp:control_plane:read',
         'dp:mcp_server:manage',
         'dp:mcp_server_content:manage',
         'dp:meter:manage',
@@ -297,7 +296,6 @@ test('tryAuthenticate verifies against the configured hash and returns the full 
     assert.deepEqual([...result.auth.scopes].sort(), [
         'dp:api:manage',
         'dp:api_content:manage',
-        'dp:control_plane:read',
         'dp:mcp_server:manage',
         'dp:mcp_server_content:manage',
         'dp:meter:manage',

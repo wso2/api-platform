@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License. You may obtain a copy of the
 # License at http://www.apache.org/licenses/LICENSE-2.0
@@ -210,11 +210,10 @@ SCOPES=(
   "dp:webhook_subscriber:manage"
 
   # Portal Access Keys
-  "dp:control_plane_key:create"
-  "dp:control_plane_key:read"
-  "dp:control_plane_key:delete"
-  "dp:control_plane_key:manage"
-  "dp:control_plane:read"
+  "dp:portal_access_key:create"
+  "dp:portal_access_key:read"
+  "dp:portal_access_key:delete"
+  "dp:portal_access_key:manage"
 
   # webhook events
   "dp:event:read"

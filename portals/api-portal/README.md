@@ -319,6 +319,7 @@ These are the variables the shipped `configs/config.toml` honours:
 | `APIP_AP_ORGANIZATION_DISPLAY_NAME` | `config.organization.displayName` |
 | `APIP_AP_MONETIZATION_DISABLED` | `config.monetization.disabled` |
 | `APIP_AP_PORTAL_ACCESS_KEYS_ENABLED` | `config.portalAccessKeys.enabled` |
+| `APIP_AP_PORTAL_ACCESS_KEYS_MAX_KEYS_PER_GROUP` | `config.portalAccessKeys.maxKeysPerGroup` |
 | `APIP_AP_SETTINGS_HIDDEN_SECTIONS` | `config.settings.hiddenSections` (comma-separated) |
 
 The five `APIP_AP_DATABASE_HOST`/`PORT`/`NAME`/`USER`/`PASSWORD` variables need a key

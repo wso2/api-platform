@@ -33,7 +33,7 @@ The API Portal is a self-hosted, multi-tenant web application where API publishe
 2. [WSO2 Identity Server Setup](administer/wso2-is-setup.md)
 
 **Letting a control plane publish into an organization**
-1. [Portal Access Keys (control plane keys)](administer/control-plane-keys.md)
+1. [Portal Access Keys](administer/portal-access-keys.md)
 2. [Webhook Integration](administer/webhook-integration.md)
 
 **As a developer consuming APIs**

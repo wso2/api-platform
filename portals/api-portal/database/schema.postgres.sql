@@ -791,16 +791,9 @@ CREATE TABLE IF NOT EXISTS webhook_subscribers (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_webhook_subscriber_org_handle ON webhook_subscribers(org_uuid, handle, portal_id);
 
--- Control plane keys: shared keys an organization's admin creates for the control planes that
--- publish into it (an AI Control Plane, a Platform API). A control plane sends the raw key as
--- `Authorization: SharedKey <key>`; the key's group decides the organization the call acts in.
--- Keys live in groups: a group is the named credential an admin gives to one control plane, and
--- holds one key, or two while the key is being rotated (both work until the admin removes one).
--- Only the SHA3-256 hex of a key is kept (key_hash); key_hint is its last 4 characters, for display.
--- Deleting a key revokes it; deleting a group revokes all its keys.
--- A key has no organization column: its group's org_uuid is the only record of it, so a key can't
--- act in an organization other than its group's.
-CREATE TABLE IF NOT EXISTS control_plane_key_groups (
+-- A key group is one control plane's named Portal Access Key; it holds several keys while rotating.
+-- Only a key's SHA3-256 hash is stored; key_hint is its last 4 characters.
+CREATE TABLE IF NOT EXISTS portal_access_key_groups (
     uuid VARCHAR(40) NOT NULL,
     org_uuid VARCHAR(40) NOT NULL,
     portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
@@ -810,8 +803,8 @@ CREATE TABLE IF NOT EXISTS control_plane_key_groups (
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
-CREATE INDEX IF NOT EXISTS idx_control_plane_key_group_org ON control_plane_key_groups(portal_id, org_uuid);
-CREATE TABLE IF NOT EXISTS control_plane_keys (
+CREATE INDEX IF NOT EXISTS idx_portal_access_key_group_org ON portal_access_key_groups(portal_id, org_uuid);
+CREATE TABLE IF NOT EXISTS portal_access_keys (
     uuid VARCHAR(40) NOT NULL,
     group_uuid VARCHAR(40) NOT NULL,
     portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
@@ -821,10 +814,10 @@ CREATE TABLE IF NOT EXISTS control_plane_keys (
     created_by VARCHAR(255) NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (portal_id, uuid),
-    FOREIGN KEY (portal_id, group_uuid) REFERENCES control_plane_key_groups(portal_id, uuid) ON DELETE CASCADE
+    FOREIGN KEY (portal_id, group_uuid) REFERENCES portal_access_key_groups(portal_id, uuid) ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_control_plane_key_hash ON control_plane_keys(portal_id, key_hash);
-CREATE INDEX IF NOT EXISTS idx_control_plane_key_group ON control_plane_keys(portal_id, group_uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_portal_access_key_hash ON portal_access_keys(portal_id, key_hash);
+CREATE INDEX IF NOT EXISTS idx_portal_access_key_group ON portal_access_keys(portal_id, group_uuid);
 
 -- Meters (monetization): what a paid plan charges for.
 --   - type REQUEST_COUNT counts requests; type TOKENS adds up a number from each request's event,

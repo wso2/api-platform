@@ -527,7 +527,7 @@ auto_create_subscription_plans = true    # Auto-create Bronze/Silver/Gold/Unlimi
 # PORTAL ACCESS KEYS
 # =============================================================================
 # Keys organization admins make in Settings › Portal Access Keys, for the control
-# planes that publish to their organization. See docs/administer/control-plane-keys.md.
+# planes that publish to their organization. See docs/administer/portal-access-keys.md.
 # false turns them off: no Settings panel, their REST routes answer 404, and only the
 # instance key ([api_portal.internal_auth]) is accepted. Keys already made are kept
 # and work again once this is true.
@@ -535,6 +535,9 @@ auto_create_subscription_plans = true    # Auto-create Bronze/Silver/Gold/Unlimi
 # SQL Server database): re-run the schema file, then restart the portal.
 [api_portal.portal_access_keys]
 enabled = true
+# How many keys one Portal Access Key may hold at once: the one in use, plus new ones added
+# by rotating it. A whole number, at least 2. Lowering it removes no keys.
+max_keys_per_group = 3
 
 # =============================================================================
 # SETTINGS PAGE

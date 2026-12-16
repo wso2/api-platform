@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -19,7 +19,7 @@
 'use strict';
 
 /*
- * End-to-end tests for control plane keys, against a real database: the admin
+ * End-to-end tests for Portal Access Keys, against a real database: the admin
  * handlers (create, list, get, rotate, remove a key, delete a group), the key lookup that SharedKey calls fall back to,
  * and the auth middleware that turns a key into an organization.
  *
@@ -44,7 +44,7 @@ const MOD = (rel) => JSON.stringify(path.join(PROJECT_ROOT, 'src', rel));
 const ORG_A = 'org-uuid-a';
 const ORG_B = 'org-uuid-b';
 const ADMIN = 'admin-1';
-const INSTANCE_RAW = 'instance-key-for-control-plane-key-tests-xxxxxxxxxxxxxxxxxxxx';
+const INSTANCE_RAW = 'instance-key-for-portal-access-key-tests-xxxxxxxxxxxxxxxxxxxx';
 const INSTANCE_HASH = crypto.createHash('sha256').update(INSTANCE_RAW, 'utf8').digest('hex');
 
 let tmpDir;
@@ -77,8 +77,8 @@ role_to_scope_mapping = ${JSON.stringify(SHIPPED_MAPPING_PATH)}
 `;
 
 const PROBE = `
-const svc = require(${MOD('services/controlPlaneKeyService.js')});
-const dao = require(${MOD('dao/controlPlaneKeyDao.js')});
+const svc = require(${MOD('services/portalAccessKeyService.js')});
+const dao = require(${MOD('dao/portalAccessKeyDao.js')});
 const db = require(${MOD('db/driver.js')});
 const { authResolver, OAuth2Security } = require(${MOD('middlewares/authMiddleware.js')});
 const auditLogger = require(${MOD('middlewares/auditLogger.js')});
@@ -90,6 +90,7 @@ function call(fn, req) {
         const res = {
             statusCode: 200,
             status(c) { this.statusCode = c; return this; },
+            setHeader() {},
             json(b) { resolve({ status: this.statusCode, body: b }); return this; },
             send(b) { resolve({ status: this.statusCode, body: b === undefined ? null : b }); return this; },
         };
@@ -98,7 +99,8 @@ function call(fn, req) {
 }
 
 const as = (orgId, extra) => Object.assign(
-    { orgId, auth: { userId: ${JSON.stringify(ADMIN)} }, user: { sub: ${JSON.stringify(ADMIN)} }, query: {}, params: {}, body: {} },
+    { orgId, auth: { userId: ${JSON.stringify(ADMIN)} }, user: { sub: ${JSON.stringify(ADMIN)} }, query: {}, params: {}, body: {},
+      baseUrl: '/api-portal/api/v0.9', path: '/portal-access-keys' },
     extra || {}
 );
 
@@ -110,7 +112,7 @@ function resolve(authorization, headers) {
             status: err ? err.status : 200,
             orgId: req.orgId || null,
             mode: req.auth ? req.auth.mode : null,
-            keyId: req.auth ? (req.auth.controlPlaneKeyId || null) : null,
+            keyId: req.auth ? (req.auth.portalAccessKeyId || null) : null,
             req,
         }));
     });
@@ -126,23 +128,23 @@ async function allowed(req, scopes) {
     const gid = (r) => r.body.id;
 
     // --- create ---------------------------------------------------------------
-    out.createdA = await call(svc.createControlPlaneKeyGroup, as(A, { body: { displayName: '  AI Control Plane  ' } }));
-    out.createdA2 = await call(svc.createControlPlaneKeyGroup, as(A, { body: { displayName: 'Second CP' } }));
-    out.createdB = await call(svc.createControlPlaneKeyGroup, as(B, { body: { displayName: 'Other org CP' } }));
-    out.noName = await call(svc.createControlPlaneKeyGroup, as(A, { body: { displayName: '   ' } }));
-    out.longName = await call(svc.createControlPlaneKeyGroup, as(A, { body: { displayName: 'x'.repeat(256) } }));
+    out.createdA = await call(svc.createPortalAccessKey, as(A, { body: { displayName: '  AI Control Plane  ' } }));
+    out.createdA2 = await call(svc.createPortalAccessKey, as(A, { body: { displayName: 'Second CP' } }));
+    out.createdB = await call(svc.createPortalAccessKey, as(B, { body: { displayName: 'Other org CP' } }));
+    out.noName = await call(svc.createPortalAccessKey, as(A, { body: { displayName: '   ' } }));
+    out.longName = await call(svc.createPortalAccessKey, as(A, { body: { displayName: 'x'.repeat(256) } }));
 
     // What is stored: the hash, never the key.
     const rawA = out.createdA.body.key;
-    out.storedA = await db.queryOne('SELECT * FROM control_plane_keys WHERE uuid = ?', [out.createdA.body.keyId]);
+    out.storedA = await db.queryOne('SELECT * FROM portal_access_keys WHERE uuid = ?', [out.createdA.body.keyId]);
     out.expectedHashA = dao.hashKey(rawA);
     out.rawInAnyColumn = Object.values(out.storedA).some((v) => String(v).includes(rawA));
 
     // --- list / get -----------------------------------------------------------
-    out.listA = await call(svc.getControlPlaneKeyGroups, as(A));
-    out.listB = await call(svc.getControlPlaneKeyGroups, as(B));
-    out.getA = await call(svc.getControlPlaneKeyGroup, as(A, { params: { controlPlaneKeyGroupId: gid(out.createdA) } }));
-    out.getAFromB = await call(svc.getControlPlaneKeyGroup, as(B, { params: { controlPlaneKeyGroupId: gid(out.createdA) } }));
+    out.listA = await call(svc.getPortalAccessKeys, as(A));
+    out.listB = await call(svc.getPortalAccessKeys, as(B));
+    out.getA = await call(svc.getPortalAccessKey, as(A, { params: { portalAccessKeyId: gid(out.createdA) } }));
+    out.getAFromB = await call(svc.getPortalAccessKey, as(B, { params: { portalAccessKeyId: gid(out.createdA) } }));
 
     // --- lookup + auth ----------------------------------------------------------
     out.lookupA = await dao.findByRawKey(rawA);
@@ -165,34 +167,34 @@ async function allowed(req, scopes) {
         }
     }
     out.sha3OfA = require('crypto').createHash('sha3-256').update(rawA, 'utf8').digest('hex');
-    out.unknownOrgCreate = await call(svc.createControlPlaneKeyGroup, as('no-such-org', { body: { displayName: 'x' } }));
+    out.unknownOrgCreate = await call(svc.createPortalAccessKey, as('no-such-org', { body: { displayName: 'x' } }));
 
     const authA = await resolve('SharedKey ' + rawA);
     out.authA = { status: authA.status, orgId: authA.orgId, mode: authA.mode, keyId: authA.keyId,
-        groupId: authA.req.auth ? authA.req.auth.controlPlaneKeyGroupId : null };
+        groupId: authA.req.auth ? authA.req.auth.portalAccessKeyGroupId : null };
     out.authAPublish = await allowed(authA.req, ['dp:mcp_server:manage']);
-    out.authAManageKeys = await allowed(authA.req, ['dp:control_plane_key:create', 'dp:control_plane_key:manage']);
+    out.authAManageKeys = await allowed(authA.req, ['dp:portal_access_key:create', 'dp:portal_access_key:manage']);
 
     {
         // A key never manages keys, even where the scope check would let it through.
         const handler = require(${MOD('routes/api/handlers/portalAccessKeysHandler.js')});
         const asKey = as(A, { auth: { mode: 'shared-key' } });
-        out.keyCallerList = await call(handler.getControlPlaneKeyGroups, asKey);
-        out.adminCallerList = await call(handler.getControlPlaneKeyGroups, as(A));
+        out.keyCallerList = await call(handler.getPortalAccessKeys, asKey);
+        out.adminCallerList = await call(handler.getPortalAccessKeys, as(A));
         // A browser session must be an admin's, whatever the scope check said (scope mode
         // doesn't check a session's operations).
         const session = (isAdmin, extra) => as(A, Object.assign({ isAuthenticated: () => true,
             user: { sub: ${JSON.stringify(ADMIN)}, isAdmin } }, extra || {}));
-        out.nonAdminSessionList = await call(handler.getControlPlaneKeyGroups, session(false));
-        out.nonAdminSessionCreate = await call(handler.createControlPlaneKeyGroup,
+        out.nonAdminSessionList = await call(handler.getPortalAccessKeys, session(false));
+        out.nonAdminSessionCreate = await call(handler.createPortalAccessKey,
             session(false, { body: { displayName: 'sneaky' } }));
-        out.adminSessionList = await call(handler.getControlPlaneKeyGroups, session(true));
+        out.adminSessionList = await call(handler.getPortalAccessKeys, session(true));
         // A group with no keys is one being deleted between two reads: not listed, not found.
-        await db.execute('INSERT INTO control_plane_key_groups (uuid, org_uuid, portal_id, display_name, created_by) VALUES (?, ?, ?, ?, ?)',
+        await db.execute('INSERT INTO portal_access_key_groups (uuid, org_uuid, portal_id, display_name, created_by) VALUES (?, ?, ?, ?, ?)',
             ['half-deleted', A, 'test-portal', 'Half deleted', 'test']);
         out.halfDeletedListed = (await dao.listGroups(A)).some((g) => g.uuid === 'half-deleted');
-        out.halfDeletedGet = await call(svc.getControlPlaneKeyGroup, as(A, { params: { controlPlaneKeyGroupId: 'half-deleted' } }));
-        await db.execute('DELETE FROM control_plane_key_groups WHERE uuid = ?', ['half-deleted']);
+        out.halfDeletedGet = await call(svc.getPortalAccessKey, as(A, { params: { portalAccessKeyId: 'half-deleted' } }));
+        await db.execute('DELETE FROM portal_access_key_groups WHERE uuid = ?', ['half-deleted']);
     }
     // This harness runs single-organization (the pinned org is A): a key made in B
     // earlier, while multi-organization was on, must not reach B now.
@@ -215,7 +217,7 @@ async function allowed(req, scopes) {
         }
     }
 
-    // The organization header cannot move a control plane key to another organization.
+    // The organization header cannot move a Portal Access Key to another organization.
     const authAWithHeader = await resolve('SharedKey ' + rawA, { organization: 'some-other-org' });
     out.authAWithHeader = { status: authAWithHeader.status, orgId: authAWithHeader.orgId };
 
@@ -225,17 +227,6 @@ async function allowed(req, scopes) {
     // The instance key in config.toml still works, in the configured organization.
     const authInstance = await resolve('SharedKey ${INSTANCE_RAW}');
     out.authInstance = { status: authInstance.status, mode: authInstance.mode, keyId: authInstance.keyId };
-
-    // --- connection check (GET /control-plane/connection) --------------------------
-    {
-        const handler = require(${MOD('routes/api/handlers/portalAccessKeysHandler.js')});
-        out.connScopeKey = await allowed(authA.req, ['dp:control_plane:read']);
-        out.connScopeInstance = await allowed(authInstance.req, ['dp:control_plane:read']);
-        out.connKey = await call(handler.checkControlPlaneConnection, authA.req);
-        out.connInstance = await call(handler.checkControlPlaneConnection, authInstance.req);
-        // A person (browser session or OAuth token) is not a control plane.
-        out.connPerson = await call(handler.checkControlPlaneConnection, as(A));
-    }
 
     // last_used_at is written by the first use (in the background) and not rewritten right after.
     await new Promise((r) => setTimeout(r, 200));
@@ -257,49 +248,78 @@ async function allowed(req, scopes) {
         out.auditByKey = await by('res-key');
         out.auditByInstance = await by('res-inst');
         out.auditByAdmin = await by('res-admin');
-        out.auditActorExpected = auditLogger.CONTROL_PLANE_KEY_ACTOR_PREFIX + gid(out.createdA);
+        out.auditActorExpected = auditLogger.PORTAL_ACCESS_KEY_ACTOR_PREFIX + gid(out.createdA);
+
+        // Rotating and removing a key are recorded against its Portal Access Key.
+        const made = await call(svc.createPortalAccessKey, as(A, { body: { displayName: 'Audited' } }));
+        const params = { portalAccessKeyId: made.body.id };
+        await call(svc.rotatePortalAccessKey, as(A, { params }));
+        await call(svc.removeKeyFromPortalAccessKey, as(A, { params: { ...params, keyId: made.body.keyId } }));
+        await call(svc.deletePortalAccessKey, as(A, { params }));
+        await new Promise((r) => setTimeout(r, 200));
+        out.auditOfGroup = (await db.query('SELECT action, resource_type FROM audit WHERE resource_uuid = ?', [made.body.id]))
+            .map((row) => row.action + ' ' + row.resource_type).sort();
     }
 
     // --- rotate -----------------------------------------------------------------
-    const pA = { params: { controlPlaneKeyGroupId: gid(out.createdA) } };
-    out.rotateFromOtherOrg = await call(svc.addControlPlaneKey, as(B, pA));
-    out.rotated = await call(svc.addControlPlaneKey, as(A, pA));
-    out.rotateThird = await call(svc.addControlPlaneKey, as(A, pA));
+    const pA = { params: { portalAccessKeyId: gid(out.createdA) } };
+    out.rotateFromOtherOrg = await call(svc.rotatePortalAccessKey, as(B, pA));
+    out.rotated = await call(svc.rotatePortalAccessKey, as(A, pA));
+    out.rotateThird = await call(svc.rotatePortalAccessKey, as(A, pA));
+    out.rotateFourth = await call(svc.rotatePortalAccessKey, as(A, pA));
     const rawA2 = out.rotated.body.key;
     const authOld = await resolve('SharedKey ' + rawA);
     const authNew = await resolve('SharedKey ' + rawA2);
-    out.bothWork = { old: [authOld.status, authOld.orgId], new: [authNew.status, authNew.orgId, authNew.keyId] };
+    const authThird = await resolve('SharedKey ' + out.rotateThird.body.key);
+    out.allWork = { old: [authOld.status, authOld.orgId], new: [authNew.status, authNew.orgId, authNew.keyId],
+        third: [authThird.status, authThird.orgId, authThird.keyId] };
 
     // Remove the old key: from another org (404), unknown key (404), then for real.
-    const oldKey = { controlPlaneKeyGroupId: gid(out.createdA), controlPlaneKeyId: out.createdA.body.keyId };
-    out.removeFromOtherOrg = await call(svc.deleteControlPlaneKey, as(B, { params: oldKey }));
-    out.removeUnknown = await call(svc.deleteControlPlaneKey, as(A, { params: { ...oldKey, controlPlaneKeyId: 'nope' } }));
+    const oldKey = { portalAccessKeyId: gid(out.createdA), keyId: out.createdA.body.keyId };
+    out.removeFromOtherOrg = await call(svc.removeKeyFromPortalAccessKey, as(B, { params: oldKey }));
+    out.removeUnknown = await call(svc.removeKeyFromPortalAccessKey, as(A, { params: { ...oldKey, keyId: 'nope' } }));
     // A key of another group of the same org is not this group's key.
-    out.removeOtherGroupsKey = await call(svc.deleteControlPlaneKey, as(A, { params: {
-        controlPlaneKeyGroupId: gid(out.createdA), controlPlaneKeyId: out.createdA2.body.keyId } }));
-    out.removeOld = await call(svc.deleteControlPlaneKey, as(A, { params: oldKey }));
+    out.removeOtherGroupsKey = await call(svc.removeKeyFromPortalAccessKey, as(A, { params: {
+        portalAccessKeyId: gid(out.createdA), keyId: out.createdA2.body.keyId } }));
+    out.removeOld = await call(svc.removeKeyFromPortalAccessKey, as(A, { params: oldKey }));
     const authOldAfter = await resolve('SharedKey ' + rawA);
     const authNewAfter = await resolve('SharedKey ' + rawA2);
     out.afterRemove = { old: authOldAfter.status, new: [authNewAfter.status, authNewAfter.orgId] };
-    out.removeLast = await call(svc.deleteControlPlaneKey, as(A, { params: {
-        controlPlaneKeyGroupId: gid(out.createdA), controlPlaneKeyId: out.rotated.body.keyId } }));
-    out.groupAfterRotation = (await call(svc.getControlPlaneKeyGroup, as(A, pA))).body;
+    out.removeThird = await call(svc.removeKeyFromPortalAccessKey, as(A, { params: {
+        portalAccessKeyId: gid(out.createdA), keyId: out.rotateThird.body.keyId } }));
+    out.removeLast = await call(svc.removeKeyFromPortalAccessKey, as(A, { params: {
+        portalAccessKeyId: gid(out.createdA), keyId: out.rotated.body.keyId } }));
+    out.groupAfterRotation = (await call(svc.getPortalAccessKey, as(A, pA))).body;
+
+    // The limit is the configured one.
+    {
+        const { config } = require(${MOD('config/configLoader.js')});
+        const before = config.portalAccessKeys.maxKeysPerGroup;
+        config.portalAccessKeys.maxKeysPerGroup = 2;
+        const limited = await call(svc.createPortalAccessKey, as(A, { body: { displayName: 'Limited' } }));
+        const p = { params: { portalAccessKeyId: limited.body.id } };
+        out.limitTwo = [(await call(svc.rotatePortalAccessKey, as(A, p))).status];
+        const refused = await call(svc.rotatePortalAccessKey, as(A, p));
+        out.limitTwo.push(refused.status, refused.body.code);
+        config.portalAccessKeys.maxKeysPerGroup = before;
+        await call(svc.deletePortalAccessKey, as(A, p));
+    }
 
     // --- delete group -------------------------------------------------------------
-    out.deleteFromOtherOrg = await call(svc.deleteControlPlaneKeyGroup, as(B, pA));
-    out.deleteA = await call(svc.deleteControlPlaneKeyGroup, as(A, pA));
-    out.deleteAgain = await call(svc.deleteControlPlaneKeyGroup, as(A, pA));
+    out.deleteFromOtherOrg = await call(svc.deletePortalAccessKey, as(B, pA));
+    out.deleteA = await call(svc.deletePortalAccessKey, as(A, pA));
+    out.deleteAgain = await call(svc.deletePortalAccessKey, as(A, pA));
     const authAfterDelete = await resolve('SharedKey ' + rawA2);
     out.authAfterDelete = { status: authAfterDelete.status, orgId: authAfterDelete.orgId };
-    out.keysLeftForA = (await db.queryOne('SELECT COUNT(*) AS n FROM control_plane_keys WHERE group_uuid = ?', [gid(out.createdA)])).n;
+    out.keysLeftForA = (await db.queryOne('SELECT COUNT(*) AS n FROM portal_access_keys WHERE group_uuid = ?', [gid(out.createdA)])).n;
     const authA2 = await resolve('SharedKey ' + out.createdA2.body.key);
     out.authA2AfterDelete = { status: authA2.status, orgId: authA2.orgId };
 
     // --- limit ------------------------------------------------------------------
     for (let i = 0; i < svc.MAX_GROUPS_PER_ORG; i++) {
-        await call(svc.createControlPlaneKeyGroup, as(B, { body: { displayName: 'bulk ' + i } }));
+        await call(svc.createPortalAccessKey, as(B, { body: { displayName: 'bulk ' + i } }));
     }
-    out.overLimit = await call(svc.createControlPlaneKeyGroup, as(B, { body: { displayName: 'one too many' } }));
+    out.overLimit = await call(svc.createPortalAccessKey, as(B, { body: { displayName: 'one too many' } }));
     out.countB = await dao.countGroups(B);
     out.max = svc.MAX_GROUPS_PER_ORG;
 
@@ -308,7 +328,7 @@ async function allowed(req, scopes) {
         const before = await dao.countGroups(A);
         const tries = svc.MAX_GROUPS_PER_ORG - before + 3;
         const replies = await Promise.all(Array.from({ length: tries }, (_, i) =>
-            call(svc.createControlPlaneKeyGroup, as(A, { body: { displayName: 'race ' + i } }))));
+            call(svc.createPortalAccessKey, as(A, { body: { displayName: 'race ' + i } }))));
         out.raceCreated = replies.filter((r) => r.status === 201).length;
         out.raceRefused = replies.filter((r) => r.status === 409).length;
         out.raceExpectedCreated = svc.MAX_GROUPS_PER_ORG - before;
@@ -318,12 +338,12 @@ async function allowed(req, scopes) {
     // --- deleting an organization removes its keys ---------------------------------
     // By the ids its groups had, so a key left behind without its group is counted too.
     const groupsOfB = (await dao.listGroups(B)).map((g) => g.uuid);
-    const keysOfB = async () => (await db.queryOne('SELECT COUNT(*) AS n FROM control_plane_keys WHERE group_uuid IN ('
+    const keysOfB = async () => (await db.queryOne('SELECT COUNT(*) AS n FROM portal_access_keys WHERE group_uuid IN ('
         + groupsOfB.map(() => '?').join(', ') + ')', groupsOfB)).n;
     out.keysOfBBefore = await keysOfB();
     out.deleteOrgB = await db.withTransaction((t) => orgDao.delete('acme', t)).then(() => 'ok', (e) => String(e && e.message));
     out.keysOfBAfter = await keysOfB();
-    out.groupsOfBAfter = (await db.queryOne('SELECT COUNT(*) AS n FROM control_plane_key_groups WHERE org_uuid = ?', [B])).n;
+    out.groupsOfBAfter = (await db.queryOne('SELECT COUNT(*) AS n FROM portal_access_key_groups WHERE org_uuid = ?', [B])).n;
     out.authBAfterOrgDelete = (await resolve('SharedKey ' + out.createdB.body.key)).status;
 
     process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n');
@@ -372,7 +392,7 @@ function results() {
 // create
 // ---------------------------------------------------------------------------
 
-test('createControlPlaneKeyGroup answers 201 with the group, its first key and the raw key, once', () => {
+test('createPortalAccessKey answers 201 with the group, its first key and the raw key, once', () => {
     const r = results().createdA;
     assert.equal(r.status, 201);
     assert.match(r.body.key, /^[0-9a-f]{64}$/);
@@ -387,7 +407,7 @@ test('createControlPlaneKeyGroup answers 201 with the group, its first key and t
     assert.ok(r.body.createdAt);
 });
 
-test('createControlPlaneKeyGroup makes a different key every time', () => {
+test('createPortalAccessKey makes a different key every time', () => {
     const { createdA, createdA2, createdB } = results();
     assert.equal(new Set([createdA.body.key, createdA2.body.key, createdB.body.key]).size, 3);
 });
@@ -405,7 +425,7 @@ test('creating a key in an organization that does not exist answers 404', () => 
     assert.equal(results().unknownOrgCreate.status, 404);
 });
 
-test('createControlPlaneKeyGroup stores only the hash of the key', () => {
+test('createPortalAccessKey stores only the hash of the key', () => {
     const { storedA, expectedHashA, rawInAnyColumn } = results();
     assert.equal(storedA.key_hash, expectedHashA);
     // The organization is recorded only on the key's group.
@@ -413,12 +433,12 @@ test('createControlPlaneKeyGroup stores only the hash of the key', () => {
     assert.equal(rawInAnyColumn, false);
 });
 
-test('createControlPlaneKeyGroup refuses a missing or too long name with 400', () => {
+test('createPortalAccessKey refuses a missing or too long name with 400', () => {
     assert.equal(results().noName.status, 400);
     assert.equal(results().longName.status, 400);
 });
 
-test('createControlPlaneKeyGroup refuses more than the per-organization limit with 409', () => {
+test('createPortalAccessKey refuses more than the per-organization limit with 409', () => {
     const { overLimit, countB, max } = results();
     assert.equal(overLimit.status, 409);
     const r = results();
@@ -432,7 +452,7 @@ test('createControlPlaneKeyGroup refuses more than the per-organization limit wi
 // list / get
 // ---------------------------------------------------------------------------
 
-test('getControlPlaneKeyGroups lists only the organization\'s own groups, without the key', () => {
+test('getPortalAccessKeys lists only the organization\'s own groups, without the key', () => {
     const { listA, listB, createdA, createdA2, createdB } = results();
     assert.equal(listA.status, 200);
     assert.deepEqual(listA.body.list.map((g) => g.id).sort(), [createdA.body.id, createdA2.body.id].sort());
@@ -447,7 +467,7 @@ test('getControlPlaneKeyGroups lists only the organization\'s own groups, withou
     }
 });
 
-test('getControlPlaneKeyGroup returns the group in its organization, 404 elsewhere', () => {
+test('getPortalAccessKey returns the group in its organization, 404 elsewhere', () => {
     const { getA, getAFromB, createdA } = results();
     assert.equal(getA.status, 200);
     assert.equal(getA.body.id, createdA.body.id);
@@ -472,7 +492,7 @@ test('a group caught without keys (being deleted) is neither listed nor found', 
     assert.equal(r.halfDeletedGet.status, 404);
 });
 
-test('a control plane key authenticates into its own organization only', () => {
+test('a Portal Access Key authenticates into its own organization only', () => {
     const { authA, authB, createdA } = results();
     assert.deepEqual(authA, { status: 200, orgId: ORG_A, mode: 'shared-key', keyId: createdA.body.keyId, groupId: createdA.body.id });
     assert.deepEqual(authB, { status: 200, orgId: ORG_B });
@@ -488,25 +508,13 @@ test('with multi-organization off, a key of another organization is refused with
     assert.deepEqual(results().authBSingleOrg, { status: 401, orgId: null });
 });
 
-test('the organization header does not move a control plane key to another organization', () => {
+test('the organization header does not move a Portal Access Key to another organization', () => {
     assert.deepEqual(results().authAWithHeader, { status: 200, orgId: ORG_A });
 });
 
-test('a control plane key may publish but not manage control plane keys', () => {
+test('a Portal Access Key may publish but not manage Portal Access Keys', () => {
     assert.equal(results().authAPublish, true);
     assert.equal(results().authAManageKeys, 403);
-});
-
-test('GET /control-plane/connection answers 204, with no body, to both kinds of SharedKey caller', () => {
-    const { connScopeKey, connScopeInstance, connKey, connInstance } = results();
-    assert.equal(connScopeKey, true);
-    assert.equal(connScopeInstance, true);
-    assert.deepEqual(connKey, { status: 204, body: null });
-    assert.deepEqual(connInstance, { status: 204, body: null });
-});
-
-test('GET /control-plane/connection refuses a caller that is not a control plane with 403', () => {
-    assert.equal(results().connPerson.status, 403);
 });
 
 test('an unknown key is refused with 401', () => {
@@ -538,26 +546,33 @@ test('a refused key\'s Last used does not move', () => {
 // rotate
 // ---------------------------------------------------------------------------
 
-test('addControlPlaneKey adds a second key, shown once; a third is refused with 409', () => {
-    const { rotated, rotateThird, createdA } = results();
+test('rotatePortalAccessKey adds keys, each shown once, up to three; a fourth is refused with 409', () => {
+    const { rotated, rotateThird, rotateFourth, createdA } = results();
     assert.equal(rotated.status, 201);
     assert.match(rotated.body.key, /^[0-9a-f]{64}$/);
     assert.notEqual(rotated.body.key, createdA.body.key);
     // Newest first: the rotation's key, then the original.
     assert.deepEqual(rotated.body.keys.map((k) => k.id), [rotated.body.keyId, createdA.body.keyId]);
-    assert.equal(rotateThird.status, 409);
+    assert.equal(rotateThird.status, 201);
+    assert.equal(rotateThird.body.keys.length, 3);
+    assert.equal(rotateFourth.status, 409);
+    assert.match(rotateFourth.body.message, /already has 3 keys/);
 });
 
-test('addControlPlaneKey cannot add to another organization\'s group', () => {
+test('portal_access_keys.max_keys_per_group sets how many keys a group may hold', () => {
+    assert.deepEqual(results().limitTwo, [201, 409, 'PORTAL_ACCESS_KEY_ROTATION_LIMIT']);
+});
+
+test('rotatePortalAccessKey cannot add to another organization\'s group', () => {
     assert.equal(results().rotateFromOtherOrg.status, 404);
 });
 
-test('during a rotation both keys of a group work, in the same organization', () => {
-    const { bothWork, rotated } = results();
-    assert.deepEqual(bothWork, { old: [200, ORG_A], new: [200, ORG_A, rotated.body.keyId] });
+test('during a rotation every key of a group works, in the same organization', () => {
+    const { allWork, rotated, rotateThird } = results();
+    assert.deepEqual(allWork, { old: [200, ORG_A], new: [200, ORG_A, rotated.body.keyId], third: [200, ORG_A, rotateThird.body.keyId] });
 });
 
-test('deleteControlPlaneKey refuses another organization, an unknown key and another group\'s key with 404', () => {
+test('removeKeyFromPortalAccessKey refuses another organization, an unknown key and another group\'s key with 404', () => {
     assert.equal(results().removeFromOtherOrg.status, 404);
     assert.equal(results().removeUnknown.status, 404);
     assert.equal(results().removeOtherGroupsKey.status, 404);
@@ -570,7 +585,8 @@ test('removing the old key revokes it; the new key keeps working', () => {
 });
 
 test('a group\'s last key cannot be removed (409)', () => {
-    const { removeLast, groupAfterRotation, rotated } = results();
+    const { removeThird, removeLast, groupAfterRotation, rotated } = results();
+    assert.equal(removeThird.status, 204);
     assert.equal(removeLast.status, 409);
     assert.deepEqual(groupAfterRotation.keys.map((k) => k.id), [rotated.body.keyId]);
 });
@@ -579,11 +595,11 @@ test('a group\'s last key cannot be removed (409)', () => {
 // delete group
 // ---------------------------------------------------------------------------
 
-test('deleteControlPlaneKeyGroup cannot delete another organization\'s group', () => {
+test('deletePortalAccessKey cannot delete another organization\'s group', () => {
     assert.equal(results().deleteFromOtherOrg.status, 404);
 });
 
-test('deleteControlPlaneKeyGroup answers 204, then 404', () => {
+test('deletePortalAccessKey answers 204, then 404', () => {
     assert.equal(results().deleteA.status, 204);
     assert.equal(results().deleteAgain.status, 404);
 });
@@ -601,7 +617,16 @@ test('deleting a group revokes its keys; the organization\'s other groups keep w
 test('an audit entry made with a portal access key names its key group', () => {
     const { auditByKey, auditActorExpected } = results();
     assert.equal(auditByKey, auditActorExpected);
-    assert.match(auditByKey, /^control-plane-key:/);
+    assert.match(auditByKey, /^portal-access-key:/);
+});
+
+test('creating, rotating, removing a key and deleting are recorded against the portal access key', () => {
+    assert.deepEqual(results().auditOfGroup, [
+        'PORTAL_ACCESS_KEY_CREATED portal_access_key_group',
+        'PORTAL_ACCESS_KEY_DELETED portal_access_key_group',
+        'PORTAL_ACCESS_KEY_GROUP_CREATED portal_access_key_group',
+        'PORTAL_ACCESS_KEY_GROUP_DELETED portal_access_key_group',
+    ]);
 });
 
 test('audit entries of the instance key and of a person are as before', () => {

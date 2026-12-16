@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,14 +11,14 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
 'use strict';
 
 /*
- * The portal access key routes (control-plane-key-groups, control-plane/connection) as the
+ * The portal access key routes (/portal-access-keys) as the
  * request validator sees them: the paths and methods exist in the OpenAPI spec, and a group
  * is created only with a name of 1 to 255 characters.
  */
@@ -31,7 +31,7 @@ const OpenApiValidator = require('express-openapi-validator');
 
 const { OPENAPI_SPEC_PATH: SPEC_PATH } = require('../../utils/constants');
 const BASE = '/api-portal/api/v0.9';
-const GROUPS = `${BASE}/control-plane-key-groups`;
+const GROUPS = `${BASE}/portal-access-keys`;
 
 let server;
 
@@ -69,11 +69,10 @@ function send(method, path, body) {
 }
 
 test('every portal access key route is in the spec', async () => {
-    assert.equal(await send('GET', `${BASE}/control-plane/connection`), 200);
     assert.equal(await send('GET', GROUPS), 200);
     assert.equal(await send('GET', `${GROUPS}/g1`), 200);
     assert.equal(await send('DELETE', `${GROUPS}/g1`), 200);
-    assert.equal(await send('POST', `${GROUPS}/g1/keys`), 200);
+    assert.equal(await send('POST', `${GROUPS}/g1/rotate`), 200);
     assert.equal(await send('DELETE', `${GROUPS}/g1/keys/k1`), 200);
 });
 
@@ -90,5 +89,7 @@ test('a group without a usable name is refused before it reaches the handler', a
 });
 
 test('an operation the spec does not list is not a route', async () => {
+    assert.equal(await send('GET', `${BASE}/control-plane/connection`), 404);
+    assert.equal(await send('GET', `${BASE}/control-plane-key-groups`), 404);
     assert.notEqual(await send('PUT', `${GROUPS}/g1`, { displayName: 'renamed' }), 200);
 });

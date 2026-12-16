@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -19,25 +19,26 @@
 'use strict';
 
 /*
- * Control plane keys (docs/administer/control-plane-keys.md): a SharedKey call whose key
+ * Portal Access Keys (docs/administer/portal-access-keys.md): a SharedKey call whose key
  * is not the instance key in config.toml is looked up among the keys organization
- * admins created (any key of any group; during a rotation both keys of a group work). The key's group is the only thing that decides the organization: no
- * header or body can move the call to another one.
+ * admins created (any key of any group; during a rotation every key of a group works). The
+ * key's group is the only thing that decides the organization: no header or body can move
+ * the call to another one.
  *
  * The principal is a shared-key service identity like the instance key (same mode,
  * so the per-operation scope check, CSRF exemption and echo suppression treat both
- * alike) and the same role, platform-api-system: a control plane key may do what the
+ * alike) and the same role, platform-api-system: a Portal Access Key may do what the
  * instance key may, in its own organization.
  */
 
 const sharedKeyAuth = require('./sharedKeyAuth');
-const controlPlaneKeyDao = require('../dao/controlPlaneKeyDao');
+const portalAccessKeyDao = require('../dao/portalAccessKeyDao');
 const portalAccessKeys = require('../utils/portalAccessKeys');
 const logger = require('../config/logger');
-const { CONTROL_PLANE_KEY_ACTOR_PREFIX } = require('./auditLogger');
+const { PORTAL_ACCESS_KEY_ACTOR_PREFIX } = require('./auditLogger');
 
 /**
- * Looks the request's SharedKey up among the control plane keys.
+ * Looks the request's SharedKey up among the Portal Access Keys.
  * Returns null when no key matches, or when Portal Access Keys are off or their tables
  * are missing (src/utils/portalAccessKeys.js): only the instance key works then, as
  * before the feature. { orgId, auth } when one matches. Throws when the lookup itself
@@ -48,13 +49,13 @@ async function authenticate(req) {
     if (!parsed || parsed.scheme !== sharedKeyAuth.SHARED_KEY_SCHEME || !parsed.value) return null;
     if (!(await portalAccessKeys.isAvailable())) return null;
 
-    const key = await controlPlaneKeyDao.findByRawKey(parsed.value);
+    const key = await portalAccessKeyDao.findByRawKey(parsed.value);
     if (!key) return null;
 
     const auth = sharedKeyAuth.synthesiseSharedKeyPrincipal();
-    auth.controlPlaneKeyId = key.uuid;
-    auth.controlPlaneKeyGroupId = key.group_uuid;
-    auth.rawSub = `${CONTROL_PLANE_KEY_ACTOR_PREFIX}${key.group_uuid}`; // as the audit actor (auditLogger.auditActor)
+    auth.portalAccessKeyId = key.uuid;
+    auth.portalAccessKeyGroupId = key.group_uuid;
+    auth.rawSub = `${PORTAL_ACCESS_KEY_ACTOR_PREFIX}${key.group_uuid}`; // as the audit actor (auditLogger.auditActor)
     return { orgId: key.org_uuid, auth, key };
 }
 
@@ -63,8 +64,8 @@ async function authenticate(req) {
  * let through, so a refused key's Last used doesn't move. Not awaited.
  */
 function recordUse(key) {
-    controlPlaneKeyDao.touchLastUsed(key).catch((err) => {
-        logger.warn('Could not record control plane key use', { keyId: key.uuid, error: err.message });
+    portalAccessKeyDao.touchLastUsed(key).catch((err) => {
+        logger.warn('Could not record Portal Access Key use', { keyId: key.uuid, error: err.message });
     });
 }
 

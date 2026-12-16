@@ -23,7 +23,7 @@ const constants = require('../utils/constants');
 const { SENSITIVE_FIELDS, redactObject, redactQuery, redactUrl, sessionRef } = require('../utils/logRedaction');
 
 // performed_by / userId of an audit entry made with a portal access key: this prefix + its key group's id.
-const CONTROL_PLANE_KEY_ACTOR_PREFIX = 'control-plane-key:';
+const PORTAL_ACCESS_KEY_ACTOR_PREFIX = 'portal-access-key:';
 
 /**
  * Middleware for audit logging user interactions
@@ -60,7 +60,7 @@ function auditMiddleware(options = {}) {
             // Create and log audit log entry
             const auditEntry = {
                 userId: auditActor(req, req.user ? (req.user[constants.USER_ID] || 'unknown') : 'anonymous'),
-                ...controlPlaneKeyFields(req),
+                ...portalAccessKeyFields(req),
                 sessionId: sessionRef(req.sessionID),
                 ip: getClientIP(req),
                 requestBody: Object.keys(sanitizedBody).length > 0 ? sanitizedBody : "",
@@ -89,19 +89,19 @@ function getClientIP(req) {
 
 /**
  * Who a request acts as, for the audit trail. A call made with a portal access key
- * (a control plane key) is named after its key group, so changes made by different
+ * (a Portal Access Key) is named after its key group, so changes made by different
  * control planes can be told apart; the row's created_by stays the system actor.
  */
 function auditActor(req, fallback) {
-    const groupId = req?.auth?.controlPlaneKeyGroupId;
-    return groupId ? `${CONTROL_PLANE_KEY_ACTOR_PREFIX}${groupId}` : fallback;
+    const groupId = req?.auth?.portalAccessKeyGroupId;
+    return groupId ? `${PORTAL_ACCESS_KEY_ACTOR_PREFIX}${groupId}` : fallback;
 }
 
 /** The key's ids, added to audit entries of calls made with a portal access key. */
-function controlPlaneKeyFields(req) {
+function portalAccessKeyFields(req) {
     const auth = req?.auth;
-    if (!auth?.controlPlaneKeyGroupId) return {};
-    return { controlPlaneKeyGroupId: auth.controlPlaneKeyGroupId, controlPlaneKeyId: auth.controlPlaneKeyId };
+    if (!auth?.portalAccessKeyGroupId) return {};
+    return { portalAccessKeyGroupId: auth.portalAccessKeyGroupId, portalAccessKeyId: auth.portalAccessKeyId };
 }
 
 /**
@@ -120,7 +120,7 @@ function logUserAction(action, req, additionalData = {}) {
     const auditEntry = {
         action: action,
         userId: userId,
-        ...controlPlaneKeyFields(req),
+        ...portalAccessKeyFields(req),
         sessionId: sessionRef(req.sessionID),
         timestamp: new Date().toISOString(),
         ...additionalData
@@ -141,5 +141,5 @@ module.exports = {
     auditMiddleware,
     logUserAction,
     auditActor,
-    CONTROL_PLANE_KEY_ACTOR_PREFIX,
+    PORTAL_ACCESS_KEY_ACTOR_PREFIX,
 };

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -103,7 +103,7 @@ db.query = (sql, params) => {
 };
 
 const pak = require(${MOD('utils/portalAccessKeys.js')});
-const svc = require(${MOD('services/controlPlaneKeyService.js')});
+const svc = require(${MOD('services/portalAccessKeyService.js')});
 const handler = require(${MOD('routes/api/handlers/portalAccessKeysHandler.js')});
 const orgDao = require(${MOD('dao/organizationDao.js')});
 const { authResolver } = require(${MOD('middlewares/authMiddleware.js')});
@@ -116,6 +116,7 @@ function call(fn, req) {
             statusCode: 200,
             headersSent: false,
             status(c) { this.statusCode = c; return this; },
+            setHeader() {},
             json(b) { this.headersSent = true; resolve({ status: this.statusCode, body: b }); return this; },
             send(b) { this.headersSent = true; resolve({ status: this.statusCode, body: b === undefined ? null : b }); return this; },
         };
@@ -124,15 +125,15 @@ function call(fn, req) {
     });
 }
 const admin = (orgId, extra) => Object.assign({ orgId, auth: { userId: 'admin-1' }, user: { sub: 'admin-1' },
-    query: {}, params: {}, body: {}, headers: {} }, extra || {});
+    query: {}, params: {}, body: {}, headers: {}, baseUrl: '/api-portal/api/v0.9', path: '/portal-access-keys' }, extra || {});
 function resolve(authorization) {
     const req = { headers: { authorization } };
     return new Promise((done) => authResolver(req, {}, (err) => done({ status: err ? err.status : 200, req })));
 }
 const count = async (table, orgId) => (await realQuery('SELECT COUNT(*) AS n FROM ' + table + ' WHERE org_uuid = ?', [orgId]))[0].n;
 // Keys by the ids their groups had, so a key left behind without its group is counted too.
-const groupIds = async (orgId) => (await realQuery('SELECT uuid FROM control_plane_key_groups WHERE org_uuid = ?', [orgId])).map((g) => g.uuid);
-const countKeys = async (ids) => (await realQuery('SELECT COUNT(*) AS n FROM control_plane_keys WHERE group_uuid IN ('
+const groupIds = async (orgId) => (await realQuery('SELECT uuid FROM portal_access_key_groups WHERE org_uuid = ?', [orgId])).map((g) => g.uuid);
+const countKeys = async (ids) => (await realQuery('SELECT COUNT(*) AS n FROM portal_access_keys WHERE group_uuid IN ('
     + ids.map(() => '?').join(', ') + ')', ids))[0].n;
 const finish = () => { process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n'); process.exit(0); };
 `;
@@ -141,9 +142,9 @@ const CASES = {
     // The database fails under each key operation: every handler answers 500 with its own
     // message (no key, no stack), and a failed "last used" write is only logged.
     dbFails: { enabled: true, body: `
-    const dao = require(${MOD('dao/controlPlaneKeyDao.js')});
-    const cpAuth = require(${MOD('middlewares/controlPlaneKeyAuth.js')});
-    const created = await call(svc.createControlPlaneKeyGroup, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
+    const dao = require(${MOD('dao/portalAccessKeyDao.js')});
+    const cpAuth = require(${MOD('middlewares/portalAccessKeyAuth.js')});
+    const created = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
     const gid = created.body.id;
     const boom = async () => { throw new Error('database down'); };
     // The key's organization can't be checked (multi-organization off): fail closed with 500.
@@ -159,17 +160,17 @@ const CASES = {
         saved[name] = dao[name]; dao[name] = boom;
     }
     try {
-        const p = { params: { controlPlaneKeyGroupId: gid, controlPlaneKeyId: 'k' } };
-        out.create = await call(svc.createControlPlaneKeyGroup, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP B' } }));
-        out.list = await call(svc.getControlPlaneKeyGroups, admin(${JSON.stringify(ORG_A)}));
-        out.get = await call(svc.getControlPlaneKeyGroup, admin(${JSON.stringify(ORG_A)}, p));
-        out.del = await call(svc.deleteControlPlaneKeyGroup, admin(${JSON.stringify(ORG_A)}, p));
-        out.rotate = await call(svc.addControlPlaneKey, admin(${JSON.stringify(ORG_A)}, p));
-        out.remove = await call(svc.deleteControlPlaneKey, admin(${JSON.stringify(ORG_A)}, p));
+        const p = { params: { portalAccessKeyId: gid, keyId: 'k' } };
+        out.create = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP B' } }));
+        out.list = await call(svc.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}));
+        out.get = await call(svc.getPortalAccessKey, admin(${JSON.stringify(ORG_A)}, p));
+        out.del = await call(svc.deletePortalAccessKey, admin(${JSON.stringify(ORG_A)}, p));
+        out.rotate = await call(svc.rotatePortalAccessKey, admin(${JSON.stringify(ORG_A)}, p));
+        out.remove = await call(svc.removeKeyFromPortalAccessKey, admin(${JSON.stringify(ORG_A)}, p));
         warnings.length = 0;
         cpAuth.recordUse({ uuid: 'k1' });
         await new Promise((r) => setTimeout(r, 50));
-        out.recordUseWarned = warnings.some((w) => w.includes('Could not record control plane key use'));
+        out.recordUseWarned = warnings.some((w) => w.includes('Could not record Portal Access Key use'));
     } finally {
         Object.assign(dao, saved);
     }
@@ -180,16 +181,16 @@ const CASES = {
     // The key is committed before its group is read back: if that read fails, the 201 still
     // carries the key (the admin can't get it any other way).
     readBackFails: { enabled: true, body: `
-    const dao = require(${MOD('dao/controlPlaneKeyDao.js')});
+    const dao = require(${MOD('dao/portalAccessKeyDao.js')});
     const realGetGroup = dao.getGroup;
     dao.getGroup = async () => { throw new Error('read failed'); };
     try {
-        const created = await call(svc.createControlPlaneKeyGroup, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
+        const created = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
         out.createStatus = created.status;
         out.createHasKey = typeof created.body.key === 'string' && created.body.key.length === 64;
         out.createId = !!created.body.id && !!created.body.keyId;
         out.createName = created.body.displayName;
-        const rotated = await call(svc.addControlPlaneKey, admin(${JSON.stringify(ORG_A)}, { params: { controlPlaneKeyGroupId: created.body.id } }));
+        const rotated = await call(svc.rotatePortalAccessKey, admin(${JSON.stringify(ORG_A)}, { params: { portalAccessKeyId: created.body.id } }));
         out.rotateStatus = rotated.status;
         out.rotateHasKey = typeof rotated.body.key === 'string' && rotated.body.key.length === 64;
         out.keysStored = await countKeys(await groupIds(${JSON.stringify(ORG_A)}));
@@ -200,10 +201,10 @@ const CASES = {
 
     // Only the keys table missing: the organization's groups are still removed.
     keysTableMissing: { enabled: true, dropKeysTableOnly: true, body: `
-    await db.execute('INSERT INTO control_plane_key_groups (uuid, org_uuid, portal_id, display_name, created_by) VALUES (?, ?, ?, ?, ?)',
+    await db.execute('INSERT INTO portal_access_key_groups (uuid, org_uuid, portal_id, display_name, created_by) VALUES (?, ?, ?, ?, ?)',
         ['g-b', ${JSON.stringify(ORG_B)}, 'test-portal', 'CP B', 'test']);
     out.deleteOrg = await db.withTransaction((t) => orgDao.delete('acme', t)).then(() => 'ok', (e) => String(e && e.message));
-    out.groupsOfBAfter = await count('control_plane_key_groups', ${JSON.stringify(ORG_B)});
+    out.groupsOfBAfter = await count('portal_access_key_groups', ${JSON.stringify(ORG_B)});
     finish();` },
 
     // Design mode: no database, so no keys, whatever the switch says.
@@ -213,7 +214,7 @@ const CASES = {
     out.available = await pak.isAvailable();
     out.lookups = lookups;
     out.unknownKey = (await resolve('SharedKey ' + 'e'.repeat(64))).status;
-    out.listGroups = (await call(handler.getControlPlaneKeyGroups, admin(${JSON.stringify(ORG_A)}))).status;
+    out.listGroups = (await call(handler.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
     finish();` },
 
     // Switch on, but the database has no key tables.
@@ -226,9 +227,8 @@ const CASES = {
     out.unknownKey = (await resolve('SharedKey ' + 'e'.repeat(64))).status;
     const inst = await resolve('SharedKey ${INSTANCE_RAW}');
     out.instanceKey = inst.status;
-    out.connection = (await call(handler.checkControlPlaneConnection, inst.req)).status;
-    out.listGroups = (await call(handler.getControlPlaneKeyGroups, admin(${JSON.stringify(ORG_A)}))).status;
-    out.createGroup = (await call(handler.createControlPlaneKeyGroup,
+    out.listGroups = (await call(handler.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
+    out.createGroup = (await call(handler.createPortalAccessKey,
         admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP' } }))).status;
     out.deleteOrg = await db.withTransaction((t) => orgDao.delete('acme', t)).then(() => 'ok', (e) => String(e && e.message));
     out.orgBGone = (await realQuery('SELECT COUNT(*) AS n FROM organizations WHERE uuid = ?', [${JSON.stringify(ORG_B)}]))[0].n === 0;
@@ -236,8 +236,8 @@ const CASES = {
 
     // Switch off, with keys made while it was on.
     switchedOff: { enabled: false, body: `
-    const keyA = await call(svc.createControlPlaneKeyGroup, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
-    const keyB = await call(svc.createControlPlaneKeyGroup, admin(${JSON.stringify(ORG_B)}, { body: { displayName: 'CP B' } }));
+    const keyA = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
+    const keyB = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_B)}, { body: { displayName: 'CP B' } }));
     await pak.checkAtStartup();
     out.startupWarnings = warnings.filter((w) => w.includes('Portal Access Keys'));
     out.available = await pak.isAvailable();
@@ -245,24 +245,23 @@ const CASES = {
     out.unknownKey = (await resolve('SharedKey ' + 'e'.repeat(64))).status;
     const inst = await resolve('SharedKey ${INSTANCE_RAW}');
     out.instanceKey = inst.status;
-    out.connection = (await call(handler.checkControlPlaneConnection, inst.req)).status;
-    out.listGroups = (await call(handler.getControlPlaneKeyGroups, admin(${JSON.stringify(ORG_A)}))).status;
+    out.listGroups = (await call(handler.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
     out.lookups = lookups;
     out.keysOfAKept = await countKeys(await groupIds(${JSON.stringify(ORG_A)}));
     const groupsOfB = await groupIds(${JSON.stringify(ORG_B)});
     out.keysOfBBefore = await countKeys(groupsOfB);
     out.deleteOrg = await db.withTransaction((t) => orgDao.delete('acme', t)).then(() => 'ok', (e) => String(e && e.message));
     out.keysOfBAfter = await countKeys(groupsOfB);
-    out.groupsOfBAfter = await count('control_plane_key_groups', ${JSON.stringify(ORG_B)});
+    out.groupsOfBAfter = await count('portal_access_key_groups', ${JSON.stringify(ORG_B)});
     // Switched back on (a restart with enabled = true): the kept key works again.
     config.portalAccessKeys.enabled = true;
     out.keyAAfterOn = (await resolve('SharedKey ' + keyA.body.key)).status;
-    out.listGroupsAfterOn = (await call(handler.getControlPlaneKeyGroups, admin(${JSON.stringify(ORG_A)}))).status;
+    out.listGroupsAfterOn = (await call(handler.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
     finish();` },
 
     // Switch on and tables present, but the first lookup fails for another reason.
     lookupFails: { enabled: true, body: `
-    const keyA = await call(svc.createControlPlaneKeyGroup, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
+    const keyA = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
     failNextLookup = true;
     out.firstCall = (await resolve('SharedKey ' + keyA.body.key)).status;
     out.secondCall = (await resolve('SharedKey ' + keyA.body.key)).status;
@@ -291,8 +290,8 @@ function run(name) {
         const fs = require('fs');
         const db = new (require('node:sqlite').DatabaseSync)(${JSON.stringify(dbFile)});
         db.exec(fs.readFileSync(${JSON.stringify(SCHEMA)}, 'utf8'));
-        ${c.dropTables ? "db.exec('DROP TABLE control_plane_keys; DROP TABLE control_plane_key_groups;');" : ''}
-        ${c.dropKeysTableOnly ? "db.exec('DROP TABLE control_plane_keys;');" : ''}
+        ${c.dropTables ? "db.exec('DROP TABLE portal_access_keys; DROP TABLE portal_access_key_groups;');" : ''}
+        ${c.dropKeysTableOnly ? "db.exec('DROP TABLE portal_access_keys;');" : ''}
         const ins = db.prepare(\`INSERT INTO organizations
             (uuid, portal_id, display_name, handle, idp_ref_id, configuration, created_by, updated_by)
             VALUES (?,?,?,?,?,?,?,?)\`);
@@ -334,7 +333,6 @@ test('tables missing: a wrong SharedKey is refused with 401, not 500; the instan
     const r = run('tablesMissing');
     assert.equal(r.unknownKey, 401);
     assert.equal(r.instanceKey, 200);
-    assert.equal(r.connection, 204);
 });
 
 test('tables missing: the key routes answer 404', () => {
@@ -393,7 +391,6 @@ test('switched off: a key made earlier is refused with 401 and kept; the instanc
     assert.equal(r.keyA, 401);
     assert.equal(r.unknownKey, 401);
     assert.equal(r.instanceKey, 200);
-    assert.equal(r.connection, 204);
     assert.equal(r.keysOfAKept, 1);
 });
 

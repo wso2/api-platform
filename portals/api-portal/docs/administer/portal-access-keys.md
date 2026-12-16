@@ -1,4 +1,4 @@
-# Portal Access Keys (control plane keys)
+# Portal Access Keys
 
 A control plane publishes into the portal: the Platform API publishes APIs and MCP servers, and an AI
 Control Plane publishes its MCP servers. It calls the portal with a shared key in the `Authorization`
@@ -37,15 +37,25 @@ cut one off without touching the others.
 
 ## Rotate a key
 
-Keys don't expire. Each named key on the page is a *key group* that holds one key, or two while
+Keys don't expire. Each named key on the page is a *key group* that holds one key, or more while
 you rotate it. To replace a key without downtime:
 
-1. Choose **Rotate** on the key. A second key is created and shown once; the old key keeps working.
+1. Choose the key in the list to open it, then **Rotate**. A new key is created and shown once, above the list of
+   its keys; the old key keeps working.
 2. In the control plane, edit the portal and enter the new key.
 3. When the new key shows a **Last used** time (and the old one stops changing), choose **Remove**
    on the old key.
 
-A group holds at most two keys, and its last key can't be removed: delete the whole key instead.
+A group holds at most three keys (the default), and its last key can't be removed: delete the whole key
+instead. To change the limit, set it in `config.toml` (a whole number, at least 2) and restart the portal:
+
+```toml
+[api_portal.portal_access_keys]
+max_keys_per_group = 3
+```
+
+(or `APIP_AP_PORTAL_ACCESS_KEYS_MAX_KEYS_PER_GROUP=3` with the shipped `config.toml`). Lowering it removes
+no keys: a group over the new limit keeps its keys, and can be rotated again once it is below it.
 
 ## Revoke a key
 
@@ -88,8 +98,7 @@ enabled = false
 Then:
 
 - only the instance key is accepted; a Portal Access Key is refused (`401`);
-- **Settings** has no **Portal Access Keys** panel, and the `/control-plane-key-groups` routes answer `404`;
-- `GET /control-plane/connection` still answers the instance key;
+- **Settings** has no **Portal Access Keys** panel, and the `/portal-access-keys` routes answer `404`;
 - keys already made are kept, and work again once the setting is `true`. Deleting an organization still
   deletes its keys.
 
@@ -109,7 +118,7 @@ can still be managed through the REST API.
 
 ## Upgrading an existing database
 
-The keys live in two tables, `control_plane_key_groups` and `control_plane_keys`. A SQLite portal
+The keys live in two tables, `portal_access_key_groups` and `portal_access_keys`. A SQLite portal
 creates them at startup. A PostgreSQL or SQL Server database gets them only when you run its schema file
 (`database/schema.postgres.sql` or `database/schema.sqlserver.sql`; every statement in it is guarded, so
 running it again on an existing database adds only what is missing).
@@ -121,37 +130,28 @@ logs nothing.
 
 ## Storage
 
-Groups are stored in `control_plane_key_groups` (name, organization, who created it and when) and
-keys in `control_plane_keys`: the key's SHA3-256 hex (`key_hash`), its last four characters
+Groups are stored in `portal_access_key_groups` (name, organization, who created it and when) and
+keys in `portal_access_keys`: the key's SHA3-256 hex (`key_hash`), its last four characters
 (`key_hint`), its group, who created it and when, and when it was last used (updated at most
 every five minutes). A key's organization is its group's; it isn't stored on the key.
 
 ## REST API
 
-Admins (scope `dp:control_plane_key:manage`, granted to `dp_admin` / `ap_admin`) manage keys through:
+Admins (scope `dp:portal_access_key:manage`, granted to `dp_admin` / `ap_admin`) manage keys through:
 
 | Method and path | Does |
 |---|---|
-| `POST /control-plane-key-groups` with `{"displayName": "..."}` | Creates a group with its first key. The response has the raw key as `key` (and its id as `keyId`); this is the only time it is returned. `409` if the organization already has 10 |
-| `GET /control-plane-key-groups` | Lists the organization's groups, each with its `keys`: last four characters (`keyHint`), created, last used. Never the key |
-| `GET /control-plane-key-groups/{controlPlaneKeyGroupId}` | One group with its keys |
-| `POST /control-plane-key-groups/{controlPlaneKeyGroupId}/keys` | Rotates: adds a second key, returned once as `key`. `409` if the group already has two |
-| `DELETE /control-plane-key-groups/{controlPlaneKeyGroupId}/keys/{controlPlaneKeyId}` | Removes (revokes) one key. `409` for the group's last key |
-| `DELETE /control-plane-key-groups/{controlPlaneKeyGroupId}` | Deletes the group and revokes all its keys |
+| `POST /portal-access-keys` with `{"displayName": "..."}` | Creates a group with its first key. The response has the raw key as `key` (and its id as `keyId`); this is the only time it is returned. `409` if the organization already has 10 |
+| `GET /portal-access-keys` | Lists the organization's groups, each with its `keys`: last four characters (`keyHint`), created, last used. Never the key |
+| `GET /portal-access-keys/{portalAccessKeyId}` | One group with its keys |
+| `POST /portal-access-keys/{portalAccessKeyId}/rotate` | Rotates: adds a new key, returned once as `key`. `409` (`PORTAL_ACCESS_KEY_ROTATION_LIMIT`) if the group already holds `max_keys_per_group` keys |
+| `DELETE /portal-access-keys/{portalAccessKeyId}/keys/{keyId}` | Removes (revokes) one key. `409` for the group's last key |
+| `DELETE /portal-access-keys/{portalAccessKeyId}` | Deletes the group and revokes all its keys |
 
 With `auth.authorization.mode = "scope"` these scopes come from the identity provider's token. On
 Asgardeo, `production/scripts/register_asgardeo_scopes.sh` registers them when it creates the API
 resource; a resource registered by an earlier release doesn't have them. Add
-`dp:control_plane_key:read`, `dp:control_plane_key:create`, `dp:control_plane_key:delete`,
-`dp:control_plane_key:manage` and `dp:control_plane:read` to it in Asgardeo (API Resources → Scopes)
+`dp:portal_access_key:read`, `dp:portal_access_key:create`, `dp:portal_access_key:delete`
+and `dp:portal_access_key:manage` to it in Asgardeo (API Resources → Scopes)
 and assign them to the role. The default `role` mode needs nothing: the scopes come from
 `role-to-scope-mapping.yaml`.
-
-### Check the connection
-
-A control plane calls `GET /control-plane/connection` with its key (`Authorization: SharedKey <key>`)
-to check that its URL and key work. The portal answers `204` (no body) when the key is valid, and
-`401` when it isn't, as on every other operation. Both a Portal Access Key and the instance key may
-call it (scope `dp:control_plane:read`, granted to `platform-api-system`); a
-browser session or OAuth token gets `403`.
-

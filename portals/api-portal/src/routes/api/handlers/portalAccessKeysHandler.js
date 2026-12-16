@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -19,7 +19,7 @@
 /*
  * Tag: Portal Access Keys
  */
-const controlPlaneKeyService = require('../../../services/controlPlaneKeyService');
+const portalAccessKeyService = require('../../../services/portalAccessKeyService');
 const { compose } = require('./compose');
 const { requireCsrfForMutatingApi } = require('../../../middlewares/csrfProtection');
 const { SHARED_KEY_AUTH_MODE } = require('../../../middlewares/sharedKeyAuth');
@@ -30,7 +30,7 @@ const portalAccessKeys = require('../../../utils/portalAccessKeys');
  * Keys are never managed with a shared key: a SharedKey caller (the instance key or a
  * Portal Access Key) is refused here whatever the scope check says, so a leaked key can't
  * mint itself a replacement that outlives its revocation (scope checks are skipped when
- * auth.authorization.enabled is false). Other callers need dp:control_plane_key:manage,
+ * auth.authorization.enabled is false). Other callers need dp:portal_access_key:manage,
  * which the shipped role mappings give only to the organization admin roles.
  */
 function refuseSharedKeyCaller(req, res, next) {
@@ -56,21 +56,9 @@ function requireAdminSession(req, res, next) {
 }
 
 /*
- * The mirror image: only a control plane (a SharedKey caller, with a Portal Access
- * Key or the instance key) may check its connection. A browser session or OAuth token is a
- * person, not a control plane, and gets 403.
- */
-function requireSharedKeyCaller(req, res, next) {
-    if (req.auth?.mode !== SHARED_KEY_AUTH_MODE) {
-        return util.sendError(res, 403, 'Only a control plane (SharedKey) caller may call this operation.');
-    }
-    return next();
-}
-
-/*
- * The key-group routes exist only while Portal Access Keys are available (switch on and
+ * These routes exist only while Portal Access Keys are available (switch on and
  * tables present, src/utils/portalAccessKeys.js); otherwise 404, as for an artifact type
- * the portal doesn't serve. The connection check is not gated: the instance key uses it too.
+ * the portal doesn't serve.
  */
 async function requirePortalAccessKeys(req, res, next) {
     if (!(await portalAccessKeys.isAvailable())) {
@@ -80,21 +68,19 @@ async function requirePortalAccessKeys(req, res, next) {
 }
 
 module.exports = {
-    checkControlPlaneConnection: compose(requireSharedKeyCaller, controlPlaneKeyService.checkControlPlaneConnection),
-    createControlPlaneKeyGroup: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
-        controlPlaneKeyService.createControlPlaneKeyGroup),
-    getControlPlaneKeyGroups: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession,
-        controlPlaneKeyService.getControlPlaneKeyGroups),
-    getControlPlaneKeyGroup: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession,
-        controlPlaneKeyService.getControlPlaneKeyGroup),
-    deleteControlPlaneKeyGroup: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
-        controlPlaneKeyService.deleteControlPlaneKeyGroup),
-    addControlPlaneKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
-        controlPlaneKeyService.addControlPlaneKey),
-    deleteControlPlaneKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
-        controlPlaneKeyService.deleteControlPlaneKey),
+    createPortalAccessKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+        portalAccessKeyService.createPortalAccessKey),
+    getPortalAccessKeys: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession,
+        portalAccessKeyService.getPortalAccessKeys),
+    getPortalAccessKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession,
+        portalAccessKeyService.getPortalAccessKey),
+    deletePortalAccessKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+        portalAccessKeyService.deletePortalAccessKey),
+    rotatePortalAccessKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+        portalAccessKeyService.rotatePortalAccessKey),
+    removeKeyFromPortalAccessKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+        portalAccessKeyService.removeKeyFromPortalAccessKey),
     refuseSharedKeyCaller,
     requireAdminSession,
-    requireSharedKeyCaller,
     requirePortalAccessKeys,
 };

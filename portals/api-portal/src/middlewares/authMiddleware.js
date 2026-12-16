@@ -51,10 +51,10 @@ const userOrganizationMappingDao = require('../dao/userOrganizationMappingDao');
 const sharedKeyAuth = require('./sharedKeyAuth');
 // Portal Access Keys are loaded on first use (a SharedKey that isn't the instance key),
 // so this module doesn't open the database driver when it is loaded.
-let controlPlaneKeyAuthModule;
-const controlPlaneKeyAuth = () => {
-    if (!controlPlaneKeyAuthModule) controlPlaneKeyAuthModule = require('./controlPlaneKeyAuth');
-    return controlPlaneKeyAuthModule;
+let portalAccessKeyAuthModule;
+const portalAccessKeyAuth = () => {
+    if (!portalAccessKeyAuthModule) portalAccessKeyAuthModule = require('./portalAccessKeyAuth');
+    return portalAccessKeyAuthModule;
 };
 
 // In-process cache so an already-known (sub, org) pair doesn't re-hit the DB on
@@ -412,18 +412,18 @@ async function authResolver(req, res, next) {
         const sharedKeyResult = sharedKeyAuth.tryAuthenticate(req);
         if (sharedKeyResult.matched) {
             if (!sharedKeyResult.auth) {
-                // Not the instance key: maybe a control plane key an organization admin made.
+                // Not the instance key: maybe a Portal Access Key an organization admin made.
                 // Its group alone decides the organization; the organization header is not read.
-                let cpKey;
+                let accessKey;
                 try {
-                    cpKey = await controlPlaneKeyAuth().authenticate(req);
+                    accessKey = await portalAccessKeyAuth().authenticate(req);
                 } catch (e) {
-                    logger.error('Control plane key lookup failed', { error: e.message });
+                    logger.error('Portal Access Key lookup failed', { error: e.message });
                     const err = new Error('Internal Server Error');
                     err.status = 500;
                     return next(err);
                 }
-                if (!cpKey) {
+                if (!accessKey) {
                     const err = new Error('Authentication required');
                     err.status = 401;
                     return next(err);
@@ -434,24 +434,24 @@ async function authResolver(req, res, next) {
                 let reachable;
                 try {
                     reachable = orgContext.isMultiOrganizationEnabled()
-                        || await orgContext.isPinnedOrg(cpKey.orgId);
+                        || await orgContext.isPinnedOrg(accessKey.orgId);
                 } catch (e) {
-                    logger.error('Control plane key organization check failed', { error: e.message });
+                    logger.error('Portal Access Key organization check failed', { error: e.message });
                     const err = new Error('Internal Server Error');
                     err.status = 500;
                     return next(err);
                 }
                 if (!reachable) {
-                    logger.warn('Refused a control plane key of another organization: multi-organization is off', {
-                        keyId: cpKey.auth.controlPlaneKeyId, orgId: cpKey.orgId,
+                    logger.warn('Refused a Portal Access Key of another organization: multi-organization is off', {
+                        keyId: accessKey.auth.portalAccessKeyId, orgId: accessKey.orgId,
                     });
                     const err = new Error('Authentication required');
                     err.status = 401;
                     return next(err);
                 }
-                req.orgId = cpKey.orgId;
-                req.auth = cpKey.auth;
-                controlPlaneKeyAuth().recordUse(cpKey.key);
+                req.orgId = accessKey.orgId;
+                req.auth = accessKey.auth;
+                portalAccessKeyAuth().recordUse(accessKey.key);
                 return next();
             }
             // Service-to-service call against this instance; org is this instance's own.

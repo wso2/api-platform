@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -53,46 +53,56 @@ Handlebars.registerPartial('cfg-modals', modals);
 const renderPage = Handlebars.compile(page);
 
 function render(showPortalAccessKeys) {
-    const context = { basePath: '/portal', slots: {}, showMonetization: true, showIntegrations: true, showWebhooks: true, showPortalAccessKeys, controlPlaneKeys: [] };
+    const context = { basePath: '/portal', slots: {}, showMonetization: true, showIntegrations: true, showWebhooks: true, showPortalAccessKeys, portalAccessKeys: [] };
     const html = renderPage(context);
     return { html, scripts: context.slots.scripts || '' };
 }
 
-const PARTS = ['data-panel="cfg-cpkeys"', '[partial cfg-cpkeys-panel]', '[partial cfg-cpkeys-modals]', 'id="cfg-cpkeys-data"'];
+const PARTS = ['data-panel="cfg-access-keys"', '[partial cfg-access-keys-panel]', '[partial cfg-access-keys-modals]', 'id="cfg-access-keys-data"'];
 
 test('with Portal Access Keys available, Settings has their menu link, panel, data, script and dialogs', () => {
     const { html, scripts } = render(true);
     for (const part of PARTS) assert.ok(html.includes(part), part);
-    assert.ok(scripts.includes('/technical-scripts/settings-cpkeys.js'));
+    assert.ok(scripts.includes('/technical-scripts/settings-access-keys.js'));
 });
 
 test('without them, Settings leaves all of that out and the rest is unchanged', () => {
     const shown = render(true);
     const hidden = render(false);
     for (const part of PARTS) assert.ok(!hidden.html.includes(part), part);
-    assert.ok(!hidden.scripts.includes('settings-cpkeys.js'));
+    assert.ok(!hidden.scripts.includes('settings-access-keys.js'));
     for (const panel of ['cfg-organizations', 'cfg-plans', 'cfg-webhooks', 'cfg-keymanagers']) {
         assert.ok(hidden.html.includes(`data-panel="${panel}"`), panel);
     }
-    const others = (scripts) => scripts.split('\n').filter((line) => !line.includes('settings-cpkeys.js'));
+    const others = (scripts) => scripts.split('\n').filter((line) => !line.includes('settings-access-keys.js'));
     assert.deepEqual(others(hidden.scripts), others(shown.scripts));
 });
 
 test('the panel states the per-organization limit and names each Delete button', () => {
-    const panel = Handlebars.compile(read('partials/cfg-cpkeys-panel.hbs'));
-    const html = panel({ controlPlaneKeyLimit: 10, controlPlaneKeys: [{ id: 'g1', displayName: 'AI CP <prod>', createdAt: null }] });
+    const panel = Handlebars.compile(read('partials/cfg-access-keys-panel.hbs'));
+    const html = panel({ portalAccessKeyLimit: 10, portalAccessKeys: [{ id: 'g1', displayName: 'AI CP <prod>', createdAt: null }] });
     assert.match(html, /Up to 10 per organization/);
     assert.match(html, /data-limit="10"/);
     assert.match(html, /aria-label="Delete AI CP &lt;prod&gt;"/);
 });
 
 test('a failed read says so (as the Revenue panel does), instead of "No keys yet"; Create is off', () => {
-    const panel = Handlebars.compile(read('partials/cfg-cpkeys-panel.hbs'));
-    const failed = panel({ controlPlaneKeyLimit: 10, controlPlaneKeys: [], controlPlaneKeysLoadError: true });
+    const panel = Handlebars.compile(read('partials/cfg-access-keys-panel.hbs'));
+    const failed = panel({ portalAccessKeyLimit: 10, portalAccessKeys: [], portalAccessKeysLoadError: true });
     assert.match(failed, /The keys could not be loaded\. Try again later\./);
     assert.doesNotMatch(failed, /No keys yet/);
-    assert.match(failed, /id="cfg-add-cpkey-btn"[^>]*disabled/);
-    const empty = panel({ controlPlaneKeyLimit: 10, controlPlaneKeys: [] });
+    assert.match(failed, /id="cfg-add-access-key-btn"[^>]*disabled/);
+    const empty = panel({ portalAccessKeyLimit: 10, portalAccessKeys: [] });
     assert.match(empty, /No keys yet/);
-    assert.doesNotMatch(empty, /id="cfg-add-cpkey-btn"[^>]*disabled/);
+    assert.doesNotMatch(empty, /id="cfg-add-access-key-btn"[^>]*disabled/);
+});
+
+test('rotating happens in the key dialog: Rotate, then the new key, then the keys; no confirm dialog', () => {
+    const html = Handlebars.compile(read('partials/cfg-access-keys-modals.hbs'))({});
+    const order = ['id="cfg-access-key-detail-rotate"', 'id="access-key-rotated-value"', 'id="cfg-access-key-detail-keys"'].map((part) => html.indexOf(part));
+    assert.ok(order.every((at) => at > 0));
+    assert.deepEqual(order, [...order].sort((a, b) => a - b));
+    assert.doesNotMatch(html, /cfg-rotate-access-key-modal/);
+    // The API holds the key limit, so Rotate is never off for it.
+    assert.doesNotMatch(html, /id="cfg-access-key-detail-rotate"[^>]*disabled/);
 });

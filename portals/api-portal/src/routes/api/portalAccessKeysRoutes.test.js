@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -76,7 +76,7 @@ const { generateKeyPair, exportSPKI, SignJWT } = require(${DEP('jose')});
 (async () => {
     const { publicKey, privateKey } = await generateKeyPair('RS256');
     fs.writeFileSync(${JSON.stringify(path.join(dir, 'jwt.pub.pem'))}, await exportSPKI(publicKey));
-    const token = await new SignJWT({ scope: 'dp:control_plane_key:manage', org_handle: 'default' })
+    const token = await new SignJWT({ scope: 'dp:portal_access_key:manage', org_handle: 'default' })
         .setProtectedHeader({ alg: 'RS256' }).setSubject('admin-1').setIssuedAt().setExpirationTime('5m').sign(privateKey);
 
     const db = require(${MOD('db/driver.js')});
@@ -98,25 +98,25 @@ const { generateKeyPair, exportSPKI, SignJWT } = require(${DEP('jose')});
         if (body !== undefined) headers['content-type'] = 'application/json';
         const res = await fetch(base + url, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
         const text = await res.text();
-        return { status: res.status, body: text ? JSON.parse(text) : null };
+        return { status: res.status, location: res.headers.get('location'), body: text ? JSON.parse(text) : null };
     }
     const admin = 'Bearer ' + token;
-    const GROUPS = '/control-plane-key-groups';
+    const GROUPS = '/portal-access-keys';
 
-    out.connectionInstanceKey = await send('GET', '/control-plane/connection', 'SharedKey ${INSTANCE_RAW}');
-    out.connectionWrongKey = await send('GET', '/control-plane/connection', 'SharedKey ' + 'e'.repeat(64));
+    out.callInstanceKey = await send('GET', '/webhook-subscribers', 'SharedKey ${INSTANCE_RAW}');
+    out.callWrongKey = await send('GET', '/webhook-subscribers', 'SharedKey ' + 'e'.repeat(64));
     out.create = await send('POST', GROUPS, admin, { displayName: 'AI Control Plane' });
     const group = GROUPS + '/' + (out.create.body || {}).id;
     const key = (out.create.body || {}).key;
-    out.connectionAccessKey = await send('GET', '/control-plane/connection', 'SharedKey ' + key);
+    out.callAccessKey = await send('GET', '/webhook-subscribers', 'SharedKey ' + key);
     out.keyManagesKeys = await send('GET', GROUPS, 'SharedKey ' + key);
     out.list = await send('GET', GROUPS, admin);
     out.get = await send('GET', group, admin);
-    out.rotate = await send('POST', group + '/keys', admin);
+    out.rotate = await send('POST', group + '/rotate', admin);
     out.removeOld = await send('DELETE', group + '/keys/' + (out.create.body || {}).keyId, admin);
     out.removeLast = await send('DELETE', group + '/keys/' + (out.rotate.body || {}).keyId, admin);
     out.deleteGroup = await send('DELETE', group, admin);
-    out.connectionAfterDelete = await send('GET', '/control-plane/connection', 'SharedKey ' + (out.rotate.body || {}).key);
+    out.callAfterDelete = await send('GET', '/webhook-subscribers', 'SharedKey ' + (out.rotate.body || {}).key);
 
     process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n');
     process.exit(0);
@@ -150,24 +150,28 @@ test.after(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('the connection check answers a control plane with the instance key or a Portal Access Key', () => {
-    assert.equal(results.connectionInstanceKey.status, 204);
-    assert.equal(results.connectionAccessKey.status, 204);
-    assert.equal(results.connectionWrongKey.status, 401);
+test('a control plane calls the portal with the instance key or a Portal Access Key', () => {
+    assert.equal(results.callInstanceKey.status, 200);
+    assert.equal(results.callAccessKey.status, 200);
+    assert.equal(results.callWrongKey.status, 401);
 });
 
 test('an admin creates, lists, reads, rotates, removes and deletes keys', () => {
     assert.equal(results.create.status, 201);
     assert.match(results.create.body.key, /^[0-9a-f]{64}$/);
+    const url = `/api-portal/api/v0.9/portal-access-keys/${results.create.body.id}`;
+    assert.equal(results.create.location, url);
     assert.equal(results.list.status, 200);
     assert.equal(results.list.body.list.length, 1);
     assert.equal(results.get.status, 200);
     assert.equal(results.get.body.displayName, 'AI Control Plane');
     assert.equal(results.rotate.status, 201);
+    // A single key has no URL: rotate answers with the URL of the Portal Access Key.
+    assert.equal(results.rotate.location, url);
     assert.equal(results.removeOld.status, 204);
     assert.equal(results.removeLast.status, 409);
     assert.equal(results.deleteGroup.status, 204);
-    assert.equal(results.connectionAfterDelete.status, 401);
+    assert.equal(results.callAfterDelete.status, 401);
 });
 
 test('a Portal Access Key cannot manage keys', () => {
