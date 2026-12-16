@@ -254,6 +254,9 @@ blocks:
       - name: webhooks
         features:
           - features/apiportal/multi-organization/webhooks.feature
+      - name: portal-access-keys
+        features:
+          - features/apiportal/multi-organization/portal_access_keys.feature
 
   # A second API Portal pinned to another organization (api-portal-other-org): a portal serves
   # only its own organization, and a credential logs in only to its matching portal.
@@ -272,6 +275,9 @@ blocks:
       - name: foreign-org-login
         features:
           - features/apiportal/organizations/foreign_org_login.feature
+      - name: foreign-org-access-keys
+        features:
+          - features/apiportal/organizations/foreign_org_access_keys.feature
 
   # Billing is set up once for a whole API Portal, so the runner that sets it up has a portal of its
   # own: no other runner sees billing it leaves behind. It bills through the testbench's Stripe and

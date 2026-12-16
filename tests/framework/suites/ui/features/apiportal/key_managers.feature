@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -17,11 +17,13 @@
 # --------------------------------------------------------------------
 
 @APIPORTAL
-Feature: API Portal settings: key managers, organization and webhooks
+Feature: API Portal settings: key managers, organization, webhooks and Portal Access Keys
   Journey APIPUI-016: an administrator adds a key manager, which is offered to developers creating
   an OAuth2 key while it is enabled, and deletes it.
   Journey APIPUI-011: an administrator edits the organization's details.
   Journey APIPUI-017: an administrator adds, edits, disables and deletes a webhook.
+  Portal Access Keys: an administrator creates, rotates, removes and deletes the keys control planes
+  publish with, up to the organization's limit.
   These change portal-wide state, so they run on a stack of their own, one at a time.
 
   Background:
@@ -49,3 +51,17 @@ Feature: API Portal settings: key managers, organization and webhooks
     When the administrator edits the webhook leaving the secret blank, which keeps it
     And the administrator disables the webhook
     And the administrator deletes the webhook
+
+  @APIP-056
+  Scenario: Journey: an administrator creates, rotates and deletes a Portal Access Key
+    When the administrator creates a Portal Access Key, whose key is shown once and can be copied
+    Then the only key of the Portal Access Key cannot be removed
+    When the administrator rotates the Portal Access Key, and the old and the new key both work
+    And the administrator removes the old key, and only the new key works
+    And the administrator deletes the Portal Access Key, and its key stops working
+
+  @APIP-056
+  Scenario: Journey: an organization at its limit of Portal Access Keys cannot create another
+    When the organization has the most Portal Access Keys it can have
+    Then Create key is off and says the limit is reached
+    And after the administrator deletes one, Create key is on again
