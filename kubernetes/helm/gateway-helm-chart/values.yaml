@@ -572,6 +572,12 @@ gateway:
         # Message timeout for policy engine processing (in milliseconds)
         message_timeout_ms: 60000
 
+        # Let a REST API route with nothing for the policy engine to do skip it (no
+        # ext_proc call, no Lua filter): no policies or fault policies on the route,
+        # and analytics and traffic logging off. Set to false to send every route
+        # through the policy engine.
+        enable_empty_chain_bypass: true
+
         # TLS configuration for policy engine connection
         tls:
           # Enable TLS for secure communication with policy engine
@@ -783,6 +789,18 @@ gateway:
       # Restore legacy behaviour of appending "/mcp" to the backend upstream path.
       # Default (false) forwards to exactly the configured upstream path.
       append_resource_path_to_backend: false
+
+    # Traffic logging. Absent by default, so no [traffic_logging] table is
+    # rendered. To write every line in your own JSON layout, set template to the
+    # layout as a YAML string, for example a | block (a YAML map would lose the
+    # key order).
+    # The rules and the $ctx: variables are described in
+    # gateway/configs/config-template.toml.
+    # traffic_logging:
+    #   enabled: true
+    #   exclude_fields: ["claims.email"]
+    #   template: |
+    #     {"status": "$ctx:response.status", "claims": "$ctx:auth.property"}
 
     # LLM cost tracking and budgets ([ai_cost.*]). Both keep what they count
     # in the shared counters (counters below).

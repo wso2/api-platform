@@ -3178,3 +3178,29 @@ server_name = "redis.internal"
 	assert.False(t, defaults.AICost.Tracking.Enabled, "AI cost tracking is off by default")
 	assert.False(t, defaults.Redis.Enabled, "counters are in memory by default")
 }
+
+// router.policy_engine.enable_empty_chain_bypass defaults to true, so it must read true
+// both when the key is missing and when its table is present but empty, and false only
+// when an operator sets it so.
+func TestLoadConfig_PolicyEngineEmptyChainBypass(t *testing.T) {
+	tests := []struct {
+		name     string
+		contents string
+		want     bool
+	}{
+		{name: "key missing", contents: "", want: true},
+		{name: "empty policy_engine table", contents: "[router.policy_engine]\n", want: true},
+		{name: "explicitly true", contents: "[router.policy_engine]\nenable_empty_chain_bypass = true\n", want: true},
+		{name: "explicitly false", contents: "[router.policy_engine]\nenable_empty_chain_bypass = false\n", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(configPath, []byte(tt.contents), 0o644))
+
+			cfg, err := LoadConfig(configPath)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.Router.PolicyEngine.EnableEmptyChainBypass)
+		})
+	}
+}

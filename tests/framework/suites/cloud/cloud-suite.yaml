@@ -63,6 +63,9 @@ blocks:
       - name: cloud-console
       - name: platform-gateway
         db: sqlite
+    wiring:
+      platform-gateway:
+        customPolicies: true
     runners:
       - name: apip-self-hosted-gateway-runtime
         features:

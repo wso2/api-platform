@@ -404,6 +404,13 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 			tracing.RecordHTTPOutcome(span, execCtx.terminal)
 		}
 	}()
+	// Runs after closeStreamDecompressors and before the outcome stamp: a policy that settles a
+	// request when its response ends is told when the stream ended first.
+	defer func() {
+		if execCtx != nil {
+			execCtx.notifyResponseAborted()
+		}
+	}()
 	defer func() {
 		if execCtx != nil {
 			execCtx.closeStreamDecompressors()

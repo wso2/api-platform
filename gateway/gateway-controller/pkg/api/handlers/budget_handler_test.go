@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"math"
@@ -39,8 +40,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/api-platform/common/budgetspend"
+	commonmodels "github.com/wso2/api-platform/common/models"
 	"github.com/wso2/api-platform/gateway/common/counterproto"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/counters"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -223,6 +227,27 @@ func TestCreateBudget_DuplicateNameConflicts(t *testing.T) {
 	rec := postBudget(server, testBudgetBody)
 
 	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+}
+
+// failingBudgetPublisher stands in for a policy-engine update that cannot be made.
+type failingBudgetPublisher struct{}
+
+func (failingBudgetPublisher) Publish(string) error { return errors.New("snapshot failed") }
+
+// A budget is saved before it is published, so one whose publish fails is stored although the
+// answer is an error, and the publisher's own text is not shown.
+func TestCreateBudget_PublishFailureAnswers500AfterTheBudgetIsSaved(t *testing.T) {
+	server := newBudgetTestServer(t)
+	server.budgetService = budget.NewService(server.db.(budget.Store), failingBudgetPublisher{}, &mockEventHub{}, "test-gateway", server.logger)
+
+	rec := postBudget(server, testBudgetBody)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), budget.ErrPublish.Error())
+	assert.NotContains(t, rec.Body.String(), "snapshot failed")
+	stored, err := server.budgetService.List()
+	require.NoError(t, err)
+	assert.Len(t, stored, 1)
 }
 
 func TestConfigDumpListsBudgets(t *testing.T) {
@@ -548,4 +573,46 @@ func TestCreateBudget_ParserTextIsNotLogged(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	assert.Contains(t, logged.String(), "Budget request could not be read")
 	assert.NotContains(t, logged.String(), "invalid character")
+}
+
+// The budget handlers record the authenticated user through the audit service that
+// SetAuditService wires in.
+func TestBudgetHandlersRecordTheAuthenticatedUser(t *testing.T) {
+	server := newBudgetTestServer(t)
+	// SetAuditService wires every service, so the server needs them all.
+	full := createTestAPIServer()
+	server.deploymentService, server.apiKeyService = full.deploymentService, full.apiKeyService
+	server.mcpDeploymentService, server.llmDeploymentService = full.mcpDeploymentService, full.llmDeploymentService
+	server.subscriptionResourceService = full.subscriptionResourceService
+
+	auditPath := filepath.Join(t.TempDir(), "audit.log")
+	auditService, err := audit.NewAuditService("test-gateway", config.AuditConfig{
+		Enabled: true,
+		Outputs: []string{config.AuditOutputFile},
+		File:    config.AuditFileConfig{Path: auditPath},
+	}, server.logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auditService.Close(context.Background()) })
+	server.SetAuditService(auditService)
+
+	asAlice := func(method, path, body string) *http.Request {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		return withAuthContext(req, commonmodels.AuthContext{UserID: "alice", Roles: []string{"admin"}})
+	}
+	rec := httptest.NewRecorder()
+	server.CreateBudget(rec, asAlice(http.MethodPost, "/budgets", testBudgetBody))
+	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	rec = httptest.NewRecorder()
+	server.UpdateBudget(rec, asAlice(http.MethodPut, "/budgets/research-team-monthly", testBudgetBody), "research-team-monthly")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	rec = httptest.NewRecorder()
+	server.DeleteBudget(rec, asAlice(http.MethodDelete, "/budgets/research-team-monthly", ""), "research-team-monthly")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	assert.Equal(t, [][]string{
+		{"CREATE", "research-team-monthly", "budget", "succeeded", "alice"},
+		{"UPDATE", "research-team-monthly", "budget", "succeeded", "alice"},
+		{"DELETE", "research-team-monthly", "budget", "succeeded", "alice"},
+	}, planAuditRows(t, auditPath))
 }

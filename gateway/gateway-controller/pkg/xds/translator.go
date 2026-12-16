@@ -573,7 +573,46 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 		}
 	}
 
+	if t.routerConfig.PolicyEngine.EnableEmptyChainBypass && !rdc.RouteNeedsPolicyEngine(routeKey, rdcRoute) {
+		if err := disablePolicyEngineFilters(r); err != nil {
+			// Fail closed: keep the policy engine in the path rather than drop the route.
+			t.logger.Warn("Failed to build per-route filter overrides; keeping the policy engine on the route",
+				"route", routeKey, "error", err)
+		} else if cluster, ok := rdcRoute.Upstream.PinnedCluster(); ok {
+			// The engine would have set the cluster header to this default on every request;
+			// with the engine skipped, name the cluster on the route instead. The header is
+			// still stripped, so a client cannot steer the request through it.
+			r.GetRoute().ClusterSpecifier = &route.RouteAction_Cluster{Cluster: cluster}
+		}
+	}
+
 	return r
+}
+
+// disablePolicyEngineFilters turns off, for one route, the ext_proc call to the policy
+// engine and the Lua filter. The Lua script only applies the path, host and method
+// rewrites the engine leaves in ext_proc dynamic metadata, so without the engine it has
+// nothing to do. Both overrides are built before either is set, so a route never ends up
+// with Lua off and the engine still on.
+func disablePolicyEngineFilters(r *route.Route) error {
+	extProcOff, err := anypb.New(&extproc.ExtProcPerRoute{
+		Override: &extproc.ExtProcPerRoute_Disabled{Disabled: true},
+	})
+	if err != nil {
+		return fmt.Errorf("ext_proc per-route override: %w", err)
+	}
+	luaOff, err := anypb.New(&luav3.LuaPerRoute{
+		Override: &luav3.LuaPerRoute_Disabled{Disabled: true},
+	})
+	if err != nil {
+		return fmt.Errorf("lua per-route override: %w", err)
+	}
+	if r.TypedPerFilterConfig == nil {
+		r.TypedPerFilterConfig = map[string]*anypb.Any{}
+	}
+	r.TypedPerFilterConfig[constants.ExtProcFilterName] = extProcOff
+	r.TypedPerFilterConfig[constants.LuaFilterName] = luaOff
+	return nil
 }
 
 // buildMatchHeaders builds the Envoy header matchers for a route: the mandatory :method matcher
@@ -3928,7 +3967,7 @@ func (t *Translator) createLuaFilter() (*hcm.HttpFilter, error) {
 	}
 
 	return &hcm.HttpFilter{
-		Name: "envoy.filters.http.lua",
+		Name: constants.LuaFilterName,
 		ConfigType: &hcm.HttpFilter_TypedConfig{
 			TypedConfig: luaAny,
 		},
