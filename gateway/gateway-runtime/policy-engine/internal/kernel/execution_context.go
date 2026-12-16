@@ -984,18 +984,20 @@ func (ec *PolicyExecutionContext) getModeOverride() *extprocconfigv3.ProcessingM
 	mode.RequestTrailerMode = extprocconfigv3.ProcessingMode_SKIP
 	mode.ResponseTrailerMode = extprocconfigv3.ProcessingMode_SKIP
 
-	slog.Debug("[mode] getModeOverride",
-		"phase", ec.phase,
-		"route", ec.routeKey,
-		"requires_request_body", ec.policyChain.RequiresRequestBody,
-		"requires_response_body", ec.policyChain.RequiresResponseBody,
-		"requires_response_body_on_fault", ec.policyChain.RequiresResponseBodyOnFault,
-		"supports_response_streaming", ec.policyChain.SupportsResponseStreaming,
-		"is_streaming_request", ec.isStreamingRequest,
-		"request_body_mode", mode.RequestBodyMode.String(),
-		"response_header_mode", mode.ResponseHeaderMode.String(),
-		"response_body_mode", mode.ResponseBodyMode.String(),
-	)
+	if slog.Default().Enabled(context.Background(), slog.LevelDebug) {
+		slog.Debug("[mode] getModeOverride",
+			"phase", ec.phase,
+			"route", ec.routeKey,
+			"requires_request_body", ec.policyChain.RequiresRequestBody,
+			"requires_response_body", ec.policyChain.RequiresResponseBody,
+			"requires_response_body_on_fault", ec.policyChain.RequiresResponseBodyOnFault,
+			"supports_response_streaming", ec.policyChain.SupportsResponseStreaming,
+			"is_streaming_request", ec.isStreamingRequest,
+			"request_body_mode", mode.RequestBodyMode.String(),
+			"response_header_mode", mode.ResponseHeaderMode.String(),
+			"response_body_mode", mode.ResponseBodyMode.String(),
+		)
+	}
 
 	return mode
 }
