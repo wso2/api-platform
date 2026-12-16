@@ -24,6 +24,7 @@ import (
 	"github.com/wso2/api-platform/platform-api/api"
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
 	"github.com/wso2/api-platform/platform-api/internal/model"
+	"github.com/wso2/api-platform/platform-api/internal/utils"
 )
 
 // The gateway-controller validates a GraphQL artifact's context with the same rule it applies
@@ -107,6 +108,23 @@ func TestGraphQLCreate_AcceptedContexts(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The shared helper the Agent proxy and the LLM paths validate a context with is not usable
+// here: its charset has no ".", so it refuses "/countries/v1.0/graphql" — the shape the
+// documented default ("/{handle}/v{version}/graphql") produces for any dotted version. This
+// pins that difference so a later refactor onto utils.ValidateContext does not silently break
+// the default path.
+func TestGraphQLContext_SharedHelperIsStricterThanTheDefault(t *testing.T) {
+	if err := utils.ValidateContext("/countries/v1.0/graphql"); err == nil {
+		t.Fatal("utils.ValidateContext accepted a dotted version segment; the narrow check could be replaced by the shared helper")
+	}
+	if err := utils.ValidateContext("countries"); err == nil {
+		t.Fatal("utils.ValidateContext accepted a context without a leading slash")
+	}
+	if err := utils.ValidateContext("/countries"); err != nil {
+		t.Fatalf("utils.ValidateContext refused a plain context: %v", err)
 	}
 }
 
