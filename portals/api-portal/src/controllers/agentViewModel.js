@@ -17,6 +17,7 @@
  */
 'use strict';
 
+const { isDeepStrictEqual } = require('util');
 const constants = require('../utils/constants');
 const yaml = require('../utils/yaml');
 const { cardLocation } = require('../utils/agentCardUrl');
@@ -462,6 +463,17 @@ function withPublicUrls(card, productionUrl, sandboxUrl) {
     return copy;
 }
 
+// A card the portal changed for display keeps no signatures: they cover the publisher's original
+// only, so an unsigned card is shown rather than a falsely signed one (as the gateway does).
+// An unchanged card keeps them.
+function withHonestSignatures(original, shown) {
+    if (!isPlainObject(shown) || !('signatures' in shown) || isDeepStrictEqual(original, shown)) {
+        return shown;
+    }
+    const { signatures: _dropped, ...unsigned } = shown;
+    return unsigned;
+}
+
 // Auth comes only from the agent's own definition; the portal's subscription token is
 // shown once you subscribe, as for MCP servers.
 function exampleRequest(entry, transports, productionUrl, protocolVersion, resources, auth) {
@@ -592,7 +604,8 @@ function callableTab(entry, base, definition) {
     }
     let rawDefinition = null;
     if (card) {
-        rawDefinition = { title: 'Agent Card', text: JSON.stringify(withPublicUrls(card, productionUrl, sandboxUrl), null, 2) };
+        const shown = withHonestSignatures(parsed.parsed, withPublicUrls(card, productionUrl, sandboxUrl));
+        rawDefinition = { title: 'Agent Card', text: JSON.stringify(shown, null, 2) };
     } else if (openApi) {
         rawDefinition = { title: 'OpenAPI definition', text: parsed.text };
     }

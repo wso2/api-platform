@@ -322,6 +322,21 @@ test('only the extended card fields are hidden, not schemes whose names mention 
     assert.ok(!tab.rawDefinition.text.includes('extendedAgentCard'));
 });
 
+test('a card changed for display drops its signatures; an unchanged one keeps them', () => {
+    const a2aAgent = agent({ types: ['API'], interfaces: [{ type: 'A2A', endpoints: { productionUrl: URL } }] });
+    const SIG = [{ protected: 'eyJhbGciOiJFUzI1NiJ9', signature: 'c2ln' }];
+    const shown = (card) => JSON.parse(buildAgentViewModel(a2aAgent, cardDef(card)).tabs[0].rawDefinition.text);
+    const { extendedAgentCard: _e, ...plain } = CARD;
+    // Nothing changed: the publisher's signature still covers the card.
+    assert.deepEqual(shown({ ...plain, signatures: SIG }).signatures, SIG);
+    // A backend address replaced by the production URL.
+    const backend = { ...plain, supportedInterfaces: [{ url: 'http://10.0.0.7:8080/rpc', protocolBinding: 'JSONRPC' }], signatures: SIG };
+    assert.equal(shown(backend).signatures, undefined);
+    assert.equal(shown(backend).supportedInterfaces[0].url, URL);
+    // Extended-card fields left out.
+    assert.equal(shown({ ...CARD, signatures: SIG }).signatures, undefined);
+});
+
 test('the example request escapes publisher values for the shell', () => {
     const risky = 'https://agents.example.com/$(id)/`whoami`/"x"';
     const rest = buildAgentViewModel(

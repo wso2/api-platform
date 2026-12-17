@@ -326,7 +326,7 @@ Feature: Agents are shown in the API Portal catalogue
     When I POST API Portal content "guide" for agent "${CTX:agentId}" as "publisher"
     Then the response status code should be 201
 
-    # The icon is served publicly, as an image only
+    # The icon is served publicly; documents only to signed-in users
     Given I generate a unique resource name from "portal-page-icon" and store it as "iconId"
     And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
       | name             | ${CTX:iconId}       |
@@ -338,7 +338,12 @@ Feature: Agents are shown in the API Portal catalogue
     Then the response status code should be 201
     When I send an unauthenticated API Portal "GET" request to "/agents/${CTX:iconId}/assets?type=IMAGE&fileName=api-icon.png"
     Then the response status code should be 200
-    When I send an unauthenticated API Portal "GET" request to "/agents/${CTX:iconId}/assets?type=DOC_OTHER&fileName=x.md"
+    When I POST API Portal content "guide" for agent "${CTX:iconId}" as "publisher"
+    Then the response status code should be 201
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:iconId}/assets?type=DOC_Other&fileName=Guide.md" as "publisher"
+    Then the response status code should be 200
+    And the response body should contain "# Guide"
+    When I send an unauthenticated API Portal "GET" request to "/agents/${CTX:iconId}/assets?type=DOC_Other&fileName=Guide.md"
     Then the response status code should be 401
 
     # A document from the agent ZIP opens in the docs layout, inert
