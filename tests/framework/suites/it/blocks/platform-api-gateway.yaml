@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 # Platform API and gateway blocks: the control plane managing gateways, with no API Portal.
 #
@@ -82,6 +80,8 @@ blocks:
       - name: platform-api-subscription-management
         features:
           - features/management-portal/resources/subscription_management.feature
+          - features/management-portal/resources/subscription_plan_conditions.feature
+          - features/management-portal/resources/api_attached_plans.feature
       - name: platform-api-paid-subscription-access
         features:
           - features/management-portal/monetization/paid_subscription_access.feature
@@ -144,6 +144,7 @@ blocks:
       - name: platform-api-secured-invocation
         features:
           - features/management-portal/subscriptions/secured_api_invocation.feature
+          - features/management-portal/subscriptions/plan_conditions_enforcement.feature
         tags: "~@known-issue"
       - name: platform-api-mcp-server
         features:
@@ -275,6 +276,25 @@ blocks:
         tags: "gateway-version>=1.2.0;~@known-issue"
         features:
           - features/management-portal/api-definitions/update_read_only.feature
+
+  # Plans stored before plan conditions: every scenario writes a plan into platform-api's database
+  # as an earlier release did and restarts platform-api, as an upgrade does, so the feature runs
+  # alone here. A step can write only to a database server, not to the embedded SQLite store.
+  - name: subscription-plan-upgrade
+    parallel: 1
+    components:
+      - name: platform-api
+        db:
+          matrix: [postgres, sqlserver]
+      - name: platform-gateway
+        dependsOn: [platform-api]
+        db: sqlite
+      - name: testbench
+    runners:
+      - name: subscription-plan-upgrade
+        features:
+          - features/management-portal/resources/subscription_plan_upgrade.feature
+        tags: "~@known-issue"
 
   # Agent proxy recovery isolation: every scenario stops or restarts gateway-controller,
   # gateway-runtime or platform-api mid-scenario, so the feature runs alone here, as the
