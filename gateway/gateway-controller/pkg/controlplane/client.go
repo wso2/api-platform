@@ -213,6 +213,15 @@ type Client struct {
 	// old id, undeploy) is not safe to interleave. A run takes it per API, not for the whole run,
 	// so a delete waits for the API in progress and not for the rest of the run.
 	bottomUpSyncMu fairMutex
+
+	// pendingTemplateReapply holds the handles of templates whose dependents could not be re-applied after the
+	// template changed. A later delivery of the same template retries them even though the template is unchanged.
+	// It needs no persistence: a restart re-derives every provider from the template it holds.
+	pendingTemplateReapply sync.Map
+	// templateRefreshLocks holds a *sync.Mutex per template handle. The startup sync and template events can
+	// refresh the same template at once; holding its lock for the whole refresh makes them run one after the other,
+	// so an older refresh never clears the pending re-apply a newer one recorded.
+	templateRefreshLocks sync.Map
 }
 
 // NewClient creates a new control plane client
@@ -1028,7 +1037,7 @@ func (c *Client) syncSubscriptionPlans(gatewayID string) {
 }
 
 // syncSubscriptionsForExistingAPIs performs a one-time bulk sync of subscriptions
-// for all REST APIs persisted in the local DB after the WebSocket connection is
+// for all REST APIs and MCP proxies persisted in the local DB after the WebSocket connection is
 // established. Enumeration uses the DB (not the in-memory config store) so bulk
 // sync still runs when EventHub is enabled: deployment sync writes rows to the DB
 // before the EventListener updates the store.
@@ -1051,16 +1060,22 @@ func (c *Client) syncSubscriptionsForExistingAPIs(gatewayID string) {
 
 	resourceService := c.getSubscriptionResourceService()
 
-	restCfgs, err := c.db.GetAllConfigsByKind(models.KindRestApi)
-	if err != nil {
-		c.logger.Warn("Failed to list REST APIs from DB for subscription bulk sync",
-			slog.String("gateway_id", gatewayID),
-			slog.Any("error", err),
-		)
-		return
+	// A kind that can't be listed is skipped, so the other kind still syncs.
+	var subscribableCfgs []*models.StoredConfig
+	for _, kind := range []string{models.KindRestApi, models.KindMcp} {
+		cfgs, err := c.db.GetAllConfigsByKind(kind)
+		if err != nil {
+			c.logger.Warn("Failed to list APIs from DB for subscription bulk sync",
+				slog.String("gateway_id", gatewayID),
+				slog.String("kind", kind),
+				slog.Any("error", err),
+			)
+			continue
+		}
+		subscribableCfgs = append(subscribableCfgs, cfgs...)
 	}
 
-	for _, cfg := range restCfgs {
+	for _, cfg := range subscribableCfgs {
 		// Abort promptly if the client is shutting down.
 		select {
 		case <-c.ctx.Done():
@@ -1521,9 +1536,9 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 	// Parse as generic event to extract type
 	var event map[string]interface{}
 	if err := json.Unmarshal(message, &event); err != nil {
+		// The raw message may carry secrets (API keys, subscription tokens), so it is not logged.
 		c.logger.Error("Failed to parse WebSocket message",
 			slog.Any("error", err),
-			slog.String("message", string(message)),
 		)
 		return
 	}
@@ -1531,24 +1546,29 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 	// Extract event type
 	eventType, ok := event["type"].(string)
 	if !ok {
-		c.logger.Warn("Message missing 'type' field",
-			slog.String("message", string(message)),
-		)
+		c.logger.Warn("Message missing 'type' field")
 		return
 	}
 
-	// Log the event to console (skip payload for events with sensitive data)
+	// Log only the event type and correlation ID at INFO; the payload goes to DEBUG
+	// (and is never logged for events with sensitive data).
+	correlationID, _ := event["correlationId"].(string)
+	c.logger.Info("Received WebSocket event",
+		slog.String("type", eventType),
+		slog.String("correlation_id", correlationID),
+	)
 	isSensitiveEvent := eventType == "apikey.created" || eventType == "apikey.updated" || eventType == "apikey.revoked" ||
 		eventType == "subscription.created" || eventType == "subscription.updated" || eventType == "subscription.deleted"
 	if isSensitiveEvent {
-		redactMsg := redactSensitiveEventPayload(eventType)
-		c.logger.Info("Received WebSocket event",
+		c.logger.Debug("WebSocket event payload",
 			slog.String("type", eventType),
-			slog.String("payload", redactMsg),
+			slog.String("correlation_id", correlationID),
+			slog.String("payload", redactSensitiveEventPayload(eventType)),
 		)
 	} else {
-		c.logger.Info("Received WebSocket event",
+		c.logger.Debug("WebSocket event payload",
 			slog.String("type", eventType),
+			slog.String("correlation_id", correlationID),
 			slog.String("payload", string(message)),
 		)
 	}
@@ -1588,6 +1608,10 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.handleModelEndpointUndeployedEvent(event)
 	case "modelendpoint.deleted":
 		c.handleModelEndpointDeletedEvent(event)
+	case "llmprovidertemplate.created", "llmprovidertemplate.updated":
+		c.handleLLMProviderTemplateChangedEvent(event)
+	case "llmprovidertemplate.deleted":
+		c.handleLLMProviderTemplateDeletedEvent(event)
 	case "apikey.created":
 		c.handleAPIKeyCreatedEvent(event)
 	case "apikey.updated":
@@ -1744,7 +1768,7 @@ func (c *Client) fetchAndDeployGraphQLAPI(apiID, deploymentID string, deployedAt
 
 // handleGraphQLAPIDeployedEvent handles GraphQL API deployment events
 func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("GraphQL API Deployment Event",
+	c.logger.Debug("GraphQL API Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -1811,7 +1835,7 @@ func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
 
 // handleGraphQLAPIUndeployedEvent handles GraphQL API undeployment events
 func (c *Client) handleGraphQLAPIUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("GraphQL API Undeployment Event",
+	c.logger.Debug("GraphQL API Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -1929,7 +1953,7 @@ func (c *Client) handleGraphQLAPIUndeployedEvent(event map[string]interface{}) {
 
 // handleGraphQLAPIDeletedEvent handles GraphQL API deletion events
 func (c *Client) handleGraphQLAPIDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("GraphQL API Deletion Event",
+	c.logger.Debug("GraphQL API Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2013,7 +2037,7 @@ func (c *Client) updatePolicyForDeployment(apiID, correlationID string, result *
 
 // handleAPIDeployedEvent handles API deployment events
 func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("API Deployment Event",
+	c.logger.Debug("API Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2084,7 +2108,7 @@ func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
 
 // handleAPIUndeployedEvent handles API undeployment events
 func (c *Client) handleAPIUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("API Undeployment Event",
+	c.logger.Debug("API Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2435,7 +2459,7 @@ func (c *Client) performFullAPIDeletion(apiID string, apiConfig *models.StoredCo
 
 // handleAPIDeletedEvent handles API deletion events
 func (c *Client) handleAPIDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("API Deletion Event",
+	c.logger.Debug("API Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2494,7 +2518,7 @@ func (c *Client) handleAPIDeletedEvent(event map[string]interface{}) {
 
 // handleLLMProxyDeployedEvent handles LLM proxy deployment events
 func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Proxy Deployment Event",
+	c.logger.Debug("LLM Proxy Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2606,7 +2630,7 @@ func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
 
 // handleLLMProviderDeployedEvent handles LLM provider deployment events
 func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Provider Deployment Event",
+	c.logger.Debug("LLM Provider Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2680,6 +2704,10 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 	// sync are not yet cached, so we fetch them on demand here.
 	c.syncSecretRefsFromYAML(yamlData, deployedEvent.CorrelationID)
 
+	// The provider's template is not fetched here: the control plane sends
+	// llmprovidertemplate.* events when a template changes, and a full sync
+	// fetches the templates its providers use.
+
 	// Reuse the existing local UUID for a bottom-up (DP->CP) synced provider so
 	// the control-plane deploy is an in-place update
 	deployProviderID := c.resolveLocalArtifactID(providerID)
@@ -2721,7 +2749,7 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 // This performs a soft undeploy (set desired_state = undeployed) rather than a hard delete,
 // preserving the config, keys, and policies for potential redeployment.
 func (c *Client) handleLLMProviderUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Provider Undeployment Event",
+	c.logger.Debug("LLM Provider Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2842,7 +2870,7 @@ func (c *Client) handleLLMProviderUndeployedEvent(event map[string]interface{}) 
 // This performs a soft undeploy (set desired_state = undeployed) rather than a hard delete,
 // preserving the config, keys, and policies for potential redeployment.
 func (c *Client) handleLLMProxyUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Proxy Undeployment Event",
+	c.logger.Debug("LLM Proxy Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2962,7 +2990,7 @@ func (c *Client) handleLLMProxyUndeployedEvent(event map[string]interface{}) {
 // handleLLMProviderDeletedEvent handles LLM provider deletion events.
 // This performs a hard delete, permanently removing the provider and all related resources.
 func (c *Client) handleLLMProviderDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Provider Deletion Event",
+	c.logger.Debug("LLM Provider Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -3053,7 +3081,7 @@ func (c *Client) handleLLMProviderDeletedEvent(event map[string]interface{}) {
 // handleLLMProxyDeletedEvent handles LLM proxy deletion events.
 // This performs a hard delete, permanently removing the proxy and all related resources.
 func (c *Client) handleLLMProxyDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Proxy Deletion Event",
+	c.logger.Debug("LLM Proxy Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -4575,6 +4603,7 @@ func (c *Client) handleSubscriptionPlanCreatedEvent(event map[string]interface{}
 		ThrottleLimitUnit:  throttleLimitUnit,
 		ExpiryTime:         payload.ExpiryTime,
 		Status:             models.SubscriptionPlanStatus(payload.Status),
+		Conditions:         payload.Conditions,
 	}
 
 	if err := resourceService.UpsertSubscriptionPlan(plan, "CREATE", created.CorrelationID, logger); err != nil {
@@ -4636,6 +4665,9 @@ func (c *Client) handleSubscriptionPlanUpdatedEvent(event map[string]interface{}
 	if payload.Status != "" {
 		existing.Status = models.SubscriptionPlanStatus(payload.Status)
 	}
+	// A control plane that predates conditions sends none: the plan is then held by its throttle
+	// limit alone, as the event's other fields describe it.
+	existing.Conditions = payload.Conditions
 
 	if err := resourceService.UpdateSubscriptionPlan(existing, updated.CorrelationID, "", logger); err != nil {
 		logger.Error("Failed to update subscription plan from subscriptionPlan.updated event",

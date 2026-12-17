@@ -19,6 +19,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -27,12 +28,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	commonmodels "github.com/wso2/api-platform/common/models"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
@@ -234,4 +237,85 @@ func TestModelKeyHandlers(t *testing.T) {
 	w = httptest.NewRecorder()
 	s.CreateModelAPIKey(w, jsonRequest(t, http.MethodPost, "/models/missing/api-keys", map[string]any{"name": "x"}), "missing")
 	assert.Equal(t, http.StatusNotFound, w.Code)
+}
+
+// The Model and model endpoint handlers record the authenticated user, and a
+// refused request records nothing. Their API keys are recorded as api_key.
+func TestModelHandlersRecordTheAuthenticatedUser(t *testing.T) {
+	s := newModelEndpointTestServer(t)
+	_, err := s.llmDeploymentService.CreateLLMProvider(utils.LLMDeploymentParams{
+		Data: []byte(`{"apiVersion":"gateway.api-platform.wso2.com/v1","kind":"LlmProvider","metadata":{"name":"openai"},
+			"spec":{"displayName":"OpenAI","version":"v1.0","template":"openai","exposure":"none",
+			"upstream":{"url":"https://api.openai.com/v1"}}}`),
+		ContentType: "application/json", Origin: models.OriginGatewayAPI, Logger: s.logger,
+	})
+	require.NoError(t, err)
+	auditPath := filepath.Join(t.TempDir(), "audit.log")
+	auditService, err := audit.NewAuditService("test-gateway", config.AuditConfig{
+		Enabled: true,
+		Outputs: []string{config.AuditOutputFile},
+		File:    config.AuditFileConfig{Path: auditPath},
+	}, s.logger)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auditService.Close(context.Background()) })
+	s.llmDeploymentService.SetAuditService(auditService)
+	s.apiKeyService.SetAuditService(auditService)
+	asAlice := func(r *http.Request) *http.Request {
+		return withAuthContext(r, commonmodels.AuthContext{UserID: "alice", Authenticated: true, Roles: []string{"admin"}})
+	}
+	modelRequestBody := func(modelName string) map[string]any {
+		return map[string]any{
+			"apiVersion": "gateway.api-platform.wso2.com/v1", "kind": "Model", "metadata": map[string]any{"name": "gpt"},
+			"spec": map[string]any{"displayName": "gpt", "version": "v1.0", "modelName": modelName, "endpoints": []any{"openai"},
+				"targets": []any{map[string]any{"name": "gpt-4o", "provider": "openai", "alias": "a"}}},
+		}
+	}
+	// Writes are timestamp-guarded to the millisecond.
+	nextWrite := func() { time.Sleep(5 * time.Millisecond) }
+
+	w := httptest.NewRecorder()
+	s.CreateModelEndpoint(w, asAlice(jsonRequest(t, http.MethodPost, "/model-endpoints", endpointRequestBody("partners", "/partners/v1", nil))))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	nextWrite()
+	w = httptest.NewRecorder()
+	s.UpdateModelEndpoint(w, asAlice(jsonRequest(t, http.MethodPut, "/model-endpoints/partners", endpointRequestBody("partners", "/partners/v2", nil))), "partners")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w = httptest.NewRecorder()
+	s.DeleteModelEndpoint(w, asAlice(jsonRequest(t, http.MethodDelete, "/model-endpoints/partners", nil)), "partners")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	w = httptest.NewRecorder()
+	s.CreateModel(w, asAlice(jsonRequest(t, http.MethodPost, "/models", modelRequestBody("gpt-4o"))))
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	nextWrite()
+	w = httptest.NewRecorder()
+	s.UpdateModel(w, asAlice(jsonRequest(t, http.MethodPut, "/models/gpt", modelRequestBody("gpt-4o-latest"))), "gpt")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	w = httptest.NewRecorder()
+	s.CreateModelAPIKey(w, asAlice(jsonRequest(t, http.MethodPost, "/models/gpt/api-keys", map[string]any{"name": "gpt-app"})), "gpt")
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	w = httptest.NewRecorder()
+	s.RevokeModelAPIKey(w, asAlice(jsonRequest(t, http.MethodDelete, "/models/gpt/api-keys/gpt-app", nil)), "gpt", "gpt-app")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	// Refused: the provisioned endpoint cannot be deleted, and the Model is unknown.
+	w = httptest.NewRecorder()
+	s.DeleteModelEndpoint(w, asAlice(jsonRequest(t, http.MethodDelete, "/model-endpoints/openai", nil)), "openai")
+	require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	w = httptest.NewRecorder()
+	s.DeleteModel(w, asAlice(jsonRequest(t, http.MethodDelete, "/models/missing", nil)), "missing")
+	require.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
+	w = httptest.NewRecorder()
+	s.DeleteModel(w, asAlice(jsonRequest(t, http.MethodDelete, "/models/gpt", nil)), "gpt")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	assert.Equal(t, [][]string{
+		{"CREATE", "partners", "model_endpoint", audit.OutcomeSucceeded, "alice"},
+		{"UPDATE", "partners", "model_endpoint", audit.OutcomeSucceeded, "alice"},
+		{"DELETE", "partners", "model_endpoint", audit.OutcomeSucceeded, "alice"},
+		{"CREATE", "gpt", "model", audit.OutcomeSucceeded, "alice"},
+		{"UPDATE", "gpt", "model", audit.OutcomeSucceeded, "alice"},
+		{"CREATE", "gpt-app", "api_key", audit.OutcomeSucceeded, "alice"},
+		{"REVOKE", "gpt-app", "api_key", audit.OutcomeSucceeded, "alice"},
+		{"DELETE", "gpt", "model", audit.OutcomeSucceeded, "alice"},
+	}, planAuditRows(t, auditPath))
 }

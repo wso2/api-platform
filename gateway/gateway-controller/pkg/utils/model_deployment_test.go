@@ -47,17 +47,20 @@ type modelServiceFixture struct {
 	hub    *mockLLMEventHub
 	logger *slog.Logger
 	models config.ModelsConfig
+	// writes fails the database writes a test names; it passes every other call on.
+	writes *modelWriteFailingDB
 }
 
 func newModelServiceFixture(t *testing.T) *modelServiceFixture {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	metrics.Init()
-	db, err := storage.NewStorage(storage.BackendConfig{
+	sqlite, err := storage.NewStorage(storage.BackendConfig{
 		Type: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "gw.db"), GatewayID: testGatewayID,
 	}, logger)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() { _ = sqlite.Close() })
+	db := &modelWriteFailingDB{Storage: sqlite, fail: map[string]error{}}
 
 	templates, err := NewLLMTemplateLoader(logger).LoadTemplatesFromDirectory("../../default-llm-provider-templates")
 	require.NoError(t, err)
@@ -89,7 +92,7 @@ func newModelServiceFixture(t *testing.T) *modelServiceFixture {
 		NewLoadedPolicyVersionResolver(defs), config.NewPolicyValidator(defs, nil))
 	mc := config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Provision: true, Context: config.DefaultModelsContext}}
 	svc.SetModelsConfig(mc)
-	return &modelServiceFixture{t: t, svc: svc, db: db, store: store, hub: hub, logger: logger, models: mc}
+	return &modelServiceFixture{t: t, svc: svc, db: db, store: store, hub: hub, logger: logger, models: mc, writes: db}
 }
 
 func (f *modelServiceFixture) params(body any) LLMDeploymentParams {
@@ -228,7 +231,7 @@ func TestModelService_CreateUpdateDelete(t *testing.T) {
 	list := f.svc.ListModels(api.ListModelsParams{ModelName: ptrTo("gpt-4o-latest")})
 	assert.Len(t, list, 1)
 
-	_, err = f.svc.DeleteModel("gpt", "", f.logger)
+	_, err = f.svc.DeleteModel("gpt", "", "", f.logger)
 	require.NoError(t, err)
 	_, err = f.svc.GetModelByHandle("gpt")
 	assert.True(t, storage.IsNotFoundError(err))
@@ -321,7 +324,7 @@ func TestModelService_ReferencedProviderCannotBeDeletedOrUndeployed(t *testing.T
 	assert.True(t, storage.IsConflictError(err))
 
 	// With the Model gone, the provider can be deleted.
-	_, err = f.svc.DeleteModel("gpt", "", f.logger)
+	_, err = f.svc.DeleteModel("gpt", "", "", f.logger)
 	require.NoError(t, err)
 	_, err = f.svc.DeleteLLMProvider("openai", "", "", f.logger)
 	require.NoError(t, err)
@@ -464,7 +467,7 @@ func TestModelEndpointService_CreateUpdateListDelete(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrModelEndpointValidation))
 
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.NoError(t, err)
 	_, err = f.svc.GetModelEndpointByHandle("partners")
 	assert.True(t, storage.IsNotFoundError(err))
@@ -541,14 +544,14 @@ func TestModelEndpointService_DefaultEndpointRules(t *testing.T) {
 	assert.Equal(t, "Renamed Endpoint", cfg.DisplayName)
 
 	// It cannot be deleted while provisioning is on.
-	_, err = f.svc.DeleteModelEndpoint("openai", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("openai", "", "", f.logger)
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err))
 	assert.Contains(t, err.Error(), "provisioned by the gateway")
 
 	// With provisioning off it is an ordinary endpoint.
 	f.svc.SetModelsConfig(config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Context: config.DefaultModelsContext}})
-	_, err = f.svc.DeleteModelEndpoint("openai", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("openai", "", "", f.logger)
 	require.NoError(t, err)
 	_, err = f.svc.CreateModelEndpoint(f.params(endpointBody("openai", "")))
 	require.NoError(t, err)
@@ -600,14 +603,14 @@ func TestModelEndpointService_DeleteRefusedWhileAModelNamesIt(t *testing.T) {
 	_, err = f.svc.CreateModel(f.params(body))
 	require.NoError(t, err)
 
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err))
 	assert.Contains(t, err.Error(), "gpt")
 
-	_, err = f.svc.DeleteModel("gpt", "", f.logger)
+	_, err = f.svc.DeleteModel("gpt", "", "", f.logger)
 	require.NoError(t, err)
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.NoError(t, err)
 }
 
@@ -783,7 +786,7 @@ func TestModelService_HandleOfADeletedEndpointMustBeRemoved(t *testing.T) {
 	_, err = f.svc.UpdateModel("gpt", f.params(body))
 	require.NoError(t, err)
 
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.NoError(t, err, "an undeployed Model does not hold its endpoints")
 
 	delete(spec, "deploymentState")

@@ -325,6 +325,10 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 		return
 	}
 
+	// Templates refreshed in this batch, so a template shared by several
+	// providers is fetched once.
+	refreshedTemplates := map[string]struct{}{}
+
 	// Process each deployment in the batch
 	for _, dep := range batch {
 		yamlData, ok := yamlMap[dep.DeploymentID]
@@ -347,6 +351,7 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 				)
 				continue
 			}
+			c.ensureLLMProviderTemplateFromYAML(yamlData, correlationID, refreshedTemplates)
 			_, err = c.apiUtilsService.CreateLLMProviderFromYAML(yamlData, dep.ArtifactID,
 				dep.DeploymentID, &deployedAt, correlationID, c.llmDeploymentService)
 
@@ -723,9 +728,9 @@ func (c *Client) processSyncDeletion(artifactID, kind, gatewayID string) {
 				return
 			}
 			if kind == models.KindModel {
-				_, err = c.llmDeploymentService.DeleteModel(cfg.Handle, correlationID, c.logger)
+				_, err = c.llmDeploymentService.DeleteModel(cfg.Handle, correlationID, "", c.logger)
 			} else {
-				_, err = c.llmDeploymentService.DeleteModelEndpoint(cfg.Handle, correlationID, c.logger)
+				_, err = c.llmDeploymentService.DeleteModelEndpoint(cfg.Handle, correlationID, "", c.logger)
 			}
 			if err != nil {
 				c.logger.Error("Failed to delete artifact during sync",
@@ -839,6 +844,9 @@ func (c *Client) pushGatewayArtifacts() {
 		if err != nil || cfg == nil {
 			c.logger.Warn("Failed to load full config for control plane push",
 				slog.String("artifact_id", meta.UUID), slog.Any("error", err))
+			continue
+		}
+		if isTemplateFromControlPlane(cfg) {
 			continue
 		}
 		full = append(full, cfg)

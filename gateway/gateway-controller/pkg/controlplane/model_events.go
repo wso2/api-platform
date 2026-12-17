@@ -75,7 +75,7 @@ var modelEventLane = modelLane{
 			c.llmDeploymentService)
 	},
 	delete: func(c *Client, handle, correlationID string) (*models.StoredConfig, error) {
-		return c.llmDeploymentService.DeleteModel(handle, correlationID, c.logger)
+		return c.llmDeploymentService.DeleteModel(handle, correlationID, "", c.logger)
 	},
 	classify: modelAckFailureCode,
 }
@@ -95,7 +95,7 @@ var modelEndpointEventLane = modelLane{
 			c.llmDeploymentService)
 	},
 	delete: func(c *Client, handle, correlationID string) (*models.StoredConfig, error) {
-		return c.llmDeploymentService.DeleteModelEndpoint(handle, correlationID, c.logger)
+		return c.llmDeploymentService.DeleteModelEndpoint(handle, correlationID, "", c.logger)
 	},
 }
 

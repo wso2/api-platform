@@ -1594,3 +1594,7 @@ func TestClient_handleSubscriptionUpdatedEvent_RestoresAndKeepsBillingIDs(t *tes
 	update(map[string]interface{}{})
 	assertBillingIDs("after an update without billing ids")
 }
+
+func (m *mockStorageForDeletion) DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID string) error {
+	return nil
+}
