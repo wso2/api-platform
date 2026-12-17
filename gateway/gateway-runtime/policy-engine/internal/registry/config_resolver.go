@@ -113,7 +113,6 @@ func (r *ConfigResolver) resolveValue(value interface{}, logResolveFailures bool
 			slog.Debug("Config reference resolved",
 				"reference", strValue,
 				"celExpression", celExpr,
-				"resolvedValue", resolved,
 				"phase", "runtime")
 
 			return resolved, nil
@@ -156,7 +155,6 @@ func (r *ConfigResolver) resolveValue(value interface{}, logResolveFailures bool
 		slog.Debug("Config reference in template resolved",
 			"placeholder", placeholder,
 			"celExpression", celExpr,
-			"resolvedValue", resolved,
 			"phase", "runtime")
 	}
 
@@ -166,8 +164,7 @@ func (r *ConfigResolver) resolveValue(value interface{}, logResolveFailures bool
 	}
 
 	slog.Debug("Template resolution complete",
-		"original", strValue,
-		"resolved", result,
+		"template", strValue,
 		"phase", "runtime")
 
 	return result, nil

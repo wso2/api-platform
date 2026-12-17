@@ -19,7 +19,10 @@
 package registry
 
 import (
+	"bytes"
+	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 
 	policyv1alpha "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
@@ -842,4 +845,51 @@ func TestConfigResolver_FallbackMarkers(t *testing.T) {
 			t.Fatalf("ResolveMap() expected error but got nil")
 		}
 	})
+}
+
+// TestConfigResolver_DebugLogsOmitResolvedValues checks that the debug lines of the resolver name
+// the references they resolve but never print the values they resolve to.
+func TestConfigResolver_DebugLogsOmitResolvedValues(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	resolver, err := NewConfigResolver(map[string]interface{}{
+		"backend": map[string]interface{}{
+			"first":  "first-4821",
+			"second": "second-4821",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewConfigResolver() unexpected error: %v", err)
+	}
+
+	single, err := resolver.ResolveValue("${config.backend.second}")
+	if err != nil || single != "second-4821" {
+		t.Fatalf("single reference: got %v, %v", single, err)
+	}
+	template, err := resolver.ResolveValue("redis://${config.backend.first}/${config.backend.second}")
+	if err != nil || template != "redis://first-4821/second-4821" {
+		t.Fatalf("template reference: got %v, %v", template, err)
+	}
+
+	out := buf.String()
+	for _, msg := range []string{
+		"Config reference resolved",
+		"Config reference in template resolved",
+		"Template resolution complete",
+	} {
+		if !strings.Contains(out, msg) {
+			t.Errorf("expected the debug line %q, got:\n%s", msg, out)
+		}
+	}
+	for _, value := range []string{"first-4821", "second-4821"} {
+		if strings.Contains(out, value) {
+			t.Errorf("debug log contains the resolved value %q:\n%s", value, out)
+		}
+	}
+	if !strings.Contains(out, "config.backend.second") {
+		t.Errorf("debug log is missing the reference:\n%s", out)
+	}
 }
