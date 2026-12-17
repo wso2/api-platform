@@ -603,7 +603,7 @@ export function SubscriptionPlansPage() {
                               sx={{ display: 'flex', justifyContent: 'center', width: ACTION_SLOT }}
                             >
                               {!plan.deprecated && (
-                                <Can do="DeleteSubscriptionPlan" denied="hide">
+                                <Can do="DeprecateSubscriptionPlan" denied="hide">
                                   <Tooltip title={intl.formatMessage(messages.deprecateHint)}>
                                     <IconButton
                                       aria-label={intl.formatMessage(messages.deprecateAction, {

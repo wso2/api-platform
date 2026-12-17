@@ -63,7 +63,7 @@ describe('subscription plan mutations and the meter list', () => {
   });
 
   it('reads the meters again after a plan is deprecated', async () => {
-    server.use(noContent('delete', '/subscription-plans/gold'));
+    server.use(noContent('post', '/subscription-plans/gold/deprecate'));
 
     const { result, queryClient, org } = renderApiHook(() => useDeprecateSubscriptionPlan());
     const meterList = cacheMeterList(queryClient, org);

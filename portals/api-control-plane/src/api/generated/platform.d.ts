@@ -3358,15 +3358,35 @@ export interface paths {
          *       subscriptions (`usage.nameLocked`);
          *     - the conditions and the expiry can't change while a publication offers the plan, or it has subscriptions
          *       (`usage.conditionsLocked`).
-         *     A change to a locked field gets `409` SUBSCRIPTION_PLAN_IN_USE, such as "The plan Gold is published or has subscriptions. To change its conditions or expiry, create a new plan." Attaching a plan to an API locks nothing. The description and status can always change. A deprecated plan can't change: `409` SUBSCRIPTION_PLAN_DEPRECATED. Leave `pricing` out: it is the only part of a plan that never changes once the plan is created, and a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED. Changing a plan isn't sent to gateways: a plan reaches a gateway with its subscriptions. A new name must differ from every other plan of the organization, deprecated ones included: `409` SUBSCRIPTION_PLAN_NAME_EXISTS.
+         *     A change to a locked field gets `409` SUBSCRIPTION_PLAN_IN_USE, such as "The plan Gold is published or has subscriptions. To change its conditions or expiry, create a new plan." Attaching a plan to an API locks nothing. The description and status can always change. A deprecated plan can't change: `409` SUBSCRIPTION_PLAN_DEPRECATED. Leave `pricing` out: it is the only part of a plan that never changes once the plan is created, and a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED. A changed plan is sent to the gateways that already hold it, those of APIs with subscriptions on it; other gateways get it with their first subscription. A new name must differ from every other plan of the organization, deprecated ones included: `409` SUBSCRIPTION_PLAN_NAME_EXISTS.
          */
         put: operations["UpdateSubscriptionPlan"];
         post?: never;
         /**
-         * Deprecate subscription plan
-         * @description Deprecates the plan: plans are never deleted, so the subscriptions on a plan keep working. A deprecated plan stays, read only, and is listed after the current ones; it can't be changed, attached to an API, offered in a publication or subscribed to again. The APIs and publications that already offer it keep it until it is removed from them. Deprecating a deprecated plan changes nothing.
+         * Delete subscription plan
+         * @description Deletes the plan, only while nothing offers or uses it: no REST API or MCP proxy offers it, no API Portal publication draft or publication offers it, and it has no subscriptions. Otherwise the answer is `409` SUBSCRIPTION_PLAN_IN_USE; deprecate such a plan instead (POST /subscription-plans/{subscriptionPlanId}/deprecate). The organization's gateways are told the plan is deleted.
          */
         delete: operations["DeleteSubscriptionPlan"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subscription-plans/{subscriptionPlanId}/deprecate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deprecate subscription plan
+         * @description Deprecates the plan, so the subscriptions on it keep working. A deprecated plan stays, read only, and is listed after the current ones; it can't be changed, attached to an API, offered in a publication or subscribed to again. The APIs and publications that already offer it keep it until it is removed from them. Gateways aren't told: they keep the plan for its subscriptions. Deprecating a deprecated plan changes nothing. A plan nothing uses can be deleted instead (DELETE /subscription-plans/{subscriptionPlanId}).
+         */
+        post: operations["DeprecateSubscriptionPlan"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -5928,11 +5948,11 @@ export interface components {
              * @example 100 requests per minute and 10,000 tool calls per day
              */
             description?: string;
-            /** @description What the plan allows, in order. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. Send either conditions or limits, not both. */
+            /** @description What the plan allows, always listed in one order: request-count, tool-call-count, token-count, then custom conditions by id, A to Z. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. Send either conditions or limits, not both. */
             conditions?: components["schemas"]["SubscriptionPlanCondition"][];
             /**
              * @deprecated
-             * @description Request limits, for clients that predate conditions; use conditions instead. Each limit is a window of the plan's request-count condition (only REQUEST_COUNT limits are accepted), and whether requests over the limit are blocked is taken from the first one.
+             * @description Request limits, for clients that predate conditions; use conditions instead. Each limit is a window of the plan's request-count condition (only REQUEST_COUNT limits are accepted), and whether requests over the limit are blocked is taken from the first one. As before conditions, only the first limit is validated: a later limit that is invalid, or repeats a window length already given, is skipped, and at most ten windows are kept. Send conditions to have every window validated.
              */
             limits?: components["schemas"]["SubscriptionPlanLimit"][];
             /**
@@ -5958,11 +5978,11 @@ export interface components {
              * @example 100 requests per minute and 10,000 tool calls per day
              */
             description?: string;
-            /** @description What the plan allows, in order. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. On update, an omitted conditions leaves them unchanged and [] removes them all. Send either conditions or limits, not both. A plan saved before conditions is returned with its request limit as a request-count condition. */
+            /** @description What the plan allows, always listed in one order: request-count, tool-call-count, token-count, then custom conditions by id, A to Z. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. On update, an omitted conditions leaves them unchanged and [] removes them all. Send either conditions or limits, not both. A plan saved before conditions is returned with its request limit as a request-count condition. */
             conditions?: components["schemas"]["SubscriptionPlanCondition"][];
             /**
              * @deprecated
-             * @description The windows of the plan's request-count condition, for clients that predate conditions; empty when the plan has none. On update, limits replace only the request-count condition and keep the plan's other conditions; [] removes it.
+             * @description The windows of the plan's request-count condition, for clients that predate conditions; empty when the plan has none. On update, limits replace only the request-count condition and keep the plan's other conditions; [] removes it. As on create, only the first limit is validated: a later limit that is invalid, or repeats a window length already given, is skipped, and at most ten windows are kept. Send conditions to have every window validated.
              */
             limits?: components["schemas"]["SubscriptionPlanLimit"][];
             /**
@@ -5998,7 +6018,7 @@ export interface components {
              * @example control-plane
              */
             readonly origin?: string;
-            /** @description Whether the plan is deprecated (DELETE /subscription-plans/{subscriptionPlanId}): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again. */
+            /** @description Whether the plan is deprecated (POST /subscription-plans/{subscriptionPlanId}/deprecate): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again. */
             readonly deprecated?: boolean;
             /**
              * Format: date-time
@@ -8279,6 +8299,7 @@ export interface components {
             /** @description Who made that most recent change. */
             readonly updatedBy?: string;
         };
+        /** @description The plans the listing offers. Each must be attached to the API (its `subscriptionPlans`) when the API lists any, and be active, not expired and not deprecated, unless the live listing offers it or, once the API is published on the portal, the draft already selects it. Otherwise the request gets 400. Publishing refuses a deprecated plan (409): it has to be cleared from the draft first. A plan detached from the API is removed from its drafts on every API Portal; a newly attached one is selected only in a draft for an API Portal the API isn't published to. */
         SubscriptionPlanIdList: string[];
         DocIdList: string[];
         /** @description A subscription plan or document selected by a publication, as it was when last saved or published. */
@@ -15848,12 +15869,39 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Subscription plan deprecated (no content) */
+            /** @description Subscription plan deleted (no content) */
             204: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    DeprecateSubscriptionPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                subscriptionPlanId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The deprecated subscription plan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionPlan"];
+                };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];

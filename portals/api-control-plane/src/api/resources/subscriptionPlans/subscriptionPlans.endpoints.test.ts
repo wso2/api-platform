@@ -121,11 +121,12 @@ describe('plan CRUD', () => {
     expect(requests.last()?.url.pathname).toBe('/api/v0.9/subscription-plans/gold');
   });
 
-  it('deprecates with a DELETE and resolves to nothing on 204', async () => {
-    server.use(noContent('delete', RESOURCE, { record: requests }));
+  it('deprecates with a POST to /deprecate and resolves to nothing on 204', async () => {
+    server.use(noContent('post', `${RESOURCE}/deprecate`, { record: requests }));
 
     await expect(deprecateSubscriptionPlan(PLAN_ID)).resolves.toBeUndefined();
-    expect(requests.last()?.method).toBe('DELETE');
+    expect(requests.last()?.method).toBe('POST');
+    expect(requests.last()?.url.pathname).toBe(`/api/v0.9${RESOURCE}/deprecate`);
   });
 
   it('percent-encodes the id', async () => {
@@ -144,7 +145,7 @@ describe('plan CRUD', () => {
 describe('failures', () => {
   it('surfaces the code of a refused deprecation', async () => {
     server.use(
-      failure('delete', RESOURCE, 404, 'SUBSCRIPTION_PLAN_NOT_FOUND', {
+      failure('post', `${RESOURCE}/deprecate`, 404, 'SUBSCRIPTION_PLAN_NOT_FOUND', {
         details: { id: PLAN_ID },
         message: 'The specified subscription plan could not be found.',
       }),

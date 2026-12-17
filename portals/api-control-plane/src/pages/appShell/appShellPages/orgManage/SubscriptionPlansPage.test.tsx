@@ -389,7 +389,7 @@ describe('SubscriptionPlansPage', () => {
           subscriptions: 4,
         },
       }),
-      noContent('delete', `${PLANS}/bronze`, { record: requests }),
+      noContent('post', `${PLANS}/bronze/deprecate`, { record: requests }),
     );
     const { user } = renderPage();
 
@@ -409,8 +409,8 @@ describe('SubscriptionPlansPage', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Deprecate' }));
 
     // Not `.last()`: a successful deprecation also invalidates the list, and that
-    // refetch's GET can land after the DELETE.
-    await waitFor(() => expect(requests.calls.some((call) => call.method === 'DELETE')).toBe(true));
+    // refetch's GET can land after the POST.
+    await waitFor(() => expect(requests.calls.some((call) => call.method === 'POST')).toBe(true));
     expect(await screen.findByText('Deprecated plan "Bronze".')).toBeInTheDocument();
     // Deprecating is allowed whatever uses the plan: the usage only fills in the message.
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -422,7 +422,7 @@ describe('SubscriptionPlansPage', () => {
       collection(PLANS, plans),
       // The deprecate dialog reads the plan's usage for its message.
       planRead(plans.find((plan) => plan.id === 'bronze')!),
-      failure('delete', `${PLANS}/bronze`, 404, 'SUBSCRIPTION_PLAN_NOT_FOUND', {
+      failure('post', `${PLANS}/bronze/deprecate`, 404, 'SUBSCRIPTION_PLAN_NOT_FOUND', {
         message,
         record: requests,
       }),
