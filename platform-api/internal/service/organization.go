@@ -214,6 +214,12 @@ func createsDefaultProject(cfg *config.Server) bool {
 // createsDefaultPlans reports whether new organizations get the default subscription plans, which they
 // do unless the configuration turns it off.
 func createsDefaultPlans(cfg *config.Server) bool {
+	return CreatesDefaultPlans(cfg)
+}
+
+// CreatesDefaultPlans reports whether new organizations get the default subscription plans, which they
+// do unless the configuration turns it off.
+func CreatesDefaultPlans(cfg *config.Server) bool {
 	return cfg == nil || cfg.Organizations.CreateDefaultSubscriptionPlans
 }
 

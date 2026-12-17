@@ -77,9 +77,15 @@ Feature: The subscription plans attached to an API are kept with their details, 
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:silver}"
     Then the JSON response field "usage.inUse" should be false
 
-    # Deleting a plan deprecates it: the API keeps offering it, marked DEPRECATED, and can still be saved
+    # An attached plan can't be deleted; deprecating it keeps it on the API, marked DEPRECATED, and the API can still be saved
     When I send a "DELETE" request to the control plane at "/subscription-plans/${CTX:gold}"
-    Then the response status code should be 204
+    Then the response status code should be 409
+    And the JSON response field "code" should be "SUBSCRIPTION_PLAN_IN_USE"
+    When I send a "POST" request to the control plane at "/subscription-plans/deprecate" with body:
+      """
+      {"id": "${CTX:gold}"}
+      """
+    Then the response status code should be 200
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:gold}"
     Then the response status code should be 200
     And the JSON response field "deprecated" should be true
