@@ -39,6 +39,13 @@ func Developer() Credentials {
 	return Credentials{Username: "developer", Password: "developer"}
 }
 
+// SecondDeveloper returns a second subscriber, for checks that one developer cannot reach
+// another's resources. The administrator can't stand in for that user: it manages every
+// subscription in the organization.
+func SecondDeveloper() Credentials {
+	return Credentials{Username: "developer2", Password: "developer2"}
+}
+
 // Publisher returns the suite publisher's credentials.
 func Publisher() Credentials {
 	return Credentials{Username: "publisher", Password: "publisher"}

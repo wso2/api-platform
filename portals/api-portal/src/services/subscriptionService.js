@@ -427,11 +427,6 @@ const updateSubscription = async (req, res) => {
         if (!existing) {
             return util.sendError(res, 404, 'Not Found', { errors: [{ message: 'Subscription not found' }] });
         }
-        // An administrator manages any subscription's status, plan and life, but its name is the
-        // owner's label for it, so only the owner renames it.
-        if (hasName && existing.created_by !== actorId) {
-            return util.sendError(res, 403, 'Forbidden', { errors: [{ message: 'Only the subscription\'s owner can rename it.' }] });
-        }
         // Stripe keeps charging a paid subscription regardless of its status here, and the gateway
         // reads an inactive paid subscription as unpaid; a paid one is stopped by unsubscribing.
         // It can still be renamed.
@@ -443,7 +438,7 @@ const updateSubscription = async (req, res) => {
         let sub;
         await db.withTransaction(async (t) => {
             const notFound = () => Object.assign(new Error('Subscription not found'), { status: 404 });
-            if (hasName && !(await subDao.updateName(orgId, subscriptionId, name, actorId, t))) throw notFound();
+            if (hasName && !(await subDao.updateName(orgId, subscriptionId, name, actorId, t, ownerId))) throw notFound();
             if (hasStatus && !(await subDao.updateStatus(orgId, subscriptionId, status, ownerId, t, actorId))) throw notFound();
             // The event carries the row as it stands after these writes, read in this transaction:
             // a copy from before it could hold a status or name another request has changed since.
@@ -454,7 +449,8 @@ const updateSubscription = async (req, res) => {
         });
         const onBehalfOfOwner = existing.created_by !== actorId;
         if (hasName) {
-            logUserAction('SUBSCRIPTION_RENAMED', req, { orgId, subscriptionId, resourceUuid: subscriptionId, resourceType: 'subscription' });
+            logUserAction('SUBSCRIPTION_RENAMED', req,
+                { orgId, subscriptionId, onBehalfOfOwner, resourceUuid: subscriptionId, resourceType: 'subscription' });
         }
         if (hasStatus) {
             logUserAction(status === constants.SUBSCRIPTION_STATUS.ACTIVE ? 'SUBSCRIPTION_RESUMED' : 'SUBSCRIPTION_SUSPENDED', req,

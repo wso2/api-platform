@@ -142,10 +142,20 @@ test('updateName sets the name of the caller\'s own subscription', async () => {
     assert.strictEqual(calls[1].params[0], null);
 });
 
+test('updateName with a null owner (an admin) renames any subscription in the organization, as the admin', async () => {
+    const { dao, calls } = loadDao();
+    assert.strictEqual(await dao.updateName('org-1', 'sub-1', 'Team A', 'admin-1', null, null), true);
+    assert.match(calls[0].sql,
+        /SET display_name = \?, updated_by = \?, updated_at = \? WHERE uuid = \? AND org_uuid = \? AND portal_id = \?$/);
+    assert.strictEqual(calls[0].params[1], 'admin-1');
+    assert.deepStrictEqual(calls[0].params.slice(3), ['sub-1', 'org-1', 'portal-1']);
+});
+
 test('updateName without a caller changes nothing', async () => {
     const { dao, calls } = loadDao();
     for (const caller of [undefined, null, '']) {
         assert.strictEqual(await dao.updateName('org-1', 'sub-1', 'Team A', caller, null), false);
+        assert.strictEqual(await dao.updateName('org-1', 'sub-1', 'Team A', caller, null, null), false);
     }
     assert.strictEqual(calls.length, 0);
 });

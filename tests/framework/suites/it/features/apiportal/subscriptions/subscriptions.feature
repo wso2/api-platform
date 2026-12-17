@@ -180,33 +180,56 @@ Feature: Developers subscribe to APIs through the API Portal REST API
     Then the response status code should be 404
     And the JSON response field "code" should be "RESOURCE_NOT_FOUND"
 
-    # Another user can neither see nor change a developer's subscription
+    # Another developer can neither see nor change a developer's subscription
     Given a REST API is created in the API Portal and stored as "apiId"
     Given a developer subscription for API "${CTX:apiId}" using plan "Gold" named "Mobile app" is created and stored as "subscriptionId"
     And I store the JSON response field "subscriptionToken" as "originalToken"
-    When I send an authenticated API Portal "GET" request to "/subscriptions?artifactId=${CTX:apiId}" as "admin"
+    When I send an authenticated API Portal "GET" request to "/subscriptions?artifactId=${CTX:apiId}" as "second developer"
     Then the response status code should be 200
     And the JSON response array "list" should not contain an item with "subscriptionId" equal to "${CTX:subscriptionId}"
-    When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:subscriptionId}" as "admin"
+    When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:subscriptionId}" as "second developer"
     Then the response status code should be 404
-    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:subscriptionId}" as "admin" with JSON values:
+    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:subscriptionId}" as "second developer" with JSON values:
       | status | INACTIVE |
     Then the response status code should be 404
-    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:subscriptionId}" as "admin" with JSON values:
+    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:subscriptionId}" as "second developer" with JSON values:
       | name | Taken over |
     Then the response status code should be 404
-    When I send an authenticated API Portal "POST" request to "/subscriptions/${CTX:subscriptionId}/change-plan" as "admin" with JSON values:
+    When I send an authenticated API Portal "POST" request to "/subscriptions/${CTX:subscriptionId}/change-plan" as "second developer" with JSON values:
       | planId | Silver |
     Then the response status code should be 404
-    When I send an authenticated API Portal "POST" request to "/subscriptions/${CTX:subscriptionId}/regenerate-token" as "admin"
+    When I send an authenticated API Portal "POST" request to "/subscriptions/${CTX:subscriptionId}/regenerate-token" as "second developer"
     Then the response status code should be 404
     And the response body should not contain "${CTX:originalToken}"
-    When I send an authenticated API Portal "DELETE" request to "/subscriptions/${CTX:subscriptionId}" as "admin"
+    When I send an authenticated API Portal "DELETE" request to "/subscriptions/${CTX:subscriptionId}" as "second developer"
     Then the response status code should be 404
     When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:subscriptionId}" as "developer"
     Then the response status code should be 200
     And the JSON response field "subscriptionPlanName" should be "Gold"
     And the JSON response field "name" should be "Mobile app"
+    And the JSON response field "status" should be "ACTIVE"
+    And the JSON response field "subscriptionToken" should be "${CTX:originalToken}"
+
+    # An administrator sees and renames any subscription in the organization, but never gets
+    # another user's token and cannot rotate it; the subscription stays the developer's
+    When I send an authenticated API Portal "GET" request to "/subscriptions?artifactId=${CTX:apiId}" as "admin"
+    Then the response status code should be 200
+    And the JSON response array "list" should contain an item with "subscriptionId" equal to "${CTX:subscriptionId}"
+    When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:subscriptionId}" as "admin"
+    Then the response status code should be 200
+    And the JSON response field "name" should be "Mobile app"
+    And the JSON response field "subscriptionToken" should be null
+    When I send an authenticated API Portal "PUT" request to "/subscriptions/${CTX:subscriptionId}" as "admin" with JSON values:
+      | name | Renamed by admin |
+    Then the response status code should be 200
+    And the JSON response field "name" should be "Renamed by admin"
+    And the JSON response field "subscriptionToken" should be null
+    When I send an authenticated API Portal "POST" request to "/subscriptions/${CTX:subscriptionId}/regenerate-token" as "admin"
+    Then the response status code should be 404
+    And the response body should not contain "${CTX:originalToken}"
+    When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:subscriptionId}" as "developer"
+    Then the response status code should be 200
+    And the JSON response field "name" should be "Renamed by admin"
     And the JSON response field "status" should be "ACTIVE"
     And the JSON response field "subscriptionToken" should be "${CTX:originalToken}"
 

@@ -381,7 +381,7 @@ curl -X PUT https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId} \
 
 ```
 
-Updates the subscription's status, its name, or both. `status` accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped by deleting it, but it can be renamed. `name` null removes the name. A status change, a name change, or both publish one `subscription.updated` webhook event with the current status and name. An administrator (see `dp:organization_subscription:manage`) can change the status of any subscription in the organization; only its owner can rename it.
+Updates the subscription's status, its name, or both. `status` accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped by deleting it, but it can be renamed. `name` null removes the name. A status change, a name change, or both publish one `subscription.updated` webhook event with the current status and name. An administrator (see `dp:organization_subscription:manage`) can change the status and name of any subscription in the organization.
 
 > Payload
 
@@ -443,16 +443,6 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 }
 ```
 
-> 403 Response
-
-```json
-{
-  "status": "error",
-  "code": "FORBIDDEN",
-  "message": "Forbidden"
-}
-```
-
 > 404 Response
 
 ```json
@@ -489,7 +479,6 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Subscription DTO.|[SubscriptionResponse](schemas.md#schemasubscriptionresponse)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Bad request. Validation and other bad-request errors are returned as a standard error object (field-level details, when present, are carried in its `errors` array); some legacy handlers return a message-only object.|Inline|
-|403|[Forbidden](https://tools.ietf.org/html/rfc7231#section-6.5.3)|Request is forbidden — because the caller lacks the required permission, because the current runtime mode disallows the operation (read-only mode), or because an organization was named that is not the single one this instance serves. In that last case an organization that does not exist is answered identically to one belonging to someone else, so the response cannot be used to discover what a shared database holds.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The request conflicts with an existing resource.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|

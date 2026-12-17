@@ -151,6 +151,8 @@ func adminEnvironment() map[string]string {
 	adminHash := passwordHash("APIP_CP_ADMIN_PASSWORD_HASH", admin.Password, "admin")
 	developer := actor.Developer()
 	developerHash := passwordHash("APIP_CP_DEVELOPER_PASSWORD_HASH", developer.Password, "developer")
+	secondDeveloper := actor.SecondDeveloper()
+	secondDeveloperHash := passwordHash("APIP_CP_DEVELOPER2_PASSWORD_HASH", secondDeveloper.Password, "second developer")
 	publisher := actor.Publisher()
 	publisherHash := passwordHash("APIP_CP_PUBLISHER_PASSWORD_HASH", publisher.Password, "publisher")
 	narrow := actor.Narrow()
@@ -164,6 +166,8 @@ func adminEnvironment() map[string]string {
 		"APIP_CP_ADMIN_PASSWORD_HASH":      adminHash,
 		"APIP_CP_DEVELOPER_USERNAME":       developer.Username,
 		"APIP_CP_DEVELOPER_PASSWORD_HASH":  developerHash,
+		"APIP_CP_DEVELOPER2_USERNAME":      secondDeveloper.Username,
+		"APIP_CP_DEVELOPER2_PASSWORD_HASH": secondDeveloperHash,
 		"APIP_CP_PUBLISHER_USERNAME":       publisher.Username,
 		"APIP_CP_PUBLISHER_PASSWORD_HASH":  publisherHash,
 		"APIP_CP_NARROW_USERNAME":          narrow.Username,

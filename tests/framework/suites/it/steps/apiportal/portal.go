@@ -3375,6 +3375,8 @@ func portalActor(role string) (actor.Credentials, error) {
 		return actor.Publisher(), nil
 	case "developer":
 		return actor.Developer(), nil
+	case "second developer":
+		return actor.SecondDeveloper(), nil
 	case "narrow":
 		return actor.Narrow(), nil
 	case "api-writer":

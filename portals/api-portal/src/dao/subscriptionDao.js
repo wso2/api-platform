@@ -263,18 +263,24 @@ async function updateStatus(orgId, subId, status, createdBy, transaction, update
 }
 
 /**
- * Sets or clears (null) the name of `updatedBy`'s own subscription. The token, plan and status are
- * unchanged. Resolves to false, changing nothing, when there is no such subscription or no
- * `updatedBy`: a rename is always made by the subscription's owner.
+ * Sets or clears (null) a subscription's name. The token, plan and status are unchanged. Only
+ * `createdBy`'s subscription is renamed (by default the one renaming it); a null `createdBy` (an
+ * admin) renames any in the organization. Resolves to false, changing nothing, when there is no such
+ * subscription or no `updatedBy`: a rename always records who made it.
  */
-async function updateName(orgId, subId, name, updatedBy, transaction) {
+async function updateName(orgId, subId, name, updatedBy, transaction, createdBy = updatedBy) {
     if (!supportsSubscriptionNames()) throw new SubscriptionNameUnsupportedError();
     if (!updatedBy) return false;
     const exec = transaction || db;
+    const where = ['uuid = ?', 'org_uuid = ?', 'portal_id = ?'];
+    const params = [subId, orgId, getPortalId()];
+    if (createdBy) {
+        where.push('created_by = ?');
+        params.push(createdBy);
+    }
     const { rowCount } = await exec.execute(
-        `UPDATE ${SUBSCRIPTIONS_TABLE} SET display_name = ?, updated_by = ?, updated_at = ?
-         WHERE uuid = ? AND org_uuid = ? AND portal_id = ? AND created_by = ?`,
-        [name || null, updatedBy, new Date(), subId, orgId, getPortalId(), updatedBy]
+        `UPDATE ${SUBSCRIPTIONS_TABLE} SET display_name = ?, updated_by = ?, updated_at = ? WHERE ${where.join(' AND ')}`,
+        [name || null, updatedBy, new Date(), ...params]
     );
     return rowCount > 0;
 }
