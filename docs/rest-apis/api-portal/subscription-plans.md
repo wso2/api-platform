@@ -163,7 +163,7 @@ Status Code **200**
 |»»»»» flatAmount|string¦null|false|none|The flat fee of the tier: a decimal amount with up to 12 digits before the point and up to 12 after it.|
 |»»» createdBy|string|false|read-only|Who created the plan, and with it the pricing.|
 |»»» createdAt|string(date-time)|false|read-only|none|
-|»» deprecated|boolean|false|none|Whether the plan is deprecated (`POST /subscription-plans/{planId}/deprecate`). A deprecated plan is kept, read-only, for its subscriptions and the APIs that offer it; it is not offered for new subscriptions.|
+|»» deprecated|boolean|false|none|Whether the plan is deprecated (`POST /subscription-plans/deprecate`). A deprecated plan is kept, read-only, for its subscriptions and the APIs that offer it; it is not offered for new subscriptions.|
 |»» deprecatedAt|string(date-time)|false|none|When the plan was deprecated; absent for a current plan.|
 |»» createdBy|string|false|none|Identity of the user who created this subscription plan, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses and list items.|
 |»» updatedBy|string|false|none|Identity of the user who last updated this subscription plan, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses only, omitted on list items.|
@@ -942,7 +942,7 @@ curl -X DELETE https://localhost:9543/api-portal/api/v0.9/subscription-plans/{pl
 
 ```
 
-Deletes a subscription plan by `planId`, only while nothing uses it: no API offers it and it has no subscriptions. Otherwise the plan is kept and the answer is `409` with code `PLAN_IN_USE`; deprecate such a plan instead (`POST /subscription-plans/{planId}/deprecate`). A deletion is reported with a `subscription_plan.deleted` webhook event. A request from the Platform API (shared key) is the undo of a failed publish and publishes nothing.
+Deletes a subscription plan by `planId`, only while nothing uses it: no API offers it and it has no subscriptions. Otherwise the plan is kept and the answer is `409` with code `PLAN_IN_USE`; deprecate such a plan instead (`POST /subscription-plans/deprecate`). A deletion is reported with a `subscription_plan.deleted` webhook event. A request from the Platform API (shared key) is the undo of a failed publish and publishes nothing.
 
 ### Authentication
 
@@ -1039,19 +1039,29 @@ Required scopes (the token must carry at least one of): `dp:subscription_plan:de
 
 <a id="opIddeprecateSubscriptionPlan"></a>
 
-`POST /subscription-plans/{planId}/deprecate`
+`POST /subscription-plans/deprecate`
 
 > Code samples
 
 ```shell
 
-curl -X POST https://localhost:9543/api-portal/api/v0.9/subscription-plans/{planId}/deprecate \
+curl -X POST https://localhost:9543/api-portal/api/v0.9/subscription-plans/deprecate \
   -H 'Authorization: Bearer {access_token}' \
-  -H 'Accept: application/json'
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  -d @payload.json
 
 ```
 
-Deprecates a subscription plan by `planId`. A deprecated plan is kept with its conditions, pricing, API offers and subscriptions, which keep working. It can't be edited (`409` with code `PLAN_DEPRECATED`), subscribed to, or added to an API that doesn't offer it yet, and it is listed after the current plans with `deprecated: true`. Deprecating a deprecated plan changes nothing. A deprecation is reported with a `subscription_plan.deprecated` webhook event. Returns `503` when the database has not been upgraded for deprecation yet.
+Deprecates the subscription plan named by `id` in the body: the `planId` that GET and DELETE `/subscription-plans/{planId}` take. A deprecated plan is kept with its conditions, pricing, API offers and subscriptions, which keep working. It can't be edited (`409` with code `PLAN_DEPRECATED`), subscribed to, or added to an API that doesn't offer it yet, and it is listed after the current plans with `deprecated: true`. Deprecating a deprecated plan changes nothing. A deprecation is reported with a `subscription_plan.deprecated` webhook event. Returns `503` when the database has not been upgraded for deprecation yet.
+
+> Payload
+
+```json
+{
+  "id": "gold"
+}
+```
 
 ### Authentication
 
@@ -1066,7 +1076,8 @@ Required scopes (the token must carry at least one of): `dp:subscription_plan:de
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|planId|path|string|true|The subscription plan's handle (unique per org).|
+|body|body|object|true|none|
+|» id|body|string|true|The plan's id, as in GET and DELETE `/subscription-plans/{planId}`.|
 
 > Example responses
 >

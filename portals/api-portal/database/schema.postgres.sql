@@ -234,7 +234,7 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(255) NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    -- Set when the plan is deprecated (DELETE /subscription-plans/{planId}). A deprecated plan is kept,
+    -- Set when the plan is deprecated (POST /subscription-plans/deprecate). A deprecated plan is kept,
     -- read-only, for its subscriptions, and is not offered for new ones. NULL: the plan is current.
     deprecated_at TIMESTAMPTZ,
     PRIMARY KEY (portal_id, uuid),
