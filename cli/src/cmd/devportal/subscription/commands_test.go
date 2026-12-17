@@ -239,7 +239,7 @@ func TestRunEditCommand_NothingToUpdate(t *testing.T) {
 
 	editSubscription = "sub-1"
 	editStatus = ""
-	editSubName = "  "
+	editSubName = ""
 	editClearSubName = false
 	editName = ""
 	editPlatform = ""
@@ -248,6 +248,42 @@ func TestRunEditCommand_NothingToUpdate(t *testing.T) {
 	err := runEditCommand()
 	if err == nil || !strings.Contains(err.Error(), "provide --status, --subscription-name or --clear-subscription-name") {
 		t.Fatalf("expected nothing-to-update validation error, got %v", err)
+	}
+}
+
+// A blank --subscription-name is refused before any request, on create and on edit, even with a
+// status to change.
+func TestRunCommands_RefuseABlankSubscriptionName(t *testing.T) {
+	testutil.WithTempHome(t)
+	writeSubscriptionConfig(t, "http://example.com")
+
+	createAPIID = "api-1"
+	createSubscriptionPlan = "gold"
+	createSubscriptionName = "   "
+	createName = ""
+	createPlatform = ""
+	createInsecure = false
+	if err := runCreateCommand(); err == nil || !strings.Contains(err.Error(), "--subscription-name cannot be blank") {
+		t.Fatalf("create: expected blank-name error, got %v", err)
+	}
+	// --subscription-name "" is given, though empty.
+	createSubscriptionName = ""
+	createNameGiven = true
+	t.Cleanup(func() { createNameGiven = false })
+	if err := runCreateCommand(); err == nil || !strings.Contains(err.Error(), "--subscription-name cannot be blank") {
+		t.Fatalf("create with an empty name: expected blank-name error, got %v", err)
+	}
+
+	editSubscription = "sub-1"
+	editStatus = "INACTIVE"
+	editSubName = "   "
+	editClearSubName = false
+	editName = ""
+	editPlatform = ""
+	editInsecure = false
+	err := runEditCommand()
+	if err == nil || !strings.Contains(err.Error(), "--subscription-name cannot be blank; to remove the name, use --clear-subscription-name") {
+		t.Fatalf("edit: expected blank-name error, got %v", err)
 	}
 }
 

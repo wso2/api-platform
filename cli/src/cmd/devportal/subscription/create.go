@@ -58,6 +58,7 @@ var createCmd = &cobra.Command{
 	Long:    "Creates a platform subscription in the selected DevPortal using request flags or a JSON request body from a file.",
 	Example: CreateCmdExample,
 	Run: func(cmd *cobra.Command, args []string) {
+		createNameGiven = cmd.Flags().Changed(utils.FlagSubscriptionName)
 		if err := runCreateCommand(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
@@ -104,6 +105,19 @@ func runCreateCommand() error {
 	return internaldevportal.PrintJSONResponse(resp)
 }
 
+// createNameGiven is whether --subscription-name was given on create, even as an empty string.
+var createNameGiven bool
+
+// subscriptionNameArg returns the trimmed --subscription-name. A name given (given is whether the
+// flag was set) but blank is refused, as the API Portal refuses it, rather than dropped.
+func subscriptionNameArg(raw string, given bool) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" && (given || raw != "") {
+		return "", fmt.Errorf("--%s cannot be blank", utils.FlagSubscriptionName)
+	}
+	return name, nil
+}
+
 func buildCreatePayload() ([]byte, error) {
 	apiID := strings.TrimSpace(createAPIID)
 	subscriptionPlan := strings.TrimSpace(createSubscriptionPlan)
@@ -118,7 +132,11 @@ func buildCreatePayload() ([]byte, error) {
 	if subscriptionPlan != "" {
 		payload["subscriptionPlanId"] = subscriptionPlan
 	}
-	if name := strings.TrimSpace(createSubscriptionName); name != "" {
+	name, err := subscriptionNameArg(createSubscriptionName, createNameGiven)
+	if err != nil {
+		return nil, err
+	}
+	if name != "" {
 		payload["name"] = name
 	}
 

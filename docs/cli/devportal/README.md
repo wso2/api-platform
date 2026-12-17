@@ -327,7 +327,7 @@ Expected payload shape (`subscriptionPlanId` is omitted when `--subscription-pla
 
 ### `ap devportal subscription edit`
 
-Updates a platform subscription's status, its name, or both. Give at least one of `--status`, `--subscription-name` or `--clear-subscription-name`; the last two cannot be used together. A paid subscription's status cannot be changed, but it can be renamed.
+Updates a platform subscription's status, its name, or both. Give at least one of `--status`, `--subscription-name` or `--clear-subscription-name`; the last two cannot be used together, and a blank `--subscription-name` is refused. A paid subscription's status cannot be changed, but it can be renamed.
 
 ```shell
 ap devportal subscription edit --sub-id <subscription-id> [--status <status>] [--subscription-name <name> | --clear-subscription-name] [--display-name <devportal-name>] [--platform <platform>] [--insecure]

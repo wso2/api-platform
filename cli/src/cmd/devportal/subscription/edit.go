@@ -63,6 +63,7 @@ var editCmd = &cobra.Command{
 	Long:    "Updates a platform subscription's status, its name, or both in the selected DevPortal.",
 	Example: EditCmdExample,
 	Run: func(cmd *cobra.Command, args []string) {
+		editNameGiven = cmd.Flags().Changed(utils.FlagSubscriptionName)
 		if err := runEditCommand(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
@@ -116,9 +117,15 @@ func runEditCommand() error {
 	return internaldevportal.PrintJSONResponse(resp)
 }
 
+// editNameGiven is whether --subscription-name was given on edit, even as an empty string.
+var editNameGiven bool
+
 func buildEditPayload() ([]byte, error) {
 	status := strings.TrimSpace(editStatus)
-	name := strings.TrimSpace(editSubName)
+	name, err := subscriptionNameArg(editSubName, editNameGiven)
+	if err != nil {
+		return nil, fmt.Errorf("%w; to remove the name, use --%s", err, utils.FlagClearSubscriptionName)
+	}
 
 	if name != "" && editClearSubName {
 		return nil, fmt.Errorf("--%s and --%s cannot be used together", utils.FlagSubscriptionName, utils.FlagClearSubscriptionName)
