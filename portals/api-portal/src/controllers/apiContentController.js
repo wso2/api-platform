@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 /* eslint-disable no-undef */
 const { renderTemplate, renderTemplateFromAPI, isAiDisabledForPortal } = require('../utils/util');
 const { config } = require('../config/configLoader');
@@ -96,6 +97,8 @@ const loadAPIs = async (req, res, next) => {
             for (const metaData of metaDataList) {
                 const listedApiId = metaData.subscriptionPlans?.length ? await apiDao.getId(orgId, metaData.id) : null;
                 metaData.subscriptionPlanDetails = await util.appendSubscriptionPlanDetails(orgId, metaData.subscriptionPlans, listedApiId);
+                // Subscriptions name the API by its uuid; the card is keyed by handle.
+                metaData.listedApiId = listedApiId;
             }
 
             // Load subscriptions for APIs with subscription plans (single call for all)
@@ -107,7 +110,7 @@ const loadAPIs = async (req, res, next) => {
                     for (const metaData of metaDataList) {
                         const hasPlans = (metaData.subscriptionPlans || []).length > 0;
                         if (hasPlans) {
-                            metaData.hasSubscription = subscribedApiIds.has(metaData.id);
+                            metaData.hasSubscription = subscribedApiIds.has(metaData.listedApiId || metaData.id);
                         }
                     }
                 } catch (err) {
@@ -251,7 +254,33 @@ const loadAPIContent = async (req, res, next) => {
                 apiId: apiId,
             });
             
-            let subscriptionPlans = await util.appendSubscriptionPlanDetails(orgId, metaData.subscriptionPlans, apiId);
+            // Load subscriptions for APIs with subscription plans
+            let subscriptions = [];
+            // A subscription is shown through its plan's card: one the API offers, deprecated or not, or one the
+            // API no longer offers (appendSubscriptionPlanDetails adds it), so it is read even when none is offered.
+            if (req.user) {
+                try {
+                    const createdBy = req.user && util.resolveActor(req);
+                    const localSubs = await subDao.list(orgId, { apiId: apiId, createdBy });
+                    subscriptions = (localSubs || []).map(sub => ({
+                        subscriptionId: sub.uuid,
+                        // policyName (raw POLICY_NAME) is what isCurrentPlan compares against in the template.
+                        // subscriptionPlanName keeps the human-readable label (DISPLAY_NAME when set).
+                        policyName: sub.subscription_plan?.handle || '',
+                        subscriptionPlanName: sub.subscription_plan?.display_name || '',
+                        status: sub.status,
+                        subscriptionToken: sub.token,
+                        maskedToken: sub.token ? sub.token.slice(0, 4) + '****' + sub.token.slice(-4) : '',
+                        customerName: null
+                    }));
+                } catch (err) {
+                    logger.warn('Failed to load subscriptions', {
+                        error: err.message, orgId, apiId
+                    });
+                }
+            }
+            let subscriptionPlans = await util.appendSubscriptionPlanDetails(orgId, metaData.subscriptionPlans, apiId,
+                subscriptions.map((sub) => sub.policyName));
             //check whether api content exists
             let loadDefault = false
             let apiDetails = "";
@@ -333,30 +362,6 @@ const loadAPIContent = async (req, res, next) => {
                             });
                         }
                     }
-                }
-            }
-            // Load subscriptions for APIs with subscription plans
-            let subscriptions = [];
-            const hasPlans = (subscriptionPlans || []).length > 0;
-            if (req.user && hasPlans) {
-                try {
-                    const createdBy = req.user && util.resolveActor(req);
-                    const localSubs = await subDao.list(orgId, { apiId: apiId, createdBy });
-                    subscriptions = (localSubs || []).map(sub => ({
-                        subscriptionId: sub.uuid,
-                        // policyName (raw POLICY_NAME) is what isCurrentPlan compares against in the template.
-                        // subscriptionPlanName keeps the human-readable label (DISPLAY_NAME when set).
-                        policyName: sub.subscription_plan?.handle || '',
-                        subscriptionPlanName: sub.subscription_plan?.display_name || '',
-                        status: sub.status,
-                        subscriptionToken: sub.token,
-                        maskedToken: sub.token ? sub.token.slice(0, 4) + '****' + sub.token.slice(-4) : '',
-                        customerName: null
-                    }));
-                } catch (err) {
-                    logger.warn('Failed to load subscriptions', {
-                        error: err.message, orgId, apiId
-                    });
                 }
             }
             let profile = null;
@@ -1549,11 +1554,9 @@ const loadDocumentMd = async (req, res) => {
             return res.status(404).send('# Not Found\n\nThis resource is not available for agents.');
         }
 
-        // Agents are not served on the API and MCP pages.
-        const apiId = await apiDao.getIdExcludingType(orgId, apiHandle, constants.API_TYPE.AGENT);
-        if (!apiId) {
-            return res.status(404).send('# Not Found\n\nDocument not found.');
-        }
+        // View-scoped like the raw specification route: a document must not be readable
+        // through a view that doesn't include its API, nor for an unpublished API. Agents never resolve here.
+        const apiId = await util.resolveApiIdInView(orgId, apiHandle, viewName);
         const docMetaData = await loadAPIMetaData(req, orgId, apiId);
         if (docMetaData?.agentVisibility === 'HIDDEN') {
             return res.status(404).send('# Not Found\n\nThis API is not available for agents.');

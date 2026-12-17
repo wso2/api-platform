@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 const fs = require('fs');
 const path = require('path');
 const logger = require('../config/logger');
@@ -25,6 +26,7 @@ const viewDao = require('../dao/viewDao');
 const orgContext = require('../utils/orgContext');
 const labelDao = require('../dao/labelDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
+const planConditions = require('../utils/subscriptionPlanConditions');
 const whDao = require('../dao/webhookSubscriberDao');
 const meterDao = require('../dao/meterDao');
 const billingConfigurationService = require('../services/billing/billingConfigurationService');
@@ -40,7 +42,7 @@ const kmConfigDao = require('../dao/keyManagerConfigurationDao');
 require('../keymanagers/drivers'); // built-in drivers self-register on require
 const { registeredTypeOptions } = require('../keymanagers/core/registry');
 const { KeyManagerDTO } = require('../dto/keyManagerDto');
-const { VALID_EVENT_TYPES } = require('../services/webhooks/eventPublisher');
+const { VALID_EVENT_TYPES, HIDDEN_EVENT_TYPES } = require('../services/webhooks/eventPublisher');
 const { groupWebhookEventTypes } = require('../utils/webhookEventGroups');
 const apiWorkflowService = require('../services/apiWorkflowService');
 const apiMetadataService = require('../services/apiMetadataService');
@@ -56,6 +58,16 @@ const constants = require('../utils/constants');
 // almost all settings data is keyed by org. The two genuinely view-scoped panels
 // (LLM Instructions, API Workflows) render for an initial view (default, or the
 // first view) and switch client-side via the in-page view selector.
+// The plans table shows a plan's first two chips (one per limit window); a "+N" chip lists the rest
+// on hover, as the Management Portal does. Each chip carries its hover text, so a narrow table can move
+// a chip that does not fit into "+N" (settings-plans.js).
+const MAX_CHIPS = 2;
+const chipTip = (c) => ({ title: c.custom ? `${c.label} · ${c.first}` : c.label, details: c.details.join(', ') });
+const visibleChips = (chips) => ({
+    conditionChips: chips.slice(0, MAX_CHIPS).map(c => ({ ...c, tip: chipTip(c) })),
+    moreConditions: chips.slice(MAX_CHIPS).map(chipTip),
+});
+
 const loadSettingsPage = async (req, res) => {
 
     let orgId;
@@ -198,7 +210,7 @@ const loadSettingsPage = async (req, res) => {
         try {
             const plansRaw = await subscriptionPlanDao.list(orgId);
             const metersByHandle = new Map((await meterDao.list(orgId)).map(m => [m.handle, m]));
-            // A plan an API offers, or that has subscriptions, can't be deleted: the delete dialog says it is in use.
+            // How many APIs offer each plan and how many subscriptions it has, which the deprecate dialog says.
             const apiCounts = new Map();
             for (const api of allAPIs) {
                 for (const plan of api.subscription_plans || []) {
@@ -212,6 +224,8 @@ const loadSettingsPage = async (req, res) => {
                 planId: p.handle,
                 planName: p.handle,
                 displayName: p.display_name,
+                // Listed after the current plans (subscriptionPlanDao.list), read-only, and not offered to APIs.
+                deprecated: subscriptionPlanDao.isDeprecated(p),
                 description: p.description || '',
                 refId: p.ref_id || '',
                 limits: (p.limits || []).map(l => ({
@@ -220,8 +234,13 @@ const loadSettingsPage = async (req, res) => {
                     timeAmount: l.time_amount,
                     limitCount: Number(l.limit_count),
                 })),
+                conditions: p.conditions || [],
                 pricing: p.pricing ? new PlanPricingDTO(p.pricing) : null,
-            })).map(p => ({ ...p, pricingText: pricingSummary(p.pricing, metersByHandle) }));
+            })).map(p => ({
+                ...p,
+                ...visibleChips(planConditions.conditionChips(p.conditions)),
+                pricingText: pricingSummary(p.pricing, metersByHandle),
+            }));
         } catch (err) {
             logger.warn('Failed to load subscription plans for settings page', { error: err.message });
         }
@@ -283,8 +302,9 @@ const loadSettingsPage = async (req, res) => {
         templateContent.webhookSubscribers = webhookSubscribers;
         // Grouped by event-type prefix so the picker renders as categories rather than a
         // flat list of 12 checkboxes. Derived from VALID_EVENT_TYPES, so a new event type
-        // shows up without editing the template.
-        templateContent.webhookEventGroups = groupWebhookEventTypes(VALID_EVENT_TYPES);
+        // shows up without editing the template. Hidden types aren't offered.
+        templateContent.webhookEventGroups = groupWebhookEventTypes(
+            [...VALID_EVENT_TYPES].filter((type) => !HIDDEN_EVENT_TYPES.has(type)));
 
         // Both sources, through the one resolver — the same list GET /key-managers
         // returns. Reading kmDao directly here would show only the stored rows, so a

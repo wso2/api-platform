@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -295,6 +296,71 @@ func TestPushGatewayArtifacts(t *testing.T) {
 	}
 	if got["cp-artifact-1"] {
 		t.Errorf("CP-origin artifact was pushed but should be skipped: %v", pushedID)
+	}
+}
+
+// A gateway-created Model and model endpoint, the provisioned default endpoint
+// included, are pushed with the rest, each after the kinds it names: the endpoint
+// before the Model that serves on it.
+func TestPushGatewayArtifacts_IncludesModelKinds(t *testing.T) {
+	client := createTestClient(t)
+
+	var (
+		mu       sync.Mutex
+		pushedID []string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dpids := decodePushedArtifactDPIDs(t, r)
+		mu.Lock()
+		pushedID = append(pushedID, dpids...)
+		mu.Unlock()
+		writeImportArtifactsResponse(w, dpids)
+	}))
+	defer server.Close()
+	client.apiUtilsService.SetBaseURL(server.URL)
+
+	restAPI := map[string]any{
+		"apiVersion": "gateway.api-platform.wso2.com/v1alpha1",
+		"kind":       models.KindRestApi,
+		"metadata": map[string]any{
+			"name":        "weather-api",
+			"annotations": map[string]any{commonconstants.AnnotationProjectID: "default"},
+		},
+		"spec": map[string]any{"context": "/weather"},
+	}
+	seed := func(cfg *models.StoredConfig) {
+		t.Helper()
+		if err := client.db.SaveConfig(cfg); err != nil {
+			t.Fatalf("seed %s: %v", cfg.UUID, err)
+		}
+	}
+	seed(&models.StoredConfig{UUID: "gw-rest", Kind: models.KindRestApi, Handle: "weather-api", DisplayName: "Weather",
+		Version: "v1.0", Origin: models.OriginGatewayAPI, CPSyncStatus: models.CPSyncStatusPending,
+		DesiredState: models.StateDeployed, Configuration: restAPI, SourceConfiguration: restAPI})
+	endpoint := api.ModelEndpointConfiguration{
+		ApiVersion: api.ModelEndpointConfigurationApiVersionGatewayApiPlatformWso2Comv1,
+		Kind:       api.ModelEndpointConfigurationKindModelEndpoint,
+		Metadata:   api.Metadata{Name: "openai"},
+		Spec:       api.ModelEndpointConfigData{DisplayName: "OpenAI Model Endpoint", Version: "v1.0"},
+	}
+	seed(&models.StoredConfig{UUID: models.ModelEndpointUUID("openai"), Kind: models.KindModelEndpoint, Handle: "openai",
+		DisplayName: "OpenAI Model Endpoint", Version: "v1.0", Origin: models.OriginGatewayAPI,
+		DesiredState: models.StateDeployed, Configuration: endpoint, SourceConfiguration: endpoint})
+	model := api.ModelConfiguration{
+		ApiVersion: "gateway.api-platform.wso2.com/v1", Kind: "Model", Metadata: api.Metadata{Name: "gpt"},
+		Spec: api.ModelConfigData{DisplayName: "GPT", Version: "v1.0", ModelName: "gpt-4o", Endpoints: []string{"openai"}},
+	}
+	seed(&models.StoredConfig{UUID: "gw-model", Kind: models.KindModel, Handle: "gpt", DisplayName: "GPT",
+		Version: "v1.0", Origin: models.OriginGatewayAPI, DesiredState: models.StateDeployed,
+		Configuration: model, SourceConfiguration: model})
+
+	client.pushGatewayArtifacts()
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{models.ModelEndpointUUID("openai"), "gw-model", "gw-rest"}
+	if strings.Join(pushedID, ",") != strings.Join(want, ",") {
+		t.Fatalf("pushed %v, want %v", pushedID, want)
 	}
 }
 

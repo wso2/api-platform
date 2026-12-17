@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 'use strict';
 
 const crypto = require('crypto');
@@ -31,9 +32,9 @@ const TAGS_TABLE = 'tags';
 const API_LABEL_MAPPINGS_TABLE = 'api_label_mappings';
 const API_TAG_MAPPINGS_TABLE = 'api_tag_mappings';
 const SUBSCRIPTION_PLANS_TABLE = 'subscription_plans';
-const SUBSCRIPTION_PLAN_LIMITS_TABLE = 'subscription_plan_limits';
 const API_SUBSCRIPTION_PLAN_MAPPINGS_TABLE = 'api_subscription_plan_mappings';
 const VIEW_LABEL_MAPPINGS_TABLE = 'view_label_mappings';
+const VIEWS_TABLE = 'views';
 
 const PUBLISHED_STATUSES = [constants.API_STATUS.PUBLISHED, constants.API_STATUS.DEPRECATED];
 const STATUS_PLACEHOLDERS = PUBLISHED_STATUSES.map(() => '?').join(', ');
@@ -145,7 +146,7 @@ const SEARCH_APIS_POSTGRES_SQL = `
  *   api_contents       — content rows of type IMAGES
  *   labels             — [{handle}]
  *   tags               — [{name}]
- *   subscription_plans — plan rows with `.limits` attached
+ *   subscription_plans — plan rows with `.conditions` and `.limits` attached
  */
 async function attachAssociations(apiRows, t) {
     const exec = t || db;
@@ -181,19 +182,7 @@ async function attachAssociations(apiRows, t) {
          WHERE m.api_uuid IN (${placeholders}) AND m.portal_id = ?`,
         [...apiIds, getPortalId()]
     );
-    const planIds = [...new Set(planMappingRows.map((p) => p.uuid))];
-    let limitsByPlan = new Map();
-    if (planIds.length > 0) {
-        const planPlaceholders = planIds.map(() => '?').join(', ');
-        const limitRows = await exec.query(
-            `SELECT * FROM ${SUBSCRIPTION_PLAN_LIMITS_TABLE} WHERE plan_uuid IN (${planPlaceholders})`,
-            planIds
-        );
-        limitsByPlan = groupBy(limitRows, 'plan_uuid');
-    }
-    for (const plan of planMappingRows) {
-        plan.limits = limitsByPlan.get(plan.uuid) || [];
-    }
+    await require('./subscriptionPlanDao').attachConditions(planMappingRows, t);
     const plansByApi = groupBy(planMappingRows, 'mapping_api_uuid');
 
     for (const api of apiRows) {
@@ -483,6 +472,39 @@ const getIdInView = async (orgId, apiHandle, viewName, { type, excludeType } = {
     return api?.uuid;
 };
 
+/**
+ * getIdInView for a caller who names no view: resolves the handle only if the artifact
+ * is published or deprecated and carries a label of at least one of the organization's
+ * views. The anonymous image route uses it. An API's icon is public because the public
+ * listing and landing pages show it, and those pages show only what is in a view
+ * (getIdInView above), so an API in no view (`labels: []`) is on no public page and its
+ * files are not public either: this answers undefined for it, which the route turns
+ * into the same 404 an unknown handle gets.
+ */
+const getIdInAnyView = async (orgId, apiHandle, { type, excludeType } = {}, t) => {
+    const exec = t || db;
+    const conditions = ['handle = ?', 'org_uuid = ?', 'portal_id = ?', `status IN (${STATUS_PLACEHOLDERS})`];
+    const params = [apiHandle, orgId, getPortalId(), ...PUBLISHED_STATUSES];
+    if (type) { conditions.push('type = ?'); params.push(type); }
+    appendTypeFilter(conditions, params, { exclude: excludeType });
+    conditions.push(
+        `EXISTS (SELECT 1 FROM ${API_LABEL_MAPPINGS_TABLE} alm
+                 JOIN ${VIEW_LABEL_MAPPINGS_TABLE} vlm
+                   ON vlm.label_uuid = alm.label_uuid AND vlm.portal_id = alm.portal_id
+                 JOIN ${VIEWS_TABLE} v
+                   ON v.uuid = vlm.view_uuid AND v.portal_id = vlm.portal_id
+                 WHERE alm.api_uuid = ${API_METADATA_TABLE}.uuid
+                 AND v.org_uuid = ? AND v.portal_id = ?)`
+    );
+    params.push(orgId, getPortalId());
+
+    const api = await exec.queryOne(
+        `SELECT uuid FROM ${API_METADATA_TABLE} WHERE ${conditions.join(' AND ')}`,
+        params
+    );
+    return api?.uuid;
+};
+
 // Same as getId, but also constrains the match to a specific `type` (e.g. 'MCP') in a
 // single query — used by resource families that only manage one API type.
 const getIdByType = async (orgId, apiHandle, type) => {
@@ -568,6 +590,7 @@ module.exports = {
     searchFallback,
     getId,
     getIdInView,
+    getIdInAnyView,
     getIdByType,
     getIdExcludingType,
     getHandle,

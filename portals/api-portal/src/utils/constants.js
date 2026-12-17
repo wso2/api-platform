@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 const path = require('node:path');
 
 // Hardcoded URL prefix the whole portal mounts itself under (see ROUTE.BASE_PATH).
@@ -339,36 +340,44 @@ module.exports = {
         WEB: 'web',
         DOCS: 'docs',
     },
+    // Created for each new organization when auto_create_subscription_plans is on. A plan with no
+    // conditions is unlimited.
     DEFAULT_SUBSCRIPTION_PLANS: [
         {
             "handle": "Bronze",
             "displayName": "Bronze",
             "description": "Allows 1000 requests per minute",
-            "limits": [{ "limitType": "REQUEST_COUNT", "timeUnit": "MINUTE", "timeAmount": 1, "limitCount": 1000 }],
+            "conditions": [
+                { "id": "requests", "type": "request-count", "params": { "limits": [{ "count": 1000, "timeAmount": 1, "timeUnit": "MINUTE" }], "onExceed": "reject" } },
+            ],
         },
         {
             "handle": "Silver",
             "displayName": "Silver",
             "description": "Allows 2000 requests per minute",
-            "limits": [{ "limitType": "REQUEST_COUNT", "timeUnit": "MINUTE", "timeAmount": 1, "limitCount": 2000 }],
+            "conditions": [
+                { "id": "requests", "type": "request-count", "params": { "limits": [{ "count": 2000, "timeAmount": 1, "timeUnit": "MINUTE" }], "onExceed": "reject" } },
+            ],
         },
         {
             "handle": "Gold",
             "displayName": "Gold",
             "description": "Allows 5000 requests per minute",
-            "limits": [{ "limitType": "REQUEST_COUNT", "timeUnit": "MINUTE", "timeAmount": 1, "limitCount": 5000 }],
+            "conditions": [
+                { "id": "requests", "type": "request-count", "params": { "limits": [{ "count": 5000, "timeAmount": 1, "timeUnit": "MINUTE" }], "onExceed": "reject" } },
+            ],
         },
         {
             "handle": "Unlimited",
             "displayName": "Unlimited",
             "description": "Allows unlimited requests",
-            "limits": [{ "limitType": "REQUEST_COUNT", "timeUnit": null, "timeAmount": 1, "limitCount": -1 }],
+            "conditions": [],
         },
         {
             "handle": "AsyncUnlimited",
             "displayName": "AsyncUnlimited",
             "description": "Allows unlimited requests for Async APIs",
-            "limits": [{ "limitType": "EVENT_COUNT", "timeUnit": null, "timeAmount": 1, "limitCount": -1 }],
+            "conditions": [],
         }
     ],
     ERROR_MESSAGE: {
@@ -442,7 +451,6 @@ module.exports = {
         ERR_SUB_EXIST: "ERR_SUB_EXIST",
         ERR_KEY_EXIST: "ERR_KEY_EXIST",
         ERR_BILLING_CATALOG: "ERR_BILLING_CATALOG",
-        ERR_PLAN_SUB_EXIST: "ERR_PLAN_SUB_EXIST",
         ERR_WORKFLOW_EXIST: "ERR_WORKFLOW_EXIST",
         UNAUTHORIZED_ORG: "You are not authorized to access this organization",
         UNAUTHORIZED_API: "You are not authorized to access this API",

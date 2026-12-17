@@ -20,17 +20,13 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
 	"os"
 	"runtime"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -39,6 +35,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/adminserver"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health/dbcheck"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
 )
@@ -64,11 +61,6 @@ var (
 	// still waiting for the database.
 	errStartupInterrupted = errors.New("shutdown signal received during startup")
 )
-
-// errDatabaseUnreachable is the reason reported when the database answers a ping with an
-// error. Health answers are served without authentication, so the driver error itself,
-// which can name hosts, users or DSN fragments, is kept only as the wrapped cause.
-var errDatabaseUnreachable = health.Reason("database unreachable")
 
 // errStarting is the startup check's reason until every server has started.
 var errStarting = health.Reason("starting")
@@ -117,219 +109,6 @@ func (g *startupGate) markStopping() {
 	}
 }
 
-// databasePool is the part of the database pool the health check needs.
-type databasePool interface {
-	PingContext(ctx context.Context) error
-	Stats() sql.DBStats
-}
-
-// errPoolExhausted is the warning reported when the connection pool has stayed saturated
-// for longer than the configured limit. It is a warning, not a failure: a full pool on a
-// healthy database is load, and taking busy controllers out of service would only push
-// that load onto the others.
-var errPoolExhausted = health.Warning("database connection pool exhausted")
-
-// databaseCheck is the health check of the controller's storage database. It decides
-// from the outcomes of the controller's own database operations, recorded in window by
-// every pool, so it adds no database calls while traffic flows:
-//
-//  1. With at least min_attempts operations in the window, the database is down when
-//     the share of connection failures reaches failure_ratio.
-//  2. With fewer operations than that, the check pings the database once per
-//     idle_period, bounded by check_timeout, and the ping decides. It pings even while
-//     the controller uses the database, since traffic too thin for rule 1 cannot show
-//     an outage or a recovery, and a decision left standing would never expire.
-//  3. Between those pings the last decided state stands; with none yet, the check pings.
-//
-// A database that is up carries a pool-exhaustion warning, without being reported down,
-// once the main pool has stayed saturated, with callers waiting for a connection, for
-// pool_wait_limit.
-type databaseCheck struct {
-	pool     databasePool
-	window   *observe.Window
-	settings config.HealthDatabaseConfig
-	now      func() time.Time
-	// timeoutReason is reported when the deciding failure was a timeout.
-	timeoutReason health.Reason
-	// pinging is set while an own ping is in flight. A driver that ignores its context
-	// could otherwise leave one ping per evaluation stuck on the database, so probes
-	// against a hung database would pile up pooled connections; while an earlier ping is
-	// still running, the check reports a timeout without starting another.
-	pinging atomic.Bool
-
-	mu sync.Mutex
-	// decided is the outcome of the last decision; hasDecided is false until one is made.
-	decided    error
-	hasDecided bool
-	// lastPing is when the check last started a ping of its own.
-	lastPing time.Time
-	// lastPingErr is the error of the check's latest own ping, nil when it succeeded.
-	// The health answer never carries it; the startup wait logs it.
-	lastPingErr error
-	// saturatedSince is when the pool became saturated; zero while it is not.
-	saturatedSince time.Time
-	// waitCount is the pool's WaitCount at the previous evaluation, the baseline for
-	// telling whether callers have waited since; hasWaitCount is false until it is set.
-	waitCount    int64
-	hasWaitCount bool
-}
-
-// newDatabaseCheck returns the database health check for pool, deciding from window
-// with settings. now supplies the current time.
-func newDatabaseCheck(pool databasePool, window *observe.Window, settings config.HealthDatabaseConfig,
-	now func() time.Time) health.CheckFunc {
-	return buildDatabaseCheck(pool, window, settings, now).check
-}
-
-// buildDatabaseCheck returns the database check itself, for callers that also need to
-// make it decide afresh.
-func buildDatabaseCheck(pool databasePool, window *observe.Window, settings config.HealthDatabaseConfig,
-	now func() time.Time) *databaseCheck {
-	c := &databaseCheck{
-		pool:          pool,
-		window:        window,
-		settings:      settings,
-		now:           now,
-		timeoutReason: health.Reason(fmt.Sprintf("timed out after %s", settings.CheckTimeout)),
-	}
-	return c
-}
-
-// forget drops the last decided state, so the next evaluation pings the database
-// instead of repeating it.
-func (c *databaseCheck) forget() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.decided, c.hasDecided = nil, false
-}
-
-func (c *databaseCheck) check(ctx context.Context) error {
-	err := c.decide(ctx)
-	if c.poolExhausted() && err == nil {
-		return errPoolExhausted
-	}
-	return err
-}
-
-// decide applies the traffic rules and returns nil when the database is up.
-func (c *databaseCheck) decide(ctx context.Context) error {
-	now := c.now()
-	snap := c.window.Snapshot(now)
-	s := c.settings
-
-	c.mu.Lock()
-	if snap.Attempts >= s.MinAttempts {
-		var err error
-		if float64(snap.Failures)/float64(snap.Attempts) >= s.FailureRatio {
-			err = c.failureReason(snap.LastFailure)
-		}
-		c.decided, c.hasDecided = err, true
-		c.mu.Unlock()
-		return err
-	}
-	lastPing := snap.LastPing
-	if c.lastPing.After(lastPing) {
-		lastPing = c.lastPing
-	}
-	if recent(lastPing, now, s.IdlePeriod) && c.hasDecided {
-		err := c.decided
-		c.mu.Unlock()
-		return err
-	}
-	c.lastPing = now
-	c.mu.Unlock()
-
-	err := c.ping(ctx)
-	c.mu.Lock()
-	c.decided, c.hasDecided = err, true
-	c.lastPingErr = err
-	c.mu.Unlock()
-	return err
-}
-
-// lastPingError returns the error of the check's latest own ping, nil when it
-// succeeded or none has run.
-func (c *databaseCheck) lastPingError() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.lastPingErr
-}
-
-// failureReason returns the reason for a database found down from its traffic.
-func (c *databaseCheck) failureReason(kind observe.FailureKind) error {
-	if kind == observe.Timeout {
-		return c.timeoutReason
-	}
-	return errDatabaseUnreachable
-}
-
-// recent reports whether t lies within d before now.
-func recent(t, now time.Time, d time.Duration) bool {
-	return !t.IsZero() && now.Sub(t) < d
-}
-
-// ping runs one ping of the check's own, marked so it is not taken for application
-// activity. A ping cut short by the check deadline is reported as a timeout; any other
-// ping error as the database being unreachable, with the driver error kept only as the
-// wrapped cause.
-func (c *databaseCheck) ping(ctx context.Context) error {
-	if !c.pinging.CompareAndSwap(false, true) {
-		return context.DeadlineExceeded
-	}
-	// Buffered, so the ping goroutine never blocks once the check has given up.
-	done := make(chan error, 1)
-	go func() {
-		err := c.pool.PingContext(observe.WithHealthPing(ctx))
-		// Cleared before the result is handed over, so the next evaluation after this
-		// one can ping again.
-		c.pinging.Store(false)
-		done <- err
-	}()
-
-	select {
-	case err := <-done:
-		if err == nil {
-			return nil
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		return fmt.Errorf("%w: %w", errDatabaseUnreachable, err)
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-// poolExhausted reports whether the pool has stayed saturated for at least
-// pool_wait_limit. The pool is saturated when at least pool_saturation of its maximum
-// connections are in use and callers have waited for a connection since the previous
-// evaluation; a busy pool that still serves every caller at once is not. Pools limited
-// to one connection, or not limited at all, are never considered saturated.
-func (c *databaseCheck) poolExhausted() bool {
-	stats := c.pool.Stats()
-	now := c.now()
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	waited := c.hasWaitCount && stats.WaitCount > c.waitCount
-	c.waitCount, c.hasWaitCount = stats.WaitCount, true
-	limit := stats.MaxOpenConnections
-	if limit <= 1 || stats.InUse < saturationThreshold(c.settings.PoolSaturation, limit) || !waited {
-		c.saturatedSince = time.Time{}
-		return false
-	}
-	if c.saturatedSince.IsZero() {
-		c.saturatedSince = now
-	}
-	return now.Sub(c.saturatedSince) >= c.settings.PoolWaitLimit
-}
-
-// saturationThreshold is the number of connections in use, out of maxOpen, at which the
-// pool counts as saturated: ratio of maxOpen, rounded up. A tiny tolerance keeps float
-// error such as 0.7 × 10 = 7.000000000000001 from rounding up a whole connection.
-func saturationThreshold(ratio float64, maxOpen int) int {
-	return int(math.Ceil(ratio*float64(maxOpen) - 1e-9))
-}
-
 // newHealthChecker builds the checker behind the admin health endpoints. It reports check
 // failures and recoveries to the controller's log, and answers only the clients in
 // controller.health.allowed_clients.
@@ -359,8 +138,8 @@ type databaseWait struct {
 	log   *slog.Logger
 	now   func() time.Time
 	after func(time.Duration) <-chan time.Time
-	// refresh, when set, runs before each retry so the retry checks the database
-	// afresh instead of reading a cached or still-standing earlier decision.
+	// refresh, when set, runs before each retry so the retry pings the database afresh
+	// instead of repeating a still-standing earlier decision.
 	refresh func()
 	// cause, when set, returns the driver error behind the latest failed check. It is
 	// logged, redacted, so an operator sees why the database is not reachable, and it
@@ -485,29 +264,38 @@ func (w *databaseWait) databaseUp() bool {
 }
 
 // serveHealthWhileWaiting registers the database check on db, deciding from the
-// operation outcomes recorded in window, and the startup check on gate, starts the admin server so health is served at once, and waits for the database
-// to answer. Health stays down until the caller marks gate started. It returns the
-// admin server (nil when disabled) and ok once the database is reachable. When the wait
-// ends without the database it has already released db and the admin server, and
-// returns the exit code the controller must stop with.
+// operation outcomes recorded in window, and the startup check on gate, starts the
+// checker's background refresher, starts the admin server so health is served at once,
+// and waits for the database to answer. Health stays down until the caller marks gate
+// started. It returns the admin server (nil when disabled) and ok once the database is
+// reachable; the caller must then Stop the checker before closing db. When the wait ends
+// without the database it has already stopped the checker and released db and the admin
+// server, and returns the exit code the controller must stop with.
 func serveHealthWhileWaiting(cfg *config.Config, log *slog.Logger, checker *health.Checker,
 	db storage.Storage, window *observe.Window, gate *startupGate, authMiddleware func(http.Handler) http.Handler,
 	quit <-chan os.Signal) (*adminserver.Server, int, bool) {
 	settings := cfg.Controller.Health.Database
-	dbCheck := buildDatabaseCheck(db.GetDB(), window, settings, time.Now)
-	checker.Register("database", dbCheck.check, health.WithTimeout(settings.CheckTimeout))
+	dbCheck := dbcheck.New(db.GetDB(), window, settings, time.Now)
+	checker.Register("database", dbCheck.Check, health.WithTimeout(settings.CheckTimeout))
 	checker.RegisterUnlogged("startup", gate.check)
 	gate.invalidate = checker.Invalidate
+	// From here on the checks run on the checker's own goroutine, once per cache_ttl, and
+	// probes are answered from its latest result, so a probe never waits on the database.
+	if err := checker.Start(context.Background(), cfg.Controller.Health.CacheTTL); err != nil {
+		log.Error("Failed to start health checks", slog.Any("error", err))
+		return nil, endStartupWithoutDatabase(err, nil, cfg.Controller.Server.ShutdownTimeout, log, db), false
+	}
 	// Serve health before waiting, so probes get a real answer (503) during the wait
 	// instead of a refused connection.
 	admin := startAdminServer(cfg, checker.Handler(), authMiddleware, log)
-	wait := newDatabaseWait(checker.Evaluate, settings.StartupWait, quit, log)
-	wait.refresh = func() {
-		dbCheck.forget()
-		checker.Invalidate()
-	}
-	wait.cause = dbCheck.lastPingError
+	// Each look at the database waits for a run that began after it asked, so the wait
+	// never reads a result from before its previous retry.
+	wait := newDatabaseWait(func() health.Result { return checker.EvaluateFresh(context.Background()) },
+		settings.StartupWait, quit, log)
+	wait.refresh = dbCheck.Forget
+	wait.cause = dbCheck.LastPingError
 	if err := wait.run(); err != nil {
+		checker.Stop()
 		return nil, endStartupWithoutDatabase(err, admin, cfg.Controller.Server.ShutdownTimeout, log, db), false
 	}
 	return admin, 0, true

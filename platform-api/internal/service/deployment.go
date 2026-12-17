@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -94,7 +95,7 @@ func NewDeploymentService(
 		gatewayEventsService: gatewayEventsService,
 		auditRepo:            auditRepo,
 		apiUtil:              apiUtil,
-		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, cfg, slogger),
+		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, auditRepo, cfg, slogger),
 		cfg:                  cfg,
 		slogger:              slogger,
 	}
@@ -147,8 +148,8 @@ func (s *DeploymentService) GetBuilds(apiUUID, orgUUID string, limit int) (*api.
 }
 
 // DeleteBuild removes one of an API's builds.
-func (s *DeploymentService) DeleteBuild(apiUUID, buildID, orgUUID string) error {
-	return s.builds.Delete(apiUUID, buildID, orgUUID, constants.RestApi)
+func (s *DeploymentService) DeleteBuild(apiUUID, buildID, orgUUID, actor string) error {
+	return s.builds.Delete(apiUUID, buildID, orgUUID, constants.RestApi, actor)
 }
 
 // buildLimitError turns the repository's limit signal into the conflict a caller
@@ -472,6 +473,10 @@ func (s *DeploymentService) DeployAPI(apiUUID string, req *api.DeployRequest, or
 		s.backfillAPIKeysToGateway(apiUUID, gatewayID, createdBy)
 	}
 
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DEPLOY", deploymentID, "deployment", orgUUID, createdBy)
+	}
+
 	resp, err := toAPIDeploymentResponse(
 		s.gatewayRepo,
 		deployment.DeploymentID,
@@ -674,6 +679,12 @@ func (s *DeploymentService) UndeployDeployment(apiUUID, deploymentID, gatewayID,
 
 // DeleteDeployment permanently deletes an undeployed deployment artifact
 func (s *DeploymentService) DeleteDeployment(apiUUID, deploymentID, orgUUID, actor string) error {
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureArtifactMutableByUUID(s.artifactRepo, apiUUID, orgUUID); err != nil {
+		return err
+	}
+
 	// Verify deployment exists and belongs to the API
 	deployment, err := s.deploymentRepo.GetWithState(deploymentID, apiUUID, orgUUID)
 	if err != nil {
@@ -1046,12 +1057,12 @@ func (s *DeploymentService) GetBuildsByHandle(apiHandle, orgUUID string, limit i
 }
 
 // DeleteBuildByHandle deletes one build of an API identified by its handle.
-func (s *DeploymentService) DeleteBuildByHandle(apiHandle, buildID, orgUUID string) error {
+func (s *DeploymentService) DeleteBuildByHandle(apiHandle, buildID, orgUUID, actor string) error {
 	apiUUID, err := s.getUUIDByHandle(apiHandle, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.DeleteBuild(apiUUID, buildID, orgUUID)
+	return s.DeleteBuild(apiUUID, buildID, orgUUID, actor)
 }
 
 // DeployAPIByHandle creates a new immutable deployment artifact using API handle

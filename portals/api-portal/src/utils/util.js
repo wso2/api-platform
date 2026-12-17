@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 /* eslint-disable no-undef */
 const path = require('path');
 const fs = require('fs');
@@ -33,6 +34,7 @@ const db = require('../db/driver');
 const apiDao = require('../dao/apiDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
 const subscriptionPlanDTO = require('../dto/subscriptionPlanDto');
+const planConditions = require('./subscriptionPlanConditions');
 const billingVisibility = require('../services/billing/billingVisibility');
 const { currentRequest } = require('./requestContext');
 const { pageAccess } = require('./pageAccess');
@@ -1357,6 +1359,9 @@ function validateTemplateExpressions(strContent) {
         const isWholeContextRef = (n) => n && n.type === 'PathExpression' && Array.isArray(n.parts)
             && ((n.data === true && n.parts.length === 1 && String(n.parts[0]).toLowerCase() === 'root')
                 || (!n.data && n.depth === 0 && n.parts.length === 0));
+        // The same, at any depth: this, `.`, `..`, `../..` or @root, with nothing after it.
+        const isBareContextRef = (n) => isWholeContextRef(n)
+            || (n && n.type === 'PathExpression' && !n.data && Array.isArray(n.parts) && n.parts.length === 0);
 
         class ExpressionGuard extends Handlebars.Visitor {
             // Covers {{helper ...}}, {{#helper ...}} and (helper ...) subexpressions.
@@ -1371,7 +1376,16 @@ function validateTemplateExpressions(strContent) {
                 }
             }
             MustacheStatement(node) { this.checkCallable(node); super.MustacheStatement(node); }
-            BlockStatement(node) { this.checkCallable(node); super.BlockStatement(node); }
+            BlockStatement(node) {
+                this.checkCallable(node);
+                // {{#each this}}, {{#each ..}} or {{#each @root}} walks every key of a render
+                // context and prints it. The default theme only loops over named lists.
+                if (helperHead(node) === 'each' && Array.isArray(node.params)
+                    && node.params.some(isBareContextRef)) {
+                    reject('looping over the whole context is not allowed');
+                }
+                super.BlockStatement(node);
+            }
             SubExpression(node) { this.checkCallable(node); super.SubExpression(node); }
             // Runs for every path — output, helper argument, hash value or block param.
             PathExpression(node) {
@@ -1417,14 +1431,17 @@ function appendAPIImageURL(subList, req, orgId) {
 }
 
 /**
- * The plans an API offers, with their details, for its pages. A paid plan is left out unless
- * the API can sell it now (see services/billing/billingVisibility.js).
+ * The plans an API offers, with their details, for its pages. A deprecated plan is left out, unless
+ * it is one of `subscribedPlanIds`: the user's subscription to it is shown through its card, marked
+ * `deprecated` so it isn't offered. A paid plan is left out unless the API can sell it now (see
+ * services/billing/billingVisibility.js) or the user is subscribed to it.
  *
  * @param {string} orgId
  * @param {Array<{id: string}>} subscriptionPlans  the API's plans, by handle
  * @param {string} [apiUuid]  the API; without it no paid plan is offered
+ * @param {string[]} [subscribedPlanIds]  the plans, by handle, the user is subscribed to on the API
  */
-async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) {
+async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid, subscribedPlanIds = []) {
     const enrichedPlans = [];
     if (subscriptionPlans) {
         let sellable;
@@ -1437,8 +1454,12 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) 
                 });
                 continue;
             }
+            const subscribed = subscribedPlanIds.includes(plan.id);
+            // A deprecated plan keeps its subscriptions but is not offered for new ones.
+            const deprecated = subscriptionPlanDao.isDeprecated(planRow);
+            if (deprecated && !subscribed) continue;
             const subscriptionPlan = new subscriptionPlanDTO(planRow);
-            if (subscriptionPlan.paid) {
+            if (subscriptionPlan.paid && !subscribed) {
                 // Loaded once, and only when the API offers a paid plan.
                 sellable = sellable || await billingVisibility.sellablePlanUuids(orgId, apiUuid);
                 if (!sellable.has(planRow.uuid)) continue;
@@ -1447,11 +1468,35 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) 
                 id: subscriptionPlan.id,
                 displayName: subscriptionPlan.displayName,
                 description: subscriptionPlan.description,
-                limits: subscriptionPlan.limits || [],
+                limits: planConditions.displayLimits(subscriptionPlan.conditions),
+                limitLines: planConditions.limitLines(subscriptionPlan.conditions),
+                conditions: subscriptionPlan.conditions,
                 paid: subscriptionPlan.paid,
                 pricing: subscriptionPlan.pricing,
+                deprecated,
             });
         }
+    }
+    // A plan the user is subscribed to that the API no longer offers: the subscription stays on it, so its
+    // card is shown to them (withdrawn), but it can't be picked again.
+    const listed = new Set((subscriptionPlans || []).map((plan) => plan && plan.id));
+    for (const planId of new Set(subscribedPlanIds)) {
+        if (!planId || listed.has(planId)) continue;
+        const planRow = await subscriptionPlanDao.getByName(orgId, planId);
+        if (!planRow) continue;
+        const subscriptionPlan = new subscriptionPlanDTO(planRow);
+        enrichedPlans.push({
+            id: subscriptionPlan.id,
+            displayName: subscriptionPlan.displayName,
+            description: subscriptionPlan.description,
+            limits: planConditions.displayLimits(subscriptionPlan.conditions),
+            limitLines: planConditions.limitLines(subscriptionPlan.conditions),
+            conditions: subscriptionPlan.conditions,
+            paid: subscriptionPlan.paid,
+            pricing: subscriptionPlan.pricing,
+            deprecated: subscriptionPlanDao.isDeprecated(planRow),
+            withdrawn: true,
+        });
     }
     return enrichedPlans;
 }

@@ -45,6 +45,10 @@ type WebSocketHandler struct {
 	upgrader          websocket.Upgrader
 	slogger           *slog.Logger
 
+	// activeStatusMu serialises the disconnect path's "no connections left,
+	// write false" with the periodic re-assert pass (websocket_active_status.go).
+	activeStatusMu sync.Mutex
+
 	// Rate limiting: track connection attempts per IP
 	rateLimitMu    sync.RWMutex
 	rateLimitMap   map[string][]time.Time // IP -> timestamps of connection attempts
@@ -166,7 +170,18 @@ func (h *WebSocketHandler) Connect(w http.ResponseWriter, r *http.Request) error
 	h.slogger.Info("WebSocket connection closed", "gatewayID", gateway.ID, "connectionID", connection.ConnectionID)
 	h.manager.Unregister(gateway.ID, connection.ConnectionID)
 
-	// Only set inactive if no remaining connections for this gateway
+	h.markInactiveIfNoConnections(gateway)
+	return nil
+}
+
+// markInactiveIfNoConnections sets is_active false when this replica holds no
+// connection left for the gateway. Another replica may still hold one; its
+// re-assert pass (RunActiveStatusReassert) puts is_active back within one ping
+// interval. Holding activeStatusMu keeps a re-assert pass on this replica from
+// writing true after this write of false.
+func (h *WebSocketHandler) markInactiveIfNoConnections(gateway *model.Gateway) {
+	h.activeStatusMu.Lock()
+	defer h.activeStatusMu.Unlock()
 	if len(h.manager.GetConnections(gateway.ID)) == 0 {
 		if !h.skipActiveStatusUpdate(gateway) { // TEMP-READ-ONLY-MODE: drop this wrapper and its closing brace when removing the mode
 			if err := h.gatewayService.UpdateGatewayActiveStatus(gateway.ID, false); err != nil {
@@ -174,7 +189,6 @@ func (h *WebSocketHandler) Connect(w http.ResponseWriter, r *http.Request) error
 			}
 		} // TEMP-READ-ONLY-MODE: end
 	}
-	return nil
 }
 
 // readLoop reads messages from the WebSocket connection and routes them to handlers.

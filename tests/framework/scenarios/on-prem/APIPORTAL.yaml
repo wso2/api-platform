@@ -339,7 +339,7 @@ scenarios:
         - feature: suites/it/features/apiportal/subscriptions/subscription_plans.feature
           scenario: "An administrator manages plans and their limits"
         - feature: suites/it/features/apiportal/subscriptions/subscription_plans.feature
-          scenario: "Invalid plans are refused, plans are read-only for other roles, and a plan in use cannot be deleted"
+          scenario: "Invalid plans are refused, plans are read-only for other roles, and a plan in use is deprecated, not deleted"
   - id: APIP-024
     title: "Subscription lifecycle"
     priority: P0
@@ -642,75 +642,48 @@ scenarios:
         - feature: suites/it/features/apiportal/multi-organization/webhooks.feature
           scenario: "Webhooks and rows stay within their organization and portal_id"
   - id: APIP-056
-    title: "A publisher adds an agent of each shape as JSON, YAML or ZIP, and it reads back with its types and interfaces"
+    title: "Subscription plan conditions: every condition type, replacing them and an unlimited plan"
     priority: P0
     ui:
       status: planned
     it:
       status: automated
       refs:
-        - feature: suites/it/features/apiportal/ai/agents.feature
-          scenario: "A publisher adds a <shape> agent from <form>, and it reads back with its ways of use"
+        - feature: suites/it/features/apiportal/subscriptions/subscription_plan_conditions.feature
+          scenario: "An administrator saves a plan's conditions, changes them and makes the plan unlimited"
   - id: APIP-057
-    title: "An agent's definition files are stored byte for byte, follow each update, and are removed with their interface or the agent"
-    priority: P0
+    title: "Subscription plan conditions: invalid conditions are refused with the reason"
+    priority: P1
     ui:
-      status: planned
+      status: exempt
+      reason: Request validation of the plans API; the plan editor checks its fields before sending. Pending the feature owner's approval.
     it:
       status: automated
       refs:
-        - feature: suites/it/features/apiportal/ai/agents.feature
-          scenario: "An agent's definition files are stored byte for byte, follow every update, and go with the agent"
+        - feature: suites/it/features/apiportal/subscriptions/subscription_plan_conditions.feature
+          scenario: "A plan with an invalid condition is refused with the reason and nothing is stored"
   - id: APIP-058
-    title: "An agent's YAML document or GET response sent back unchanged leaves the agent unchanged"
+    title: "Subscription plan upgrade: limits an earlier release stored (two request windows, total tokens, events, bandwidth) read as request-count and token-count conditions after the portal restarts, and a rename leaves them where they are"
     priority: P0
     ui:
-      status: planned
+      status: exempt
+      reason: Upgrade of stored data; covered where the database can be prepared as an earlier release left it.
     it:
       status: automated
       refs:
-        - feature: suites/it/features/apiportal/ai/agents.feature
-          scenario: "An agent's YAML document and its GET response can each be sent back unchanged, and the card fills in what the document leaves out"
+        - feature: suites/it/features/apiportal/subscriptions/subscription_plan_upgrade.feature
+          scenario: "A plan's earlier limits read as its conditions after an upgrade, and a rename keeps them where they are"
   - id: APIP-059
-    title: "Agents are listed in the MCP server shape and filtered by way of use and protocol"
-    priority: P1
-    ui:
-      status: planned
-    it:
-      status: automated
-      refs:
-        - feature: suites/it/features/apiportal/ai/agents.feature
-          scenario: "Agents are listed in the MCP server shape with their agent fields, filtered by way of use and protocol"
-  - id: APIP-060
-    title: "Documents named in docsToRemove are removed when an agent is updated"
-    priority: P1
-    ui:
-      status: planned
-    it:
-      status: automated
-      refs:
-        - feature: suites/it/features/apiportal/ai/agents.feature
-          scenario: "Documents named in docsToRemove are removed when an agent is updated"
-  - id: APIP-061
-    title: "An invalid agent document is refused with every problem named, and nothing is stored"
+    title: "Subscription plan upgrade: saving request limits on a plan stored before conditions moves it to conditions, keeps its token limit, and leaves its event and bandwidth rows"
     priority: P0
     ui:
-      status: planned
+      status: exempt
+      reason: Upgrade of stored data; covered where the database can be prepared as an earlier release left it.
     it:
       status: automated
       refs:
-        - feature: suites/it/features/apiportal/ai/agents.feature
-          scenario: "Invalid agent documents are refused with every problem named, and store nothing"
-  - id: APIP-062
-    title: "Agents and APIs do not resolve through each other's endpoints, and a user without agent write scopes cannot change agents"
-    priority: P0
-    ui:
-      status: planned
-    it:
-      status: automated
-      refs:
-        - feature: suites/it/features/apiportal/ai/agents.feature
-          scenario: "Agents and APIs never resolve through each other's endpoints, and a user without agent write scopes cannot change agents"
+        - feature: suites/it/features/apiportal/subscriptions/subscription_plan_upgrade.feature
+          scenario: "Saving the limits of a plan stored before plan conditions moves it to conditions and keeps its other rows"
   - id: APIP-063
     title: "While agents are not enabled, the /agents API answers 404"
     priority: P1
@@ -804,3 +777,73 @@ scenarios:
       refs:
         - feature: suites/it/features/apiportal/ai/agents.feature
           scenario: "An A2A agent without a card URL shows its default one, which follows its production address until the publisher sets one"
+  - id: APIP-075
+    title: "A publisher adds an agent of each shape as JSON, YAML or ZIP, and it reads back with its types and interfaces"
+    priority: P0
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agents.feature
+          scenario: "A publisher adds a <shape> agent from <form>, and it reads back with its ways of use"
+  - id: APIP-076
+    title: "An agent's definition files are stored byte for byte, follow each update, and are removed with their interface or the agent"
+    priority: P0
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agents.feature
+          scenario: "An agent's definition files are stored byte for byte, follow every update, and go with the agent"
+  - id: APIP-077
+    title: "An agent's YAML document or GET response sent back unchanged leaves the agent unchanged"
+    priority: P0
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agents.feature
+          scenario: "An agent's YAML document and its GET response can each be sent back unchanged, and the card fills in what the document leaves out"
+  - id: APIP-078
+    title: "Agents are listed in the MCP server shape and filtered by way of use and protocol"
+    priority: P1
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agents.feature
+          scenario: "Agents are listed in the MCP server shape with their agent fields, filtered by way of use and protocol"
+  - id: APIP-079
+    title: "Documents named in docsToRemove are removed when an agent is updated"
+    priority: P1
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agents.feature
+          scenario: "Documents named in docsToRemove are removed when an agent is updated"
+  - id: APIP-080
+    title: "An invalid agent document is refused with every problem named, and nothing is stored"
+    priority: P0
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agents.feature
+          scenario: "Invalid agent documents are refused with every problem named, and store nothing"
+  - id: APIP-081
+    title: "Agents and APIs do not resolve through each other's endpoints, and a user without agent write scopes cannot change agents"
+    priority: P0
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agents.feature
+          scenario: "Agents and APIs never resolve through each other's endpoints, and a user without agent write scopes cannot change agents"

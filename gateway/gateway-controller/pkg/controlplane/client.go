@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -103,11 +103,18 @@ type ControlPlaneClient interface {
 	IsConnected() bool
 	PushArtifact(apiID string, apiConfig *models.StoredConfig, deploymentID string) error
 	SyncArtifactsToOnPremAPIM(apimConfig *utils.APIMConfig) error
+	// SyncAPIToOnPremAPIM syncs only the API with the given UUID, whatever its retry state.
+	SyncAPIToOnPremAPIM(apimConfig *utils.APIMConfig, uuid string) error
+	// UndeployFromOnPremAPIM undeploys a gateway-created API from APIM using the caller's copy of
+	// its row, waiting up to maxWait. It reports whether the undeploy finished; an unfinished
+	// one continues in the background.
+	UndeployFromOnPremAPIM(apimConfig *utils.APIMConfig, api *models.StoredConfig, maxWait time.Duration) bool
 	IsOnPrem() bool
 	GetAPIMConfig() *utils.APIMConfig
 	SubmitAPIMSync(task func())
 	SubmitAPIMSyncAndWait(task func())
 	SubmitArtifactPush(task func())
+	SetBudgetApplier(applier utils.ControlPlaneBudgetApplier)
 }
 
 // secretSyncer is the narrow interface the sync loop needs from the secrets service.
@@ -136,6 +143,10 @@ type Client struct {
 	wg                          sync.WaitGroup
 	writeMu                     sync.Mutex // serializes writes to the WebSocket connection
 	store                       *storage.ConfigStore
+	modelServing                ModelServingSource  // where Models are served; nil until main wires the compiler
+	servingMu                   sync.Mutex          // guards servingPending and servingWake
+	servingPending              map[string]struct{} // Model handles whose serving waits to be sent
+	servingWake                 chan struct{}       // wakes runModelServingReports
 	db                          storage.Storage
 	snapshotManager             *xds.SnapshotManager
 	parser                      *config.Parser
@@ -160,6 +171,24 @@ type Client struct {
 	syncOnce                    sync.Once   // ensures deployment sync runs only on first connect
 	isFirstConnect              atomic.Bool // true on first connect, flipped to false after
 
+	// budgetApplier stores the budgets the control plane sends; nil until SetBudgetApplier.
+	budgetApplierMu sync.RWMutex
+	budgetApplier   utils.ControlPlaneBudgetApplier
+	// budgetReconcileMu lets one budget sync run at a time (every connect starts one).
+	budgetReconcileMu sync.Mutex
+	// budgetDeleted holds the IDs of the budgets live events deleted while a budget sync
+	// runs (budgetSyncs counts the syncs running), so the sync does not bring them back.
+	budgetSyncMu  sync.Mutex
+	budgetSyncs   int
+	budgetDeleted map[string]struct{}
+	// budgetUsage reports budget spend; nil when budgets are not reported.
+	budgetUsage *BudgetUsageReporter
+	// costReporter sends the AI cost totals; nil when cost tracking is off.
+	costReporter *CostReporter
+	// pricingWarned and pricingRejected make the pricing push log a problem once (pricing_sync.go).
+	pricingWarned   atomic.Bool
+	pricingRejected atomic.Bool
+
 	// httpClient is the single shared outbound *http.Client for this entire process (built
 	// once in cmd/controller/main.go and injected here), used for every plain (non-WebSocket)
 	// REST call this Client makes to the control plane host — well-known gateway-path
@@ -181,6 +210,21 @@ type Client struct {
 	// apimSyncPool for on-prem APIM bottom-up sync, aiWorkspaceSyncPool for platform-API (AI Workspace) artifact pushes.
 	apimSyncPool        *workerpool.Pool
 	aiWorkspaceSyncPool *workerpool.Pool
+
+	// bottomUpSyncMu makes the on-prem APIM bottom-up sync handle one API at a time. Two
+	// overlapping runs would import the same API twice, and a version change (import, record the
+	// old id, undeploy) is not safe to interleave. A run takes it per API, not for the whole run,
+	// so a delete waits for the API in progress and not for the rest of the run.
+	bottomUpSyncMu fairMutex
+
+	// pendingTemplateReapply holds the handles of templates whose dependents could not be re-applied after the
+	// template changed. A later delivery of the same template retries them even though the template is unchanged.
+	// It needs no persistence: a restart re-derives every provider from the template it holds.
+	pendingTemplateReapply sync.Map
+	// templateRefreshLocks holds a *sync.Mutex per template handle. The startup sync and template events can
+	// refresh the same template at once; holding its lock for the whole refresh makes them run one after the other,
+	// so an older refresh never clears the pending re-apply a newer one recorded.
+	templateRefreshLocks sync.Map
 }
 
 // NewClient creates a new control plane client
@@ -287,6 +331,9 @@ func NewClient(
 		policyVersionResolver,
 		policyValidator,
 	)
+	if systemConfig != nil {
+		client.llmDeploymentService.SetModelsConfig(systemConfig.Controller.Models)
+	}
 	client.mcpDeploymentService = utils.NewMCPDeploymentService(
 		store,
 		db,
@@ -380,12 +427,41 @@ func (c *Client) Start() error {
 	c.wg.Add(1)
 	go c.connectionLoop()
 
+	if c.budgetUsage != nil {
+		c.budgetUsage.connected = c.IsConnected
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.budgetUsage.run(c.stopChan, c.sendBudgetUsage)
+		}()
+	}
+
+	if c.costReporter != nil {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			c.costReporter.Run(c.stopChan)
+		}()
+	}
+
+	// Models' serving is sent from its own goroutine, never from the compile that noticed the change.
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.runModelServingReports(c.stopChan)
+	}()
+
 	return nil
 }
 
 // Stop gracefully stops the control plane client
 func (c *Client) Stop() {
 	c.logger.Info("Stopping control plane client")
+
+	// One last send of the AI cost totals in memory, while the connection is open.
+	if c.costReporter != nil {
+		c.costReporter.Flush(costFlushTimeout)
+	}
 
 	// Signal shutdown
 	close(c.stopChan)
@@ -515,6 +591,16 @@ func (c *Client) Connect() error {
 		slog.String("connection_id", c.state.ConnectionID),
 	)
 
+	// Every (re)connect sends every current total again, so spend reported while the
+	// connection was down, or lost with the replica it was on, reaches the control plane.
+	if c.budgetUsage != nil {
+		c.budgetUsage.Resync()
+	}
+	// Cost totals are all sent again too.
+	if c.costReporter != nil {
+		c.costReporter.Resync()
+	}
+
 	// Capture a stable gateway ID for background sync work to avoid
 	// reading mutable state from goroutines.
 	gatewayID := c.state.GatewayID
@@ -530,13 +616,15 @@ func (c *Client) Connect() error {
 			// Sync secrets before deployments so {{ secret "..." }} placeholders
 			// in API configs resolve correctly during the first render pass.
 			c.syncSecrets()
-			if c.config.DeploymentSyncEnabled && !c.IsOnPrem() {
+			// Pull deployments for every control plane, on-prem APIM included, so a controller
+			// that starts with an empty database gets back the APIs deployed to it.
+			if c.config.DeploymentSyncEnabled {
 				c.syncDeployments(gwID)
 			}
 			// Bottom-up sync: push gateway-created APIs to on-prem control plane
 			if c.IsOnPrem() && c.config.DeploymentSyncEnabled {
 				c.SubmitAPIMSync(func() {
-					if err := c.SyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
+					if err := c.ResyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
 						c.logger.Error("Failed to sync artifacts to on-prem APIM", slog.Any("error", err))
 					}
 				})
@@ -544,9 +632,11 @@ func (c *Client) Connect() error {
 			// Push gateway-originated artifacts up to the platform-API control plane.
 			c.SubmitArtifactPush(c.PushGatewayArtifactsToControlPlane)
 			c.syncSubscriptionPlans(gwID)
+			c.syncBudgets()
 			c.syncSubscriptionsForExistingAPIs(gwID)
 			// Sync API keys for LlmProvider, LlmProxy, and RestApi artifacts.
 			c.syncAPIKeysForExistingArtifacts(gwID)
+			c.resendModelServing()
 		}(gatewayID)
 	})
 
@@ -559,7 +649,7 @@ func (c *Client) Connect() error {
 			// Bottom-up sync on reconnect
 			if c.IsOnPrem() && c.config.DeploymentSyncEnabled {
 				c.SubmitAPIMSync(func() {
-					if err := c.SyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
+					if err := c.ResyncArtifactsToOnPremAPIM(c.GetAPIMConfig()); err != nil {
 						c.logger.Error("Failed to sync artifacts to on-prem APIM", slog.Any("error", err))
 					}
 				})
@@ -571,6 +661,8 @@ func (c *Client) Connect() error {
 			// Push gateway-originated artifacts up to the platform-API control plane.
 			c.SubmitArtifactPush(c.PushGatewayArtifactsToControlPlane)
 			c.syncSubscriptionPlans(gwID)
+			c.syncBudgets()
+			c.resendModelServing()
 			c.syncSubscriptionsForExistingAPIs(gwID)
 			// Sync API keys for LlmProvider, LlmProxy, and RestApi artifacts.
 			c.syncAPIKeysForExistingArtifacts(gwID)
@@ -583,6 +675,15 @@ func (c *Client) Connect() error {
 		defer c.wg.Done()
 		c.pushGatewayManifestOnConnect(gwID)
 	}(gatewayID)
+
+	// Push the price catalog to the control plane on connect, when cost tracking or budgets are on.
+	if c.pricingEnabled() {
+		c.wg.Add(1)
+		go func(gwID string) {
+			defer c.wg.Done()
+			c.pushPricingOnConnect(gwID)
+		}(gatewayID)
+	}
 
 	// Start heartbeat monitor
 	c.wg.Add(1)
@@ -769,6 +870,15 @@ func (c *Client) sendMessage(message []byte) error {
 
 // sendDeploymentAck sends a deployment acknowledgement message back to the control plane
 func (c *Client) sendDeploymentAck(deploymentID, artifactID, resourceType, action, status string, performedAt time.Time, errorCode string) {
+	c.sendDeploymentAckWithMessage(deploymentID, artifactID, resourceType, action, status, performedAt, errorCode, "")
+}
+
+// maxAckErrorMessage bounds the detail a failed ack carries.
+const maxAckErrorMessage = 2000
+
+// sendDeploymentAckWithMessage is sendDeploymentAck with the failure's detail.
+func (c *Client) sendDeploymentAckWithMessage(deploymentID, artifactID, resourceType, action, status string,
+	performedAt time.Time, errorCode, errorMessage string) {
 	// Skip ack if control plane is not configured — no connection will be active.
 	if c.config.Host == "" {
 		return
@@ -783,6 +893,7 @@ func (c *Client) sendDeploymentAck(deploymentID, artifactID, resourceType, actio
 			Status:       status,
 			PerformedAt:  performedAt,
 			ErrorCode:    errorCode,
+			ErrorMessage: truncateRunes(errorMessage, maxAckErrorMessage),
 		},
 	}
 
@@ -923,7 +1034,7 @@ func (c *Client) syncSubscriptionPlans(gatewayID string) {
 		for _, lp := range localPlans {
 			if _, exists := fetchedIDs[lp.ID]; !exists {
 				correlationID := utils.GenerateDeterministicUUIDv7(lp.ID, lp.UpdatedAt)
-				if err := resourceService.DeleteSubscriptionPlan(lp.ID, correlationID, c.logger); err != nil {
+				if err := resourceService.DeleteSubscriptionPlan(lp.ID, correlationID, "", c.logger); err != nil {
 					c.logger.Warn("Failed to delete orphaned subscription plan during bulk sync",
 						slog.String("planId", lp.ID), slog.Any("error", err))
 				}
@@ -936,7 +1047,7 @@ func (c *Client) syncSubscriptionPlans(gatewayID string) {
 }
 
 // syncSubscriptionsForExistingAPIs performs a one-time bulk sync of subscriptions
-// for all REST APIs persisted in the local DB after the WebSocket connection is
+// for all REST APIs and MCP proxies persisted in the local DB after the WebSocket connection is
 // established. Enumeration uses the DB (not the in-memory config store) so bulk
 // sync still runs when EventHub is enabled: deployment sync writes rows to the DB
 // before the EventListener updates the store.
@@ -959,16 +1070,22 @@ func (c *Client) syncSubscriptionsForExistingAPIs(gatewayID string) {
 
 	resourceService := c.getSubscriptionResourceService()
 
-	restCfgs, err := c.db.GetAllConfigsByKind(models.KindRestApi)
-	if err != nil {
-		c.logger.Warn("Failed to list REST APIs from DB for subscription bulk sync",
-			slog.String("gateway_id", gatewayID),
-			slog.Any("error", err),
-		)
-		return
+	// A kind that can't be listed is skipped, so the other kind still syncs.
+	var subscribableCfgs []*models.StoredConfig
+	for _, kind := range []string{models.KindRestApi, models.KindMcp} {
+		cfgs, err := c.db.GetAllConfigsByKind(kind)
+		if err != nil {
+			c.logger.Warn("Failed to list APIs from DB for subscription bulk sync",
+				slog.String("gateway_id", gatewayID),
+				slog.String("kind", kind),
+				slog.Any("error", err),
+			)
+			continue
+		}
+		subscribableCfgs = append(subscribableCfgs, cfgs...)
 	}
 
-	for _, cfg := range restCfgs {
+	for _, cfg := range subscribableCfgs {
 		// Abort promptly if the client is shutting down.
 		select {
 		case <-c.ctx.Done():
@@ -1044,7 +1161,7 @@ func (c *Client) syncSubscriptionsForExistingAPIs(gatewayID string) {
 			for _, ls := range localSubs {
 				if _, exists := fetchedSubIDs[ls.ID]; !exists {
 					correlationID := utils.GenerateDeterministicUUIDv7(ls.ID, ls.UpdatedAt)
-					if err := resourceService.DeleteSubscription(ls.ID, correlationID, c.logger); err != nil {
+					if err := resourceService.DeleteSubscription(ls.ID, correlationID, "", c.logger); err != nil {
 						c.logger.Warn("Failed to delete orphaned subscription during bulk sync",
 							slog.String("subscription_id", ls.ID),
 							slog.String("api_id", apiID), slog.Any("error", err))
@@ -1069,6 +1186,9 @@ var apiKeyBulkSyncKinds = []string{
 	models.KindLlmProxy,
 	models.KindAgent,
 	models.KindGraphQLApi,
+	// A model endpoint's keys: the control plane issues keys on the endpoint a client calls,
+	// not on a Model, so Model keys are not bulk-synced.
+	models.KindModelEndpoint,
 }
 
 // isAPIKeyBulkSyncKind reports whether kind is in apiKeyBulkSyncKinds.
@@ -1426,9 +1546,9 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 	// Parse as generic event to extract type
 	var event map[string]interface{}
 	if err := json.Unmarshal(message, &event); err != nil {
+		// The raw message may carry secrets (API keys, subscription tokens), so it is not logged.
 		c.logger.Error("Failed to parse WebSocket message",
 			slog.Any("error", err),
-			slog.String("message", string(message)),
 		)
 		return
 	}
@@ -1436,24 +1556,29 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 	// Extract event type
 	eventType, ok := event["type"].(string)
 	if !ok {
-		c.logger.Warn("Message missing 'type' field",
-			slog.String("message", string(message)),
-		)
+		c.logger.Warn("Message missing 'type' field")
 		return
 	}
 
-	// Log the event to console (skip payload for events with sensitive data)
+	// Log only the event type and correlation ID at INFO; the payload goes to DEBUG
+	// (and is never logged for events with sensitive data).
+	correlationID, _ := event["correlationId"].(string)
+	c.logger.Info("Received WebSocket event",
+		slog.String("type", eventType),
+		slog.String("correlation_id", correlationID),
+	)
 	isSensitiveEvent := eventType == "apikey.created" || eventType == "apikey.updated" || eventType == "apikey.revoked" ||
 		eventType == "subscription.created" || eventType == "subscription.updated" || eventType == "subscription.deleted"
 	if isSensitiveEvent {
-		redactMsg := redactSensitiveEventPayload(eventType)
-		c.logger.Info("Received WebSocket event",
+		c.logger.Debug("WebSocket event payload",
 			slog.String("type", eventType),
-			slog.String("payload", redactMsg),
+			slog.String("correlation_id", correlationID),
+			slog.String("payload", redactSensitiveEventPayload(eventType)),
 		)
 	} else {
-		c.logger.Info("Received WebSocket event",
+		c.logger.Debug("WebSocket event payload",
 			slog.String("type", eventType),
+			slog.String("correlation_id", correlationID),
 			slog.String("payload", string(message)),
 		)
 	}
@@ -1481,6 +1606,22 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.handleLLMProviderDeletedEvent(event)
 	case "llmproxy.deleted":
 		c.handleLLMProxyDeletedEvent(event)
+	case "model.deployed":
+		c.handleModelDeployedEvent(event)
+	case "model.undeployed":
+		c.handleModelUndeployedEvent(event)
+	case "model.deleted":
+		c.handleModelDeletedEvent(event)
+	case "modelendpoint.deployed":
+		c.handleModelEndpointDeployedEvent(event)
+	case "modelendpoint.undeployed":
+		c.handleModelEndpointUndeployedEvent(event)
+	case "modelendpoint.deleted":
+		c.handleModelEndpointDeletedEvent(event)
+	case "llmprovidertemplate.created", "llmprovidertemplate.updated":
+		c.handleLLMProviderTemplateChangedEvent(event)
+	case "llmprovidertemplate.deleted":
+		c.handleLLMProviderTemplateDeletedEvent(event)
 	case "apikey.created":
 		c.handleAPIKeyCreatedEvent(event)
 	case "apikey.updated":
@@ -1499,6 +1640,10 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.handleSubscriptionPlanUpdatedEvent(event)
 	case "subscriptionPlan.deleted":
 		c.handleSubscriptionPlanDeletedEvent(event)
+	case "budget.created", "budget.updated":
+		c.handleBudgetEvent(event)
+	case "budget.deleted":
+		c.handleBudgetDeletedEvent(event)
 	case "mcpproxy.deployed":
 		c.handleMCPProxyDeploymentEvent(event)
 	case "mcpproxy.undeployed":
@@ -1633,7 +1778,7 @@ func (c *Client) fetchAndDeployGraphQLAPI(apiID, deploymentID string, deployedAt
 
 // handleGraphQLAPIDeployedEvent handles GraphQL API deployment events
 func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("GraphQL API Deployment Event",
+	c.logger.Debug("GraphQL API Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -1700,7 +1845,7 @@ func (c *Client) handleGraphQLAPIDeployedEvent(event map[string]interface{}) {
 
 // handleGraphQLAPIUndeployedEvent handles GraphQL API undeployment events
 func (c *Client) handleGraphQLAPIUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("GraphQL API Undeployment Event",
+	c.logger.Debug("GraphQL API Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -1818,7 +1963,7 @@ func (c *Client) handleGraphQLAPIUndeployedEvent(event map[string]interface{}) {
 
 // handleGraphQLAPIDeletedEvent handles GraphQL API deletion events
 func (c *Client) handleGraphQLAPIDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("GraphQL API Deletion Event",
+	c.logger.Debug("GraphQL API Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -1902,7 +2047,7 @@ func (c *Client) updatePolicyForDeployment(apiID, correlationID string, result *
 
 // handleAPIDeployedEvent handles API deployment events
 func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("API Deployment Event",
+	c.logger.Debug("API Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -1973,7 +2118,7 @@ func (c *Client) handleAPIDeployedEvent(event map[string]interface{}) {
 
 // handleAPIUndeployedEvent handles API undeployment events
 func (c *Client) handleAPIUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("API Undeployment Event",
+	c.logger.Debug("API Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2324,7 +2469,7 @@ func (c *Client) performFullAPIDeletion(apiID string, apiConfig *models.StoredCo
 
 // handleAPIDeletedEvent handles API deletion events
 func (c *Client) handleAPIDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("API Deletion Event",
+	c.logger.Debug("API Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2383,7 +2528,7 @@ func (c *Client) handleAPIDeletedEvent(event map[string]interface{}) {
 
 // handleLLMProxyDeployedEvent handles LLM proxy deployment events
 func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Proxy Deployment Event",
+	c.logger.Debug("LLM Proxy Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2495,7 +2640,7 @@ func (c *Client) handleLLMProxyDeployedEvent(event map[string]interface{}) {
 
 // handleLLMProviderDeployedEvent handles LLM provider deployment events
 func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Provider Deployment Event",
+	c.logger.Debug("LLM Provider Deployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2569,6 +2714,10 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 	// sync are not yet cached, so we fetch them on demand here.
 	c.syncSecretRefsFromYAML(yamlData, deployedEvent.CorrelationID)
 
+	// The provider's template is not fetched here: the control plane sends
+	// llmprovidertemplate.* events when a template changes, and a full sync
+	// fetches the templates its providers use.
+
 	// Reuse the existing local UUID for a bottom-up (DP->CP) synced provider so
 	// the control-plane deploy is an in-place update
 	deployProviderID := c.resolveLocalArtifactID(providerID)
@@ -2610,7 +2759,7 @@ func (c *Client) handleLLMProviderDeployedEvent(event map[string]interface{}) {
 // This performs a soft undeploy (set desired_state = undeployed) rather than a hard delete,
 // preserving the config, keys, and policies for potential redeployment.
 func (c *Client) handleLLMProviderUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Provider Undeployment Event",
+	c.logger.Debug("LLM Provider Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2731,7 +2880,7 @@ func (c *Client) handleLLMProviderUndeployedEvent(event map[string]interface{}) 
 // This performs a soft undeploy (set desired_state = undeployed) rather than a hard delete,
 // preserving the config, keys, and policies for potential redeployment.
 func (c *Client) handleLLMProxyUndeployedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Proxy Undeployment Event",
+	c.logger.Debug("LLM Proxy Undeployment Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2851,7 +3000,7 @@ func (c *Client) handleLLMProxyUndeployedEvent(event map[string]interface{}) {
 // handleLLMProviderDeletedEvent handles LLM provider deletion events.
 // This performs a hard delete, permanently removing the provider and all related resources.
 func (c *Client) handleLLMProviderDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Provider Deletion Event",
+	c.logger.Debug("LLM Provider Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -2924,7 +3073,7 @@ func (c *Client) handleLLMProviderDeletedEvent(event map[string]interface{}) {
 
 	// Delete via LLM deployment service (handles DB cleanup, store cleanup,
 	// eventHub publish, template mapping removal, and xDS update)
-	_, err = c.llmDeploymentService.DeleteLLMProvider(providerConfig.Handle, deletedEvent.CorrelationID, c.logger)
+	_, err = c.llmDeploymentService.DeleteLLMProvider(providerConfig.Handle, deletedEvent.CorrelationID, "", c.logger)
 	if err != nil {
 		c.logger.Error("Failed to delete LLM provider configuration",
 			slog.String("provider_id", providerID),
@@ -2942,7 +3091,7 @@ func (c *Client) handleLLMProviderDeletedEvent(event map[string]interface{}) {
 // handleLLMProxyDeletedEvent handles LLM proxy deletion events.
 // This performs a hard delete, permanently removing the proxy and all related resources.
 func (c *Client) handleLLMProxyDeletedEvent(event map[string]interface{}) {
-	c.logger.Info("LLM Proxy Deletion Event",
+	c.logger.Debug("LLM Proxy Deletion Event",
 		slog.Any("payload", event["payload"]),
 		slog.Any("timestamp", event["timestamp"]),
 		slog.Any("correlationId", event["correlationId"]),
@@ -3015,7 +3164,7 @@ func (c *Client) handleLLMProxyDeletedEvent(event map[string]interface{}) {
 
 	// Delete via LLM deployment service (handles DB cleanup, store cleanup,
 	// eventHub publish, and xDS update)
-	_, err = c.llmDeploymentService.DeleteLLMProxy(proxyConfig.Handle, deletedEvent.CorrelationID, c.logger)
+	_, err = c.llmDeploymentService.DeleteLLMProxy(proxyConfig.Handle, deletedEvent.CorrelationID, "", c.logger)
 	if err != nil {
 		c.logger.Error("Failed to delete LLM proxy configuration",
 			slog.String("proxy_id", proxyID),
@@ -3290,7 +3439,7 @@ func (c *Client) handleMCPProxyDeletedEvent(event map[string]any) {
 		return
 	}
 
-	_, err = c.mcpDeploymentService.DeleteMCPProxy(mcpConfig.Handle, deletedEvent.CorrelationID, c.logger)
+	_, err = c.mcpDeploymentService.DeleteMCPProxy(mcpConfig.Handle, deletedEvent.CorrelationID, "", c.logger)
 	if err != nil {
 		c.logger.Error("Failed to delete MCP proxy configuration",
 			slog.String("proxy_id", proxyID),
@@ -3326,7 +3475,9 @@ const (
 	// ackCodeUpstreamURLNotAllowed reports an artifact whose upstream or policy URL
 	// controller.server.network_security.access_control refuses — a definition the
 	// gateway rejects by configuration, not a gateway fault.
-	ackCodeUpstreamURLNotAllowed = "UPSTREAM_URL_NOT_ALLOWED"
+	ackCodeUpstreamURLNotAllowed  = "UPSTREAM_URL_NOT_ALLOWED"
+	ackCodeModelRouteAccessDenied = "MODEL_ROUTE_ACCESS_DENIED"
+	ackCodeModelValidationFailed  = "MODEL_VALIDATION_FAILED"
 )
 
 // deployFailureCode classifies a deploy failure for the deployment ack: a URL
@@ -3337,6 +3488,24 @@ func deployFailureCode(err error) string {
 		return ackCodeUpstreamURLNotAllowed
 	}
 	return ackCodeGatewayProcessingError
+}
+
+// modelAckFailureCode classifies a Model apply failure into the code the
+// deployment ack reports: a path a target's provider route refuses through its
+// accessControl, any other reason the gateway refuses the definition, or what
+// deployFailureCode reports for any other failure. The control plane shows the
+// code as the deployment's reason.
+func modelAckFailureCode(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, utils.ErrModelRouteAccessDenied):
+		return ackCodeModelRouteAccessDenied
+	case errors.Is(err, utils.ErrModelValidation):
+		return ackCodeModelValidationFailed
+	default:
+		return deployFailureCode(err)
+	}
 }
 
 // agentAckFailureCode classifies an Agent apply failure into the code the
@@ -4370,7 +4539,7 @@ func (c *Client) handleSubscriptionUpdatedEvent(event map[string]interface{}) {
 		existing.BillingSubscriptionID = &payload.BillingSubscriptionID
 	}
 	existing.Status = models.SubscriptionStatus(payload.Status)
-	if err := resourceService.UpdateSubscription(existing, updatedEvent.CorrelationID, logger); err != nil {
+	if err := resourceService.UpdateSubscription(existing, updatedEvent.CorrelationID, "", logger); err != nil {
 		logger.Error("Failed to update subscription from subscription.updated event",
 			slog.Any("error", err))
 		return
@@ -4401,7 +4570,7 @@ func (c *Client) handleSubscriptionDeletedEvent(event map[string]interface{}) {
 		slog.String("subscription_id", payload.SubscriptionID),
 	)
 
-	if err := resourceService.DeleteSubscription(payload.SubscriptionID, deletedEvent.CorrelationID, logger); err != nil {
+	if err := resourceService.DeleteSubscription(payload.SubscriptionID, deletedEvent.CorrelationID, "", logger); err != nil {
 		logger.Warn("Failed to delete subscription from subscription.deleted event",
 			slog.Any("error", err))
 		return
@@ -4444,6 +4613,7 @@ func (c *Client) handleSubscriptionPlanCreatedEvent(event map[string]interface{}
 		ThrottleLimitUnit:  throttleLimitUnit,
 		ExpiryTime:         payload.ExpiryTime,
 		Status:             models.SubscriptionPlanStatus(payload.Status),
+		Conditions:         payload.Conditions,
 	}
 
 	if err := resourceService.UpsertSubscriptionPlan(plan, "CREATE", created.CorrelationID, logger); err != nil {
@@ -4505,8 +4675,11 @@ func (c *Client) handleSubscriptionPlanUpdatedEvent(event map[string]interface{}
 	if payload.Status != "" {
 		existing.Status = models.SubscriptionPlanStatus(payload.Status)
 	}
+	// A control plane that predates conditions sends none: the plan is then held by its throttle
+	// limit alone, as the event's other fields describe it.
+	existing.Conditions = payload.Conditions
 
-	if err := resourceService.UpdateSubscriptionPlan(existing, updated.CorrelationID, logger); err != nil {
+	if err := resourceService.UpdateSubscriptionPlan(existing, updated.CorrelationID, "", logger); err != nil {
 		logger.Error("Failed to update subscription plan from subscriptionPlan.updated event",
 			slog.Any("error", err))
 		return
@@ -4533,7 +4706,7 @@ func (c *Client) handleSubscriptionPlanDeletedEvent(event map[string]interface{}
 		slog.String("plan_id", payload.PlanId),
 	)
 
-	if err := resourceService.DeleteSubscriptionPlan(payload.PlanId, deleted.CorrelationID, logger); err != nil {
+	if err := resourceService.DeleteSubscriptionPlan(payload.PlanId, deleted.CorrelationID, "", logger); err != nil {
 		logger.Warn("Failed to delete subscription plan from subscriptionPlan.deleted event",
 			slog.Any("error", err))
 		return
@@ -4733,6 +4906,53 @@ func (c *Client) pushArtifactsWithRetry(configs []*models.StoredConfig) (*utils.
 	return resp, lastErr
 }
 
+// retryPush runs a DP->CP push other than an artifact push (the pricing catalog) with the same retry policy as pushArtifactWithRetry: up to pushArtifactMaxAttempts
+// attempts, exponential backoff from pushArtifactRetryBaseWait capped at
+// pushArtifactRetryMaxWait, abandoned early if the client is shutting down. what names the
+// push in logs; attrs are added to its log lines.
+func (c *Client) retryPush(what string, push func() error, attrs ...any) error {
+	maxAttempts := pushArtifactMaxAttempts
+	if c.pushMaxAttempts > 0 {
+		maxAttempts = c.pushMaxAttempts
+	}
+	wait := pushArtifactRetryBaseWait
+	if c.pushRetryBaseWait > 0 {
+		wait = c.pushRetryBaseWait
+	}
+	maxWait := pushArtifactRetryMaxWait
+	if c.pushRetryMaxWait > 0 {
+		maxWait = c.pushRetryMaxWait
+	}
+
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		lastErr = push()
+		if lastErr == nil {
+			if attempt > 1 {
+				c.logger.Info("DP->CP "+what+" succeeded after retry", append(attrs, slog.Int("attempt", attempt))...)
+			}
+			return nil
+		}
+		c.logger.Warn("DP->CP "+what+" attempt failed", append(attrs, slog.Int("attempt", attempt),
+			slog.Int("max_attempts", maxAttempts), slog.Any("error", lastErr))...)
+		if attempt == maxAttempts {
+			break
+		}
+		select {
+		case <-time.After(wait):
+		case <-c.ctx.Done():
+			c.logger.Debug("DP->CP "+what+" retry abandoned: client shutting down", attrs...)
+			return lastErr
+		}
+		if wait *= 2; wait > maxWait {
+			wait = maxWait
+		}
+	}
+	c.logger.Error("DP->CP "+what+" failed after all retries",
+		append(attrs, slog.Int("attempts", maxAttempts), slog.Any("error", lastErr))...)
+	return lastErr
+}
+
 // recordArtifactSyncStatus persists the outcome of a DP->CP push on the artifact's row
 // (cp_sync_status / cp_sync_info / cp_artifact_id), mirroring the on-prem APIM bottom-up
 // sync. On success it stores the control-plane UUID; on failure it preserves the prior
@@ -4842,7 +5062,7 @@ func (c *Client) pushGatewayManifestOnConnect(gatewayID string) {
 
 	policies := make([]models.PolicyDefinition, 0, len(c.policyDefinitions))
 	for _, def := range c.policyDefinitions {
-		if strings.HasPrefix(def.Name, "wso2_apip_sys_") {
+		if strings.HasPrefix(def.Name, "wso2_apip_sys_") || strings.HasPrefix(def.Name, "choreolabs_apip_sys_") {
 			// Skip internal system policies
 			continue
 		}
@@ -4889,4 +5109,13 @@ func (c *Client) pushGatewayManifestOnConnect(gatewayID string) {
 		slog.String("gateway_id", gatewayID),
 		slog.Int("policy_count", len(policies)),
 	)
+}
+
+// truncateRunes cuts s to at most n runes, marking the cut.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
 }

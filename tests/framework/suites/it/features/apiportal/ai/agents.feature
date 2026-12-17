@@ -29,7 +29,7 @@ Feature: Agents are managed through the API Portal's /agents API
   # localDefinition (run-it-yourself Markdown). A ZIP holds them at its root under fixed names.
   # The block's overlay (api-portal-agents.toml) enables agents.
 
-  @APIP-056 @type:smoke
+  @APIP-075 @type:smoke
   Scenario Outline: A publisher adds a <shape> agent from <form>, and it reads back with its ways of use
     Given I generate a unique resource name from "portal-agent" and store it as "agentId"
     When I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in <form> form with files "<files>" with values:
@@ -73,7 +73,7 @@ Feature: Agents are managed through the API Portal's /agents API
       | LOCAL    | YAML | ["LOCAL"]               | [LOCAL]           | null     | null                                                                   | null                                                                                                                                                                                                                  | localDefinition=run locally                                                                       | agent.types[0]           | LOCAL              | agent.types[0]           | LOCAL               | agent.types[0]           | LOCAL             | agent.interfaces    |
       | LOCAL    | ZIP  | ["LOCAL"]               | [LOCAL]           | null     | null                                                                   | null                                                                                                                                                                                                                  | localDefinition=run locally                                                                       | agent.types[0]           | LOCAL              | agent.types[0]           | LOCAL               | agent.types[0]           | LOCAL             | agent.interfaces    |
 
-  @APIP-057
+  @APIP-076
   Scenario: An agent's definition files are stored byte for byte, follow every update, and go with the agent
     # Each definition is read back through /assets by type, exactly as uploaded
     Given I generate a unique resource name from "portal-agent-files" and store it as "agentId"
@@ -193,7 +193,7 @@ Feature: Agents are managed through the API Portal's /agents API
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=AGENT_CARD" as "publisher"
     Then the response status code should be 404
 
-  @APIP-058
+  @APIP-077
   Scenario: An agent's YAML document and its GET response can each be sent back unchanged, and the card fills in what the document leaves out
     # The YAML document is sent again unchanged, and the agent is unchanged
     Given I generate a unique resource name from "portal-agent-trip" and store it as "agentId"
@@ -324,7 +324,7 @@ Feature: Agents are managed through the API Portal's /agents API
       | spec.interfaces  | [{"type":"REST","protocol":"MY_HOMEGROWN_PROTOCOL","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
     Then the response status code should be 201
 
-  @APIP-059
+  @APIP-078
   Scenario: Agents are listed in the MCP server shape with their agent fields, filtered by way of use and protocol
     Given I generate a unique resource name from "portal-agent-list-rest" and store it as "restId"
     And I generate a unique resource name from "portal-agent-list-local" and store it as "localId"
@@ -382,7 +382,7 @@ Feature: Agents are managed through the API Portal's /agents API
     And the JSON response array "list" should not contain an item with "id" equal to "${CTX:chatId}"
     And the JSON response array "list" should not contain an item with "id" equal to "${CTX:localId}"
 
-  @APIP-060
+  @APIP-079
   Scenario: Documents named in docsToRemove are removed when an agent is updated
     Given I generate a unique resource name from "portal-agent-docs" and store it as "agentId"
     And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in ZIP form with files "localDefinition=run locally" with values:
@@ -406,7 +406,7 @@ Feature: Agents are managed through the API Portal's /agents API
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/assets?type=DOC_Other&fileName=overview.md" as "publisher"
     Then the response status code should be 404
 
-  @APIP-061 @type:negative
+  @APIP-080 @type:negative
   Scenario: Invalid agent documents are refused with every problem named, and store nothing
     # An unknown field is named, never its value, and nothing is stored
     Given I generate a unique resource name from "portal-agent-bad" and store it as "agentId"
@@ -583,7 +583,7 @@ Feature: Agents are managed through the API Portal's /agents API
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}" as "publisher"
     Then the response status code should be 200
 
-  @APIP-062 @type:negative @type:security
+  @APIP-081 @type:negative @type:security
   Scenario: Agents and APIs never resolve through each other's endpoints, and a user without agent write scopes cannot change agents
     Given I generate a unique resource name from "portal-agent-family-api" and store it as "apiId"
     And I create an API Portal API from "resources/templates/api-portal-api.yaml" as "publisher" with values:

@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -65,6 +66,7 @@ type LLMProviderDeploymentService struct {
 	// secretService resolves the {{ secret "handle" }} reference a per-deployment
 	// upstream credential is given as. Injected after construction (SetSecretService).
 	secretService *SecretService
+	auditRepo     repository.AuditRepository
 	cfg           *config.Server
 	slogger       *slog.Logger
 }
@@ -80,6 +82,7 @@ type LLMProxyDeploymentService struct {
 	orgRepo              repository.OrganizationRepository
 	apiKeyRepo           repository.APIKeyRepository
 	gatewayEventsService *GatewayEventsService
+	auditRepo            repository.AuditRepository
 	cfg                  *config.Server
 	slogger              *slog.Logger
 }
@@ -100,7 +103,7 @@ func NewLLMProviderDeploymentService(
 	slogger *slog.Logger,
 ) *LLMProviderDeploymentService {
 	return &LLMProviderDeploymentService{
-		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, cfg, slogger),
+		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, nil, cfg, slogger),
 		providerRepo:         providerRepo,
 		templateRepo:         templateRepo,
 		deploymentRepo:       deploymentRepo,
@@ -120,6 +123,18 @@ func (s *LLMProviderDeploymentService) SetSecretService(ss *SecretService) {
 	s.secretService = ss
 }
 
+// SetAuditRepository injects the audit repository used for deployment and build records.
+func (s *LLMProviderDeploymentService) SetAuditRepository(repo repository.AuditRepository) {
+	s.auditRepo = repo
+	s.builds.auditRepo = repo
+}
+
+// SetAuditRepository injects the audit repository used for deployment and build records.
+func (s *LLMProxyDeploymentService) SetAuditRepository(repo repository.AuditRepository) {
+	s.auditRepo = repo
+	s.builds.auditRepo = repo
+}
+
 // NewLLMProxyDeploymentService creates a new LLM proxy deployment service
 func NewLLMProxyDeploymentService(
 	proxyRepo repository.LLMProxyRepository,
@@ -135,7 +150,7 @@ func NewLLMProxyDeploymentService(
 	slogger *slog.Logger,
 ) *LLMProxyDeploymentService {
 	return &LLMProxyDeploymentService{
-		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, cfg, slogger),
+		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, nil, cfg, slogger),
 		proxyRepo:            proxyRepo,
 		deploymentRepo:       deploymentRepo,
 		gatewayRepo:          gatewayRepo,
@@ -192,12 +207,12 @@ func (s *LLMProviderDeploymentService) GetBuildsByHandle(providerID, orgUUID str
 }
 
 // DeleteBuildByHandle removes one of an LLM provider's builds.
-func (s *LLMProviderDeploymentService) DeleteBuildByHandle(providerID, buildID, orgUUID string) error {
+func (s *LLMProviderDeploymentService) DeleteBuildByHandle(providerID, buildID, orgUUID, actor string) error {
 	providerUUID, err := s.providerUUID(providerID, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.builds.Delete(providerUUID, buildID, orgUUID, constants.LLMProvider)
+	return s.builds.Delete(providerUUID, buildID, orgUUID, constants.LLMProvider, actor)
 }
 
 // proxyUUID resolves an LLM proxy's identifier to its artifact UUID.
@@ -241,16 +256,25 @@ func (s *LLMProxyDeploymentService) GetBuildsByHandle(proxyID, orgUUID string, l
 }
 
 // DeleteBuildByHandle removes one of an LLM proxy's builds.
-func (s *LLMProxyDeploymentService) DeleteBuildByHandle(proxyID, buildID, orgUUID string) error {
+func (s *LLMProxyDeploymentService) DeleteBuildByHandle(proxyID, buildID, orgUUID, actor string) error {
 	proxyUUID, err := s.proxyUUID(proxyID, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.builds.Delete(proxyUUID, buildID, orgUUID, constants.LLMProxy)
+	return s.builds.Delete(proxyUUID, buildID, orgUUID, constants.LLMProxy, actor)
 }
 
 // DeployLLMProvider creates a new immutable deployment artifact and deploys it to a gateway
 func (s *LLMProviderDeploymentService) DeployLLMProvider(providerID string, req *api.DeployRequest, orgUUID, createdBy string) (*api.DeploymentResponse, error) {
+	resp, err := s.deployLLMProvider(providerID, req, orgUUID, createdBy)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "DEPLOY", resp, orgUUID, createdBy)
+	return resp, nil
+}
+
+func (s *LLMProviderDeploymentService) deployLLMProvider(providerID string, req *api.DeployRequest, orgUUID, createdBy string) (*api.DeploymentResponse, error) {
 	// Validate request
 	if req == nil {
 		return nil, apperror.LLMProviderDeploymentValidationFailed.New("A request body is required.")
@@ -465,7 +489,16 @@ func (s *LLMProviderDeploymentService) DeployLLMProvider(providerID string, req 
 }
 
 // RestoreLLMProviderDeployment restores a previous deployment (ARCHIVED or UNDEPLOYED)
-func (s *LLMProviderDeploymentService) RestoreLLMProviderDeployment(providerID, deploymentID, gatewayID, orgUUID string) (*api.DeploymentResponse, error) {
+func (s *LLMProviderDeploymentService) RestoreLLMProviderDeployment(providerID, deploymentID, gatewayID, orgUUID, actor string) (*api.DeploymentResponse, error) {
+	resp, err := s.restoreLLMProviderDeployment(providerID, deploymentID, gatewayID, orgUUID)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "RESTORE", resp, orgUUID, actor)
+	return resp, nil
+}
+
+func (s *LLMProviderDeploymentService) restoreLLMProviderDeployment(providerID, deploymentID, gatewayID, orgUUID string) (*api.DeploymentResponse, error) {
 	provider, err := s.providerRepo.GetByID(providerID, orgUUID)
 	if err != nil {
 		return nil, err
@@ -562,7 +595,16 @@ func (s *LLMProviderDeploymentService) RestoreLLMProviderDeployment(providerID, 
 }
 
 // UndeployLLMProviderDeployment undeploys an active deployment
-func (s *LLMProviderDeploymentService) UndeployLLMProviderDeployment(providerID, deploymentID, gatewayID, orgUUID string) (*api.DeploymentResponse, error) {
+func (s *LLMProviderDeploymentService) UndeployLLMProviderDeployment(providerID, deploymentID, gatewayID, orgUUID, actor string) (*api.DeploymentResponse, error) {
+	resp, err := s.undeployLLMProviderDeployment(providerID, deploymentID, gatewayID, orgUUID)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "UNDEPLOY", resp, orgUUID, actor)
+	return resp, nil
+}
+
+func (s *LLMProviderDeploymentService) undeployLLMProviderDeployment(providerID, deploymentID, gatewayID, orgUUID string) (*api.DeploymentResponse, error) {
 	provider, err := s.providerRepo.GetByID(providerID, orgUUID)
 	if err != nil {
 		return nil, err
@@ -649,13 +691,18 @@ func (s *LLMProviderDeploymentService) UndeployLLMProviderDeployment(providerID,
 }
 
 // DeleteLLMProviderDeployment permanently deletes an undeployed deployment artifact
-func (s *LLMProviderDeploymentService) DeleteLLMProviderDeployment(providerID, deploymentID, orgUUID string) error {
+func (s *LLMProviderDeploymentService) DeleteLLMProviderDeployment(providerID, deploymentID, orgUUID, actor string) error {
 	provider, err := s.providerRepo.GetByID(providerID, orgUUID)
 	if err != nil {
 		return err
 	}
 	if provider == nil {
 		return apperror.LLMProviderNotFound.New()
+	}
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureOriginMutable(provider.Origin); err != nil {
+		return err
 	}
 
 	deployment, err := s.deploymentRepo.GetWithState(deploymentID, provider.UUID, orgUUID)
@@ -673,6 +720,9 @@ func (s *LLMProviderDeploymentService) DeleteLLMProviderDeployment(providerID, d
 		return fmt.Errorf("failed to delete deployment: %w", err)
 	}
 
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DELETE", deploymentID, "deployment", orgUUID, actor)
+	}
 	return nil
 }
 
@@ -1672,6 +1722,15 @@ func unmarshalDeploymentMetadata(s string) (map[string]any, error) {
 
 // DeployLLMProxy creates a new immutable deployment artifact and deploys it to a gateway
 func (s *LLMProxyDeploymentService) DeployLLMProxy(proxyID string, req *api.DeployRequest, orgUUID, createdBy string) (*api.DeploymentResponse, error) {
+	resp, err := s.deployLLMProxy(proxyID, req, orgUUID, createdBy)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "DEPLOY", resp, orgUUID, createdBy)
+	return resp, nil
+}
+
+func (s *LLMProxyDeploymentService) deployLLMProxy(proxyID string, req *api.DeployRequest, orgUUID, createdBy string) (*api.DeploymentResponse, error) {
 	// Validate request
 	if req == nil {
 		return nil, apperror.LLMProxyDeploymentValidationFailed.New("A request body is required.")
@@ -1845,7 +1904,16 @@ func (s *LLMProxyDeploymentService) DeployLLMProxy(proxyID string, req *api.Depl
 }
 
 // RestoreLLMProxyDeployment restores a previous deployment (ARCHIVED or UNDEPLOYED)
-func (s *LLMProxyDeploymentService) RestoreLLMProxyDeployment(proxyID, deploymentID, gatewayID, orgUUID string) (*api.DeploymentResponse, error) {
+func (s *LLMProxyDeploymentService) RestoreLLMProxyDeployment(proxyID, deploymentID, gatewayID, orgUUID, actor string) (*api.DeploymentResponse, error) {
+	resp, err := s.restoreLLMProxyDeployment(proxyID, deploymentID, gatewayID, orgUUID)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "RESTORE", resp, orgUUID, actor)
+	return resp, nil
+}
+
+func (s *LLMProxyDeploymentService) restoreLLMProxyDeployment(proxyID, deploymentID, gatewayID, orgUUID string) (*api.DeploymentResponse, error) {
 	proxy, err := s.proxyRepo.GetByID(proxyID, orgUUID)
 	if err != nil {
 		return nil, err
@@ -1942,7 +2010,16 @@ func (s *LLMProxyDeploymentService) RestoreLLMProxyDeployment(proxyID, deploymen
 }
 
 // UndeployLLMProxyDeployment undeploys an active deployment
-func (s *LLMProxyDeploymentService) UndeployLLMProxyDeployment(proxyID, deploymentID, gatewayID, orgUUID string) (*api.DeploymentResponse, error) {
+func (s *LLMProxyDeploymentService) UndeployLLMProxyDeployment(proxyID, deploymentID, gatewayID, orgUUID, actor string) (*api.DeploymentResponse, error) {
+	resp, err := s.undeployLLMProxyDeployment(proxyID, deploymentID, gatewayID, orgUUID)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "UNDEPLOY", resp, orgUUID, actor)
+	return resp, nil
+}
+
+func (s *LLMProxyDeploymentService) undeployLLMProxyDeployment(proxyID, deploymentID, gatewayID, orgUUID string) (*api.DeploymentResponse, error) {
 	proxy, err := s.proxyRepo.GetByID(proxyID, orgUUID)
 	if err != nil {
 		return nil, err
@@ -2029,13 +2106,18 @@ func (s *LLMProxyDeploymentService) UndeployLLMProxyDeployment(proxyID, deployme
 }
 
 // DeleteLLMProxyDeployment permanently deletes an undeployed deployment artifact
-func (s *LLMProxyDeploymentService) DeleteLLMProxyDeployment(proxyID, deploymentID, orgUUID string) error {
+func (s *LLMProxyDeploymentService) DeleteLLMProxyDeployment(proxyID, deploymentID, orgUUID, actor string) error {
 	proxy, err := s.proxyRepo.GetByID(proxyID, orgUUID)
 	if err != nil {
 		return err
 	}
 	if proxy == nil {
 		return apperror.LLMProxyNotFound.New()
+	}
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureOriginMutable(proxy.Origin); err != nil {
+		return err
 	}
 
 	deployment, err := s.deploymentRepo.GetWithState(deploymentID, proxy.UUID, orgUUID)
@@ -2053,6 +2135,9 @@ func (s *LLMProxyDeploymentService) DeleteLLMProxyDeployment(proxyID, deployment
 		return fmt.Errorf("failed to delete deployment: %w", err)
 	}
 
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DELETE", deploymentID, "deployment", orgUUID, actor)
+	}
 	return nil
 }
 

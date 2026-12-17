@@ -21,7 +21,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -42,17 +41,49 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health/dbcheck"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
 )
 
-// pingFunc adapts a function to the databasePool interface, with a pool that is never
+// pingFunc adapts a function to the dbcheck.Pool interface, with a pool that is never
 // saturated.
 type pingFunc func(ctx context.Context) error
 
 func (f pingFunc) PingContext(ctx context.Context) error { return f(ctx) }
 
 func (f pingFunc) Stats() sql.DBStats { return sql.DBStats{} }
+
+// testClock is a manually advanced clock, safe for concurrent use.
+type testClock struct {
+	mu    sync.Mutex
+	start time.Time
+	t     time.Time
+}
+
+func newTestClock() *testClock {
+	start := time.Date(2026, 10, 29, 9, 0, 0, 0, time.UTC)
+	return &testClock{start: start, t: start}
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// Elapsed is how far the clock has been advanced.
+func (c *testClock) Elapsed() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t.Sub(c.start)
+}
 
 // databaseSettings returns the default database check settings with the given check
 // timeout.
@@ -84,85 +115,65 @@ func idleClock() func() time.Time {
 
 // newIdleDatabaseCheck returns a database check with no traffic, which pings on every
 // call.
-func newIdleDatabaseCheck(db databasePool, checkTimeout time.Duration) health.CheckFunc {
-	return newDatabaseCheck(db, nil, databaseSettings(checkTimeout), idleClock())
+func newIdleDatabaseCheck(db dbcheck.Pool, checkTimeout time.Duration) health.CheckFunc {
+	return dbcheck.New(db, nil, databaseSettings(checkTimeout), idleClock()).Check
 }
 
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
-// newTestChecker returns a controller checker with only the database check, a short
-// timeout and no caching, so every evaluation pings.
-func newTestChecker(db databasePool) *health.Checker {
+// newTestChecker returns a controller checker with only the database check and a short
+// timeout, started as in production with a short refresh interval, so every run pings. It
+// returns once the first run has completed.
+func newTestChecker(t *testing.T, db dbcheck.Pool) *health.Checker {
+	t.Helper()
 	c := health.NewChecker(health.Options{
 		HealthyStatus: "healthy",
-		CacheTTL:      time.Nanosecond,
+		CacheTTL:      10 * time.Millisecond,
 	})
 	c.Register("database", newIdleDatabaseCheck(db, 200*time.Millisecond), health.WithTimeout(200*time.Millisecond))
+	startTestChecker(t, c, 10*time.Millisecond)
 	return c
 }
 
-type renderedCheck struct {
-	Status string `json:"status"`
-	Error  string `json:"error"`
-	Since  string `json:"since"`
-}
-
-type renderedBody struct {
-	Status string                   `json:"status"`
-	Checks map[string]renderedCheck `json:"checks"`
-}
-
-func evaluate(t *testing.T, c *health.Checker) (renderedBody, string) {
+// startTestChecker starts c's background refresher for the duration of the test and
+// waits for its first run to complete.
+func startTestChecker(t *testing.T, c *health.Checker, interval time.Duration) {
 	t.Helper()
-	raw, err := health.RenderBody(c.Evaluate())
-	require.NoError(t, err)
-	var b renderedBody
-	require.NoError(t, json.Unmarshal(raw, &b))
-	return b, string(raw)
+	require.NoError(t, c.Start(context.Background(), interval))
+	t.Cleanup(c.Stop)
+	require.Eventually(t, func() bool {
+		for _, chk := range c.Evaluate().Checks {
+			if chk.Error == "not yet checked" {
+				return false
+			}
+		}
+		return true
+	}, 2*time.Second, time.Millisecond, "the first run must complete")
 }
 
-func TestDatabaseCheckUp(t *testing.T) {
-	b, raw := evaluate(t, newTestChecker(pingFunc(func(context.Context) error { return nil })))
-
-	assert.Equal(t, "healthy", b.Status)
-	assert.NotContains(t, raw, "component")
-	assert.Equal(t, "up", b.Checks["database"].Status)
+// freshEvaluate is how the startup wait looks at a started checker.
+func freshEvaluate(c *health.Checker) func() health.Result {
+	return func() health.Result { return c.EvaluateFresh(context.Background()) }
 }
 
-func TestDatabaseCheckUnreachableHidesDriverError(t *testing.T) {
-	driverErr := errors.New("failed to connect to host=gw-db.internal user=gateway password=s3cret: connection refused")
-
-	b, raw := evaluate(t, newTestChecker(pingFunc(func(context.Context) error { return driverErr })))
-
-	assert.Equal(t, "unhealthy", b.Status)
-	db := b.Checks["database"]
-	assert.Equal(t, "down", db.Status)
-	assert.Equal(t, "database unreachable", db.Error)
-	assert.NotEmpty(t, db.Since)
-	for _, leak := range []string{"gw-db.internal", "gateway password", "s3cret", "connection refused"} {
-		assert.NotContains(t, raw, leak)
-	}
+// lockedBuffer is a log sink safe to share with the checker's background goroutine.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
 }
 
-func TestDatabaseCheckKeepsDriverErrorAsCause(t *testing.T) {
-	driverErr := errors.New("connection refused")
-
-	err := newIdleDatabaseCheck(pingFunc(func(context.Context) error { return driverErr }), time.Second)(context.Background())
-
-	assert.ErrorIs(t, err, errDatabaseUnreachable)
-	assert.ErrorIs(t, err, driverErr)
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
 }
 
-func TestDatabaseCheckTimeout(t *testing.T) {
-	b, _ := evaluate(t, newTestChecker(pingFunc(func(ctx context.Context) error {
-		<-ctx.Done()
-		return errors.New("driver: canceling query due to user request")
-	})))
-
-	assert.Equal(t, renderedCheck{Status: "down", Error: "timed out after 200ms", Since: b.Checks["database"].Since},
-		b.Checks["database"])
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
 }
 
 func TestNewHealthChecker(t *testing.T) {
@@ -219,10 +230,10 @@ func TestNewHealthCheckerRejectsInvalidAllowedClients(t *testing.T) {
 }
 
 func TestDatabaseWaitLogsOneFailureAndOneRecovery(t *testing.T) {
-	var logs strings.Builder
+	var logs lockedBuffer
 	checker := health.NewChecker(health.Options{
 		HealthyStatus: "healthy",
-		CacheTTL:      time.Nanosecond,
+		CacheTTL:      time.Hour,
 		Logger:        slog.New(slog.NewTextHandler(&logs, nil)),
 	})
 	var pings atomic.Int32
@@ -231,13 +242,16 @@ func TestDatabaseWaitLogsOneFailureAndOneRecovery(t *testing.T) {
 	// No traffic reaches the database during startup, so only the check's own pings,
 	// one per idle period, can find it reachable.
 	window := observe.NewWindow(settings.FailureWindow, clk.Now)
-	checker.Register("database", newDatabaseCheck(pingFunc(func(context.Context) error {
+	checker.Register("database", dbcheck.New(pingFunc(func(context.Context) error {
 		if pings.Add(1) <= 3 {
 			return errors.New("connection refused")
 		}
 		return nil
-	}), window, settings, clk.Now), health.WithTimeout(settings.CheckTimeout))
-	w := newDatabaseWait(checker.Evaluate, time.Hour, nil, discardLogger())
+	}), window, settings, clk.Now).Check, health.WithTimeout(settings.CheckTimeout))
+	// Started as at startup, with an interval long enough that only the wait's own
+	// requests run the checks once the first run is done.
+	startTestChecker(t, checker, time.Hour)
+	w := newDatabaseWait(freshEvaluate(checker), time.Hour, nil, discardLogger())
 	w.now = clk.Now
 	w.after = func(d time.Duration) <-chan time.Time {
 		clk.Advance(d)
@@ -247,6 +261,7 @@ func TestDatabaseWaitLogsOneFailureAndOneRecovery(t *testing.T) {
 	}
 
 	require.NoError(t, w.run())
+	checker.Stop()
 
 	assert.Equal(t, int32(4), pings.Load())
 	assert.LessOrEqual(t, int(pings.Load()), int(clk.Elapsed()/settings.IdlePeriod)+1,
@@ -255,9 +270,9 @@ func TestDatabaseWaitLogsOneFailureAndOneRecovery(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(logs.String(), "health check recovered"), logs.String())
 }
 
-// With refresh wired as at startup, each retry checks the database afresh: a database
+// With the wait wired as at startup, each retry checks the database afresh: a database
 // back one second after the failed first check is seen at the first retry, not after
-// the cache TTL and the idle period have run out.
+// the refresh interval and the idle period have run out.
 func TestDatabaseWaitRefreshSeesRecoveryAtTheNextRetry(t *testing.T) {
 	checker := health.NewChecker(health.Options{
 		HealthyStatus: "healthy",
@@ -272,7 +287,7 @@ func TestDatabaseWaitRefreshSeesRecoveryAtTheNextRetry(t *testing.T) {
 	// pool does. Five failed attempts reach min_attempts, so if pings counted toward
 	// the failure ratio the stale failures would keep the check down after recovery.
 	const failedAttempts = 5
-	dbCheck := buildDatabaseCheck(pingFunc(func(ctx context.Context) error {
+	dbCheck := dbcheck.New(pingFunc(func(ctx context.Context) error {
 		var err error
 		if pings.Add(1) <= failedAttempts {
 			err = &net.OpError{Op: "dial", Err: errors.New("connection refused")}
@@ -280,12 +295,10 @@ func TestDatabaseWaitRefreshSeesRecoveryAtTheNextRetry(t *testing.T) {
 		window.Record(observe.WithHealthPing(ctx), err)
 		return err
 	}), window, settings, clk.Now)
-	checker.Register("database", dbCheck.check, health.WithTimeout(settings.CheckTimeout))
-	w := newDatabaseWait(checker.Evaluate, time.Hour, nil, discardLogger())
-	w.refresh = func() {
-		dbCheck.forget()
-		checker.Invalidate()
-	}
+	checker.Register("database", dbCheck.Check, health.WithTimeout(settings.CheckTimeout))
+	startTestChecker(t, checker, time.Hour)
+	w := newDatabaseWait(freshEvaluate(checker), time.Hour, nil, discardLogger())
+	w.refresh = dbCheck.Forget
 	w.now = clk.Now
 	w.after = func(d time.Duration) <-chan time.Time {
 		clk.Advance(d)
@@ -302,46 +315,6 @@ func TestDatabaseWaitRefreshSeesRecoveryAtTheNextRetry(t *testing.T) {
 	assert.Equal(t, int32(failedAttempts+1), pings.Load())
 	assert.Equal(t, health.StatusUp, checker.Evaluate().Checks["database"].Status,
 		"health after the wait reports the fresh decision, not the failed first one")
-}
-
-func TestDatabaseCheckDoesNotStackPingsOnHungDatabase(t *testing.T) {
-	release := make(chan struct{})
-	var pings atomic.Int32
-	// A driver that ignores its context: the ping blocks until released.
-	check := newIdleDatabaseCheck(pingFunc(func(context.Context) error {
-		pings.Add(1)
-		<-release
-		return nil
-	}), time.Second)
-	call := func() error {
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-		return check(ctx)
-	}
-
-	assert.ErrorIs(t, call(), context.DeadlineExceeded, "first call")
-	assert.ErrorIs(t, call(), context.DeadlineExceeded, "second call while the first ping hangs")
-	assert.Equal(t, int32(1), pings.Load(), "no second ping while the first is still running")
-
-	close(release)
-	require.Eventually(t, func() bool { return call() == nil }, 2*time.Second, 10*time.Millisecond,
-		"the check must recover once the hung ping returns")
-	assert.Equal(t, int32(2), pings.Load(), "exactly one new ping after the hung one returned")
-}
-
-func TestDatabaseCheckReportsHungPingAsTimeout(t *testing.T) {
-	release := make(chan struct{})
-	defer close(release)
-	c := newTestChecker(pingFunc(func(context.Context) error {
-		<-release
-		return nil
-	}))
-
-	for i := 0; i < 3; i++ {
-		b, _ := evaluate(t, c)
-		assert.Equal(t, "down", b.Checks["database"].Status, "evaluation %d", i)
-		assert.Equal(t, "timed out after 200ms", b.Checks["database"].Error, "evaluation %d", i)
-	}
 }
 
 // fakeWait drives a databaseWait with a scripted health sequence and a fake clock that
@@ -497,7 +470,7 @@ func rejectAll(http.Handler) http.Handler {
 func TestStartAdminServerServesHealthBeforeStartupCompletes(t *testing.T) {
 	cfg := &config.Config{}
 	cfg.Controller.AdminServer = config.AdminServerConfig{Enabled: true, Port: freePort(t), AllowedIPs: []string{"*"}}
-	checker := newTestChecker(pingFunc(func(context.Context) error { return errors.New("connection refused") }))
+	checker := newTestChecker(t, pingFunc(func(context.Context) error { return errors.New("connection refused") }))
 
 	server := startAdminServer(cfg, checker.Handler(), rejectAll, discardLogger())
 	require.NotNil(t, server)
@@ -566,7 +539,7 @@ func waitConfig(t *testing.T, startupWait time.Duration) *config.Config {
 	cfg := &config.Config{}
 	cfg.Controller.AdminServer = config.AdminServerConfig{Enabled: true, Port: freePort(t), AllowedIPs: []string{"*"}}
 	cfg.Controller.Server.ShutdownTimeout = time.Second
-	cfg.Controller.Health = config.HealthConfig{CacheTTL: time.Nanosecond,
+	cfg.Controller.Health = config.HealthConfig{CacheTTL: 50 * time.Millisecond,
 		Database: databaseSettings(100 * time.Millisecond)}
 	cfg.Controller.Health.Database.StartupWait = startupWait
 	return cfg
@@ -581,14 +554,15 @@ func newWaitChecker(cfg *config.Config) *health.Checker {
 
 func TestServeHealthWhileWaitingWithReachableDatabase(t *testing.T) {
 	cfg := waitConfig(t, time.Minute)
-	// A result cached during the wait, with startup down, must not outlive the startup phase.
+	// A result refreshed during the wait, with startup down, must not outlive the startup
+	// phase by a refresh interval.
 	cfg.Controller.Health.CacheTTL = time.Minute
 	window := observe.NewWindow(cfg.Controller.Health.Database.FailureWindow, nil)
 	db, err := storage.Open(storage.BackendConfig{Type: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "gw.db"),
 		Window: window}, discardLogger())
 	require.NoError(t, err)
 	defer db.Close()
-	var healthLogs strings.Builder
+	var healthLogs lockedBuffer
 	checker := health.NewChecker(health.Options{
 		HealthyStatus: "healthy",
 		CacheTTL:      cfg.Controller.Health.CacheTTL,
@@ -597,6 +571,7 @@ func TestServeHealthWhileWaitingWithReachableDatabase(t *testing.T) {
 	gate := &startupGate{}
 
 	admin, code, ok := serveHealthWhileWaiting(cfg, discardLogger(), checker, db, window, gate, rejectAll, nil)
+	defer checker.Stop()
 
 	require.True(t, ok, "the wait ends on the database alone, while the startup check is still down")
 	assert.Equal(t, 0, code)
@@ -616,13 +591,33 @@ func TestServeHealthWhileWaitingWithReachableDatabase(t *testing.T) {
 	assert.Contains(t, string(body), `"database":{"status":"up"}`)
 	assert.Contains(t, string(body), `"startup":{"status":"down","error":"starting"`)
 
+	// markStarted wakes the refresher at once rather than waiting out the minute-long
+	// interval.
 	gate.markStarted()
-	resp, err = http.Get(url)
-	require.NoError(t, err)
-	body, _ = io.ReadAll(resp.Body)
-	resp.Body.Close()
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Eventually(t, func() bool {
+		resp, err = http.Get(url)
+		if err != nil {
+			return false
+		}
+		body, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode == http.StatusOK
+	}, 2*time.Second, 5*time.Millisecond, "healthy once every server has started")
 	assert.Contains(t, string(body), `"startup":{"status":"up"}`)
+
+	// Shutdown reports the controller down at once, and the checker stops cleanly.
+	gate.markStopping()
+	require.Eventually(t, func() bool {
+		resp, err = http.Get(url)
+		if err != nil {
+			return false
+		}
+		body, _ = io.ReadAll(resp.Body)
+		resp.Body.Close()
+		return strings.Contains(string(body), `"startup":{"status":"down","error":"stopping"`)
+	}, 2*time.Second, 5*time.Millisecond, "stopping is reported")
+	assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	checker.Stop()
 	assert.NotContains(t, healthLogs.String(), "startup", "the startup check is never logged")
 }
 
@@ -650,7 +645,7 @@ func TestServeHealthWhileWaitingGivesUp(t *testing.T) {
 func TestDatabaseWaitLogsTheCause(t *testing.T) {
 	f := &fakeWait{}
 	w := f.newWait(10*time.Second, nil)
-	refused := fmt.Errorf("%w: dial tcp 10.0.0.5:5432: connect: connection refused", errDatabaseUnreachable)
+	refused := fmt.Errorf("%w: dial tcp 10.0.0.5:5432: connect: connection refused", dbcheck.ErrUnreachable)
 	causes := []error{refused, refused, context.DeadlineExceeded, context.DeadlineExceeded}
 	w.cause = func() error {
 		if i := f.calls - 1; i < len(causes) {
@@ -677,9 +672,9 @@ func TestDatabaseWaitFailsFastWhenTheDatabaseRejectsTheConnection(t *testing.T) 
 			w := f.newWait(time.Minute, nil)
 			w.cause = func() error {
 				if f.calls-1 < firstFatal {
-					return fmt.Errorf("%w: connection refused", errDatabaseUnreachable)
+					return fmt.Errorf("%w: connection refused", dbcheck.ErrUnreachable)
 				}
-				return fmt.Errorf("%w: %w", errDatabaseUnreachable, authFailed)
+				return fmt.Errorf("%w: %w", dbcheck.ErrUnreachable, authFailed)
 			}
 
 			assert.ErrorIs(t, w.run(), errStartupDatabaseRejected)
@@ -713,7 +708,7 @@ func serveManagement(t *testing.T, chain http.Handler, healthHandler http.Handle
 
 func TestWithManagementHealthAnswersHealthAndReady(t *testing.T) {
 	var databaseDown atomic.Bool
-	checker := newTestChecker(pingFunc(func(context.Context) error {
+	checker := newTestChecker(t, pingFunc(func(context.Context) error {
 		if databaseDown.Load() {
 			return errors.New("connection refused")
 		}
@@ -724,15 +719,20 @@ func TestWithManagementHealthAnswersHealthAndReady(t *testing.T) {
 		chain := &recordingChain{}
 
 		databaseDown.Store(true)
-		rec := serveManagement(t, chain, checker.Handler(), http.MethodGet, path, "")
-		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, path)
+		var rec *httptest.ResponseRecorder
+		require.Eventually(t, func() bool {
+			rec = serveManagement(t, chain, checker.Handler(), http.MethodGet, path, "")
+			return rec.Code == http.StatusServiceUnavailable
+		}, 2*time.Second, 5*time.Millisecond, path)
 		assert.Equal(t, "application/json", rec.Header().Get("Content-Type"), path)
 		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"), path)
 		assert.Contains(t, rec.Body.String(), `"database":{"status":"down"`, path)
 
 		databaseDown.Store(false)
-		rec = serveManagement(t, chain, checker.Handler(), http.MethodGet, path, "")
-		assert.Equal(t, http.StatusOK, rec.Code, path)
+		require.Eventually(t, func() bool {
+			rec = serveManagement(t, chain, checker.Handler(), http.MethodGet, path, "")
+			return rec.Code == http.StatusOK
+		}, 2*time.Second, 5*time.Millisecond, path)
 		assert.Contains(t, rec.Body.String(), `"status":"healthy"`, path)
 
 		assert.Zero(t, chain.reached, "%s must be answered without authentication, logging or metrics", path)
@@ -740,7 +740,7 @@ func TestWithManagementHealthAnswersHealthAndReady(t *testing.T) {
 }
 
 func TestWithManagementHealthPassesOtherPathsToTheChain(t *testing.T) {
-	checker := newTestChecker(pingFunc(func(context.Context) error { return nil }))
+	checker := newTestChecker(t, pingFunc(func(context.Context) error { return nil }))
 
 	for _, path := range []string{
 		"/api/management/v1/rest-apis",
@@ -787,7 +787,7 @@ func TestWithManagementHealthAppliesAllowedClients(t *testing.T) {
 }
 
 func TestWithManagementHealthMethods(t *testing.T) {
-	checker := newTestChecker(pingFunc(func(context.Context) error { return nil }))
+	checker := newTestChecker(t, pingFunc(func(context.Context) error { return nil }))
 
 	for _, path := range []string{"/api/management/v1/health", "/api/management/v1/ready"} {
 		chain := &recordingChain{}
@@ -811,6 +811,7 @@ func TestWithManagementHealthSharesTheAdminEvaluation(t *testing.T) {
 		pings.Add(1)
 		return nil
 	}), time.Second))
+	startTestChecker(t, checker, time.Minute)
 
 	admin := httptest.NewRecorder()
 	checker.Handler().ServeHTTP(admin, httptest.NewRequest(http.MethodGet, "/api/admin/v1/health", nil))
@@ -818,6 +819,6 @@ func TestWithManagementHealthSharesTheAdminEvaluation(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, admin.Code)
 	assert.Equal(t, admin.Code, management.Code)
-	assert.Equal(t, admin.Body.String(), management.Body.String(), "both ports serve one cached evaluation")
+	assert.Equal(t, admin.Body.String(), management.Body.String(), "both ports serve one refreshed result")
 	assert.Equal(t, int32(1), pings.Load(), "the database is checked once for both answers")
 }

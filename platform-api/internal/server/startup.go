@@ -66,24 +66,29 @@ var errStartupDatabaseRejected = errors.New("database rejected the connection; c
 var errStarting = health.Reason("starting")
 
 // serving is what startup acquires before the full server is built: the health
-// checker, the database pool, the bound listeners, the channel that receives shutdown
-// signals, and the flag that ends the health check's startup phase.
+// checker and its background refresher, the database pool, the bound listeners, the
+// channel that receives shutdown signals, and the flag that ends the health check's
+// startup phase.
 type serving struct {
-	health    *health.Checker
-	db        *database.DB
-	listeners *listenerSet
-	quit      chan os.Signal
+	health *health.Checker
+	// stopHealth stops the health checker's background refresher and waits for it to
+	// exit; nil until the refresher has started.
+	stopHealth func()
+	db         *database.DB
+	listeners  *listenerSet
+	quit       chan os.Signal
 	// started is set once the full API serves on the listeners; until then the startup
 	// check keeps health down.
 	started *atomic.Bool
 }
 
-// startServing opens the database pool, binds the listeners and waits for the database
-// to answer. The listeners are bound before the wait, so health probes get a real
-// answer (503) while it lasts instead of a refused connection; every other request gets
-// 503 until the full server takes over. Health stays down, through the startup check,
-// until the caller sets started. On any failure, everything acquired so far is released
-// again.
+// startServing opens the database pool, starts the health checker's background
+// refresher, binds the listeners and waits for the database to answer. The listeners are
+// bound before the wait, so health probes get a real answer (503) while it lasts instead
+// of a refused connection; every other request gets 503 until the full server takes
+// over. Probes read the refresher's latest result, so none waits on the database. Health
+// stays down, through the startup check, until the caller sets started. On any failure,
+// everything acquired so far is released again.
 func (s *Server) startServing(cfg *config.Server) (*serving, error) {
 	checker, err := newHealthChecker(cfg, s.logger)
 	if err != nil {
@@ -113,6 +118,12 @@ func (s *Server) startServing(cfg *config.Server) (*serving, error) {
 	sv.db = db
 	dbCheck := buildDatabaseCheck(db, db.Window(), cfg.Health.Database, time.Now)
 	sv.health.Register("database", dbCheck.check, health.WithTimeout(cfg.Health.Database.CheckTimeout))
+	// From here on the checks run in the background, every cache_ttl at most, and
+	// probes only read the latest result.
+	sv.stopHealth, err = sv.health.Start(context.Background(), cfg.Health.CacheTTL)
+	if err != nil {
+		return nil, err
+	}
 
 	tlsConfig, err := s.preflightListeners(cfg.Listeners)
 	if err != nil {
@@ -125,11 +136,10 @@ func (s *Server) startServing(cfg *config.Server) (*serving, error) {
 		return nil, err
 	}
 
-	wait := newDatabaseWait(sv.health.Evaluate, cfg.Health.Database.StartupWait, sv.quit, s.logger)
-	wait.refresh = func() {
-		dbCheck.forget()
-		sv.health.Invalidate()
-	}
+	// Each poll of the wait takes a run of the checks that started after it, so the wait
+	// sees the database come up at once instead of a result from before its last retry.
+	wait := newDatabaseWait(sv.health.Refresh, cfg.Health.Database.StartupWait, sv.quit, s.logger)
+	wait.refresh = dbCheck.forget
 	wait.cause = dbCheck.lastPingError
 	if err := wait.run(); err != nil {
 		if errors.Is(err, ErrStartupInterrupted) {
@@ -146,12 +156,12 @@ func (s *Server) startServing(cfg *config.Server) (*serving, error) {
 	return sv, nil
 }
 
-// markStarted ends the health check's startup phase. It also drops the checker's cached
-// result: one cached during the startup wait reports startup as down, and would
-// otherwise outlive it by up to the cache TTL.
+// markStarted ends the health check's startup phase. It also refreshes the checker's
+// result before returning: the one taken during the startup wait reports startup as
+// down, and would otherwise be served for up to the refresh interval.
 func (sv *serving) markStarted() {
 	sv.started.Store(true)
-	sv.health.Invalidate()
+	sv.health.Refresh()
 }
 
 // release stops everything startServing acquired, for a startup that fails after it.
@@ -161,6 +171,9 @@ func (sv *serving) release() {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer shutdownCancel()
 		sv.listeners.shutdown(shutdownCtx)
+	}
+	if sv.stopHealth != nil {
+		sv.stopHealth()
 	}
 	if sv.db != nil {
 		_ = sv.db.Close()
@@ -384,6 +397,8 @@ func newStartupHandler(checker *health.Checker) http.Handler {
 // backoff, for at most wait. Only the database check counts: the startup check stays
 // down until startup has finished, so it cannot be part of the wait.
 type databaseWait struct {
+	// evaluate returns a health result taken after the call, never one cached from an
+	// earlier poll.
 	evaluate func() health.Result
 	wait     time.Duration
 	// stop delivers a shutdown signal; receiving one ends the wait.
@@ -392,7 +407,7 @@ type databaseWait struct {
 	now    func() time.Time
 	after  func(time.Duration) <-chan time.Time
 	// refresh, when set, runs before each retry so the retry checks the database
-	// afresh instead of reading a cached or still-standing earlier decision.
+	// afresh instead of reading a still-standing earlier decision.
 	refresh func()
 	// cause, when set, returns the driver error behind the latest failed check. It is
 	// logged, redacted, so an operator sees why the database is not reachable, and it

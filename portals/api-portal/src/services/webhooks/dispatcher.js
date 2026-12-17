@@ -40,6 +40,8 @@ let intervalHandle = null;
 // every publish, so without this a burst of publishes (or a slow batch) would run
 // overlapping batches that compete for the same rows.
 let batchInProgress = false;
+// The batch in progress, for stop() to wait on.
+let currentBatch = null;
 
 /**
  * Process one batch of this organization's PENDING (non-key) events: resolve
@@ -104,9 +106,7 @@ function start() {
     const delivery = config.webhooks && config.webhooks.delivery;
     const pollMs = (delivery && delivery.pollIntervalMs) || 2000;
 
-    async function tick() {
-        if (batchInProgress) return;
-        batchInProgress = true;
+    async function runTick() {
         try {
             // runDetached() matters here specifically because of the onPublished(tick)
             // registration below: eventPublisher.js's bus.emit('event_published') fires
@@ -122,6 +122,13 @@ function start() {
         }
     }
 
+    function tick() {
+        // A publish can still call this after stop(): the listener stays registered.
+        if (!running || batchInProgress) return;
+        batchInProgress = true;
+        currentBatch = runTick();
+    }
+
     intervalHandle = setInterval(tick, pollMs);
     // Also run immediately on event_published signals (no-op if nothing pending).
     onPublished(tick);
@@ -129,12 +136,17 @@ function start() {
     logger.info('Dispatcher started', { pollIntervalMs: pollMs });
 }
 
+/**
+ * Stops polling. Resolves once the batch in progress, if any, has finished, so that
+ * nothing is left querying the database when the caller goes on to close it.
+ */
 function stop() {
     running = false;
     if (intervalHandle) {
         clearInterval(intervalHandle);
         intervalHandle = null;
     }
+    return currentBatch || Promise.resolve();
 }
 
 module.exports = { start, stop };

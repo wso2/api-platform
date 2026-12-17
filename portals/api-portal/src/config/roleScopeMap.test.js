@@ -428,6 +428,7 @@ test('the shipped platform-api-system role reaches exactly the pinned publish-op
         // Subscription plans and their pricing (dp:subscription_plan:manage)
         'addSubscriptionPlans',
         'deleteSubscriptionPlan',
+        'deprecateSubscriptionPlan',
         'getSubscriptionPlan',
         'listSubscriptionPlans',
         'putSubscriptionPlans',

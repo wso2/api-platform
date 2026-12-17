@@ -182,6 +182,8 @@
     var q = String(query || '').toLowerCase().trim();
     var matches = allPlans.filter(function (p) {
       if (planChips.indexOf(p.planName) !== -1) return false;
+      // A deprecated plan can't be added; one the agent already offers stays as its chip.
+      if (p.deprecated) return false;
       return !q || [p.displayName, p.planName, p.description].some(function (t) {
         return String(t || '').toLowerCase().indexOf(q) !== -1;
       });

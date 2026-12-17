@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -55,6 +55,8 @@ const (
 	adminBasePathV11      = "/api/admin/v0.9"
 	gatewaySpecVersion    = "gateway.api-platform.wso2.com/v1"
 	gatewaySpecVersionV11 = "gateway.api-platform.wso2.com/v1alpha1"
+	// budgetSpecVersion is the apiVersion of a Budget, which has its own group.
+	budgetSpecVersion = "gateway.choreolabs.com/v1"
 )
 
 // The headers MCP 2026-07-28 requires a client to mirror its request into. A server that declares
@@ -168,6 +170,8 @@ const (
 	// keyGatewaySpecVersion is the resource apiVersion for the selected Gateway release.
 	// Feature tables use ${CTX:gatewaySpecVersion} rather than hard-coding a release contract.
 	keyGatewaySpecVersion = "gatewaySpecVersion"
+	// keyBudgetSpecVersion is the apiVersion of Budget resources; feature tables use ${CTX:budgetSpecVersion}.
+	keyBudgetSpecVersion = "budgetSpecVersion"
 	// keyGatewayMCPUpstreamPath is the path configured on the MCP testbench upstream.
 	// Gateway 1.1 and older append /mcp to that URL; later releases do not.
 	keyGatewayMCPUpstreamPath = "gatewayMCPUpstreamPath"
@@ -528,8 +532,52 @@ func providerTemplateMappingMatches(body []byte, provider, template string) bool
 func (g *Gateway) serviceRequestUntilLazyResourceAbsent(
 	ctx context.Context, method, service, path, resourceID, resourceType string,
 ) error {
+	return g.serviceRequestUntilLazyResource(ctx, method, service, path, resourceID, resourceType, "be removed",
+		func(body []byte, id, kind string) bool { return lazyResourceAbsent(body, id, kind) })
+}
+
+// serviceRequestUntilLazyResourcePresent polls a policy-engine config dump until the specified
+// resource type contains the requested resource ID.
+func (g *Gateway) serviceRequestUntilLazyResourcePresent(
+	ctx context.Context, method, service, path, resourceID, resourceType string,
+) error {
+	return g.serviceRequestUntilLazyResource(ctx, method, service, path, resourceID, resourceType, "be present",
+		func(body []byte, id, kind string) bool { _, ok := lazyResourceBody(body, id, kind); return ok })
+}
+
+// serviceRequestUntilLazyResourceField polls a policy-engine config dump until a field of the
+// specified resource, a dotted path inside its body, has the expected value.
+func (g *Gateway) serviceRequestUntilLazyResourceField(
+	ctx context.Context, method, service, path, resourceID, resourceType, field, want string,
+) error {
+	field, err := stepscommon.Expand(ctx, field)
+	if err != nil {
+		return err
+	}
+	want, err = stepscommon.Expand(ctx, want)
+	if err != nil {
+		return err
+	}
+	return g.serviceRequestUntilLazyResource(ctx, method, service, path, resourceID, resourceType,
+		fmt.Sprintf("have %s %q", field, want),
+		func(body []byte, id, kind string) bool {
+			resource, ok := lazyResourceBody(body, id, kind)
+			if !ok {
+				return false
+			}
+			got, ok := lazyResourceField(resource, field)
+			return ok && got == want
+		})
+}
+
+// serviceRequestUntilLazyResource polls a policy-engine config dump until accept holds for the
+// specified resource, then publishes the last response.
+func (g *Gateway) serviceRequestUntilLazyResource(
+	ctx context.Context, method, service, path, resourceID, resourceType, wantText string,
+	matches func(body []byte, resourceID, resourceType string) bool,
+) error {
 	if strings.ToUpper(method) != http.MethodGet || service != "policy-engine" {
-		return fmt.Errorf("lazy-resource deletion readiness requires a GET request to the policy-engine")
+		return fmt.Errorf("lazy-resource readiness requires a GET request to the policy-engine")
 	}
 	url, err := g.serviceURL(ctx, service, path)
 	if err != nil {
@@ -544,7 +592,7 @@ func (g *Gateway) serviceRequestUntilLazyResourceAbsent(
 		return err
 	}
 	accept := func(resp *httpx.Response) bool {
-		return resp != nil && resp.Succeeded() && lazyResourceAbsent(resp.Body, resourceID, resourceType)
+		return resp != nil && resp.Succeeded() && matches(resp.Body, resourceID, resourceType)
 	}
 	last, err := retry.Until(ctx, retry.Options{Interval: 200 * time.Millisecond},
 		func(ctx context.Context) (*httpx.Response, error) {
@@ -557,12 +605,99 @@ func (g *Gateway) serviceRequestUntilLazyResourceAbsent(
 			return resp, nil
 		}, accept)
 	if err != nil {
-		return fmt.Errorf("waiting for lazy resource %q of type %q to be removed: %w", resourceID, resourceType, err)
+		return fmt.Errorf("waiting for lazy resource %q of type %q to %s: %w", resourceID, resourceType, wantText, err)
 	}
 	if !accept(last) {
-		return fmt.Errorf("lazy resource %q of type %q was not removed", resourceID, resourceType)
+		return fmt.Errorf("lazy resource %q of type %q should %s", resourceID, resourceType, wantText)
 	}
 	return g.funnel.Publish(ctx, last)
+}
+
+// serviceRequestUntilJSONField polls a service with GET until a field of its JSON answer, a dotted
+// path, has the expected value, then publishes the last response. It is for a value that follows
+// an action by a moment, such as a budget's spend, which the controller learns on the next sync.
+func (g *Gateway) serviceRequestUntilJSONField(ctx context.Context, method, service, path, field, want string) error {
+	if strings.ToUpper(method) != http.MethodGet {
+		return fmt.Errorf("waiting for a JSON field requires a GET request")
+	}
+	url, err := g.serviceURL(ctx, service, path)
+	if err != nil {
+		return err
+	}
+	if field, err = stepscommon.Expand(ctx, field); err != nil {
+		return err
+	}
+	if want, err = stepscommon.Expand(ctx, want); err != nil {
+		return err
+	}
+	accept := func(resp *httpx.Response) bool {
+		return resp != nil && resp.Succeeded() && jsonFieldIs(resp.Body, field, want)
+	}
+	last, err := retry.Until(ctx, retry.Options{Interval: 200 * time.Millisecond},
+		func(ctx context.Context) (*httpx.Response, error) {
+			resp, requestErr := g.funnel.Client().Do(ctx, httpx.Request{
+				Method: http.MethodGet, URL: url, Headers: g.scenarioHeaders(ctx),
+			}, 0, 0)
+			if requestErr != nil {
+				return nil, retry.Transient(requestErr)
+			}
+			return resp, nil
+		}, accept)
+	if err != nil {
+		return fmt.Errorf("waiting for GET %s to answer with %s = %q: %w", url, field, want, err)
+	}
+	if !accept(last) {
+		return fmt.Errorf("GET %s should answer with %s = %q; its last answer was %s", url, field, want, serviceLog(last.Body).Describe())
+	}
+	return g.funnel.Publish(ctx, last)
+}
+
+// jsonFieldIs reports whether a JSON object body has the dotted path field set to want, a number
+// written as it would be in a feature table.
+func jsonFieldIs(body []byte, field, want string) bool {
+	var doc map[string]any
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return false
+	}
+	got, ok := lazyResourceField(doc, field)
+	return ok && got == want
+}
+
+// lazyResourceBody returns the body of the specified resource in a policy-engine config dump.
+func lazyResourceBody(body []byte, resourceID, resourceType string) (map[string]any, bool) {
+	var dump configDump
+	if err := json.Unmarshal(body, &dump); err != nil {
+		return nil, false
+	}
+	for _, resource := range dump.Lazy.ResourcesByType[resourceType] {
+		if resource.ID == resourceID {
+			return resource.Resource, true
+		}
+	}
+	return nil, false
+}
+
+// lazyResourceField reads a dotted path from a resource body as text; numbers are written
+// without a fraction when they are whole.
+func lazyResourceField(resource map[string]any, field string) (string, bool) {
+	var value any = resource
+	for _, part := range strings.Split(field, ".") {
+		object, ok := value.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		if value, ok = object[part]; !ok {
+			return "", false
+		}
+	}
+	switch v := value.(type) {
+	case string:
+		return v, true
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64), true
+	default:
+		return fmt.Sprint(v), true
+	}
 }
 
 func lazyResourceAbsent(body []byte, resourceID, resourceType string) bool {
@@ -1078,6 +1213,26 @@ func (g *Gateway) adminURL(path string) (string, error) {
 	return base + gatewayAdminBasePath(g.topo) + path, nil
 }
 
+// controllerURLAt returns a management API URL on the gateway controller of one gateway
+// replica by zero-based ordinal, or of the only gateway with defaultReplica.
+func (g *Gateway) controllerURLAt(ctx context.Context, replica int, path string) (string, error) {
+	if replica == defaultReplica {
+		return g.serviceURL(ctx, "gateway-controller", path)
+	}
+	base, err := g.topo.URLAt("platform-gateway", replica, "rest")
+	if err != nil {
+		return "", err
+	}
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return "", err
+	}
+	if resolved != "" && !strings.HasPrefix(resolved, "/") {
+		resolved = "/" + resolved
+	}
+	return base + gatewayManagementBasePath(g.topo) + resolved, nil
+}
+
 func (g *Gateway) adminURLAt(ordinalWord, path string) (string, error) {
 	ordinal, err := gatewayOrdinal(ordinalWord)
 	if err != nil {
@@ -1125,6 +1280,9 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		if err := tcontext.Set(ctx, keyGatewaySpecVersion, gatewaySpecVersionForVersion(gatewayVersion(g.topo))); err != nil {
 			return ctx, err
 		}
+		if err := tcontext.Set(ctx, keyBudgetSpecVersion, budgetSpecVersion); err != nil {
+			return ctx, err
+		}
 		if err := tcontext.Set(ctx, keyGatewayMCPUpstreamPath, gatewayMCPUpstreamPathForVersion(gatewayVersion(g.topo))); err != nil {
 			return ctx, err
 		}
@@ -1150,12 +1308,12 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		g.createResource)
 	sc.Step(`^I create API with JSON configuration:$`, g.createJSONAPI)
 	g.registerResourceTemplateSteps(sc)
-	sc.Step(`^I get the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API) "([^"]*)"$`,
+	sc.Step(`^I get the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint) "([^"]*)"$`,
 		g.getResource)
 	sc.Step(`^I list all (LLM providers|LLM provider templates|MCP proxies|LLM proxies)$`,
 		g.listResources)
-	sc.Step(`^I update the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent) "([^"]*)" with configuration:$`, g.updateResource)
-	sc.Step(`^I delete the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API) "([^"]*)"$`, g.deleteResource)
+	sc.Step(`^I update the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|Budget) "([^"]*)" with configuration:$`, g.updateResource)
+	sc.Step(`^I delete the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget) "([^"]*)"$`, g.deleteResource)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)"$`, g.serviceRequest)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" with body:$`, g.serviceRequestWithBody)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" until status (\d+)$`,
@@ -1165,7 +1323,9 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 	sc.Step(`^I resolve the "([^"]*)" service( host)? URL at "([^"]*)" and store it as "([^"]*)"$`,
 		g.resolveServiceURLAndStore)
 	sc.Step(`^I register the "([^"]*)" "([^"]*)" for cleanup$`, g.registerAdminResourceForCleanup)
+	sc.Step(`^I deregister the "([^"]*)" "([^"]*)" from cleanup$`, g.deregisterAdminResourceFromCleanup)
 	sc.Step(`^the "([^"]*)" service logs should contain "([^"]*)"$`, g.serviceLogsContain)
+	sc.Step(`^the "([^"]*)" service logs should contain:$`, g.serviceLogsContainDocString)
 	sc.Step(`^the "([^"]*)" service logs should not contain "([^"]*)"$`, g.serviceLogsNotContain)
 	sc.Step(`^the "([^"]*)" service log event containing "([^"]*)" should (contain|not contain) "([^"]*)"$`,
 		g.serviceLogEvent)
@@ -1175,23 +1335,29 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		g.serviceRequestUntilProviderTemplateMapping)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" until lazy resource "([^"]*)" of type "([^"]*)" is absent$`,
 		g.serviceRequestUntilLazyResourceAbsent)
+	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" until lazy resource "([^"]*)" of type "([^"]*)" is present$`,
+		g.serviceRequestUntilLazyResourcePresent)
+	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" until lazy resource "([^"]*)" of type "([^"]*)" has "([^"]*)" equal to "([^"]*)"$`,
+		g.serviceRequestUntilLazyResourceField)
+	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" until the JSON field "([^"]*)" is "([^"]*)"$`,
+		g.serviceRequestUntilJSONField)
 	sc.Step(`^the latest analytics event for path "([^"]*)" should (contain|not contain) (request|response) header "([^"]*)"(?: with value "([^"]*)")?$`,
 		g.analyticsHeader)
 	sc.Step(`^I reset the analytics collector$`, g.resetAnalyticsCollector)
 	sc.Step(`^I wait for the analytics collector to settle$`, g.waitForAnalyticsToSettle)
 	sc.Step(`^I wait for the analytics events for path "([^"]*)" to settle$`, g.waitForAnalyticsPathToSettle)
-	sc.Step(`^I wait for an analytics event for path "([^"]*)" with response status (\d+)$`, g.waitForAnalyticsEvent)
+	sc.Step(`^I wait for an analytics event for (path|API context) "([^"]*)" with response status (\d+)$`,
+		g.waitForAnalyticsEvent)
 	sc.Step(`^the analytics event for path "([^"]*)" with metadata field "([^"]*)" "([^"]*)" should have metadata fields:$`,
 		g.analyticsEventMetadataFields)
 	sc.Step(`^the analytics collector should have received at least (\d+) events?$`, g.analyticsEventCountAtLeast)
 	sc.Step(`^the analytics collector should have received (\d+) events?$`, g.analyticsEventCountExactly)
+	sc.Step(`^the analytics collector should have no event for (path|API context) "([^"]*)"$`, g.analyticsNoEvent)
 	sc.Step(`^the latest analytics event for path "([^"]*)" should have request method "([^"]*)"$`,
 		g.analyticsRequestMethod)
-	sc.Step(`^the latest analytics event for path "([^"]*)" should have response status (\d+)$`,
+	sc.Step(`^the latest analytics event for (path|API context) "([^"]*)" should have response status (\d+)$`,
 		g.analyticsResponseStatus)
-	sc.Step(`^the latest analytics event for API context "([^"]*)" should have response status (\d+)$`,
-		g.analyticsResponseStatusForAPIContext)
-	sc.Step(`^the latest analytics event for path "([^"]*)" should have metadata field "([^"]*)" with value "([^"]*)"$`,
+	sc.Step(`^the latest analytics event for (path|API context) "([^"]*)" should have metadata field "([^"]*)" with value "([^"]*)"$`,
 		g.analyticsMetadataField)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until its analytics event has (no )?metadata field "([^"]*)"(?: with value "([^"]*)")? with body:$`,
 		g.sendUntilAnalyticsMetadata)
@@ -1272,6 +1438,7 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		g.assertCPArtifactID)
 
 	g.registerTimeoutSteps(sc)
+	g.registerAuditSteps(sc)
 	g.registerConfigSteps(sc)
 }
 
@@ -1500,6 +1667,9 @@ var resourceKinds = map[string]struct{ declared, collection string }{
 	"LLM proxy":             {"LlmProxy", collLLMProxies},
 	"Agent":                 {"Agent", collAgents},
 	"GraphQL API":           {"GraphQLApi", collGraphQLAPIs},
+	"Model":                 {"Model", collModels},
+	"model endpoint":        {"ModelEndpoint", collEndpoints},
+	"Budget":                {"Budget", collBudgets},
 }
 
 // kindFromDefinition returns the top-level kind a definition declares.
@@ -1663,6 +1833,7 @@ var serviceEndpoints = map[string]struct {
 	"policy-engine":                {component: "platform-gateway", endpoint: "policy-admin"},
 	"analytics":                    {component: "testbench", endpoint: "analytics", partitioned: true},
 	"capture":                      {component: "testbench", endpoint: "capture", partitioned: true},
+	"webhook":                      {component: "testbench", endpoint: "webhook", partitioned: true},
 	"oauth2":                       {component: "testbench", endpoint: "oauth2", partitioned: true},
 	// The TypeSafe Jev API. Not block-partitioned here: a scenario addresses its own partition
 	// as the first path segment, so request counts are scoped to the scenario.
@@ -1679,6 +1850,10 @@ var serviceEndpoints = map[string]struct {
 	// The Microsoft Entra ID mock, addressed like jev: the tenant a scenario names is its
 	// partition, so token request counts are scoped to the scenario.
 	"entra": {component: "testbench", endpoint: "entra"},
+	// The fault-injecting proxy in front of another testbench service: a scenario stores a script
+	// of failures under its own ID (PUT /test/scripts/<id>) and points an upstream at
+	// http://testbench:3026/${CTX:testbenchPartition}/<id>.
+	"fault-injection": {component: "testbench", endpoint: "fault-injection", partitioned: true},
 	// Metrics live on a DIFFERENT compose service from the one tests normally address —
 	// controller metrics on the controller, policy-engine metrics on the runtime — which the
 	// component contract resolves via Endpoint.Service. No base path: a scrape is not an API.
@@ -1818,6 +1993,26 @@ func (g *Gateway) registerAdminResourceForCleanup(ctx context.Context, kindName,
 		}
 		return fmt.Errorf("registering %s %q for cleanup: %w", kindName, id, err)
 	}
+	return nil
+}
+
+// deregisterAdminResourceFromCleanup drops a resource the scenario has deleted itself, so cleanup
+// doesn't delete it again.
+func (g *Gateway) deregisterAdminResourceFromCleanup(ctx context.Context, kindName, idExpr string) error {
+	entry, ok := adminResourceKinds[kindName]
+	if !ok {
+		return fmt.Errorf("unknown cleanup resource kind %q: this suite recognizes %v",
+			kindName, sortedAdminResourceKindNames())
+	}
+	id, err := stepscommon.Expand(ctx, idExpr)
+	if err != nil {
+		return err
+	}
+	reg, err := cleanup.Of(ctx)
+	if err != nil {
+		return err
+	}
+	reg.Deregister(entry.kind, id)
 	return nil
 }
 
@@ -2042,6 +2237,15 @@ func (g *Gateway) serviceRequestUntilBodyNotContains(
 // serviceLogsContain waits until a service log contains the supplied marker.
 func (g *Gateway) serviceLogsContain(ctx context.Context, service, marker string) error {
 	return g.assertServiceLogs(ctx, service, marker, true)
+}
+
+// serviceLogsContainDocString is serviceLogsContain with the marker in a doc string, so a marker
+// can hold quotes. The marker is searched as written.
+func (g *Gateway) serviceLogsContainDocString(ctx context.Context, service string, marker *godog.DocString) error {
+	if marker == nil {
+		return fmt.Errorf("the %q service logs step needs a doc string with the text the logs must contain", service)
+	}
+	return g.assertServiceLogs(ctx, service, strings.TrimSpace(marker.Content), true)
 }
 
 // serviceLogsNotContain checks that a service log does not contain the supplied marker.
@@ -2275,12 +2479,45 @@ func (g *Gateway) latestAnalyticsEvent(ctx context.Context, path string) (*analy
 	})
 }
 
-// latestAnalyticsEventForAPIContext selects the event by the API context the gateway records
-// in the metadata of every event, which a request answered before routing still carries.
-func (g *Gateway) latestAnalyticsEventForAPIContext(ctx context.Context, apiContext string) (*analyticsEvent, error) {
-	return g.latestMatchingAnalyticsEvent(ctx, fmt.Sprintf("API context %q", apiContext), func(event *analyticsEvent) bool {
-		return event.Metadata["apiContext"] == apiContext
-	})
+// How a step selects analytics events: by the request path an event's URI records, or by the
+// API context the gateway records in every event's metadata. The API context is carried by a
+// request answered before routing, and by a route whose path the policy engine rewrites rather
+// than Envoy, such as a model endpoint's, whose URI is its API context alone.
+const (
+	analyticsByPath       = "path"
+	analyticsByAPIContext = "API context"
+)
+
+// analyticsSelector resolves expr and returns a description of the selection, for errors, and
+// the predicate an event must satisfy.
+func analyticsSelector(ctx context.Context, by, expr string) (string, func(*analyticsEvent) bool, error) {
+	value, err := stepscommon.Expand(ctx, expr)
+	if err != nil {
+		return "", nil, err
+	}
+	switch by {
+	case analyticsByPath:
+		return fmt.Sprintf("path %q", value), func(event *analyticsEvent) bool {
+			return analyticsEventMatchesPath(event.Request.URI, value)
+		}, nil
+	case analyticsByAPIContext:
+		return fmt.Sprintf("API context %q", value), func(event *analyticsEvent) bool {
+			return value != "" && event.Metadata["apiContext"] == value
+		}, nil
+	default:
+		return "", nil, fmt.Errorf("unsupported analytics event selector %q", by)
+	}
+}
+
+// latestAnalyticsEventBy returns the latest event the selection matches, and the selection's
+// description.
+func (g *Gateway) latestAnalyticsEventBy(ctx context.Context, by, expr string) (*analyticsEvent, string, error) {
+	what, match, err := analyticsSelector(ctx, by, expr)
+	if err != nil {
+		return nil, "", err
+	}
+	event, err := g.latestMatchingAnalyticsEvent(ctx, what, match)
+	return event, what, err
 }
 
 // latestMatchingAnalyticsEvent polls the collector until an event satisfies match and returns
@@ -2298,18 +2535,9 @@ func (g *Gateway) latestMatchingAnalyticsEvent(
 	defer cancel()
 	last, err := retry.Until(pollCtx, retry.Options{Interval: time.Second},
 		func(ctx context.Context) (*analyticsEvent, error) {
-			response, getErr := g.funnel.Client().Do(ctx, httpx.Request{
-				Method: http.MethodGet, URL: url, Headers: g.scenarioHeaders(ctx),
-			}, 0, 0)
-			if getErr != nil {
-				return nil, retry.Transient(getErr)
-			}
-			if !response.Succeeded() {
-				return nil, retry.Transient(fmt.Errorf("analytics events returned %s", response.Describe()))
-			}
-			var events []analyticsEvent
-			if decodeErr := json.Unmarshal(response.Body, &events); decodeErr != nil {
-				return nil, decodeErr
+			events, fetchErr := g.fetchAnalyticsEvents(ctx, url)
+			if fetchErr != nil {
+				return nil, fetchErr
 			}
 			for i := len(events) - 1; i >= 0; i-- {
 				if events[i].Request.URI != "" {
@@ -2328,6 +2556,51 @@ func (g *Gateway) latestMatchingAnalyticsEvent(
 		return nil, fmt.Errorf("no analytics event found for %s (observed URIs: %v)", what, observed)
 	}
 	return last, nil
+}
+
+// fetchAnalyticsEvents reads every event the collector holds, once. A failed or unsuccessful
+// request is transient, so a poll retries it; an undecodable body is not.
+func (g *Gateway) fetchAnalyticsEvents(ctx context.Context, url string) ([]analyticsEvent, error) {
+	response, err := g.funnel.Client().Do(ctx, httpx.Request{
+		Method: http.MethodGet, URL: url, Headers: g.scenarioHeaders(ctx),
+	}, 0, 0)
+	if err != nil {
+		return nil, retry.Transient(err)
+	}
+	if !response.Succeeded() {
+		return nil, retry.Transient(fmt.Errorf("analytics events returned %s", response.Describe()))
+	}
+	var events []analyticsEvent
+	if err := json.Unmarshal(response.Body, &events); err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// analyticsNoEvent asserts the collector holds no event the selection matches, such as for a
+// request whose event the gateway drops. The collector is shared by every runner in the block, so
+// this reads it once rather than waiting for its count to settle: use it after waiting for an
+// event that is published no earlier than the one that must be absent.
+func (g *Gateway) analyticsNoEvent(ctx context.Context, by, expr string) error {
+	what, match, err := analyticsSelector(ctx, by, expr)
+	if err != nil {
+		return err
+	}
+	url, err := g.serviceURL(ctx, "analytics", "/test/events")
+	if err != nil {
+		return err
+	}
+	events, err := g.fetchAnalyticsEvents(ctx, url)
+	if err != nil {
+		return err
+	}
+	for i := range events {
+		if match(&events[i]) {
+			return fmt.Errorf("the analytics collector holds an event for %s (URI %q), want none",
+				what, events[i].Request.URI)
+		}
+	}
+	return nil
 }
 
 // resetAnalyticsCollector clears every event the testbench analytics collector has buffered
@@ -2511,16 +2784,17 @@ func (g *Gateway) waitForAnalyticsPathToSettle(ctx context.Context, path string)
 	return nil
 }
 
-// waitForAnalyticsEvent waits until the collector holds an event for path with the response
-// status, such as a readiness call's, so a settle and reset that follow can't run before it lands.
-func (g *Gateway) waitForAnalyticsEvent(ctx context.Context, path string, status int) error {
-	resolved, err := stepscommon.Expand(ctx, path)
+// waitForAnalyticsEvent waits until the collector holds an event the selection matches with the
+// response status, such as a readiness call's, so a settle and reset that follow can't run before
+// it lands.
+func (g *Gateway) waitForAnalyticsEvent(ctx context.Context, by, expr string, status int) error {
+	what, match, err := analyticsSelector(ctx, by, expr)
 	if err != nil {
 		return err
 	}
-	_, err = g.latestMatchingAnalyticsEvent(ctx, fmt.Sprintf("path %q with response status %d", resolved, status),
+	_, err = g.latestMatchingAnalyticsEvent(ctx, fmt.Sprintf("%s with response status %d", what, status),
 		func(event *analyticsEvent) bool {
-			return analyticsEventMatchesPath(event.Request.URI, resolved) && event.Response.Status == status
+			return match(event) && event.Response.Status == status
 		})
 	return err
 }
@@ -2586,34 +2860,19 @@ func (g *Gateway) analyticsRequestMethod(ctx context.Context, path, want string)
 	return nil
 }
 
-func (g *Gateway) analyticsResponseStatus(ctx context.Context, path string, want int) error {
-	event, err := g.analyticsEventForPath(ctx, path)
+func (g *Gateway) analyticsResponseStatus(ctx context.Context, by, expr string, want int) error {
+	event, what, err := g.latestAnalyticsEventBy(ctx, by, expr)
 	if err != nil {
 		return err
 	}
 	if event.Response.Status != want {
-		return fmt.Errorf("analytics event for %q has response status %d, want %d", path, event.Response.Status, want)
+		return fmt.Errorf("analytics event for %s has response status %d, want %d", what, event.Response.Status, want)
 	}
 	return nil
 }
 
-func (g *Gateway) analyticsResponseStatusForAPIContext(ctx context.Context, contextExpr string, want int) error {
-	apiContext, err := stepscommon.Expand(ctx, contextExpr)
-	if err != nil {
-		return err
-	}
-	event, err := g.latestAnalyticsEventForAPIContext(ctx, apiContext)
-	if err != nil {
-		return err
-	}
-	if event.Response.Status != want {
-		return fmt.Errorf("analytics event for API context %q has response status %d, want %d", apiContext, event.Response.Status, want)
-	}
-	return nil
-}
-
-func (g *Gateway) analyticsMetadataField(ctx context.Context, path, field, want string) error {
-	event, err := g.analyticsEventForPath(ctx, path)
+func (g *Gateway) analyticsMetadataField(ctx context.Context, by, expr, field, want string) error {
+	event, _, err := g.latestAnalyticsEventBy(ctx, by, expr)
 	if err != nil {
 		return err
 	}
@@ -2890,6 +3149,9 @@ const (
 	collLLMProxies   = "/llm-proxies"
 	collAgents       = "/agents"
 	collGraphQLAPIs  = "/graphql-apis"
+	collModels       = "/models"
+	collEndpoints    = "/model-endpoints"
+	collBudgets      = "/budgets"
 )
 
 // mutateResource creates, replaces or removes a controller resource and waits for the change
@@ -2906,7 +3168,21 @@ const (
 func (g *Gateway) mutateResource(
 	ctx context.Context, method, collection, id string, body *godog.DocString,
 ) error {
-	markGatewayChanged(ctx)
+	return g.mutateResourceAt(ctx, defaultReplica, method, collection, id, body)
+}
+
+// defaultReplica addresses the block's only gateway, as steps that name no replica do.
+const defaultReplica = -1
+
+// mutateResourceAt sends a mutation to the gateway controller of one gateway replica by
+// zero-based ordinal, or of the only gateway with defaultReplica. Settling and config dump
+// expectations follow the only gateway: a step that names a replica sets neither.
+func (g *Gateway) mutateResourceAt(
+	ctx context.Context, replica int, method, collection, id string, body *godog.DocString,
+) error {
+	if replica == defaultReplica {
+		markGatewayChanged(ctx)
+	}
 	resolvedID, err := stepscommon.Expand(ctx, id)
 	if err != nil {
 		return err
@@ -2924,14 +3200,18 @@ func (g *Gateway) mutateResource(
 	if resolvedID != "" {
 		path = collection + "/" + resolvedID
 	}
-	if method == http.MethodDelete {
+	if collection == collBudgets || replica != defaultReplica {
+		// Dump expectations are checked against whichever config dump a step reads, the
+		// policy engine's too, and an inactive budget never reaches the policy engine.
+		// Dump steps read the first gateway, so another replica's resources set none.
+	} else if method == http.MethodDelete {
 		expectInDump(ctx, resolvedID, false)
 	} else if expandedBody != "" {
 		if h := handleFromDefinition(expandedBody); h != "" {
 			expectInDump(ctx, h, true)
 		}
 	}
-	url, err := g.serviceURL(ctx, "gateway-controller", path)
+	url, err := g.controllerURLAt(ctx, replica, path)
 	if err != nil {
 		return err
 	}
@@ -2963,9 +3243,10 @@ func (g *Gateway) mutateResource(
 		if kind, ok := cleanupKindForCollection(collection); ok && resourceID != "" {
 			if err := cleanup.Register(ctx, cleanup.Resource{
 				Kind: kind, ID: resourceID, Actor: "admin",
-				Description: "created by " + scenarioLabel(ctx),
+				Description: "created by " + scenarioLabel(ctx), Replica: max(replica, 0),
+				ByOrdinal: replica != defaultReplica,
 			}); err != nil {
-				deleteURL, urlErr := g.serviceURL(ctx, "gateway-controller", collection+"/"+resourceID)
+				deleteURL, urlErr := g.controllerURLAt(ctx, replica, collection+"/"+resourceID)
 				if urlErr == nil {
 					if deleteErr := g.compensateDelete(ctx, deleteURL, g.scenarioHeaders(ctx)); deleteErr != nil {
 						return fmt.Errorf("registering %s %q for cleanup: %w; compensation failed: %v",
@@ -2985,7 +3266,7 @@ func (g *Gateway) mutateResource(
 		if resourceID == "" {
 			return nil // a create without a known id has nothing to poll for
 		}
-		pollURL, err := g.serviceURL(ctx, "gateway-controller", target)
+		pollURL, err := g.controllerURLAt(ctx, replica, target)
 		if err != nil {
 			return err
 		}
@@ -3057,6 +3338,12 @@ func cleanupKindForCollection(collection string) (cleanup.Kind, bool) {
 		return cleanup.KindAgent, true
 	case collGraphQLAPIs:
 		return cleanup.KindGraphQLAPI, true
+	case collModels:
+		return cleanup.KindModel, true
+	case collEndpoints:
+		return cleanup.KindModelEndpoint, true
+	case collBudgets:
+		return cleanup.KindBudget, true
 	default:
 		return cleanup.Kind{}, false
 	}

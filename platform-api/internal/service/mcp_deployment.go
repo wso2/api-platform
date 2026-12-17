@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -14,7 +14,6 @@
  * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
- *
  */
 
 package service
@@ -49,8 +48,15 @@ type MCPDeploymentService struct {
 	cfg                  *config.Server
 	utils                *utils.MCPUtils
 	// builds is the shared build store every artifact kind uses.
-	builds  *BuildService
-	slogger *slog.Logger
+	builds    *BuildService
+	auditRepo repository.AuditRepository
+	slogger   *slog.Logger
+}
+
+// SetAuditRepository injects the audit repository used for deployment and build records.
+func (s *MCPDeploymentService) SetAuditRepository(repo repository.AuditRepository) {
+	s.auditRepo = repo
+	s.builds.auditRepo = repo
 }
 
 func NewMCPDeploymentService(mcpRepo repository.MCPProxyRepository, deploymentRepo repository.DeploymentRepository,
@@ -67,7 +73,7 @@ func NewMCPDeploymentService(mcpRepo repository.MCPProxyRepository, deploymentRe
 		gatewayEventsService: gatewayEventsService,
 		cfg:                  cfg,
 		utils:                &utils.MCPUtils{},
-		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, cfg, slogger),
+		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, nil, cfg, slogger),
 		slogger:              slogger,
 	}
 }
@@ -105,12 +111,12 @@ func (s *MCPDeploymentService) GetBuildsByHandle(proxyHandle, orgUUID string, li
 }
 
 // DeleteBuildByHandle removes one of an MCP proxy's builds.
-func (s *MCPDeploymentService) DeleteBuildByHandle(proxyHandle, buildID, orgUUID string) error {
+func (s *MCPDeploymentService) DeleteBuildByHandle(proxyHandle, buildID, orgUUID, actor string) error {
 	proxyUUID, err := s.getMCPProxyUUIDByHandle(proxyHandle, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.builds.Delete(proxyUUID, buildID, orgUUID, constants.MCPProxy)
+	return s.builds.Delete(proxyUUID, buildID, orgUUID, constants.MCPProxy, actor)
 }
 
 // DeployMCPProxyByHandle creates a new immutable deployment artifact using MCP proxy handle
@@ -121,13 +127,18 @@ func (s *MCPDeploymentService) DeployMCPProxyByHandle(proxyHandle string, req *a
 		return nil, err
 	}
 
-	return s.deployMCPProxy(proxyUUID, req, orgUUID, createdBy)
+	resp, err := s.deployMCPProxy(proxyUUID, req, orgUUID, createdBy)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "DEPLOY", resp, orgUUID, createdBy)
+	return resp, nil
 }
 
 // RestoreMCPDeploymentByHandle restores a previous deployment using the MCP proxy
 // handle and the gateway handle. Deploy resolves the gateway by handle, so restore
 // resolves the handle to the gateway UUID here to keep the contract consistent.
-func (s *MCPDeploymentService) RestoreMCPDeploymentByHandle(proxyHandle, deploymentID, gatewayHandle, orgUUID string) (*api.DeploymentResponse, error) {
+func (s *MCPDeploymentService) RestoreMCPDeploymentByHandle(proxyHandle, deploymentID, gatewayHandle, orgUUID, actor string) (*api.DeploymentResponse, error) {
 	// Convert MCP proxy handle to UUID
 	proxyUUID, err := s.getMCPProxyUUIDByHandle(proxyHandle, orgUUID)
 	if err != nil {
@@ -144,13 +155,18 @@ func (s *MCPDeploymentService) RestoreMCPDeploymentByHandle(proxyHandle, deploym
 	}
 	gatewayUUID := gateway.ID
 
-	return s.restoreMCPProxyDeployment(proxyUUID, &deploymentID, &gatewayUUID, orgUUID)
+	resp, err := s.restoreMCPProxyDeployment(proxyUUID, &deploymentID, &gatewayUUID, orgUUID)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "RESTORE", resp, orgUUID, actor)
+	return resp, nil
 }
 
 // UndeployDeploymentByHandle undeploys a deployment using the MCP proxy handle and
 // the gateway handle. Deploy resolves the gateway by handle, so undeploy resolves
 // the handle to the gateway UUID here to keep the contract consistent.
-func (s *MCPDeploymentService) UndeployDeploymentByHandle(proxyHandle, deploymentID, gatewayHandle, orgUUID string) (*api.DeploymentResponse, error) {
+func (s *MCPDeploymentService) UndeployDeploymentByHandle(proxyHandle, deploymentID, gatewayHandle, orgUUID, actor string) (*api.DeploymentResponse, error) {
 	// Convert MCP proxy handle to UUID
 	proxyUUID, err := s.getMCPProxyUUIDByHandle(proxyHandle, orgUUID)
 	if err != nil {
@@ -167,18 +183,29 @@ func (s *MCPDeploymentService) UndeployDeploymentByHandle(proxyHandle, deploymen
 	}
 	gatewayUUID := gateway.ID
 
-	return s.undeployMCPProxyDeployment(proxyUUID, &deploymentID, &gatewayUUID, orgUUID)
+	resp, err := s.undeployMCPProxyDeployment(proxyUUID, &deploymentID, &gatewayUUID, orgUUID)
+	if err != nil {
+		return nil, err
+	}
+	recordDeploymentAudit(s.auditRepo, "UNDEPLOY", resp, orgUUID, actor)
+	return resp, nil
 }
 
 // DeleteDeploymentByHandle deletes a deployment using MCP proxy handle
-func (s *MCPDeploymentService) DeleteDeploymentByHandle(proxyHandle, deploymentID, orgUUID string) error {
+func (s *MCPDeploymentService) DeleteDeploymentByHandle(proxyHandle, deploymentID, orgUUID, actor string) error {
 	// Convert MCP proxy handle to UUID
 	proxyUUID, err := s.getMCPProxyUUIDByHandle(proxyHandle, orgUUID)
 	if err != nil {
 		return err
 	}
 
-	return s.deleteMCPProxyDeployment(proxyUUID, deploymentID, orgUUID)
+	if err := s.deleteMCPProxyDeployment(proxyUUID, deploymentID, orgUUID); err != nil {
+		return err
+	}
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DELETE", deploymentID, "deployment", orgUUID, actor)
+	}
+	return nil
 }
 
 // GetDeploymentByHandle retrieves a single deployment using MCP proxy handle
@@ -741,6 +768,11 @@ func (s *MCPDeploymentService) deleteMCPProxyDeployment(proxyUUID string, deploy
 	}
 	if mcpProxy == nil {
 		return apperror.MCPProxyNotFound.New()
+	}
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureOriginMutable(mcpProxy.Origin); err != nil {
+		return err
 	}
 
 	// Verify deployment exists and belongs to the MCP proxy
