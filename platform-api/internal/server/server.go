@@ -210,9 +210,11 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	}
 
 	// Seed the file-based organization on startup if file auth mode is selected.
+	var seededFileOrgUUID string
 	if cfg.Auth.Mode == config.AuthModeFile {
-		if err := seedFileBasedOrg(cfg, orgRepo, slogger); err != nil {
-			return nil, fmt.Errorf("failed to seed file-based organization: %w", err)
+		var seedErr error
+		if seededFileOrgUUID, seedErr = seedFileBasedOrg(cfg, orgRepo, slogger); seedErr != nil {
+			return nil, fmt.Errorf("failed to seed file-based organization: %w", seedErr)
 		}
 	}
 
@@ -348,6 +350,13 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	subscriptionPlanService := service.NewSubscriptionPlanService(subscriptionPlanRepo, gatewayRepo, orgRepo, gatewayEventsService, auditService, slogger)
 	subscriptionPlanService.SetPricingRepositories(meterRepo, subscriptionPlanPricingRepo)
 	orgService.SetDefaultPlanSeeder(subscriptionPlanService.SeedDefaultPlans)
+	// The file-based organization is created here, not through RegisterOrganization, so it gets the
+	// default plans here: only when it was just created, so a plan an administrator deleted stays deleted.
+	if seededFileOrgUUID != "" && service.CreatesDefaultPlans(cfg) {
+		if seedErr := subscriptionPlanService.SeedDefaultPlans(seededFileOrgUUID, ""); seedErr != nil {
+			slogger.Warn("Failed to create default subscription plans for the file-based organization", "error", seedErr)
+		}
+	}
 	monetizationService := service.NewMonetizationService(meterRepo, subscriptionPlanPricingRepo, slogger)
 	monetizationService.SetAuditRepository(auditService)
 	internalGatewayService := service.NewGatewayInternalAPIService(apiRepo, subscriptionRepo, subscriptionPlanRepo, llmProviderRepo, llmProxyRepo, mcpProxyRepo, agentProxyRepo, graphqlAPIRepo, deploymentRepo, gatewayRepo, orgRepo, projectRepo, apiKeyRepo, artifactRepo, secretRepo, cfg, slogger)
@@ -1430,19 +1439,21 @@ func (s *Server) GetMux() *http.ServeMux {
 // org when no matching org is found. The organization's idp_organization_ref_uuid
 // is stored back into cfg (Organization.UUID) so the login handler issues tokens
 // whose `organization` claim matches the value the organization resolver looks up.
-func seedFileBasedOrg(cfg *config.Server, orgRepo repository.OrganizationRepository, slogger *slog.Logger) error {
+//
+// It returns the organization's UUID when it creates the organization, and "" when it already existed.
+func seedFileBasedOrg(cfg *config.Server, orgRepo repository.OrganizationRepository, slogger *slog.Logger) (string, error) {
 	ba := &cfg.Auth.File
 
 	existing, err := orgRepo.GetOrganizationByHandle(ba.Organization.ID)
 	if err != nil {
-		return fmt.Errorf("failed to check file-based organization: %w", err)
+		return "", fmt.Errorf("failed to check file-based organization: %w", err)
 	}
 	if existing != nil {
 		// The `organization` claim is resolved via idp_organization_ref_uuid, so
 		// carry that value (not the PK) even though they coincide for file-based orgs.
 		ba.Organization.UUID = existing.IdpOrganizationRefUUID
 		slogger.Info("File-based organization already exists", "uuid", existing.ID, "handle", existing.Handle)
-		return nil
+		return "", nil
 	}
 
 	// Honor an operator-pinned UUID (config/env) so the org — and therefore the
@@ -1452,7 +1463,7 @@ func seedFileBasedOrg(cfg *config.Server, orgRepo repository.OrganizationReposit
 	if uuid == "" {
 		uuid, err = utils.GenerateUUID()
 		if err != nil {
-			return fmt.Errorf("failed to generate file-based organization UUID: %w", err)
+			return "", fmt.Errorf("failed to generate file-based organization UUID: %w", err)
 		}
 	}
 
@@ -1470,11 +1481,11 @@ func seedFileBasedOrg(cfg *config.Server, orgRepo repository.OrganizationReposit
 		UpdatedAt:              now,
 	}
 	if err := orgRepo.CreateOrganization(org); err != nil {
-		return fmt.Errorf("failed to create file-based organization: %w", err)
+		return "", fmt.Errorf("failed to create file-based organization: %w", err)
 	}
 	ba.Organization.UUID = uuid
 	slogger.Info("Seeded file-based organization", "uuid", org.ID, "handle", org.Handle)
-	return nil
+	return org.ID, nil
 }
 
 // newPortalPublisher builds the real API Portal publisher. Each portal's
