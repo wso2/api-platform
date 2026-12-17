@@ -749,3 +749,31 @@ func TestMonetizationHandler_PricesByComparisons(t *testing.T) {
 		t.Fatalf("a property the meter does not have: status %d, body %s", rec.Code, rec.Body.String())
 	}
 }
+
+// POST /subscription-plans/deprecate takes the plan's id (its handle) in the body and answers the
+// deprecated plan; DELETE then deletes it, since nothing uses it. A body without an id is refused.
+func TestSubscriptionPlanHandler_DeprecateByIDInTheBodyThenDelete(t *testing.T) {
+	h := setupMonetizationHandlerTestEnv(t)
+	if rec := planRequest(t, h, http.MethodPost, planITPath, `{"id":"gold","displayName":"Gold"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("create plan: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if rec := planRequest(t, h, http.MethodPost, planITPath+"/deprecate", `{}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("deprecate without an id: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if rec := planRequest(t, h, http.MethodPost, planITPath+"/deprecate", `{"id":"missing"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("deprecate an unknown plan: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	rec := planRequest(t, h, http.MethodPost, planITPath+"/deprecate", `{"id":"gold"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deprecated":true`) {
+		t.Fatalf("deprecate: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if rec := planRequest(t, h, http.MethodPost, planITPath+"/deprecate", `{"id":"gold"}`); rec.Code != http.StatusOK {
+		t.Fatalf("deprecate again: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if rec := planRequest(t, h, http.MethodDelete, planITPath+"/gold", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete the unused plan: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("the deleted plan must be gone: status %d", rec.Code)
+	}
+}

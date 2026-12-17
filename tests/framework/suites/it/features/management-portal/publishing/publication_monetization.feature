@@ -281,7 +281,10 @@ Feature: Publishing priced plans to an API Portal
     When I send a "DELETE" request to the control plane at "/subscription-plans/${CTX:planHandle}"
     Then the response status code should be 409
     And the JSON response field "code" should be "SUBSCRIPTION_PLAN_IN_USE"
-    When I send a "POST" request to the control plane at "/subscription-plans/${CTX:planHandle}/deprecate"
+    When I send a "POST" request to the control plane at "/subscription-plans/deprecate" with body:
+      """
+      {"id": "${CTX:planHandle}"}
+      """
     Then the response status code should be 200
     And the JSON response field "deprecated" should be true
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planHandle}"
