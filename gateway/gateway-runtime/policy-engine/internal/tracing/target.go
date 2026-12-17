@@ -54,7 +54,7 @@ type Target struct {
 	closed   bool
 }
 
-// slot is one exporter spans go to; nil exp drops them (tracing off). Exports hold mu for
+// slot is one exporter spans go to; nil exp drops them. Exports hold mu for
 // reading, so retiring a slot waits for them.
 type slot struct {
 	mu      sync.RWMutex
@@ -83,31 +83,22 @@ func (t *Target) useFallback(exp sdktrace.SpanExporter) {
 	}
 }
 
-// Set sends spans to endpoint, http(s)://host:port, with token as a bearer token; an empty
-// endpoint drops them (tracing off). An endpoint that can't be used keeps the current one.
-// The token is never logged.
+// Set sends spans to endpoint, http(s)://host:port, with token as a bearer token. An
+// endpoint that can't be used keeps the current one. The token is never logged.
 func (t *Target) Set(endpoint, token string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed || (t.set && t.endpoint == endpoint && t.token == token) {
 		return
 	}
-	next := &slot{}
-	if endpoint != "" {
-		exp, err := t.newExporter(endpoint, token)
-		if err != nil {
-			slog.Error("Kept the current span exporter: failed to build one for gateway-controller's tracing target",
-				"endpoint", endpoint, "error", err)
-			return
-		}
-		next = &slot{exp: exp, own: true}
-	}
-	t.swap(next)
-	t.set, t.endpoint, t.token = true, endpoint, token
-	if endpoint == "" {
-		slog.Info("Tracing is off: gateway-controller's tracing target names no endpoint")
+	exp, err := t.newExporter(endpoint, token)
+	if err != nil {
+		slog.Error("Kept the current span exporter: failed to build one for gateway-controller's tracing target",
+			"endpoint", endpoint, "error", err)
 		return
 	}
+	t.swap(&slot{exp: exp, own: true})
+	t.set, t.endpoint, t.token = true, endpoint, token
 	slog.Info("Sending spans to gateway-controller's tracing target", "endpoint", endpoint)
 }
 

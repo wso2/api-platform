@@ -28,7 +28,8 @@ import (
 )
 
 // TracingUpdatedEvent is the control plane's event saying where the gateway sends its
-// spans, and with which key. An empty endpoint means tracing off.
+// spans, and with which key. An empty endpoint means the control plane names no collector,
+// and the gateway uses its config file's tracing settings.
 const TracingUpdatedEvent = "tracing.updated"
 
 // AcceptEventsHeader lists, on the WebSocket connect, the optional events this gateway
@@ -98,7 +99,7 @@ func (c *Client) handleTracingUpdatedEvent(event map[string]interface{}) {
 	}
 }
 
-// validTracingEndpoint accepts "" (tracing off) or http(s)://host:port with nothing else.
+// validTracingEndpoint accepts "" (no collector named) or http(s)://host:port with nothing else.
 // Its errors never name the address.
 func validTracingEndpoint(endpoint string) error {
 	if endpoint == "" {

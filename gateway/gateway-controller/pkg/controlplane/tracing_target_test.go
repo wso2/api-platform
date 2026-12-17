@@ -76,8 +76,8 @@ func TestConnectHeadersListTracingUpdatedOnlyWhenTaken(t *testing.T) {
 	assert.Equal(t, "test-token", with.connectHeaders().Get("api-key"))
 }
 
-// The event's address and key reach the policy engine's publisher, tracing off too; the key
-// is never logged.
+// The event's address and key reach the policy engine's publisher, and so does an event
+// naming no collector; the key is never logged.
 func TestTracingUpdatedReachesThePolicyEngine(t *testing.T) {
 	key := "test-" + rand.Text()
 	sink := &targets{}

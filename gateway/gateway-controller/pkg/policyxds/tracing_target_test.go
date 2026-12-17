@@ -140,7 +140,7 @@ func TestTracingTargetIsServedOverThePolicyStream(t *testing.T) {
 	ack(resp)
 	require.NoError(t, publisher.Set("", ""))
 	_, targets = recvTarget(t, stream)
-	assert.Equal(t, [][2]string{{"", ""}}, targets, "tracing off")
+	assert.Equal(t, [][2]string{{"", ""}}, targets, "no collector named")
 
 	require.NoError(t, stream.Send(&discoveryv3.DiscoveryRequest{TypeUrl: PolicyChainTypeURL}))
 	assert.Eventually(t, func() bool { return rest.watched.Load() == PolicyChainTypeURL }, 5*time.Second, 10*time.Millisecond)

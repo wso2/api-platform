@@ -110,8 +110,8 @@ func TestClient_HandleTracingTarget(t *testing.T) {
 	require.NoError(t, client.handleTracingTarget([]*anypb.Any{targetResource(t, "", "")}))
 	require.NoError(t, client.handleTracingTarget(nil))
 
-	assert.Equal(t, [][2]string{{"http://otel-collector:4319", key}, {"", ""}}, sink.got)
-	assert.Equal(t, 1, sink.clears, "no resource goes back to the config file")
+	assert.Equal(t, [][2]string{{"http://otel-collector:4319", key}}, sink.got)
+	assert.Equal(t, 2, sink.clears, "no endpoint and no resource go back to the config file")
 }
 
 func TestClient_HandleTracingTarget_RejectsBadResourcesWithoutEchoingThem(t *testing.T) {
@@ -337,8 +337,8 @@ func serveGRPC(t *testing.T, register func(*grpc.Server)) string {
 
 // TestTracingTarget_FromXDSToExporter runs tracing targets from a fake controller through the
 // xDS client into the span exporter: spans go where the config file says until a target
-// comes, then to the target with its key, nowhere when it says tracing off, and back where
-// the config file says when it has no target.
+// comes, then to the target with its key, and back where the config file says, dropping
+// none, once a target names no endpoint or there is no target.
 func TestTracingTarget_FromXDSToExporter(t *testing.T) {
 	ads := &targetADSServer{push: make(chan []*anypb.Any, 4)}
 	adsAddr := serveGRPC(t, func(s *grpc.Server) { discoveryv3.RegisterAggregatedDiscoveryServiceServer(s, ads) })
@@ -388,6 +388,6 @@ func TestTracingTarget_FromXDSToExporter(t *testing.T) {
 	require.Eventually(t, handed(3), 5*time.Second, 10*time.Millisecond)
 	export()
 
-	assert.Equal(t, []string{"", ""}, fromConfig.exports(), "before the target and after it went")
-	assert.Equal(t, []string{"Bearer " + key}, fromTarget.exports(), "with the target, and none while tracing was off")
+	assert.Equal(t, []string{"", "", ""}, fromConfig.exports(), "before the target, with no endpoint and with none")
+	assert.Equal(t, []string{"Bearer " + key}, fromTarget.exports(), "with the target")
 }

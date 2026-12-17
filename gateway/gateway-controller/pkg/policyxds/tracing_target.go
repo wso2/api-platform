@@ -65,7 +65,8 @@ func (p *TracingTargetPublisher) GetCache() cache.Cache {
 }
 
 // Set serves endpoint, an http(s)://host:port address, and token, the key the policy engine
-// sends as a bearer token. An empty endpoint means tracing off. The token is never logged.
+// sends as a bearer token. An empty endpoint makes the policy engine use its config file's
+// tracing settings again. The token is never logged.
 func (p *TracingTargetPublisher) Set(endpoint, token string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -81,7 +82,7 @@ func (p *TracingTargetPublisher) Set(endpoint, token string) error {
 	}
 	p.set, p.endpoint, p.token = true, endpoint, token
 	if endpoint == "" {
-		p.logger.Info("Told the policy engine that tracing is off")
+		p.logger.Info("Told the policy engine to use its config file's tracing settings")
 	} else {
 		p.logger.Info("Sent the policy engine where to send its spans", slog.String("endpoint", endpoint))
 	}

@@ -101,9 +101,9 @@ func exportOne(t *testing.T, target *Target) {
 	span.End()
 }
 
-// Spans go where the config file says until a target is set, then to the target, nowhere
-// when it says tracing off, and back where the config file says once cleared. Replaced
-// exporters are shut down; the config file's only with the target.
+// Spans go where the config file says until a target is set, then to the target, and back
+// where the config file says once cleared. Replaced exporters are shut down; the config
+// file's only with the target.
 func TestTargetSendsSpansWhereItIsTold(t *testing.T) {
 	fallback := &fakeExporter{}
 	target, made, mu := fakeTarget(fallback)
@@ -112,8 +112,6 @@ func TestTargetSendsSpansWhereItIsTold(t *testing.T) {
 	target.Set("http://collector-a:4319", "")
 	exportOne(t, target)
 	target.Set("http://collector-a:4319", "")
-	target.Set("", "")
-	exportOne(t, target)
 	target.Clear()
 	exportOne(t, target)
 

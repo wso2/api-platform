@@ -32,8 +32,7 @@ import (
 
 // TracingTargetSink takes where gateway-controller says to send spans, and with which key.
 type TracingTargetSink interface {
-	// Set sends spans to endpoint, http(s)://host:port, with token as a bearer token; an
-	// empty endpoint means tracing off.
+	// Set sends spans to endpoint, http(s)://host:port, with token as a bearer token.
 	Set(endpoint, token string)
 	// Clear goes back to the tracing settings of the config file.
 	Clear()
@@ -92,8 +91,8 @@ func (c *Client) processTracingTargetStream(stream discoveryv3.AggregatedDiscove
 	}
 }
 
-// handleTracingTarget hands the controller's tracing target to the sink; no resource clears
-// it. Errors never carry the token.
+// handleTracingTarget hands the controller's tracing target to the sink; no resource, or
+// one with no endpoint, clears it. Errors never carry the token.
 func (c *Client) handleTracingTarget(resources []*anypb.Any) error {
 	sink := c.config.TracingTarget
 	switch len(resources) {
@@ -113,6 +112,11 @@ func (c *Client) handleTracingTarget(resources []*anypb.Any) error {
 	if err := proto.Unmarshal(res.GetValue(), st); err != nil {
 		return fmt.Errorf("failed to decode the tracing target resource")
 	}
-	sink.Set(st.GetFields()["endpoint"].GetStringValue(), st.GetFields()["token"].GetStringValue())
+	endpoint := st.GetFields()["endpoint"].GetStringValue()
+	if endpoint == "" {
+		sink.Clear()
+		return nil
+	}
+	sink.Set(endpoint, st.GetFields()["token"].GetStringValue())
 	return nil
 }
