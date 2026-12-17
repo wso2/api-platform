@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 # API Portal blocks: the API Portal server, with the Platform API it needs (multi-organization
 # mode runs without it), but no gateway.
@@ -101,6 +99,7 @@ blocks:
       - name: subscription-plans
         features:
           - features/apiportal/subscriptions/subscription_plans.feature
+          - features/apiportal/subscriptions/subscription_plan_conditions.feature
       - name: discovery
         features:
           - features/apiportal/ai/discovery.feature
@@ -123,6 +122,24 @@ blocks:
       - name: oauth2-keys
         features:
           - features/apiportal/applications/oauth2_keys.feature
+
+  # Plans stored before plan conditions: every scenario writes a plan's limits into the portal's
+  # database as an earlier release did and restarts the portal, as an upgrade does, so the feature
+  # runs alone here. A step can write only to a database server, not to an embedded SQLite store.
+  - name: api-portal-plan-upgrade
+    parallel: 1
+    components:
+      - name: platform-api
+        db: postgres
+      - name: api-portal
+        db:
+          matrix: [postgres, sqlserver]
+        dependsOn: [platform-api]
+      - name: testbench
+    runners:
+      - name: subscription-plan-upgrade
+        features:
+          - features/apiportal/subscriptions/subscription_plan_upgrade.feature
 
   # Webhook subscribers are organization-wide. Keep their intentionally failing
   # delivery targets isolated from every other API Portal runner.

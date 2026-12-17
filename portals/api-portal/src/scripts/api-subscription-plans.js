@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,29 +11,34 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
  
 
     (function () {
       var _plansRoot = document.getElementById('subscriptionPlans');
       window.__subscriptionOrgId = window.__subscriptionOrgId || (_plansRoot && _plansRoot.dataset.orgId) || "";
 
-      var raw = document.getElementById('existing-subs-data').textContent || '[]';
-      try {
-        var parsed = JSON.parse(raw);
-        window.existingSubscriptions = parsed.map(function (s) {
-          return { subscriptionId: s.subscriptionId, subscriptionPlanName: s.subscriptionPlanName, policyName: s.policyName, status: s.status };
-        });
-        window.__tokenMeta = window.__tokenMeta || {};
-        parsed.forEach(function (s) {
-          window.__tokenMeta[s.subscriptionId] = { maskedToken: s.maskedToken, subscriptionPlanName: s.subscriptionPlanName, policyName: s.policyName, status: s.status };
-        });
-      } catch (e) {
-        window.existingSubscriptions = [];
+      // The page's subscriptions, from the data the server rendered into it.
+      function readExistingSubscriptions() {
+        var raw = document.getElementById('existing-subs-data').textContent || '[]';
+        try {
+          var parsed = JSON.parse(raw);
+          window.existingSubscriptions = parsed.map(function (s) {
+            return { subscriptionId: s.subscriptionId, subscriptionPlanName: s.subscriptionPlanName, policyName: s.policyName, status: s.status };
+          });
+          window.__tokenMeta = window.__tokenMeta || {};
+          parsed.forEach(function (s) {
+            window.__tokenMeta[s.subscriptionId] = { maskedToken: s.maskedToken, subscriptionPlanName: s.subscriptionPlanName, policyName: s.policyName, status: s.status };
+          });
+        } catch (e) {
+          window.existingSubscriptions = [];
+        }
       }
+      readExistingSubscriptions();
 
       /* ── Token modal close ── */
       function closeTokenModal() {
@@ -70,6 +75,45 @@
       var _mCopyTimer = null;
       var _regenerateInFlight = false;
 
+      // Switch plan from the popup: the policy it showed, so the popup opens again once the plan dialog
+      // and its confirmation close without a switch, and after the page reloads with one.
+      var _switchFrom = null;
+      var REOPEN_KEY = 'apiPortal.reopenViewSubscription';
+
+      function bindViewButtons() {
+        document.querySelectorAll('#subscriptionPlans .api-view-sub-btn').forEach(function (btn) {
+          btn.addEventListener('click', function () { openManage(btn.dataset.policyName); });
+        });
+      }
+
+      // After a switch made from the popup: re-render what the switch changed (the plans, the header's
+      // actions and the subscriptions data) from a fresh copy of the page, instead of reloading it, so
+      // the popup comes back without the page blinking. False when the page can't be read: reload then.
+      async function refreshInPlace() {
+        try {
+          var resp = await fetch(window.location.href, { credentials: 'same-origin', headers: { Accept: 'text/html' } });
+          if (!resp.ok) return false;
+          var fresh = new DOMParser().parseFromString(await resp.text(), 'text/html');
+          var swaps = [['#subscriptionPlans'], ['#existing-subs-data'], ['.aov-hero-actions']].map(function (sel) {
+            return [document.querySelector(sel[0]), fresh.querySelector(sel[0])];
+          });
+          if (swaps.some(function (pair) { return !pair[0] || !pair[1]; })) return false;
+          swaps.forEach(function (pair) { pair[0].replaceWith(document.importNode(pair[1], true)); });
+          _plansRoot = document.getElementById('subscriptionPlans');
+          readExistingSubscriptions();
+          bindViewButtons();
+          // As when the page loads: the switch rules, and a suspended subscription's card (a switch
+          // between free plans keeps the subscription's status).
+          if (window.applyPlanSwitchRules) window.applyPlanSwitchRules();
+          (window.existingSubscriptions || []).forEach(function (sub) {
+            if (sub.status === 'INACTIVE') updateCardSuspendedState(sub.policyName || sub.subscriptionPlanName, true);
+          });
+          return true;
+        } catch (_) {
+          return false;
+        }
+      }
+
       function openManage(policyName) {
         var subs = window.existingSubscriptions || [];
         var sub = null;
@@ -80,7 +124,12 @@
         _sub = sub;
         _revealed = false;
 
-        document.getElementById('apiManagePlanName').textContent = policyName;
+        // The plan's name as its card shows it, not its handle.
+        var nameCard = Array.prototype.filter.call(
+          document.querySelectorAll('#subscriptionPlans .aov-plan-card'),
+          function (c) { return c.dataset && c.dataset.policyName === policyName; })[0];
+        var nameEl = nameCard && nameCard.querySelector('.aov-plan-name');
+        document.getElementById('apiManagePlanName').textContent = nameEl ? nameEl.textContent.trim() : policyName;
         updateManageStatus(sub.status);
         // A paid subscription is stopped by unsubscribing, not suspended.
         var card = document.querySelector('#subscriptionPlans .aov-plan-card[data-policy-name="' + policyName + '"]');
@@ -93,6 +142,8 @@
         var revealIcon = document.getElementById('apiManageRevealIcon');
         if (revealIcon) revealIcon.className = 'bi bi-eye';
         resetManageCopyBtn();
+        // Switch plan opens the page's plan dialog, when the page offers one to switch to.
+        document.getElementById('apiManageSwitchBtn').hidden = !document.querySelector('[data-switch-plan]');
         document.getElementById('apiManageModal').style.display = 'flex';
       }
 
@@ -302,6 +353,22 @@
         document.getElementById('apiUnsubDialog').style.display = 'flex';
       }
 
+      // What unsubscribing leaves open: a plan the API no longer offers (deprecated or withdrawn) can't
+      // be subscribed to again.
+      function resubscribeNote(planName) {
+        var card = Array.prototype.filter.call(document.querySelectorAll('#subscriptionPlans .aov-plan-card'),
+          function (c) { return c.dataset && c.dataset.policyName === planName; })[0];
+        var notOffered = card && card.querySelector('.aov-plan-badge--deprecated');
+        return notOffered ? 'This plan is no longer offered, so you can\'t subscribe to it again.'
+          : 'You can subscribe again at any time.';
+      }
+
+      // For a plan no longer offered, the note that it can't be subscribed to again; empty otherwise.
+      function notOfferedNote(planName) {
+        var note = resubscribeNote(planName);
+        return note.indexOf('no longer offered') === -1 ? '' : ' ' + note;
+      }
+
       function askUnsub() {
         if (!_sub) return;
         _unsubAction = 'unsub';
@@ -309,11 +376,12 @@
         var desc;
         if (_sub.paid && _sub.byUsage === false) {
           desc = 'Your subscription will remain active until '
-            + (_sub.periodEnd ? formatBillingDate(_sub.periodEnd) : 'the end of the period') + '.';
+            + (_sub.periodEnd ? formatBillingDate(_sub.periodEnd) : 'the end of the period') + '.'
+            + notOfferedNote(_sub.policyName || _sub.subscriptionPlanName);
         } else {
-          desc = 'Your applications will lose access to this API and any tokens will stop working. '
+          desc = 'You\'ll lose access to this API, and its subscription token will stop working. '
             + (_sub.paid ? 'Usage up to now is billed on a final invoice. ' : '')
-            + 'You can re-subscribe at any time.';
+            + resubscribeNote(_sub.policyName || _sub.subscriptionPlanName);
         }
         showUnsubDialog(
           { before: 'Unsubscribe from ', name: _sub.subscriptionPlanName, after: ' plan?', id: 'apiUnsubPlanName' },
@@ -329,13 +397,18 @@
         showUnsubDialog(
           'End your subscription now?',
           'Your subscription ends immediately instead of on ' + formatBillingDate(_sub.endsAt)
-            + ', and your applications lose access to this API. The rest of the paid period is not refunded.',
+            + ', and you lose access to this API. The rest of the paid period is not refunded.',
           'End now'
         );
       }
 
       function closeUnsub() {
         document.getElementById('apiUnsubDialog').style.display = 'none';
+        if (_unsubAction === 'switch' && _switchFrom) {
+          var back = _switchFrom;
+          _switchFrom = null;
+          setTimeout(function () { openManage(back); }, 0);
+        }
         if (_unsubAction === 'switch') {
           var pendingBtn = (_switchArgs && _switchArgs.btn) || window.__pendingPlanSwitchBtn;
           if (pendingBtn) pendingBtn.classList.remove('aov-btn-loading');
@@ -349,6 +422,9 @@
       async function confirmUnsub() {
         if (_unsubAction === 'switch' && _switchArgs) {
           var args = _switchArgs;
+          // Switching from the popup: the popup opens again on the new plan.
+          var fromPopup = Boolean(_switchFrom);
+          _switchFrom = null;
           closeUnsub();
           try {
             var resp = await fetch(
@@ -361,6 +437,14 @@
             );
             if (resp.ok) {
               window.__subscriptionChanged = true;
+              if (fromPopup && await refreshInPlace()) {
+                var view = document.querySelector('[data-view-subscription]');
+                if (view) view.click();
+                return;
+              }
+              if (fromPopup) {
+                try { sessionStorage.setItem(REOPEN_KEY, '1'); } catch (_) { /* private mode */ }
+              }
               window.location.reload();
             } else {
               var errData = await resp.json().catch(function () { return {}; });
@@ -434,6 +518,12 @@
               btn: pendingBtn,
             };
             var label = displayName || planName;
+            // Chosen in the plan dialog, which was the confirmation: switch without asking again.
+            if (window.__planPickerConfirmed) {
+              window.__planPickerConfirmed = false;
+              confirmUnsub();
+              return;
+            }
             showUnsubDialog(
               { before: 'Switch to ', name: label, after: ' plan?', tag: 'strong' },
               'Switching from ' + (currentPlan || 'your current plan') + ' to ' + label + '. Your subscription token will remain the same.',
@@ -474,9 +564,7 @@
         });
 
         /* View subscription buttons */
-        document.querySelectorAll('#subscriptionPlans .api-view-sub-btn').forEach(function (btn) {
-          btn.addEventListener('click', function () { openManage(btn.dataset.policyName); });
-        });
+        bindViewButtons();
 
         /* Manage modal */
         var manageModal = document.getElementById('apiManageModal');
@@ -488,6 +576,29 @@
           if (regenBtn) regenBtn.addEventListener('click', askRegenerate);
           document.getElementById('apiManageSuspendBtn').addEventListener('click', toggleSuspend);
           document.getElementById('apiManageUnsubBtn').addEventListener('click', askUnsub);
+          // The plan dialog closed without a plan chosen: back to the popup it was opened from.
+          document.addEventListener('plan-picker:closed', function (e) {
+            if (!_switchFrom || (e.detail && e.detail.confirmed)) return;
+            var back = _switchFrom;
+            _switchFrom = null;
+            openManage(back);
+          });
+          // A switch made from the popup reloaded the page: show the popup again, on the new plan.
+          try {
+            if (sessionStorage.getItem(REOPEN_KEY)) {
+              sessionStorage.removeItem(REOPEN_KEY);
+              var view = document.querySelector('[data-view-subscription]');
+              if (view) setTimeout(function () { view.click(); }, 0);
+            }
+          } catch (_) { /* private mode */ }
+          document.getElementById('apiManageSwitchBtn').addEventListener('click', function () {
+            var picker = document.querySelector('[data-switch-plan]');
+            var shown = _sub && (_sub.policyName || _sub.subscriptionPlanName);
+            closeManage();
+            if (!picker) return;
+            _switchFrom = shown || null;
+            picker.click();
+          });
           document.getElementById('apiManageEndNowBtn').addEventListener('click', askEndNow);
           manageModal.addEventListener('click', function (e) { if (e.target === manageModal) closeManage(); });
         }
