@@ -18,14 +18,15 @@ curl -X POST https://localhost:9543/api-portal/api/v0.9/subscriptions \
 
 ```
 
-Creates a subscription for an API. The API must exist in the API Portal and have subscription plans enabled. The subscription is owned by the authenticated user. A user has at most one subscription per API: returns `409` ("A subscription for this API already exists") when the user already has one, or, for a paid subscription that is ending, "Your subscription to this API ends on <date>. You can subscribe again after that." A paid plan is subscribed to through `POST /checkout-sessions`; here it gets `409` ("This is a paid plan. Subscribe to it through checkout."). An open checkout the user has for the API is ended first, which returns `502` when the payment provider cannot be reached.
+Creates a subscription for an API. The API must exist in the API Portal and have subscription plans enabled. The subscription is owned by the authenticated user. Every request creates a new subscription with its own token: a user may hold several subscriptions to the same API and plan, told apart by their optional `name`. Names need not be unique. A paid plan is subscribed to through `POST /checkout-sessions`; here it gets `409` ("This is a paid plan. Subscribe to it through checkout."). A `name` is refused with `400` when the API Portal's database has not been upgraded for subscription names; a subscription without a name can still be created then.
 
 > Payload
 
 ```json
 {
   "artifactId": "weather-api-v1",
-  "subscriptionPlanId": "Gold"
+  "subscriptionPlanId": "Gold",
+  "name": "Mobile app"
 }
 ```
 
@@ -53,6 +54,8 @@ Required scopes (the token must carry at least one of): `dp:subscription:create`
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
+  "subscriptionPlanId": "Gold",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -188,6 +191,8 @@ Required scopes (the token must carry at least one of): `dp:subscription:read`, 
       "subscriptionId": "sub-12345",
       "artifactId": "weather-api-v1",
       "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+      "name": "Mobile app",
+      "subscriptionPlanId": "Gold",
       "subscriptionPlanName": "Gold",
       "status": "ACTIVE",
       "createdBy": "alice@example.com",
@@ -264,6 +269,7 @@ Status Code **200**
 |»» subscriptionId|string|false|none|none|
 |»» artifactId|string|false|none|API ID.|
 |»» subscriptionToken|string¦null|false|none|Plaintext subscription token, decrypted on every read (not just on create). Null if decryption fails (e.g. the encryption key changed since the token was stored).|
+|»» name|string¦null|false|none|The subscriber's name for the subscription, or null when it has none.|
 |»» subscriptionPlanName|string|false|none|none|
 |»» subscriptionPlanId|string¦null|false|none|Handle of the subscription's plan.|
 |»» artifactName|string¦null|false|none|Name of the subscribed API or MCP server.|
@@ -328,6 +334,8 @@ Required scopes (the token must carry at least one of): `dp:subscription:read`, 
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
+  "subscriptionPlanId": "Gold",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -383,13 +391,13 @@ curl -X PUT https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId} \
 
 ```
 
-Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped by deleting it. An administrator (see `dp:organization_subscription:manage`) can update any subscription in the organization.
+Updates the subscription's status, its name, or both. `status` accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped by deleting it, but it can be renamed. `name` null removes the name. A status change publishes a `subscription.updated` webhook event; a name change alone publishes none, since the Platform API and the gateways do not use the name. An administrator (see `dp:organization_subscription:manage`) can change the status of any subscription in the organization; only its owner can rename it.
 
 > Payload
 
 ```json
 {
-  "status": "ACTIVE"
+  "status": "INACTIVE"
 }
 ```
 
@@ -406,7 +414,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|body|body|[SubscriptionUpdateRequest](schemas.md#schemasubscriptionupdaterequest)|true|Subscription status update payload.|
+|body|body|[SubscriptionUpdateRequest](schemas.md#schemasubscriptionupdaterequest)|true|Subscription status and name update payload. Give `status`, `name`, or both.|
 |subId|path|string|true|none|
 
 > Example responses
@@ -418,6 +426,8 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
+  "subscriptionPlanId": "Gold",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -649,6 +659,8 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
+  "subscriptionPlanId": "Gold",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -764,6 +776,8 @@ Required scopes (the token must carry at least one of): `dp:subscription:manage`
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
+  "subscriptionPlanId": "Gold",
   "subscriptionPlanName": "Gold",
   "status": "ACTIVE",
   "createdBy": "alice@example.com",

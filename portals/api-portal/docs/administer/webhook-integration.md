@@ -302,6 +302,7 @@ Fired when a developer subscribes to an API. The subscription token is delivered
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "ACTIVE",
     "subscription_plan": {
       "ref_id": "plan-uuid",
@@ -324,13 +325,15 @@ Fired when a developer subscribes to an API. The subscription token is delivered
 
 - `subscriber_id` is the **IdP subject** (`sub` claim) of the user who created the subscription — the same identity the REST API returns as `createdBy`. Its exact format depends on your identity provider (e.g. an email like `user@example.com`, or an opaque subject such as `auth0|abc123`). For subscriptions created by a machine credential (API key / mTLS, which carry no user identity) the value is the literal string `"system"`
 - `status` is the subscription's current state (`ACTIVE` / `INACTIVE`) — present on every subscription event, not only `subscription.updated`
+- A developer may hold several subscriptions to the same API, even on the same plan, each with its own token. Identify a subscription by `subscription_id`, never by the subscriber and API together
+- `name` is the developer's own label for the subscription, or `null` when it has none. It is not unique and plays no part in access control. It is present on every subscription event; renaming a subscription fires no event, so the value is the name at the time of the event
 - `token` decrypts to the subscription token — the value developers must include as `X-Subscription-Token` on APIs that use token-based subscription enforcement
 - `token` and its entry in `encrypted_fields` are present only when a secret is configured for the subscriber; if no secret is configured, the token is not delivered
 - `billing` is present for a subscription to a paid plan, which is created only after Stripe confirms the checkout: `{ "status": "ACTIVE", "customer_id": "cus_...", "subscription_id": "sub_..." }`. `customer_id` is the Stripe customer, which the gateway also reports usage to Moesif under. See [`subscription.billing_updated`](#subscriptionbilling_updated) for the statuses
 
 ### `subscription.updated`
 
-Fired when a subscription's status changes (ACTIVE ↔ INACTIVE). No encrypted fields are included.
+Fired when a subscription's status changes (ACTIVE ↔ INACTIVE). No encrypted fields are included. Renaming a subscription does not fire it.
 
 ```json
 {
@@ -339,6 +342,7 @@ Fired when a subscription's status changes (ACTIVE ↔ INACTIVE). No encrypted f
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "INACTIVE",
     "subscription_plan": {
       "ref_id": "plan-uuid",
@@ -365,6 +369,7 @@ Fired when a developer switches their subscription to a different plan. The subs
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "ACTIVE",
     "subscription_plan": {
       "ref_id": "new-plan-uuid",
@@ -398,6 +403,7 @@ Fired when a developer regenerates a subscription token. The old token is immedi
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "ACTIVE",
     "subscription_plan": {
       "ref_id": "plan-uuid",
@@ -433,6 +439,7 @@ Fired when the billing status of a paid subscription changes. The portal reads t
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "ACTIVE",
     "subscription_plan": { "ref_id": "gold", "name": "Gold" },
     "api": { "name": "Order API", "version": "v1.0", "ref_id": "cp-api-uuid", "type": "RestApi" },
@@ -454,6 +461,7 @@ Fired when a developer unsubscribes. Your subscriber should revoke access for th
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "ACTIVE",
     "subscription_plan": {
       "ref_id": "plan-uuid",
