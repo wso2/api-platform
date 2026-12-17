@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,7 +43,13 @@ type APIValidator struct {
 	// upstreamTLSValidator validates the tls block on upstreamDefinitions
 	// entries. When nil, tls-block validation is skipped.
 	upstreamTLSValidator *UpstreamTLSValidator
+	// backendExists reports whether a gateway-wide Backend of a name exists. When nil, an
+	// upstream ref must name one of the API's upstream definitions.
+	backendExists BackendLookup
 }
+
+// BackendLookup reports whether a gateway-wide Backend of this name exists.
+type BackendLookup func(name string) (bool, error)
 
 // NewAPIValidator creates a new API configuration validator
 func NewAPIValidator() *APIValidator {
@@ -62,6 +69,12 @@ func (v *APIValidator) SetPolicyValidator(policyValidator *PolicyValidator) {
 // upstreamDefinitions entries.
 func (v *APIValidator) SetUpstreamTLSValidator(u *UpstreamTLSValidator) {
 	v.upstreamTLSValidator = u
+}
+
+// SetBackendLookup lets an upstream ref name a gateway-wide Backend: a name that is not one of
+// the API's upstream definitions is accepted when a Backend of that name exists.
+func (v *APIValidator) SetBackendLookup(lookup BackendLookup) {
+	v.backendExists = lookup
 }
 
 // Validate performs comprehensive validation on a configuration
@@ -119,7 +132,7 @@ func (v *APIValidator) validateRestAPIConfiguration(config *api.RestAPI) []Valid
 }
 
 // validateUpstream validates a single upstream definition (main or sandbox)
-func (v *APIValidator) validateUpstream(label string, up *api.Upstream, upstreamDefinitions *[]api.UpstreamDefinition) []ValidationError {
+func (v *APIValidator) validateUpstream(label string, up *api.Upstream, upstreamDefinitions *[]api.UpstreamDefinition, undeployed bool) []ValidationError {
 	var errors []ValidationError
 	if up == nil {
 		return errors
@@ -149,7 +162,7 @@ func (v *APIValidator) validateUpstream(label string, up *api.Upstream, upstream
 	}
 
 	if up.Ref != nil {
-		errors = append(errors, v.validateUpstreamRef(label, up.Ref, upstreamDefinitions)...)
+		errors = append(errors, v.validateUpstreamRef(label, up.Ref, upstreamDefinitions, undeployed)...)
 	}
 
 	return errors
@@ -192,9 +205,7 @@ func (v *APIValidator) validateUpstreamUrl(label string, upUrl *string) []Valida
 	return errors
 }
 
-func (v *APIValidator) validateUpstreamRef(label string, ref *string, upstreamDefinitions *[]api.UpstreamDefinition) []ValidationError {
-	var errors []ValidationError
-
+func (v *APIValidator) validateUpstreamRef(label string, ref *string, upstreamDefinitions *[]api.UpstreamDefinition, undeployed bool) []ValidationError {
 	if ref == nil || strings.TrimSpace(*ref) == "" {
 		return []ValidationError{
 			{
@@ -206,32 +217,41 @@ func (v *APIValidator) validateUpstreamRef(label string, ref *string, upstreamDe
 
 	refName := strings.TrimSpace(*ref)
 
-	// Check if upstream definitions are provided
-	if upstreamDefinitions == nil || len(*upstreamDefinitions) == 0 {
-		errors = append(errors, ValidationError{
-			Field:   "spec.upstream." + label + ".ref",
-			Message: fmt.Sprintf("Referenced upstream definition '%s' not found: no upstreamDefinitions provided", refName),
-		})
-		return errors
-	}
-
-	// Check if the referenced definition exists
-	found := false
-	for _, def := range *upstreamDefinitions {
-		if def.Name == refName {
-			found = true
-			break
+	// An entry of the API's own upstreamDefinitions takes precedence.
+	if upstreamDefinitions != nil {
+		for _, def := range *upstreamDefinitions {
+			if def.Name == refName {
+				return nil
+			}
 		}
 	}
 
-	if !found {
-		errors = append(errors, ValidationError{
-			Field:   "spec.upstream." + label + ".ref",
-			Message: fmt.Sprintf("Referenced upstream definition '%s' not found in upstreamDefinitions", refName),
-		})
+	notFound := fmt.Sprintf("Referenced upstream definition '%s' not found in upstreamDefinitions", refName)
+	if upstreamDefinitions == nil || len(*upstreamDefinitions) == 0 {
+		notFound = fmt.Sprintf("Referenced upstream definition '%s' not found: no upstreamDefinitions provided", refName)
+	}
+	refused := func(message string) []ValidationError {
+		return []ValidationError{{Field: "spec.upstream." + label + ".ref", Message: message}}
 	}
 
-	return errors
+	// Any other name refers to the gateway-wide Backend of that name, which must exist, so an API
+	// is never deployed to a Backend it can't reach. An undeploy is not refused for a Backend
+	// removed since: an undeployed API routes nowhere.
+	if v.backendExists == nil || !IsValidBackendName(refName) {
+		return refused(notFound)
+	}
+	if undeployed {
+		return nil
+	}
+	exists, err := v.backendExists(refName)
+	if err != nil {
+		return refused(fmt.Sprintf("%s, and the gateway could not check for a Backend named '%s'; try again",
+			notFound, refName))
+	}
+	if !exists {
+		return refused(fmt.Sprintf("%s, and no Backend named '%s' exists", notFound, refName))
+	}
+	return nil
 }
 
 // validateUpstreamDefinitions validates the upstreamDefinitions array. Delegates to the shared
@@ -369,6 +389,17 @@ func validateUpstreamDefinitionsList(fieldPrefix string, definitions *[]api.Upst
 						Message: "URL must not include a fragment; only host[:port] is used",
 					})
 				}
+
+				// url.Parse checks a port's syntax but not its range. An out-of-range port would
+				// reach the cluster as an invalid port value and Envoy would reject the update.
+				if port := parsedURL.Port(); port != "" {
+					if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+						errors = append(errors, ValidationError{
+							Field:   fmt.Sprintf("%s[%d].upstreams[%d].url", fieldPrefix, i, j),
+							Message: "URL port must be between 1 and 65535",
+						})
+					}
+				}
 			}
 
 			// Validate weight if present
@@ -443,9 +474,10 @@ func (v *APIValidator) validateRestData(spec *api.APIConfigData) []ValidationErr
 	errors = append(errors, v.validateUpstreamDefinitions(spec.UpstreamDefinitions)...)
 
 	// Validate upstream (main + optional sandbox)
-	errors = append(errors, v.validateUpstream("main", &spec.Upstream.Main, spec.UpstreamDefinitions)...)
+	undeployed := spec.DeploymentState != nil && *spec.DeploymentState == api.APIConfigDataDeploymentStateUndeployed
+	errors = append(errors, v.validateUpstream("main", &spec.Upstream.Main, spec.UpstreamDefinitions, undeployed)...)
 	if spec.Upstream.Sandbox != nil {
-		errors = append(errors, v.validateUpstream("sandbox", spec.Upstream.Sandbox, spec.UpstreamDefinitions)...)
+		errors = append(errors, v.validateUpstream("sandbox", spec.Upstream.Sandbox, spec.UpstreamDefinitions, undeployed)...)
 	}
 
 	// Validate API-level resilience block

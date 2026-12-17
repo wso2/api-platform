@@ -44,6 +44,9 @@ const (
 	KindBudget              ArtifactKind = "Budget"
 	KindModel               ArtifactKind = "Model"
 	KindModelEndpoint       ArtifactKind = "ModelEndpoint"
+	// KindBackend is a gateway-wide backend that APIs route to by naming it as their upstream or
+	// through a policy. It is not an API: it has no routes and never enters GetAllConfigs.
+	KindBackend ArtifactKind = "Backend"
 )
 
 // DesiredState represents the intended deployment state of an API configuration.

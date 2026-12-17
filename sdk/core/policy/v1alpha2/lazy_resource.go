@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package policyv1alpha2
@@ -67,6 +68,9 @@ type LazyResourceStore struct {
 	// derives state from the resources can tell whether it is still current.
 	// Written only while mu is held for writing.
 	version uint64
+
+	// backends caches the parsed global Backend records, rebuilt when version moves.
+	backends backendIndex
 }
 
 // NewLazyResourceStore creates a new in-memory lazy resource store
@@ -141,6 +145,19 @@ func (lrs *LazyResourceStore) GetResourceByIDAndType(id, resourceType string) (*
 	}
 
 	return resource, nil
+}
+
+// snapshotByType returns the resources of one type together with the store version they
+// were read at, under a single read lock so the two always agree.
+func (lrs *LazyResourceStore) snapshotByType(resourceType string) (map[string]*LazyResource, uint64) {
+	lrs.mu.RLock()
+	defer lrs.mu.RUnlock()
+
+	result := make(map[string]*LazyResource, len(lrs.resourcesByType[resourceType]))
+	for id, resource := range lrs.resourcesByType[resourceType] {
+		result[id] = resource
+	}
+	return result, lrs.version
 }
 
 // GetResourcesByType retrieves all resources of a specific type
