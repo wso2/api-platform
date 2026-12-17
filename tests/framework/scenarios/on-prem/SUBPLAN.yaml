@@ -59,7 +59,7 @@ scenarios:
         - feature: suites/it/features/management-portal/resources/subscription_plan_conditions.feature
           scenario: "A plan with an invalid condition is refused with the reason and nothing is stored"
   - id: SUBPLAN-004
-    title: "Plans attached to a REST API by handle or reference are returned with their current names and UNCHANGED or UPDATED status; attaching a plan locks nothing, and deleting an attached plan deprecates it, so the API keeps it, marked DEPRECATED, until removed."
+    title: "Plans attached to a REST API by handle or reference are returned with their current names and UNCHANGED or UPDATED status; attaching a plan locks nothing; an attached plan can't be deleted (409), and deprecating it leaves it on the API, marked DEPRECATED, until removed."
     priority: P0
     ui:
       status: planned
