@@ -629,7 +629,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     When I try to delete the synthetic subscription plan
     Then the cloud API response status code should be 409
     And the cloud API error code should be "SUBSCRIPTION_PLAN_IN_USE"
-    When I send an authenticated "POST" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}/deprecate"
+    When I deprecate the synthetic subscription plan
     Then the cloud API response status code should be 200
     When I read the synthetic subscription plan
     Then the cloud API response should report:
