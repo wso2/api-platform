@@ -3232,6 +3232,77 @@
 #wz-content-chip.cfg-spec-chip--error .cfg-spec-sub { color: var(--danger); font-weight: 600; }
 .cfg-spec-chip .cfg-action-btn[hidden] { display: none; }
 
+/* Settings > Subscriptions: the filters sit on their own row under the title. */
+.cfg-subs-header { flex-direction: column; align-items: stretch; gap: 14px; margin-bottom: 14px; }
+.cfg-subs-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+/* .form-select is width: 100% (Bootstrap); a filter is only as wide as its longest option. */
+.cfg-subs-controls .form-select.cfg-subs-filter { width: auto; max-width: 240px; min-height: 38px; font-size: 0.8125rem; }
+.cfg-subs-count { font-size: 0.8125rem; color: var(--text-muted); margin: 0 0 10px; min-height: 1em; }
+/* The Type column: the same pills as the subscriber's Subscriptions page. */
+.sub-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 0.375rem;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  background: var(--info-surface);
+  color: var(--info);
+}
+.sub-kind-pill--mcp { background: #e0f7fa; color: #006064; }
+.cfg-subs-plan { display: flex; flex-wrap: nowrap; align-items: center; gap: 6px; font-size: 0.875rem; min-width: 0; }
+/* The plan name is cut with an ellipsis (full name in the title); its Deprecated / Paid badges stay whole. */
+.cfg-subs-plan-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfg-subs-plan .cfg-plan-deprecated-badge { flex: none; }
+/* The subscriptions table keeps one layout whatever the filters show. The Type, Status,
+   Subscribed at and actions columns have fixed widths that fit their widest pill, badge, date
+   and header ("WebSocket", "Suspended", "Subscribed at"), so they are never cut. The Subscriber,
+   Name and Plan columns have no width: they share what is left, and only their text is cut with
+   an ellipsis (the full text is in the title). Mixing percentages with the fixed widths made the
+   columns add up to more than the table on a narrow screen, so the browser shrank the fixed ones
+   too. Below the table's min-width the wrapper scrolls sideways instead. */
+.cfg-subs-table-wrap { overflow-x: auto; }
+.cfg-subs-table { table-layout: fixed; width: 100%; min-width: 900px; }
+.cfg-subs-col-type { width: 124px; }
+.cfg-subs-col-status { width: 148px; }
+.cfg-subs-col-since { width: 144px; }
+.cfg-subs-col-actions { width: 64px; }
+.cfg-subs-table th { white-space: nowrap; }
+.cfg-subs-table td:nth-child(1),
+.cfg-subs-table td:nth-child(2),
+.cfg-subs-table td:nth-child(4) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfg-subs-table .cfg-cell-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfg-subs-table td:nth-child(6) { white-space: nowrap; }
+/* Filters (settings-subscriptions.js): one menu style for all; about ten options, then the list scrolls. */
+.cfg-subs-filter-combo { position: relative; }
+.cfg-subs-filter-trigger { text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 160px; }
+.cfg-subs-filter-combo .cfg-view-combo-menu { left: 0; right: auto; width: max(100%, 240px); }
+.cfg-subs-filter-combo .cfg-view-combo-list { max-height: 356px; }
+.cfg-subs-filter-combo .cfg-view-combo-option[hidden] { display: none; }
+.cfg-subs-table td:nth-child(6) { white-space: nowrap; font-size: 0.8125rem; color: var(--text-muted); }
+/* Row actions: a kebab menu like Manage APIs. The menu is fixed to the window (placed by
+   settings-subscriptions.js) so the table's sideways scroll cannot clip it, and its items use
+   the colours of the subscriber's own buttons: Switch plan primary, Suspend warning, Resume
+   success, Unsubscribe danger. A disabled item still shows its reason on hover. */
+.cfg-subs-table .cfg-cell-actions { text-align: right; }
+.cfg-subs-menu { position: fixed; top: 0; left: 0; right: auto; width: 172px; z-index: 1060; }
+.cfg-subs-menu .cfg-dropdown-item i { font-size: 0.95rem; }
+.cfg-subs-menu .cfg-subs-menu-item--switch { color: var(--primary); }
+.cfg-subs-menu .cfg-subs-menu-item--switch:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 7%, var(--surface)); }
+.cfg-subs-menu .cfg-subs-menu-item--suspend { color: var(--warning); }
+.cfg-subs-menu .cfg-subs-menu-item--suspend:hover:not(:disabled) { background: color-mix(in srgb, var(--warning) 9%, var(--surface)); }
+.cfg-subs-menu .cfg-subs-menu-item--resume { color: var(--success); }
+.cfg-subs-menu .cfg-subs-menu-item--resume:hover:not(:disabled) { background: color-mix(in srgb, var(--success) 9%, var(--surface)); }
+.cfg-subs-menu .cfg-dropdown-item:disabled { pointer-events: auto; cursor: not-allowed; }
+@media (max-width: 720px) {
+  .cfg-subs-controls .cfg-revenue-search,
+  .cfg-subs-controls .cfg-revenue-search .form-control,
+  .cfg-subs-controls .form-select.cfg-subs-filter,
+  .cfg-subs-controls .cfg-subs-filter-combo { width: 100%; max-width: none; }
+}
+
 /* These set their own display, so [hidden] needs saying again, whatever the layout's base styles. */
 .pln-menu[hidden], .pln-add-cond[hidden], .pln-cond-body[hidden], .pln-chooser[hidden],
 .pln-cond-empty[hidden], .pln-cond-chip[hidden] { display: none !important; }

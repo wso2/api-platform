@@ -15,11 +15,12 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+
  
 
 // Panel navigation
 (function () {
-  var PANELS   = ['cfg-organizations', 'cfg-views', 'cfg-labels', 'cfg-plans', 'cfg-keymanagers', 'cfg-apis', 'cfg-mcps', 'cfg-billing', 'cfg-meters', 'cfg-revenue', 'cfg-webhooks', 'cfg-access-keys', 'cfg-llm', 'cfg-workflows', 'cfg-theming'];
+  var PANELS   = ['cfg-organizations', 'cfg-views', 'cfg-labels', 'cfg-plans', 'cfg-subscriptions', 'cfg-keymanagers', 'cfg-apis', 'cfg-mcps', 'cfg-billing', 'cfg-meters', 'cfg-revenue', 'cfg-webhooks', 'cfg-access-keys', 'cfg-llm', 'cfg-workflows', 'cfg-theming'];
   var navItems = document.querySelectorAll('.cfg-nav-item');
   var panels   = document.querySelectorAll('.cfg-panel');
 
