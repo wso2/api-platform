@@ -65,6 +65,14 @@ func (s *LLMDeploymentService) publishModelEndpointEvent(action, entityID, corre
 // DeployModelEndpointConfiguration parses, validates and persists a model
 // endpoint, then publishes the event every replica recompiles it from.
 func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploymentParams) (*APIDeploymentResult, error) {
+	var secrets []string
+	result, err := s.deployModelEndpointConfiguration(params, &secrets)
+	return result, redactError(err, secrets)
+}
+
+// deployModelEndpointConfiguration is DeployModelEndpointConfiguration, adding to secrets every secret rendering
+// produces, so the error it returns can be redacted.
+func (s *LLMDeploymentService) deployModelEndpointConfiguration(params LLMDeploymentParams, secrets *[]string) (*APIDeploymentResult, error) {
 	if !models.IsValidOrigin(params.Origin) {
 		return nil, fmt.Errorf("invalid or missing origin: %q", params.Origin)
 	}
@@ -107,6 +115,7 @@ func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploy
 	if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, logger); err != nil {
 		return nil, err
 	}
+	*secrets = append(*secrets, renderHolder.SensitiveValues...)
 	rendered, ok := renderHolder.Configuration.(api.ModelEndpointConfiguration)
 	if !ok {
 		return nil, fmt.Errorf("unexpected configuration type %T after rendering model endpoint", renderHolder.Configuration)
@@ -127,8 +136,20 @@ func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploy
 		logger.Warn("Model endpoint configuration warning", slog.String("handle", handle), slog.String("warning", w))
 	}
 
+	// An endpoint's UUID is derived from its handle, except one the control plane
+	// deploys: that is stored under the control plane's id, which every later
+	// event and the deployment sync address it by. An id that names another
+	// endpoint than the one holding this handle is refused, not taken over —
+	// the provisioned default endpoint included.
 	id := models.ModelEndpointUUID(handle)
+	if params.ID != "" {
+		id = params.ID
+	}
 	if existing != nil {
+		if params.ID != "" && existing.UUID != params.ID {
+			return nil, fmt.Errorf("%w: model endpoint '%s' already exists on the gateway under another id",
+				storage.ErrConflict, handle)
+		}
 		id = existing.UUID
 	}
 
@@ -499,7 +520,12 @@ func (s *LLMDeploymentService) CreateModelEndpoint(params LLMDeploymentParams) (
 			return nil, fmt.Errorf("%w: model endpoint '%s' already exists", storage.ErrConflict, probe.Metadata.Name)
 		}
 	}
-	return s.DeployModelEndpointConfiguration(params)
+	result, err := s.DeployModelEndpointConfiguration(params)
+	if err != nil {
+		return nil, err
+	}
+	s.pushDeployableArtifact(result, params.CorrelationID, params.Logger)
+	return result, nil
 }
 
 // UpdateModelEndpoint updates the model endpoint with the given handle. A
@@ -526,7 +552,12 @@ func (s *LLMDeploymentService) UpdateModelEndpoint(handle string, params LLMDepl
 	}
 	params.ID = existing.UUID
 	params.IsUpdate = true
-	return s.DeployModelEndpointConfiguration(params)
+	result, err := s.DeployModelEndpointConfiguration(params)
+	if err != nil {
+		return nil, err
+	}
+	s.pushDeployableArtifact(result, params.CorrelationID, params.Logger)
+	return result, nil
 }
 
 // GetModelEndpointByHandle returns the model endpoint with the given handle.
