@@ -377,6 +377,33 @@ test('AsyncAPI channels that are not maps are skipped, and message $refs resolve
     assert.deepEqual(names(v3), [['orders', ['M']]]);
 });
 
+test('AsyncAPI 3: two root channels sharing a component each keep the operations that name them', () => {
+    const summary = asyncApiSummary({ asyncapi: '3.0.0',
+        components: { channels: { shared: { address: 'events' } } },
+        channels: { orders: { $ref: '#/components/channels/shared' }, sales: { $ref: '#/components/channels/shared' },
+            'a/b': { address: 'slashed' } },
+        operations: {
+            toOrders: { action: 'send', summary: 'to orders', channel: { $ref: '#/channels/orders' } },
+            toShared: { action: 'receive', summary: 'to shared', channel: { $ref: '#/components/channels/shared' } },
+            toSlashed: { action: 'send', summary: 'to slashed', channel: { $ref: '#/channels/a~1b' } },
+        } });
+    const ops = (i) => summary.channels[i].operations.map((op) => op.summary);
+    assert.deepEqual(ops(0), ['to orders', 'to shared']);
+    assert.deepEqual(ops(1), ['to shared']);
+    assert.deepEqual(ops(2), ['to slashed']);
+});
+
+test('an OpenAPI security scheme that refers to another is shown, and used in the example call', () => {
+    const doc = { openapi: '3.0.0', info: { title: 't', version: '1' }, paths: { '/chat': { post: {} } },
+        security: [{ keyAlias: [] }],
+        components: { securitySchemes: { keyAlias: { $ref: '#/components/securitySchemes/key' },
+            key: { type: 'apiKey', in: 'header', name: 'X-Key' } } } };
+    const [tab] = buildAgentViewModel(restAgent(), openApiDef(doc)).tabs;
+    const alias = tab.auth.schemes.find((s) => s.name === 'keyAlias');
+    assert.equal(alias.type, 'apiKey');
+    assert.ok(tab.snippet.includes('-H "X-Key: <your-key>"'), tab.snippet);
+});
+
 test('AsyncAPI 3 operations that name a channel directly stay on it, even through a long $ref chain', () => {
     const chain = {};
     for (let i = 1; i < 7; i++) {

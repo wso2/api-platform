@@ -114,9 +114,21 @@ function asyncApiSummary(doc) {
     const channels = [];
     const rawChannels = isPlainObject(doc.channels) ? doc.channels : {};
     if (v3) {
-        // Each operation is resolved once and indexed both by its literal channel $ref and by the
-        // channel it resolves to, so a long $ref chain still matches through the literal ref.
+        // An operation that names a root channel (`#/channels/<id>`) belongs to that channel only, even
+        // when other root channels point at the same component, and even through a long $ref chain.
+        // An operation that names a component channel belongs to every root channel resolving to it.
         const operationsByChannel = new Map();
+        const rootKey = (ref) => {
+            const match = /^#\/channels\/([^/]+)$/.exec(ref);
+            if (!match) return null;
+            let id = match[1];
+            try {
+                id = decodeURIComponent(id);
+            } catch {
+                // Not percent-encoded: used as written.
+            }
+            return `root:${id.replace(/~1/g, '/').replace(/~0/g, '~')}`;
+        };
         const index = (key, entry) => {
             if (!operationsByChannel.has(key)) operationsByChannel.set(key, []);
             operationsByChannel.get(key).push(entry);
@@ -124,13 +136,17 @@ function asyncApiSummary(doc) {
         Object.entries(isPlainObject(doc.operations) ? doc.operations : {}).forEach(([opId, op], order) => {
             if (!isPlainObject(op)) return;
             const entry = [opId, op, order];
-            if (typeof op.channel?.$ref === 'string') index(op.channel.$ref, entry);
+            const root = typeof op.channel?.$ref === 'string' ? rootKey(op.channel.$ref) : null;
+            if (root) {
+                index(root, entry);
+                return;
+            }
             const target = resolveRef(doc, op.channel);
             if (isPlainObject(target)) index(target, entry);
         });
         const operationsFor = (key, channel) => {
             const found = new Set([
-                ...(operationsByChannel.get(`#/channels/${key}`) || []),
+                ...(operationsByChannel.get(`root:${key}`) || []),
                 ...(operationsByChannel.get(channel) || []),
             ]);
             return [...found].sort((a, b) => a[2] - b[2]);
@@ -600,7 +616,12 @@ function callableTab(entry, base, definition) {
     if (card) {
         auth = buildAuth(card.securitySchemes, card.securityRequirements || card.security, 'card');
     } else if (openApi) {
-        auth = buildAuth(openApi.components?.securitySchemes || openApi.securityDefinitions, openApi.security, 'openapi');
+        // A scheme may be a local $ref to another; it keeps its own name, which the requirements use.
+        const schemes = openApi.components?.securitySchemes || openApi.securityDefinitions;
+        const resolved = isPlainObject(schemes)
+            ? Object.fromEntries(Object.entries(schemes).map(([name, scheme]) => [name, resolveRef(openApi, scheme)]))
+            : schemes;
+        auth = buildAuth(resolved, openApi.security, 'openapi');
     }
     let rawDefinition = null;
     if (card) {
