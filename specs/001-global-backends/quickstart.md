@@ -21,23 +21,28 @@ v0.6.0 is tagged. Until then, point it at the local SDK for this build only, wit
 replace. `go mod edit` sets it in place, so no backup file is needed, and running the step again
 leaves the same single replace. The step never changes a replace that was already there: if
 `go.mod` already points `sdk/core` at the local SDK, the build uses that replace as it is, and if
-it replaces `sdk/core` with anything else, the step stops. When the step adds the replace itself,
-it leaves a marker file in the Git directory, so the cleanup removes only a replace the step added:
+it replaces `sdk/core` with anything else, the step stops. It reads the replaces through
+`go mod edit -json`, so commented-out lines don't count. Before it adds the replace itself, it
+leaves a marker file in the Git directory, and removes the marker again if the edit fails, so
+the cleanup removes only a replace the step added:
 
 ```bash
 cd gateway
 (cd gateway-runtime/policy-engine &&
   marker=$(git rev-parse --git-path quickstart-sdk-core-replace) || exit 1
-  replaces=$(grep -E 'github\.com/wso2/api-platform/sdk/core( v[^ ]+)? =>' go.mod)
-  other=$(printf '%s\n' "$replaces" | grep -v -E 'sdk/core => \.\./\.\./\.\./sdk/core$')
+  sdk='"Old":{"Path":"github.com/wso2/api-platform/sdk/core"'
+  replaces=$(go mod edit -json | tr -d ' \t\n' | grep -o "${sdk}[^}]*},\"New\":{[^}]*}")
+  other=$(printf '%s\n' "$replaces" |
+    grep -v -x -F "${sdk}},\"New\":{\"Path\":\"../../../sdk/core\"}")
   if [ -n "$other" ]; then
     echo "go.mod already replaces sdk/core: $other" >&2
     echo "remove or comment out that replace, then run this step again" >&2
     exit 1
   fi
   if [ -z "$replaces" ]; then
-    go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core &&
-      touch "$marker"
+    touch "$marker" &&
+      { go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core ||
+        { rm -f "$marker"; exit 1; }; }
   fi) &&
 make build        # tags ghcr.io/wso2/api-platform/gateway-*:$(cat VERSION), as docker-compose.yaml expects
 ```
@@ -58,7 +63,8 @@ added the replace, so `go.mod` ends up exactly as it was before step 1:
 (cd gateway-runtime/policy-engine &&
   marker=$(git rev-parse --git-path quickstart-sdk-core-replace) &&
   if [ -f "$marker" ]; then
-    if grep -q -E 'github\.com/wso2/api-platform/sdk/core => \.\./\.\./\.\./sdk/core$' go.mod; then
+    if go mod edit -json | tr -d ' \t\n' | grep -q -F \
+        '"Old":{"Path":"github.com/wso2/api-platform/sdk/core"},"New":{"Path":"../../../sdk/core"}'; then
       go mod edit -dropreplace=github.com/wso2/api-platform/sdk/core
     fi && rm -f "$marker"
   fi)
