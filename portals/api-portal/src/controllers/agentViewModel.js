@@ -494,8 +494,19 @@ function exampleRequest(entry, transports, productionUrl, protocolVersion, resou
     return `curl -X ${first.method} ${shellQuoted(joinUrl(productionUrl, first.path))} \\\n  -H "Content-Type: application/json"${header}${body}`;
 }
 
+const httpHref = (value) => {
+    const href = safeHref(value);
+    return /^https?:/i.test(href) ? href : '';
+};
+
+// A2A agents publish their card at a well-known path under their own address (A2A section 8.2), which is
+// where the gateway serves it; a card URL the publisher gives takes its place.
 function cardLocation(entry) {
-    return safeHref(entry.cardUrl) || null;
+    if (!isPlainObject(entry) || entry.type !== A2A) return null;
+    const given = httpHref(entry.cardUrl);
+    if (given) return given;
+    const production = httpHref(entry.endpoints?.productionUrl);
+    return production ? `${trimSlash(production)}/.well-known/agent-card.json` : null;
 }
 
 // badgeClass: the portal's dp-badge colours; REST and Events as for REST and async APIs.
@@ -678,6 +689,7 @@ function buildAgentViewModel(metadata, definitions = {}) {
             label: SELF_HOSTED,
             isLocal: true,
             localHtml: local?.type === AGENT_LOCAL_DEFINITION ? renderLocal(local.content) : '',
+            localText: local?.type === AGENT_LOCAL_DEFINITION ? textOf(local.content) : '',
         });
     }
     tabs.forEach((tab, i) => { tab.isFirst = i === 0; });
@@ -708,6 +720,7 @@ function buildAgentViewModel(metadata, definitions = {}) {
 
 module.exports = {
     buildAgentViewModel,
+    cardLocation,
     asyncApiSummary,
     kindBadges,
     parseDefinition,

@@ -101,8 +101,8 @@ test('each interface uses the definition file of its type; skills come from the 
     assert.deepEqual(vm.skills.items.map((s) => s.name), ['Triage']);
     assert.deepEqual(a2a.bindings, ['JSONRPC', 'HTTP+JSON']);
     assert.ok(a2a.a2aInfo.endsWith('Transports: JSON-RPC, HTTP+JSON'), a2a.a2aInfo);
-    // No cardUrl in the YAML: none is guessed.
-    assert.equal(a2a.cardUrl, null);
+    // No cardUrl in the YAML: the A2A well-known path under the production address (A2A section 8.2).
+    assert.equal(a2a.cardUrl, 'https://agents.example.com/a/.well-known/agent-card.json');
     assert.ok(!a2a.rawDefinition.text.includes('secret.example.com'), 'extended card is never shown');
     assert.ok(a2a.snippet.includes(`"${URL}/rpc"`));
     assert.ok(a2a.snippet.includes('X-API-Key: <your-key>'));

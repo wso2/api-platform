@@ -35,6 +35,12 @@ const notFavicon = (req, res, next) => (req.params.orgName === 'favicon.ico'
     ? res.status(404).send('Not Found') : next());
 const requireAgents = util.requireArtifactType('agents');
 
+// AI clients: Markdown views and the organization's ARD manifest, public as for APIs and MCP servers.
+router.get('/:orgName/.well-known/ard.json', notFavicon, requireAgents, agentController.loadOrgArdManifest);
+router.get('/:orgName/views/:viewName/agents.md', notFavicon, requireAgents, agentController.loadAgentsMd);
+router.get('/:orgName/views/:viewName/agent/:apiHandle.md', notFavicon, requireAgents, agentController.loadAgentMd);
+router.get('/:orgName/views/:viewName/agent/:apiHandle/docs/:docType/:docName.md', notFavicon, requireAgents,
+    agentController.loadAgentDocumentMd);
 router.get('/:orgName/views/:viewName/agents', notFavicon, authController.handleSilentSSO, registerPartials,
     requireAgents, ensureAuthenticated, agentController.loadAgents);
 router.get('/:orgName/views/:viewName/agent/:apiHandle/docs/specification', notFavicon, authController.handleSilentSSO,

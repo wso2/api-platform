@@ -32,8 +32,11 @@ const apiFileDao = require('../dao/apiFileDao');
 const subDao = require('../dao/subscriptionDao');
 const planPresentation = require('../services/billing/planPresentation');
 const apiMetadataService = require('../services/apiMetadataService');
+const viewDao = require('../dao/viewDao');
+const orgContext = require('../utils/orgContext');
 const { buildAgentViewModel, kindBadges, parseDefinition, protocolsOf } = require('./agentViewModel');
 const { replaceEndpointParams } = require('./apiContentController');
+const { SPEC_VERSION, nameSlug, ardIdentifier, ardEntry } = require('./agentCatalog');
 const { config } = require('../config/configLoader');
 const { renderPublisherMarkdown } = require('../utils/publisherContent');
 const fs = require('fs');
@@ -109,6 +112,9 @@ async function listAgents(orgId, viewName) {
     // toCard reads the card's skills before the copy drops them (they are not part of the REST view).
     return JSON.parse(JSON.stringify(list.map(toCard)));
 }
+
+const isHidden = (agent) => agent?.agentVisibility === constants.AGENT_VISIBILITY.HIDDEN;
+const aiReadable = async (orgId, viewName) => !(await util.isAiDisabledForPortal(orgId, viewName));
 
 const hasDetails = (view) => Boolean(view.models?.length || view.agentId);
 
@@ -525,6 +531,225 @@ const loadAgentDocsHome = async (req, res, next) => {
     }
 };
 
+function sendMarkdown(res, md) {
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    // Publisher text is passed through as Markdown; never let a browser sniff it as HTML.
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.send(md);
+}
+
+function markdownError(res, error) {
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    if (Number(error?.status) === 404 || util.pageErrorStatus(error) === 404) {
+        return res.status(404).send('# Not Found\n\nThe requested resource does not exist.');
+    }
+    return res.status(500).send('# Error\n\nFailed to load agent details.');
+}
+
+const kindLabelOf = (badges) => badges.map((badge) => badge.label).join(', ');
+
+// As on an API's or MCP server's .md view: agents the view lists, unless AI access is off or the agent is hidden.
+const loadAgentsMd = async (req, res) => {
+    const { orgName, viewName } = req.params;
+    try {
+        const orgId = (await orgDao.get(orgName)).uuid;
+        if (!(await aiReadable(orgId, viewName))) {
+            throw notFound();
+        }
+        const visible = (await listAgents(orgId, viewName)).filter((agent) => !isHidden(agent));
+        const md = await util.renderMarkdownTemplateFromAPI({
+            agents: visible.length ? visible.map((agent) => ({ ...agent, kindLabel: kindLabelOf(agent.badges) })) : null,
+            baseUrl: viewBaseUrl(orgName, viewName),
+        }, orgId, 'pages/agents', viewName);
+        sendMarkdown(res, md);
+    } catch (error) {
+        logger.error('Failed to generate agents markdown', { orgName, error: error.message });
+        markdownError(res, error);
+    }
+};
+
+// As on an API's .md view: the REST definition names the interface's endpoints, not the file's servers.
+function withPortalServers(tab) {
+    if (!tab.isRest || !tab.rawDefinition) return tab;
+    let parsed;
+    try {
+        parsed = yaml.load(tab.rawDefinition.text);
+    } catch {
+        return tab;
+    }
+    if (!parsed || typeof parsed !== 'object') return tab;
+    const text = JSON.stringify(replaceEndpointParams(parsed, tab.productionUrl || '', tab.sandboxUrl || ''), null, 2);
+    return { ...tab, rawDefinition: { ...tab.rawDefinition, text } };
+}
+
+const loadAgentMd = async (req, res) => {
+    const { orgName, viewName, apiHandle } = req.params;
+    try {
+        const orgId = (await orgDao.get(orgName)).uuid;
+        if (!(await aiReadable(orgId, viewName))) {
+            throw notFound();
+        }
+        const { apiId, metadata, viewModel } = await resolveAgent(orgId, apiHandle, viewName);
+        if (isHidden(metadata)) {
+            throw notFound();
+        }
+        const baseUrl = viewBaseUrl(orgName, viewName);
+        const agentUrl = `${baseUrl}/agent/${encodeURIComponent(apiHandle)}`;
+        const md = await util.renderMarkdownTemplateFromAPI({
+            apiMetadata: metadata,
+            agentView: { ...viewModel, tabs: viewModel.tabs.map(withPortalServers), kindLabel: kindLabelOf(viewModel.badges) },
+            subscriptionPlans: viewModel.offersCredentials
+                ? await util.appendSubscriptionPlanDetails(orgId, metadata.subscriptionPlans, apiId)
+                : [],
+            docs: (await agentDocs(orgId, apiId, agentUrl)).map((doc) => ({ ...doc, url: `${doc.url}.md` })),
+            baseUrl,
+        }, orgId, 'pages/agent-landing', viewName);
+        sendMarkdown(res, md);
+    } catch (error) {
+        logger.error('Failed to generate agent markdown', { orgName, error: error.message });
+        markdownError(res, error);
+    }
+};
+
+const loadAgentDocumentMd = async (req, res) => {
+    const { orgName, viewName, apiHandle, docType } = req.params;
+    const docName = util.docNameParam(req);
+    try {
+        const orgId = (await orgDao.get(orgName)).uuid;
+        if (!(await aiReadable(orgId, viewName)) || DEFINITION_DOC_TYPES.has(docType)) {
+            throw notFound();
+        }
+        const { apiId, metadata } = await resolveAgent(orgId, apiHandle, viewName);
+        if (isHidden(metadata)) {
+            throw notFound();
+        }
+        const listed = findDoc(await agentDocs(orgId, apiId, ''), docType, docName);
+        const doc = listed && /\.md$/i.test(listed.name)
+            && await apiFileDao.getDocByName(constants.DOC_TYPES.DOC_ID + docType, listed.name, orgId, apiId);
+        if (!doc) {
+            throw notFound();
+        }
+        sendMarkdown(res, doc.file_content.toString(constants.CHARSET_UTF8));
+    } catch (error) {
+        logger.error('Failed to load agent document markdown', { orgName, error: error.message });
+        markdownError(res, error);
+    }
+};
+
+const requestOrigin = (req) => `${req.protocol}://${req.get('host')}`;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+const isLoopback = (host) => LOOPBACK_HOSTS.has(host) || host.endsWith('.localhost');
+let warnedRequestHost = false;
+
+// ARD identifiers are permanent, so they and the entry URLs use server.base_url, the portal's public
+// address. While that is a loopback address (a local install), the request's address is used.
+function ardOrigin(req) {
+    let configured;
+    try {
+        configured = new URL(config.server?.baseUrl || '');
+    } catch {
+        configured = null;
+    }
+    if (configured && /^https?:$/.test(configured.protocol) && !isLoopback(configured.hostname.toLowerCase())) {
+        return { origin: configured.origin, publisher: configured.hostname.toLowerCase() };
+    }
+    if (!warnedRequestHost) {
+        warnedRequestHost = true;
+        logger.warn('ARD identifiers use the request host because server.base_url is not a public address; '
+            + 'set server.base_url to the portal\'s public URL so identifiers stay the same');
+    }
+    return { origin: requestOrigin(req), publisher: String(req.hostname || '').toLowerCase() };
+}
+
+/**
+ * One organization's ARD manifest: its published agents in every view with AI access on, except those
+ * hidden from AI, each listed once (through the default view first).
+ *
+ * @param {string} orgHandle the organization, already resolved (route param or the configured one)
+ */
+async function buildArdManifest(req, orgHandle) {
+    const org = await orgDao.get(orgHandle);
+    const orgId = org.uuid;
+    const fallback = await orgContext.getFallbackViewHandle(orgId);
+    const viewNames = (await viewDao.list(orgId)).map((view) => view.handle)
+        .sort((a, b) => (a === fallback ? -1 : b === fallback ? 1 : String(a).localeCompare(String(b))));
+    const { origin, publisher } = ardOrigin(req);
+    const seenAgents = new Set();
+    const seenIds = new Set();
+    const entries = [];
+    for (const viewName of viewNames) {
+        if (!(await aiReadable(orgId, viewName))) {
+            continue;
+        }
+        for (const agent of (await listAgents(orgId, viewName)).filter((a) => !isHidden(a))) {
+            if (seenAgents.has(agent.id)) {
+                continue;
+            }
+            const apiId = await apiDao.getIdInView(orgId, agent.id, viewName, { type: AGENT });
+            if (!apiId) {
+                continue;
+            }
+            seenAgents.add(agent.id);
+            const definitions = await loadDefinitions(orgId, apiId);
+            const markdownUrl = `${origin}${viewBaseUrl(org.handle, viewName)}/agent/${encodeURIComponent(agent.id)}.md`;
+            const draft = ardEntry(agent, {
+                identifier: ardIdentifier(publisher, org.handle, nameSlug(agent.name) || agent.id),
+                markdownUrl,
+                storedCard: definitions[constants.DOC_TYPES.AGENT_CARD],
+            });
+            // Two agents with one name and version would read as one artifact (section 4.6): the later
+            // one is named by its handle instead.
+            const key = `${draft.identifier}\n${draft.version || ''}`;
+            const entry = seenIds.has(key)
+                ? { ...draft, identifier: ardIdentifier(publisher, org.handle, agent.id) }
+                : draft;
+            seenIds.add(`${entry.identifier}\n${entry.version || ''}`);
+            entries.push(entry);
+        }
+    }
+    const host = { displayName: org.display_name || org.handle };
+    return { specVersion: SPEC_VERSION, host, entries };
+}
+
+function sendArdManifest(res, manifest) {
+    // ARD section 5.1: the document is served as application/ai-catalog+json.
+    res.setHeader('Content-Type', 'application/ai-catalog+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    // Public and credential-free, so any origin may read it.
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.send(JSON.stringify(manifest));
+}
+
+const ardError = (res, error) => {
+    const missing = Number(error?.status) === 404 || error?.name === 'NotFoundError' || util.pageErrorStatus(error) === 404;
+    if (!missing) {
+        logger.error('Failed to generate ARD manifest', { error: error.message });
+    }
+    res.status(missing ? 404 : 500).json({ error: missing ? 'not_found' : 'internal_error' });
+};
+
+// /{org}/.well-known/ard.json
+const loadOrgArdManifest = async (req, res) => {
+    try {
+        sendArdManifest(res, await buildArdManifest(req, req.params.orgName));
+    } catch (error) {
+        ardError(res, error);
+    }
+};
+
+// /.well-known/ard.json: the one organization's manifest; a portal of several organizations has none here.
+const loadRootArdManifest = async (req, res) => {
+    if (orgContext.isMultiOrganizationEnabled()) {
+        return res.status(404).json({ error: 'not_found' });
+    }
+    try {
+        sendArdManifest(res, await buildArdManifest(req, orgContext.getHandle()));
+    } catch (error) {
+        ardError(res, error);
+    }
+};
+
 const designBaseUrl = (viewName) => constants.ROUTE.BASE_PATH + constants.ROUTE.VIEWS_PATH + viewName;
 const designPage = (page) => {
     const layoutPath = config.designMode.pathToLayout;
@@ -658,4 +883,9 @@ module.exports = {
     loadAgentDesign,
     loadAgentDocumentDesign,
     loadAgentDocsHomeDesign,
+    loadAgentsMd,
+    loadAgentMd,
+    loadAgentDocumentMd,
+    loadOrgArdManifest,
+    loadRootArdManifest,
 };

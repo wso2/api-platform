@@ -374,7 +374,10 @@ async function renderTemplateFromAPI(templateContent, orgId, orgName, filePath, 
     const aiEnabled = await resolveAiEnabled(orgId, viewName);
     const billingEnabled = await resolveBillingEnabled(orgId);
     const access = await resolvePageAccess();
-    const enrichedContent = { ...flags, ...templateContent, aiEnabled, billingEnabled, access, slots };
+    // The organization's ARD manifest, linked from every page head (rel="ard").
+    const ardUrl = flags.showAgentsNav && orgName
+        ? `${constants.ROUTE.BASE_PATH}/${encodeURIComponent(orgName)}/.well-known/ard.json` : null;
+    const enrichedContent = { ...flags, ...templateContent, aiEnabled, billingEnabled, access, slots, ardUrl };
     return layout({
         ...enrichedContent,
         body: template(enrichedContent),
@@ -1236,6 +1239,8 @@ function validateScripts(strContent) {
             // AI agent data island, MCP variant (pages/mcp-landing/page.hbs) — same island
             // plus the resourcePath that points the prompt at /mcp/{handle}.md.
             "<script type=\"application/json\" id=\"apiAgentData\">{\"baseUrl\":\"{{baseUrl}}\",\"id\":\"{{apiMetadata.id}}\",\"resourcePath\":\"mcp\"}</script>",
+            // AI agent data island, agent variant (pages/agent-landing/page.hbs).
+            "<script type=\"application/json\" id=\"apiAgentData\">{\"baseUrl\":\"{{baseUrl}}\",\"id\":\"{{apiMetadata.id}}\",\"resourcePath\":\"agent\"}</script>",
             // Home discover data island (pages/home/page.hbs)
             "<script type=\"application/json\" id=\"homeDiscoverData\">{\"baseUrl\":\"{{baseUrl}}\"}</script>",
             // Existing-subs bootstrap (api-landing/partials/api-subscription-plans.hbs)

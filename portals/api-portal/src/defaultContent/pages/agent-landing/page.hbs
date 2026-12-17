@@ -22,6 +22,11 @@
 {{#pageScripts}}
   <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js" integrity="sha384-F/bZzf7p3Joyp5psL90p/p89AZJsndkSoGwRpXcZhleCWhd8SnRuoYo4d0yirjJp" crossorigin="anonymous"></script>
   <script src='{{basePath}}/technical-scripts/agent-landing.js' defer></script>
+  {{#if aiEnabled}}{{#unless (eq apiMetadata.agentVisibility "HIDDEN")}}
+  <link rel="stylesheet" href="{{basePath}}/technical-styles/agent-prompt.css">
+  <script src='{{basePath}}/technical-scripts/api-agent-prompt.js' defer></script>
+  <script type="application/json" id="apiAgentData">{"baseUrl":"{{baseUrl}}","id":"{{apiMetadata.id}}","resourcePath":"agent"}</script>
+  {{/unless}}{{/if}}
   {{#if subscriptionPlans.length}}
   <script src='{{basePath}}/technical-scripts/subscription.js' defer></script>
   <script src='{{basePath}}/technical-scripts/subscription-modal.js' defer></script>
@@ -57,3 +62,9 @@
   {{/if}}
 </div>
 {{> alert }}
+{{#if aiEnabled}}
+{{#unless (eq apiMetadata.agentVisibility "HIDDEN")}}
+<div id="agentPromptData" hidden data-name="{{apiMetadata.name}}" data-kinds="{{#each agentView.badges}}{{label}}{{#unless @last}}, {{/unless}}{{/each}}"></div>
+{{> api-agent-prompt-modal promptSubject="agent"}}
+{{/unless}}
+{{/if}}
