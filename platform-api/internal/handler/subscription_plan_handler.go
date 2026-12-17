@@ -542,8 +542,15 @@ func (h *SubscriptionPlanHandler) DeleteSubscriptionPlan(w http.ResponseWriter, 
 	return nil
 }
 
-// DeprecateSubscriptionPlan handles POST /api/v0.9/subscription-plans/:planId/deprecate: the plan is
-// deprecated, and its subscriptions keep working. It answers the plan as it is after the change.
+// DeprecateSubscriptionPlanRequest is the body of POST /subscription-plans/deprecate.
+type DeprecateSubscriptionPlanRequest struct {
+	// ID is the plan's id (its handle), as in GET and DELETE /subscription-plans/{subscriptionPlanId}.
+	ID string `json:"id"`
+}
+
+// DeprecateSubscriptionPlan handles POST /api/v0.9/subscription-plans/deprecate, with the plan's id in the
+// body: the plan is deprecated, and its subscriptions keep working. It answers the plan as it is after the
+// change.
 func (h *SubscriptionPlanHandler) DeprecateSubscriptionPlan(w http.ResponseWriter, r *http.Request) error {
 	orgId, exists := middleware.GetOrganizationFromRequest(r)
 	if !exists {
@@ -551,9 +558,21 @@ func (h *SubscriptionPlanHandler) DeprecateSubscriptionPlan(w http.ResponseWrite
 			WithLogMessage("organization claim not found in token")
 	}
 
-	planId := r.PathValue("subscriptionPlanId")
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxPlanBodyBytes))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			return apperror.PayloadTooLarge.New("request body exceeds the maximum allowed size")
+		}
+		return apperror.ValidationFailed.Wrap(err, "Invalid request body")
+	}
+	var req DeprecateSubscriptionPlanRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return apperror.ValidationFailed.Wrap(err, "Invalid request body")
+	}
+	planId := strings.TrimSpace(req.ID)
 	if planId == "" {
-		return apperror.ValidationFailed.New("Plan ID is required")
+		return apperror.ValidationFailed.New("id is required: the id of the plan to deprecate")
 	}
 
 	rawActor, ok := middleware.GetActorIdentityFromRequest(r)
@@ -592,7 +611,7 @@ func (h *SubscriptionPlanHandler) RegisterRoutes(mux router.Router) {
 	mux.HandleFunc("GET "+constants.APIBasePath+"/subscription-plans/{subscriptionPlanId}", middleware.MapErrors(h.slogger, h.GetSubscriptionPlan))
 	mux.HandleFunc("PUT "+constants.APIBasePath+"/subscription-plans/{subscriptionPlanId}", middleware.MapErrors(h.slogger, h.UpdateSubscriptionPlan))
 	mux.HandleFunc("DELETE "+constants.APIBasePath+"/subscription-plans/{subscriptionPlanId}", middleware.MapErrors(h.slogger, h.DeleteSubscriptionPlan))
-	mux.HandleFunc("POST "+constants.APIBasePath+"/subscription-plans/{subscriptionPlanId}/deprecate", middleware.MapErrors(h.slogger, h.DeprecateSubscriptionPlan))
+	mux.HandleFunc("POST "+constants.APIBasePath+"/subscription-plans/deprecate", middleware.MapErrors(h.slogger, h.DeprecateSubscriptionPlan))
 }
 
 // toSubscriptionPlanResponse builds the API response for a plan. updatedBy is only included when detail

@@ -909,7 +909,7 @@ curl -X DELETE https://localhost:9243/api/v0.9/subscription-plans/{subscriptionP
 
 ```
 
-Deletes the plan, only while nothing offers or uses it: no REST API or MCP proxy offers it, no API Portal publication draft or publication offers it, and it has no subscriptions. Otherwise the answer is `409` SUBSCRIPTION_PLAN_IN_USE; deprecate such a plan instead (POST /subscription-plans/{subscriptionPlanId}/deprecate). The organization's gateways are told the plan is deleted.
+Deletes the plan, only while nothing offers or uses it: no REST API or MCP proxy offers it, no API Portal publication draft or publication offers it, and it has no subscriptions. Otherwise the answer is `409` SUBSCRIPTION_PLAN_IN_USE; deprecate such a plan instead (POST /subscription-plans/deprecate). The organization's gateways are told the plan is deleted.
 
 ### Authentication
 
@@ -994,19 +994,29 @@ Required scopes (the token must carry at least one of): `ap:subscription_plan:de
 
 <a id="opIdDeprecateSubscriptionPlan"></a>
 
-`POST /subscription-plans/{subscriptionPlanId}/deprecate`
+`POST /subscription-plans/deprecate`
 
 > Code samples
 
 ```shell
 
-curl -X POST https://localhost:9243/api/v0.9/subscription-plans/{subscriptionPlanId}/deprecate \
+curl -X POST https://localhost:9243/api/v0.9/subscription-plans/deprecate \
   -H 'Authorization: Bearer {access_token}' \
-  -H 'Accept: application/json'
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  -d @payload.json
 
 ```
 
-Deprecates the plan, so the subscriptions on it keep working. A deprecated plan stays, read only, and is listed after the current ones; it can't be changed, attached to an API, offered in a publication or subscribed to again. The APIs and publications that already offer it keep it until it is removed from them. Gateways aren't told: they keep the plan for its subscriptions. Deprecating a deprecated plan changes nothing. A plan nothing uses can be deleted instead (DELETE /subscription-plans/{subscriptionPlanId}).
+Deprecates the plan named by `id` in the body (its id, as in GET and DELETE /subscription-plans/{subscriptionPlanId}), so the subscriptions on it keep working. A deprecated plan stays, read only, and is listed after the current ones; it can't be changed, attached to an API, offered in a publication or subscribed to again. The APIs and publications that already offer it keep it until it is removed from them. Gateways aren't told: they keep the plan for its subscriptions. Deprecating a deprecated plan changes nothing. A plan nothing uses can be deleted instead (DELETE /subscription-plans/{subscriptionPlanId}).
+
+> Payload
+
+```json
+{
+  "id": "gold"
+}
+```
 
 ### Authentication
 
@@ -1021,7 +1031,7 @@ Required scopes (the token must carry at least one of): `ap:subscription_plan:de
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|subscriptionPlanId|path|string|true|none|
+|body|body|[DeprecateSubscriptionPlanRequest](schemas.md#schemadeprecatesubscriptionplanrequest)|true|none|
 
 > Example responses
 >
@@ -1118,6 +1128,22 @@ Required scopes (the token must carry at least one of): `ap:subscription_plan:de
 }
 ```
 
+> 400 Response
+
+```json
+{
+  "status": "error",
+  "code": "VALIDATION_FAILED",
+  "message": "The request failed validation.",
+  "errors": [
+    {
+      "field": "<name of the offending field>",
+      "message": "<reason this field failed validation>"
+    }
+  ]
+}
+```
+
 > 401 Response
 
 ```json
@@ -1174,6 +1200,7 @@ Required scopes (the token must carry at least one of): `ap:subscription_plan:de
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|The deprecated subscription plan|[SubscriptionPlan](schemas.md#schemasubscriptionplan)|
+|400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Bad Request. Invalid request or validation error.|[Error](schemas.md#schemaerror)|
 |401|[Unauthorized](https://tools.ietf.org/html/rfc7235#section-3.1)|Unauthorized. Authentication credentials are missing or invalid.|[Error](schemas.md#schemaerror)|
 |403|[Forbidden](https://tools.ietf.org/html/rfc7231#section-6.5.3)|Forbidden. The authenticated user does not have permission to access this resource.|[Error](schemas.md#schemaerror)|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Not Found. The specified resource does not exist.|[Error](schemas.md#schemaerror)|

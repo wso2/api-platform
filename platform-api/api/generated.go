@@ -3841,6 +3841,12 @@ type DeploymentResponse struct {
 // - ARCHIVED: Historical deployment, can be rolled back
 type DeploymentResponseStatus string
 
+// DeprecateSubscriptionPlanRequest The plan to deprecate.
+type DeprecateSubscriptionPlanRequest struct {
+	// Id The plan's id (handle), as in GET and DELETE /subscription-plans/{subscriptionPlanId}.
+	Id string `json:"id" yaml:"id"`
+}
+
 // DocIdList defines model for DocIdList.
 type DocIdList = []string
 
@@ -6246,7 +6252,7 @@ type SubscriptionPlan struct {
 	// CreatedBy User identifier of the user who created this resource
 	CreatedBy *string `json:"createdBy,omitempty" yaml:"createdBy,omitempty"`
 
-	// Deprecated Whether the plan is deprecated (DELETE /subscription-plans/{subscriptionPlanId}): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again.
+	// Deprecated Whether the plan is deprecated (POST /subscription-plans/deprecate): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again.
 	Deprecated *bool `json:"deprecated,omitempty" yaml:"deprecated,omitempty"`
 
 	// DeprecatedAt When the plan was deprecated. Absent while it is current.
@@ -7981,6 +7987,9 @@ type UpdateServiceAccountJSONRequestBody = ServiceAccountUpdateRequest
 
 // CreateSubscriptionPlanJSONRequestBody defines body for CreateSubscriptionPlan for application/json ContentType.
 type CreateSubscriptionPlanJSONRequestBody = CreateSubscriptionPlanRequest
+
+// DeprecateSubscriptionPlanJSONRequestBody defines body for DeprecateSubscriptionPlan for application/json ContentType.
+type DeprecateSubscriptionPlanJSONRequestBody = DeprecateSubscriptionPlanRequest
 
 // UpdateSubscriptionPlanJSONRequestBody defines body for UpdateSubscriptionPlan for application/json ContentType.
 type UpdateSubscriptionPlanJSONRequestBody = SubscriptionPlan

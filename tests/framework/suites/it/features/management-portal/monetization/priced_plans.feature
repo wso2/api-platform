@@ -161,7 +161,10 @@ Feature: Priced subscription plans
     Then the response status code should be 200
     And the JSON response field "status" should be "INACTIVE"
     And the JSON response field "pricing.flatAmount" should be "49"
-    When I send a "POST" request to the control plane at "/subscription-plans/${CTX:planId}/deprecate"
+    When I send a "POST" request to the control plane at "/subscription-plans/deprecate" with body:
+      """
+      {"id": "${CTX:planId}"}
+      """
     Then the response status code should be 200
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}"
     Then the response status code should be 200

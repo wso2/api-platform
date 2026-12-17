@@ -1,5 +1,27 @@
 # Schemas
 
+## DeprecateSubscriptionPlanRequest
+
+<a id="schemadeprecatesubscriptionplanrequest"></a>
+<a id="schema_DeprecateSubscriptionPlanRequest"></a>
+<a id="tocSdeprecatesubscriptionplanrequest"></a>
+<a id="tocsdeprecatesubscriptionplanrequest"></a>
+
+```json
+{
+  "id": "gold"
+}
+
+```
+
+The plan to deprecate.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|id|string|true|none|The plan's id (handle), as in GET and DELETE /subscription-plans/{subscriptionPlanId}.|
+
 ## APIKeyItem
 
 <a id="schemaapikeyitem"></a>
@@ -3805,7 +3827,7 @@ The params of a built-in condition: windows on the same counter, all of which mu
 |updatedAt|string(date-time)|false|none|none|
 |pricing|[SubscriptionPlanPricing](#schemasubscriptionplanpricing)|false|read-only|The plan's pricing, present only on a paid plan. It is set when the plan is created (POST /subscription-plans) and is the only part of a plan that never changes, so a free plan stays free and a paid one paid. An update changes the plan's other fields and leaves `pricing` out: a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED.|
 |origin|string|false|read-only|Where the plan was made: `control-plane` for a plan made here, or `api-portal` for a plan an API Portal sent by webhook. Plans stored before this field read as `control-plane`.|
-|deprecated|boolean|false|read-only|Whether the plan is deprecated (POST /subscription-plans/{subscriptionPlanId}/deprecate): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again.|
+|deprecated|boolean|false|read-only|Whether the plan is deprecated (POST /subscription-plans/deprecate): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again.|
 |deprecatedAt|string(date-time)|false|read-only|When the plan was deprecated. Absent while it is current.|
 |usage|[SubscriptionPlanUsage](#schemasubscriptionplanusage)|false|read-only|What offers or uses the plan, and the fields that locks. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses.|
 
