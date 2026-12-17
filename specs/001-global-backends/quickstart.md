@@ -17,18 +17,14 @@ build runs the Go unit tests and code generation on the host, and the setup scri
 ## 1. Build the images
 
 The policy engine pins `sdk/core v0.5.6-alpha`, which lacks the Backend SDK, until `sdk/core`
-v0.6.0 is tagged. Until then, point it at the local SDK for this build only. Save a copy of
-`go.mod` first, so the cleanup puts back exactly what was there. The step is safe to rerun: it
-keeps a copy that already exists, which a second copy would overwrite with the changed file, and
-adds the replace only once:
+v0.6.0 is tagged. Until then, point it at the local SDK for this build only, with a temporary
+replace. `go mod edit` sets it in place, so no backup file is needed, and running the step again
+leaves the same single replace:
 
 ```bash
 cd gateway
-[ -e gateway-runtime/policy-engine/go.mod.orig ] ||
-  cp gateway-runtime/policy-engine/go.mod gateway-runtime/policy-engine/go.mod.orig
-grep -q '^replace github.com/wso2/api-platform/sdk/core ' gateway-runtime/policy-engine/go.mod ||
-  echo 'replace github.com/wso2/api-platform/sdk/core => ../../../sdk/core' \
-    >> gateway-runtime/policy-engine/go.mod
+(cd gateway-runtime/policy-engine &&
+  go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core)
 make build        # tags ghcr.io/wso2/api-platform/gateway-*:$(cat VERSION), as docker-compose.yaml expects
 ```
 
@@ -41,11 +37,11 @@ make -C gateway-runtime build -o test VERSION=$(cat VERSION)
 make build-gateway-builder build-controller
 ```
 
-Once all three images are built, restore the saved copy, which removes the temporary replace and
-keeps anything the file held before step 1:
+Once all three images are built, drop the temporary replace. The policy engine's `go.mod` has no
+other replace for `sdk/core`, so this puts back exactly what was there before step 1:
 
 ```bash
-mv gateway-runtime/policy-engine/go.mod.orig gateway-runtime/policy-engine/go.mod
+(cd gateway-runtime/policy-engine && go mod edit -dropreplace=github.com/wso2/api-platform/sdk/core)
 ```
 
 ## 2. Start the gateway
