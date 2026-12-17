@@ -371,6 +371,9 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	mcpProxyService := service.NewMCPProxyService(mcpProxyRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditService, cfg, identityService)
 	agentProxyService := service.NewAgentProxyService(agentProxyRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditService, cfg, identityService)
 	graphqlAPIService := service.NewGraphQLAPIService(graphqlAPIRepo, projectRepo, auditService, deploymentRepo, gatewayRepo, orgRepo, gatewayEventsService, identityService, slogger)
+	// An API's publication drafts follow its plans: a detached plan leaves them, a newly attached one starts selected.
+	apiService.SetDraftPlanSync(publicationRepo)
+	graphqlAPIService.SetDraftPlanSync(publicationRepo)
 
 	// The single configured encryption key (APIP_CP_ENCRYPTION_KEY) is used for all encrypted DB
 	// columns (secrets, subscription tokens, WebSub HMAC secrets)
@@ -389,6 +392,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		cfg,
 		slogger,
 	)
+	deploymentService.SetSubscriptionBackfiller(subscriptionService)
 	llmProviderAPIKeyService := service.NewLLMProviderAPIKeyService(llmProviderRepo, apiRepo, apiKeyRepo, gatewayEventsService, auditService, identityService, slogger)
 	llmProxyAPIKeyService := service.NewLLMProxyAPIKeyService(llmProxyRepo, apiRepo, apiKeyRepo, gatewayEventsService, auditService, identityService, slogger)
 	agentProxyAPIKeyService := service.NewAgentProxyAPIKeyService(agentProxyRepo, apiKeyRepo, identityService)
@@ -449,6 +453,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		slogger,
 		auditService,
 	)
+	graphqlAPIDeploymentService.SetSubscriptionBackfiller(subscriptionService)
 	// One place that knows which service serves which artifact kind, so plugins and
 	// the per-kind paths reach the same code.
 	deploymentsByKind := service.NewDeploymentsByKind(
@@ -556,6 +561,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	// placeholders already resolved; the internal fetch path needs the store for that.
 	internalGatewayService.SetSecretService(secretService)
 	graphqlAPIService.SetSecretService(secretService)
+	graphqlAPIService.SetSubscriptionPlanRepo(subscriptionPlanRepo)
 	graphqlAPIService.SetMaxSDLFetchBytes(cfg.OpenAPISpecMaxFetchBytes)
 	secretHandler := handler.NewSecretHandler(secretService, identityService, slogger)
 	webhookSecretHandler := handler.NewWebhookSecretHandler(webhookSecretService, identityService, slogger)

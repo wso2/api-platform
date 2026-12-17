@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package utils
@@ -89,7 +90,7 @@ func (u *APIUtil) RESTAPIToModel(restAPI *api.RESTAPI, orgID string) *model.API 
 			Upstream:          *u.UpstreamConfigAPIToModel(&restAPI.Upstream),
 			Policies:          u.PoliciesAPIToModel(restAPI.Policies),
 			Operations:        u.OperationsAPIToModel(restAPI.Operations),
-			SubscriptionPlans: stringSliceValue(restAPI.SubscriptionPlans),
+			SubscriptionPlans: PlanRefsToModel(restAPI.SubscriptionPlans),
 		},
 		Origin: constants.OriginCP,
 	}
@@ -132,7 +133,7 @@ func (u *APIUtil) ModelToRESTAPI(modelAPI *model.API, projectHandle string) (*ap
 		Policies:          u.PoliciesModelToAPI(modelAPI.Configuration.Policies),
 		ProjectId:         projectHandle,
 		ReadOnly:          BoolPtr(modelAPI.Origin == constants.OriginDP),
-		SubscriptionPlans: StringSlicePtr(modelAPI.Configuration.SubscriptionPlans),
+		SubscriptionPlans: AttachedPlansToRefs(modelAPI.Configuration.SubscriptionPlans),
 		Transport:         StringSlicePtr(modelAPI.Configuration.Transport),
 		UpdatedAt:         TimePtrIfNotZero(modelAPI.UpdatedAt),
 		UpdatedBy:         StringPtrIfNotEmpty(modelAPI.UpdatedBy),
@@ -521,7 +522,7 @@ func (u *APIUtil) BuildAPIDeploymentYAML(apiModel *model.API) (*dto.APIDeploymen
 	apiYAMLData.Version = apiModel.Version
 	apiYAMLData.Context = defaultStringPtr(apiModel.Configuration.Context)
 	apiYAMLData.Policies = u.PoliciesModelToDTO(apiModel.Configuration.Policies)
-	apiYAMLData.SubscriptionPlans = apiModel.Configuration.SubscriptionPlans
+	apiYAMLData.SubscriptionPlans = apiModel.Configuration.SubscriptionPlans.Handles()
 
 	// Only set upstream and operations for HTTP APIs
 	switch apiModel.Kind {
