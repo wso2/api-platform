@@ -81,7 +81,10 @@ Feature: The subscription plans attached to an API are kept with their details, 
     When I send a "DELETE" request to the control plane at "/subscription-plans/${CTX:gold}"
     Then the response status code should be 409
     And the JSON response field "code" should be "SUBSCRIPTION_PLAN_IN_USE"
-    When I send a "POST" request to the control plane at "/subscription-plans/${CTX:gold}/deprecate"
+    When I send a "POST" request to the control plane at "/subscription-plans/deprecate" with body:
+      """
+      {"id": "${CTX:gold}"}
+      """
     Then the response status code should be 200
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:gold}"
     Then the response status code should be 200
