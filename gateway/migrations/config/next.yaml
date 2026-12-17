@@ -122,6 +122,34 @@ spec:
             the policy engine is unavailable, where they failed before. Attaching a
             policy to a route sends it back through the engine.
 
+        - keys:
+            - key: policy_engine.policy_events.enabled
+              type: boolean
+              default: true
+            - key: policy_engine.policy_events.outputs
+              type: list
+              default: '["file"]'
+            - key: policy_engine.policy_events.file.path
+              type: string
+              default: '"/var/log/wso2/policy-events.log"'
+          action: |
+            set - false keeps the previous behaviour. Left on, the policy engine writes
+            policy events to /var/log/wso2/policy-events.log, and refuses to start if
+            it cannot create that file. Keep it on, with the path on a writable
+            per-pod volume, to see what guardrails did:
+
+              [policy_engine.policy_events]
+              enabled = false
+
+            Helm: gateway.config.policy_engine.policy_events.enabled. The chart mounts
+            a volume at /var/log/wso2 while the file output is selected.
+          detail: >
+            New in this release and on by default. Only interventions, failures,
+            bypasses and restores are written, so the volume is low, and no request
+            content is. The gateway-runtime image creates /var/log/wso2; a deployment
+            that runs a read-only root filesystem without a volume there fails to start
+            until it mounts one or turns events off.
+
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:
@@ -349,6 +377,20 @@ spec:
               outputs = ["stdout"]
 
             Helm: gateway.config.controller.audit
+
+        - keys:
+            - key: policy_engine.policy_events.include_passes
+              type: boolean
+              default: false
+            - key: policy_engine.policy_events.file.max_size_mb
+              type: int
+              default: 100
+          action: |
+            none - passes are not logged, and the file rotates at 100 MB with one
+            backup. Set include_passes = true to also log a short line each time a
+            guardrail ran and found nothing. The otel and http outputs take the keys
+            of [analytics.publishers.otel] and [traffic_logging.http] under
+            [policy_engine.policy_events.otel] and [policy_engine.policy_events.http].
 
         - keys:
             - key: traffic_logging.template

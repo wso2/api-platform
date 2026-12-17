@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -51,6 +51,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/kernel"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/pkg/cel"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/policyevents"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/pythonbridge"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/resolver"
@@ -243,6 +244,15 @@ func main() {
 
 	// Initialize chain executor
 	chainExecutor := executor.NewChainExecutor(reg, celEvaluator, otel.Tracer(serviceName))
+
+	// Policy events: built here so an output that cannot start fails startup,
+	// never leaving events unwritten or redirected to stdout.
+	policyEvents, err := policyevents.New(cfg.PolicyEngine.PolicyEvents)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to start policy event outputs", "error", err)
+		os.Exit(1)
+	}
+	chainExecutor.SetPolicyEventRecorder(policyEvents)
 
 	// Policy registration happens automatically via Builder-generated plugin_registry.go
 	slog.InfoContext(ctx, "Policies registered via Builder-generated code")
@@ -463,6 +473,15 @@ func main() {
 	}
 
 	grpcServer.GracefulStop()
+
+	// Policies have stopped running, so the queue can be drained and closed.
+	{
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := policyEvents.Close(shutdownCtx); err != nil {
+			slog.ErrorContext(ctx, "Error flushing policy events", "error", err)
+		}
+		cancel()
+	}
 
 	// Cleanup Unix socket if used (UDS mode)
 	if serverMode == "uds" {
