@@ -323,6 +323,24 @@ describe('usage plans helpers', () => {
     expect(validationMove([], [sv({}, 'v1'), sv({}, 'v2')], ['region-guard@v1'])).toEqual({
       kind: 'differs',
     });
+    // A resource with two copies has two configurations, even when every other resource agrees.
+    const twice = {
+      policies: [
+        {
+          name: 'subscription-validation',
+          params: { subscriptionKeyHeader: 'X-Key' },
+          version: 'v1',
+        },
+        {
+          name: 'subscription-validation',
+          params: { subscriptionKeyHeader: 'Y-Key' },
+          version: 'v1',
+        },
+      ],
+    };
+    expect(
+      validationMove([], [twice, sv({ subscriptionKeyHeader: 'X-Key' })], ['region-guard@v1']),
+    ).toEqual({ kind: 'differs' });
     // Copies that run under different execution conditions are configured differently too.
     const when = (executionCondition: string) => ({
       policies: [

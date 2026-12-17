@@ -573,6 +573,66 @@ describe('UsagePlansPanel', () => {
     expect(await boxOf('Silver')).toBeChecked();
   });
 
+  it('saves what the draft did not change as last received, and Discard settles on it', async () => {
+    const opA = { name: '/a', request: { method: 'GET' as const, path: '/a', policies: [] } };
+    const opB = { name: '/b', request: { method: 'GET' as const, path: '/b', policies: [] } };
+    const updates = recorder();
+    const { api, rerender, user } = renderPanel({ operations: [opA] });
+    server.use(accepts('put', '/rest-apis/:restApiId', api, { record: updates }));
+
+    // A plan-only edit: the policy offer is skipped.
+    await user.click(await boxOf('Gold'));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Skip' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // Meanwhile another session adds a resource and an API-level policy.
+    const changed = {
+      ...api,
+      operations: [opA, opB],
+      policies: [...(api.policies ?? []), { name: 'add-headers', params: {}, version: 'v1' }],
+    };
+    rerender(
+      <ApiScopeProvider orgId={ORG}>
+        <UsagePlansPanel api={changed} />
+      </ApiScopeProvider>,
+    );
+    await user.click(await screen.findByRole('button', { name: 'Save changes' }));
+    await waitFor(() => expect(updates.count()).toBe(1));
+    const body = JSON.parse(updates.last()?.body ?? '{}');
+    expect(body.subscriptionPlans).toEqual([{ id: 'gold' }]);
+    expect(body.operations.map((op: { request: { path: string } }) => op.request.path)).toEqual([
+      '/a',
+      '/b',
+    ]);
+    expect(body.policies.map((policy: { name: string }) => policy.name)).toEqual([
+      'cors',
+      'add-headers',
+    ]);
+  });
+
+  it('settles on the API as last received when an edit is discarded after a refetch', async () => {
+    const { api, rerender, user } = renderPanel({ subscriptionPlans: [{ id: 'silver' }] });
+    await user.click(await boxOf('Gold'));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Skip' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    rerender(
+      <ApiScopeProvider orgId={ORG}>
+        <UsagePlansPanel api={{ ...api, subscriptionPlans: [] }} />
+      </ApiScopeProvider>,
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Discard' }));
+    expect(await boxOf('Silver')).not.toBeChecked();
+    expect(await boxOf('Gold')).not.toBeChecked();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Discard' })).not.toBeInTheDocument(),
+    );
+  });
+
   it('saves the plans and policies in one update of the API', async () => {
     const updates = recorder();
     const { api, user } = renderPanel();

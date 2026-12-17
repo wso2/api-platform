@@ -84,6 +84,17 @@ describe('checkConditions', () => {
     expect(checkConditions([apart]).body).not.toBeNull();
   });
 
+  it('compares window lengths exactly, past what a number holds exactly too', () => {
+    // Both are 288000000000000000 minutes, beyond Number.MAX_SAFE_INTEGER once multiplied.
+    const huge = requestCount([
+      { count: 1, timeAmount: 200000000000000, timeUnit: 'DAY' },
+      { count: 1, timeAmount: 4800000000000000, timeUnit: 'HOUR' },
+    ]);
+    expect(checkConditions([huge]).errors.has(fieldKeys.unit(huge.key, huge.windows[1].key))).toBe(
+      true,
+    );
+  });
+
   it('refuses more than 20 conditions', () => {
     const drafts = Array.from({ length: 21 }, (_, index) => custom(`c-${index}`));
     expect(checkConditions(drafts).errors.has(fieldKeys.conditions())).toBe(true);
@@ -217,6 +228,12 @@ describe('parseValue', () => {
     expect(messageIds([custom('a', [['deep', deep]])])).toEqual([
       'apiControlPlane.pages.appShell.appShellPages.orgManage.components.planConditions.error.paramsTooLarge',
     ]);
+  });
+
+  it('parses JSON padded past the size limit, since whitespace is not sent', () => {
+    const padded = `{"a":${' '.repeat(5000)}1}`;
+    expect(parseValue(padded)).toEqual({ a: 1 });
+    expect(messageIds([custom('a', [['config', padded]])])).toEqual([]);
   });
 
   it('keeps a number it can’t hold exactly as text, on its own or inside JSON', () => {

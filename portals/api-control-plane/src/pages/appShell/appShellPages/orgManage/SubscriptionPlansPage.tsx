@@ -18,6 +18,7 @@
 
 import { useEffect, useState } from 'react';
 import {
+  Alert,
   Box,
   Button,
   Chip,
@@ -162,6 +163,14 @@ const messages = defineMessages({
   deprecateSucceeded: {
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.succeeded',
     defaultMessage: 'Deprecated plan "{name}".',
+  },
+  deprecateUsageError: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecateUsageError',
+    defaultMessage: 'Couldn’t check which APIs offer this plan, so it can’t be deprecated yet.',
+  },
+  deprecateUsageRetry: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecateUsageRetry',
+    defaultMessage: 'Retry',
   },
   deprecateTitle: {
     id: 'apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.title',
@@ -663,7 +672,8 @@ export function SubscriptionPlansPage() {
 
       <ConfirmDialog
         confirmInputLabel={intl.formatMessage(messages.deprecateConfirmInputLabel)}
-        confirmDisabled={deprecateTarget !== null && deprecateUsageQuery.isPending}
+        // Confirmable only once the usage has loaded, so the warning below is never missing.
+        confirmDisabled={deprecateTarget !== null && !deprecateUsageQuery.isSuccess}
         confirmLabel={intl.formatMessage(messages.deprecateConfirmAction)}
         confirmPhrase={deprecateTarget?.displayName ?? ''}
         destructive
@@ -688,7 +698,24 @@ export function SubscriptionPlansPage() {
         onConfirm={confirmDeprecate}
         open={deprecateTarget !== null}
         title={intl.formatMessage(messages.deprecateTitle)}
-      />
+      >
+        {deprecateTarget && deprecateUsageQuery.isError && (
+          <Alert
+            action={
+              <Button
+                color="inherit"
+                onClick={() => void deprecateUsageQuery.refetch()}
+                size="small"
+              >
+                <FormattedMessage {...messages.deprecateUsageRetry} />
+              </Button>
+            }
+            severity="error"
+          >
+            <FormattedMessage {...messages.deprecateUsageError} />
+          </Alert>
+        )}
+      </ConfirmDialog>
     </>
   );
 }

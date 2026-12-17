@@ -416,6 +416,30 @@ describe('SubscriptionPlansPage', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   });
 
+  it('keeps deprecation blocked while the plan’s usage can’t be loaded, offering a retry', async () => {
+    const bronzePlan = plans.find((plan) => plan.id === 'bronze')!;
+    server.use(collection(PLANS, plans), failure('get', `${PLANS}/bronze`, 500, 'INTERNAL_ERROR'));
+    const { user } = renderPage();
+
+    await screen.findByText('Bronze');
+    await user.click(screen.getByRole('button', { name: 'Deprecate Bronze' }));
+    const dialog = screen.getByRole('dialog');
+    expect(
+      await within(dialog).findByText(
+        'Couldn’t check which APIs offer this plan, so it can’t be deprecated yet.',
+      ),
+    ).toBeInTheDocument();
+    await user.type(within(dialog).getByRole('textbox'), 'Bronze');
+    expect(within(dialog).getByRole('button', { name: 'Deprecate' })).toBeDisabled();
+
+    // Once the usage loads, the plan can be deprecated.
+    server.use(planRead(bronzePlan));
+    await user.click(within(dialog).getByRole('button', { name: 'Retry' }));
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Deprecate' })).toBeEnabled(),
+    );
+  });
+
   it("shows the server's reason for refusing a deprecation", async () => {
     const message = 'The specified subscription plan could not be found.';
     server.use(
