@@ -81,7 +81,7 @@ scenarios:
         - feature: suites/it/features/gateway/observability/traffic_log_client_fields.feature
           scenario: "The query string is left out of the client path in the traffic log"
   - id: TLOG-005
-    title: "Call a path no API owns, with a query string; the gateway answers 404 and the traffic log line's operation path is the path sent without the query string."
+    title: "Call a path no API owns, with a query string, after a call to an API that succeeds; the gateway answers 404 and the traffic log line's operation path is the path sent without the query string."
     priority: P1
     ui:
       status: exempt
@@ -92,7 +92,7 @@ scenarios:
         - feature: suites/it/features/gateway/observability/traffic_log_client_fields.feature
           scenario: "A request no API owns still reports the path sent in the traffic log"
   - id: TLOG-006
-    title: "Call a path no API owns while sending an x-envoy-original-path header; the traffic log line's operation path is the path sent, not the header's value."
+    title: "Call a path no API owns while sending an x-envoy-original-path header, after a call to an API that succeeds; the traffic log line's operation path is the path sent, not the header's value."
     priority: P1
     ui:
       status: exempt

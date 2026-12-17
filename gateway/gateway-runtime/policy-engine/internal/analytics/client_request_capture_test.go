@@ -98,6 +98,7 @@ func TestPrepareAnalyticEvent_ClientPathFallsBackToLoggedPathWhenNothingRewrote(
 	event := clientPathFor(t, "/nobody/v1/a%2Fb/c%20d?k=v?x=1", "", "")
 
 	assert.Equal(t, "/nobody/v1/a%2Fb/c%20d", event.Properties[dto.PropKeyClientPath])
+	assert.Equal(t, "/nobody/v1/a", clientPathFor(t, "/nobody/v1/a#frag?token=x", "", "").Properties[dto.PropKeyClientPath], "a fragment is dropped too")
 	assert.Equal(t, "", event.Operation.APIResourceTemplate, "the access-log path itself is unchanged")
 }
 

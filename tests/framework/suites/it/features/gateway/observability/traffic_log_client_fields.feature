@@ -110,15 +110,39 @@ Feature: Traffic log client fields
 
   @TLOG-005
   Scenario: A request no API owns still reports the path sent in the traffic log
-    Given I generate a unique API context from "/tlog-none" and store it as "ctx"
+    Given I generate a unique value from "tlog-ctrl" and store it as "api"
+    And I generate a unique API context from "/tlog-ctrl" and store it as "ownedCtx"
+    And I generate a unique API context from "/tlog-none" and store it as "ctx"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:api}                        |
+      | spec.displayName       | TLOG-Control                      |
+      | spec.version           | v1.0                              |
+      | spec.context           | ${CTX:ownedCtx}                   |
+      | spec.upstream.main.url | http://testbench:3000             |
+      | spec.operations        | [{"method":"GET","path":"/data"}] |
+    Then the response should be successful
     When I clear all headers
+    And I send a "GET" request to "${CTX:ownedCtx}/data" until status 200
     And I send a "GET" request to "${CTX:ctx}/missing?token=dummy-secret" until status 404
     Then the "gateway-runtime" log since the latest request should contain "\"method\":\"GET\",\"path\":\"${CTX:ctx}/missing\""
 
   @TLOG-006
   Scenario: A client-supplied original path header does not change the path in the traffic log
-    Given I generate a unique API context from "/tlog-forged" and store it as "ctx"
+    Given I generate a unique value from "tlog-ctrl" and store it as "api"
+    And I generate a unique API context from "/tlog-ctrl" and store it as "ownedCtx"
+    And I generate a unique API context from "/tlog-forged" and store it as "ctx"
+    When I create API from "resources/templates/rest-api.yaml" with values:
+      | apiVersion             | ${CTX:gatewaySpecVersion}         |
+      | name                   | ${CTX:api}                        |
+      | spec.displayName       | TLOG-Control                      |
+      | spec.version           | v1.0                              |
+      | spec.context           | ${CTX:ownedCtx}                   |
+      | spec.upstream.main.url | http://testbench:3000             |
+      | spec.operations        | [{"method":"GET","path":"/data"}] |
+    Then the response should be successful
     When I clear all headers
+    And I send a "GET" request to "${CTX:ownedCtx}/data" until status 200
     And I set header "x-envoy-original-path" to "/forged/path"
     And I send a "GET" request to "${CTX:ctx}/missing" until status 404
     Then the "gateway-runtime" log since the latest request should contain "\"method\":\"GET\",\"path\":\"${CTX:ctx}/missing\""

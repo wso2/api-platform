@@ -310,8 +310,8 @@ func (g *Gateway) accessLogShowsLine(ctx context.Context, service, path string, 
 	return g.logShowsLine(ctx, service, "path", path, table)
 }
 
-// accessLogShowsLineForAPIContext finds the line by its API's context, which a line for a
-// request the gateway refused carries even when it has no operation path.
+// accessLogShowsLineForAPIContext finds the line by its API's context, which a line carries
+// even when it has no operation path.
 func (g *Gateway) accessLogShowsLineForAPIContext(ctx context.Context, service, apiContext string, table *godog.Table) error {
 	return g.logShowsLine(ctx, service, "context", apiContext, table)
 }

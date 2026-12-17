@@ -100,6 +100,11 @@ func TestBuildAnalyticsStruct_ClientPathSplitsOnFirstQuestionMarkOnly(t *testing
 	st, err := buildAnalyticsStruct(map[string]any{}, execCtx)
 	require.NoError(t, err)
 	assert.Equal(t, "/orders/v1/items/a%20b", st.GetFields()[analytics.ClientPathKey].GetStringValue())
+
+	execCtx = &PolicyExecutionContext{clientPath: "/orders/v1/items#frag?token=x"}
+	st, err = buildAnalyticsStruct(map[string]any{}, execCtx)
+	require.NoError(t, err)
+	assert.Equal(t, "/orders/v1/items", st.GetFields()[analytics.ClientPathKey].GetStringValue(), "a fragment is dropped too")
 }
 
 // Pre-existing analytics_data keys are unaffected by the new ones.
