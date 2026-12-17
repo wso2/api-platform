@@ -325,7 +325,9 @@ export function SubscriptionPlansPage() {
   const [dialogTarget, setDialogTarget] = useState<'create' | SubscriptionPlan | null>(null);
   const [deprecateTarget, setDeprecateTarget] = useState<SubscriptionPlan | null>(null);
   // How many APIs have the plan attached: they can no longer publish it once it is deprecated.
-  const deprecateUsage = useSubscriptionPlan(deprecateTarget?.id ?? undefined).data?.usage;
+  // Only the plan's detail carries it, so the deprecation waits for that, and the warning with it.
+  const deprecateUsageQuery = useSubscriptionPlan(deprecateTarget?.id ?? undefined);
+  const deprecateUsage = deprecateUsageQuery.data?.usage;
   const deprecateAttachedCount =
     (deprecateUsage?.restApis ?? 0) + (deprecateUsage?.mcpProxies ?? 0);
 
@@ -661,6 +663,7 @@ export function SubscriptionPlansPage() {
 
       <ConfirmDialog
         confirmInputLabel={intl.formatMessage(messages.deprecateConfirmInputLabel)}
+        confirmDisabled={deprecateTarget !== null && deprecateUsageQuery.isPending}
         confirmLabel={intl.formatMessage(messages.deprecateConfirmAction)}
         confirmPhrase={deprecateTarget?.displayName ?? ''}
         destructive

@@ -87,6 +87,18 @@ export const customPolicyOf = (condition: {
   return { name: policy.name, version: major ? `v${major}` : version };
 };
 
+/** Whether `value` is exactly what the editor writes under `policy`: `{name, version?}`, both valid. */
+const isEditorPolicy = (value: unknown): value is { name: string; version?: string } => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { name, version, ...rest } = value as Record<string, unknown>;
+  return (
+    Object.keys(rest).length === 0 &&
+    typeof name === 'string' &&
+    POLICY_NAME.test(name) &&
+    (version === undefined || (typeof version === 'string' && POLICY_VERSION.test(version)))
+  );
+};
+
 /** Own keys only, so a custom type or ID such as `constructor` is not taken for a built-in one. */
 export const isBuiltInType = (type: string): type is BuiltInType =>
   Object.prototype.hasOwnProperty.call(BUILT_IN_IDS, type);
@@ -158,16 +170,12 @@ export const draftsFromConditions = (conditions: PlanCondition[] | undefined): C
   (conditions ?? []).map((condition) => {
     const params = (condition.params ?? {}) as Record<string, unknown>;
     if (!isBuiltInType(condition.type)) {
-      // "policy" is the editor's policy fields only when it holds a named policy; any other value
-      // (say "gold") is one of the condition's own values, kept as a pair.
+      // "policy" is the editor's policy fields only when it has exactly their shape: a valid name
+      // and, optionally, a valid version, nothing else. Any other value (say "gold", or an object
+      // with more keys) is one of the condition's own values, kept as a pair, so a save that does
+      // not touch it sends it back unchanged.
       const rawPolicy = params[CUSTOM_POLICY_KEY];
-      const policy =
-        rawPolicy &&
-        typeof rawPolicy === 'object' &&
-        !Array.isArray(rawPolicy) &&
-        typeof (rawPolicy as { name?: unknown }).name === 'string'
-          ? (rawPolicy as { name?: unknown; version?: unknown })
-          : undefined;
+      const policy = isEditorPolicy(rawPolicy) ? rawPolicy : undefined;
       const pairs = Object.entries(params)
         .filter(([name]) => !(name === CUSTOM_POLICY_KEY && policy))
         .map(([name, value]) => newPair(name, value));
@@ -240,6 +248,9 @@ export const parseValue = (text: string): unknown => {
   }
   if (text === 'true' || text === 'false') return text === 'true';
   if (/^[[{]/.test(text)) {
+    // Too large to send anyway: as text it fails the size check instead of overflowing the stack
+    // when deeply nested JSON is parsed and stringified.
+    if (text.length > MAX_CUSTOM_PARAMS_BYTES) return text;
     // A number the JSON can't keep exactly keeps the whole value as text.
     if (!exactJsonNumbers(text)) return text;
     try {

@@ -211,6 +211,14 @@ describe('parseValue', () => {
     expect(parseValue('UTC')).toBe('UTC');
   });
 
+  it('keeps JSON too large to send as text, so the size check refuses it without overflowing', () => {
+    const deep = '['.repeat(10000) + ']'.repeat(10000);
+    expect(parseValue(deep)).toBe(deep);
+    expect(messageIds([custom('a', [['deep', deep]])])).toEqual([
+      'apiControlPlane.pages.appShell.appShellPages.orgManage.components.planConditions.error.paramsTooLarge',
+    ]);
+  });
+
   it('keeps a number it can’t hold exactly as text, on its own or inside JSON', () => {
     expect(parseValue('9'.repeat(400))).toBe('9'.repeat(400));
     expect(parseValue('9007199254740993')).toBe('9007199254740993');
@@ -312,6 +320,28 @@ describe('a custom condition’s policy (params.policy)', () => {
       params: { policy: 'gold', region: 'eu' },
       type: 'custom',
     });
+  });
+
+  it('keeps a saved policy object of any other shape as one of the pairs, unchanged on save', () => {
+    const shapes = [
+      { name: 'g', version: 'v1', config: { a: 1 } },
+      { name: 'g', version: 2 },
+      { name: '' },
+      { name: 'g', version: 'latest' },
+    ];
+    for (const policy of shapes) {
+      const [draft] = draftsFromConditions([
+        { id: 'tier', params: { policy, region: 'eu' }, type: 'custom' },
+      ] as never);
+      expect(draft.policyName).toBe('');
+      expect(draft.policyVersion).toBe('');
+      expect(draft.pairs.map((pair) => pair.name)).toEqual(['policy', 'region']);
+      expect(checkConditions([draft]).body?.[0]).toEqual({
+        id: 'tier',
+        params: { policy, region: 'eu' },
+        type: 'custom',
+      });
+    }
   });
 
   it('round-trips on edit: out of the pairs, into its own fields', () => {

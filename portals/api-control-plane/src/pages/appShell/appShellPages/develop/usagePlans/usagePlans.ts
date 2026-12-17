@@ -314,7 +314,10 @@ export const validationToMove = (
   return move?.kind === 'move' ? move.policy : null;
 };
 
-/** A policy's version and parameters, with object keys sorted, to compare two configurations. */
+/**
+ * A policy's version, execution condition and parameters, with object keys sorted, to compare two
+ * configurations: copies that run under different conditions are configured differently.
+ */
 const configOf = (policy: Policy): string => {
   const sorted = (value: unknown): unknown =>
     Array.isArray(value)
@@ -326,7 +329,11 @@ const configOf = (policy: Policy): string => {
               .map((key) => [key, sorted((value as Record<string, unknown>)[key])]),
           )
         : value;
-  return JSON.stringify([policy.version || 'v1', sorted(policy.params ?? {})]);
+  return JSON.stringify([
+    policy.version || 'v1',
+    policy.executionCondition ?? null,
+    sorted(policy.params ?? {}),
+  ]);
 };
 
 /**
@@ -335,8 +342,8 @@ const configOf = (policy: Policy): string => {
  * - `move`: it is on every operation, configured the same way: it moves to API level as it was;
  * - `partial`: it is on some operations only: moving it would check every request, so nothing moves
  *   and the plan policies are attached on the Policies page instead;
- * - `differs`: the operations configure it differently (key header, version): one API-level copy
- *   would lose the others, so nothing moves either.
+ * - `differs`: the operations configure it differently (key header, version, execution condition):
+ *   one API-level copy would lose the others, so nothing moves either.
  * Null when it is already at API level, on no operation, or nothing that depends on it is attached.
  */
 export type ValidationMove =

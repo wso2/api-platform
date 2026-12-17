@@ -672,7 +672,6 @@ export const OPERATION_SCOPES = {
     'ap:mcp_proxy:deployment:manage',
     'ap:mcp_proxy:manage',
   ],
-  DeprecateSubscriptionPlan: ['ap:subscription_plan:delete', 'ap:subscription_plan:manage'],
   deprecateGraphQLApiOnApiPortal: ['ap:api_portal:graphql_api:manage'],
   deprecateMcpProxyOnApiPortal: ['ap:api_portal:mcp_proxy:manage'],
   deprecateRestApiOnApiPortal: ['ap:api_portal:rest_api:manage'],

@@ -452,6 +452,36 @@ describe('UsagePlansPanel', () => {
     ]);
   });
 
+  it('follows a refetched API while unedited, and keeps unsaved edits otherwise', async () => {
+    const { api, rerender, user } = renderPanel({ subscriptionPlans: [{ id: 'silver' }] });
+    expect(await boxOf('Silver')).toBeChecked();
+
+    // Another session swapped Silver for Gold: the unedited panel shows what the API now holds.
+    const swapped = { ...api, subscriptionPlans: [{ id: 'gold' }] };
+    rerender(
+      <ApiScopeProvider orgId={ORG}>
+        <UsagePlansPanel api={swapped} />
+      </ApiScopeProvider>,
+    );
+    expect(await boxOf('Gold')).toBeChecked();
+    expect(await boxOf('Silver')).not.toBeChecked();
+    expect(screen.queryByRole('button', { name: 'Discard' })).not.toBeInTheDocument();
+
+    // With an unsaved edit, a refetch leaves the panel as the user has it.
+    await user.click(await boxOf('Silver'));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Skip' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    rerender(
+      <ApiScopeProvider orgId={ORG}>
+        <UsagePlansPanel api={{ ...api, subscriptionPlans: [] }} />
+      </ApiScopeProvider>,
+    );
+    expect(await boxOf('Gold')).toBeChecked();
+    expect(await boxOf('Silver')).toBeChecked();
+  });
+
   it('keeps the plan ticked but adds no policy when the offer is declined', async () => {
     const { user } = renderPanel();
 

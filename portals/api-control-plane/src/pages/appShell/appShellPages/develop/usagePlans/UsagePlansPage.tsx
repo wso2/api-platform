@@ -681,6 +681,21 @@ function PlanAttachmentPanel({
   // The resource policies too: a validation move edits them, and undoing the plan selection alone
   // would otherwise hide Discard while the move is still unsaved.
   const { dirty, markSaved, saved } = useDirtyTracking({ ops, planIds, policies });
+  // The API as last received. When a refetch brings a different one (another session changed its
+  // plans or policies), an unedited draft follows it, baseline included, so a later save starts
+  // from what the API now holds; a draft with unsaved edits is left as the user has it.
+  const received = { ops: operations, planIds: attachedPlanIds, policies: apiPolicies };
+  const receivedKey = JSON.stringify(received);
+  const [lastReceivedKey, setLastReceivedKey] = useState(receivedKey);
+  if (receivedKey !== lastReceivedKey) {
+    setLastReceivedKey(receivedKey);
+    if (!dirty) {
+      setPlanIds(attachedPlanIds);
+      setPolicies(apiPolicies);
+      setOps(operations);
+      markSaved(received);
+    }
+  }
   const changeCount = dirty ? Math.max(1, countChanges(saved, { planIds, policies })) : 0;
 
   const allPlans = (plansQuery.data?.list ?? []).filter((plan): plan is DisplayablePlan =>
