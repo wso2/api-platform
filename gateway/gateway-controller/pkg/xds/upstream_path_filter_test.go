@@ -172,6 +172,8 @@ func TestTranslator_RoutesThatMapAFixedPathAreMarkedForTheScript(t *testing.T) {
 		{"MCP endpoint, legacy route builder", legacy(translator, models.KindMcp, "POST", mcp), true},
 		{"GraphQL API", fromRDC(translator, models.KindGraphQLApi, "POST", "/countries/v1.0/graphql", "graphql", ""), true},
 		{"agent card", fromRDC(translator, models.KindAgent, "GET", "/weather/card", "/card", "/.well-known/agent-card.json"), true},
+		{"WebSub topic subscription", translator.createRoutePerTopic("test-id", "News", "v1.0", "/news", "SUB", "/topic",
+			"test-cluster", "localhost", "WebSubApi", ""), true},
 		{"MCP endpoint appending /mcp", fromRDC(appending, models.KindMcp, "POST", "/api"+mcp, mcp, ""), false},
 		{"MCP endpoint appending /mcp, legacy route builder", legacy(appending, models.KindMcp, "POST", mcp), false},
 		{"MCP protected resource metadata", fromRDC(translator, models.KindMcp, "GET", "/api"+constants.MCP_PRM_RESOURCE_PATH, constants.MCP_PRM_RESOURCE_PATH, ""), false},
