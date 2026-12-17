@@ -24,7 +24,7 @@
  */
 
 const constants = require('../utils/constants');
-const { cardLocation } = require('./agentViewModel');
+const { cardLocation } = require('../utils/agentCardUrl');
 
 const { A2A } = constants.AGENT_INTERFACE_TYPES;
 const A2A_CARD_TYPE = 'application/a2a-agent-card+json';

@@ -28,6 +28,7 @@ const constants = require('../utils/constants');
 const logger = require('../config/logger');
 const { config } = require('../config/configLoader');
 const { parseJsonColumn } = require('../db/rows');
+const { withCardUrls, withoutDefaultCardUrls } = require('../utils/agentCardUrl');
 const { ValidationError, CustomError } = require('../utils/errors/customErrors');
 const {
     validateAgentArtifact, isPlainObject, shownName, isAllowedHttpUrl, toText, assertDocumentSize,
@@ -190,12 +191,13 @@ function mapAgentJsonMetadata(parsed, mapDocument, options = {}) {
     return mapFlatAgent(parsed, mapDocument, options);
 }
 
-// The stored agent fields a response shows; internal bookkeeping is left out.
+// The stored agent fields a response shows; internal bookkeeping is left out. An A2A interface stored
+// without a card URL shows the one it gets by default.
 function publicAgentView(agent) {
     const source = isPlainObject(agent) ? agent : {};
     return Object.fromEntries(PUBLIC_AGENT_KEYS
         .filter((key) => source[key] !== undefined)
-        .map((key) => [key, source[key]]));
+        .map((key) => [key, key === 'interfaces' ? withCardUrls(source[key]) : source[key]]));
 }
 
 // Unknown `*Definition` parts are passed on so the validator rejects them by name.
@@ -237,6 +239,7 @@ async function loadExistingAgentState(orgId, apiId) {
         definitions,
         skillIds: isPlainObject(agent?.skillIds) ? agent.skillIds : {},
         fromCard: Array.isArray(agent?.fromCard) ? agent.fromCard : [],
+        interfaces: Array.isArray(agent?.interfaces) ? agent.interfaces : [],
         listing: { displayName: api?.name, version: api?.version, description: api?.description, provider: agent?.provider },
     };
 }
@@ -368,7 +371,8 @@ function prepareAgentArtifact(apiMetadata, uploads, existing) {
         models: doc.models,
         skills: result.skills,
         skillIds: assignSkillIds(result.skills, card, existing?.skillIds),
-        interfaces: result.interfaces.length ? result.interfaces : undefined,
+        // A card URL that is only the default one is not stored, so it follows the production address.
+        interfaces: result.interfaces.length ? withoutDefaultCardUrls(result.interfaces, existing?.interfaces) : undefined,
         fromCard: fromCard.length ? fromCard : undefined,
         cardSkills: cardSkillSummary(card),
     };
