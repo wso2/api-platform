@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -80,7 +80,10 @@ const helpers = {
 
     // Subscription plan limit display helpers
     limitTypeLabel: (type) => {
-        const map = { REQUEST_COUNT: 'req', EVENT_COUNT: 'events', BANDWIDTH: 'bytes', TOTAL_TOKEN_COUNT: 'tokens' };
+        const map = {
+            REQUEST_COUNT: 'req', EVENT_COUNT: 'events', BANDWIDTH: 'bytes', TOTAL_TOKEN_COUNT: 'tokens',
+            TOOL_CALL_COUNT: 'tool calls', PROMPT_TOKEN_COUNT: 'prompt tokens', COMPLETION_TOKEN_COUNT: 'completion tokens',
+        };
         return map[String(type)] || String(type || '').toLowerCase().replace(/_/g, ' ');
     },
     timeUnitLabel: (unit) => {
@@ -162,6 +165,21 @@ const helpers = {
     isMiddle: (index, length) => index === Math.floor(length / 2),
     maskToken: (token) => (!token || token.length <= 4) ? '****' : '****' + token.slice(-4),
     isCurrentPlan: (planName, subs) => Array.isArray(subs) && !!planName && subs.some(s => (s.policyName || s.subscriptionPlanName) === planName),
+    // The plan the user is subscribed to on this API, or '' (the Subscribe / Switch plan dialog's data-current).
+    currentPlanId: (subs) => (Array.isArray(subs) && subs.length ? (subs[0].policyName || subs[0].subscriptionPlanName || '') : ''),
+    // What the Subscribe / Switch plan dialog needs of each plan: its name and description, and whether it is paid.
+    // A deprecated plan, or one the API no longer offers (both shown only to their subscribers), can't be picked.
+    pickerPlans: (plans) => (Array.isArray(plans) ? plans : [])
+        .filter(p => p && p.id && !p.deprecated && !p.withdrawn)
+        .map(p => ({ id: p.id, displayName: p.displayName || p.id, description: p.description || '', paid: !!p.paid })),
+    // Whether the user's current plan on this API is paid, deprecated and withdrawn plans included: the
+    // Switch plan dialog has to know even when that plan is not among those it lists.
+    currentPlanPaid: (plans, subs) => {
+        const current = Array.isArray(subs) && subs.length ? (subs[0].policyName || subs[0].subscriptionPlanName) : '';
+        return Boolean(current) && (Array.isArray(plans) ? plans : []).some(p => p && p.id === current && p.paid);
+    },
+    // Whether any of the plans can be subscribed to: a deprecated or withdrawn plan can't.
+    hasOfferedPlans: (plans) => Array.isArray(plans) && plans.some(p => p && p.id && !p.deprecated && !p.withdrawn),
     currentYear: () => new Date().getFullYear(),
     pageHead: function(options) {
         if (this.slots) {

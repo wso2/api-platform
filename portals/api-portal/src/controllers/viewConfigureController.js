@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 const fs = require('fs');
 const path = require('path');
 const logger = require('../config/logger');
@@ -25,7 +26,9 @@ const viewDao = require('../dao/viewDao');
 const orgContext = require('../utils/orgContext');
 const labelDao = require('../dao/labelDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
+const planConditions = require('../utils/subscriptionPlanConditions');
 const whDao = require('../dao/webhookSubscriberDao');
+const accessKeyDao = require('../dao/accessKeyDao');
 const meterDao = require('../dao/meterDao');
 const billingConfigurationService = require('../services/billing/billingConfigurationService');
 const { FILTER_PRESETS, filterFieldsLabel, meterTypeLabel } = require('../utils/meterLabels');
@@ -34,13 +37,15 @@ const { pricingSummary } = require('../utils/pricingLabels');
 const { CURRENCIES } = require('../utils/currencies');
 const PlanPricingDTO = require('../dto/planPricingDto');
 const { WebhookSubscriberDTO } = require('../dto/webhookSubscriberDto');
+const accessKeyService = require('../services/accessKeyService');
+const accessKeys = require('../utils/accessKeys');
 const kmDao = require('../dao/keyManagerDao');
 const kmRegistry = require('../services/keyManagerRegistry');
 const kmConfigDao = require('../dao/keyManagerConfigurationDao');
 require('../keymanagers/drivers'); // built-in drivers self-register on require
 const { registeredTypeOptions } = require('../keymanagers/core/registry');
 const { KeyManagerDTO } = require('../dto/keyManagerDto');
-const { VALID_EVENT_TYPES } = require('../services/webhooks/eventPublisher');
+const { VALID_EVENT_TYPES, HIDDEN_EVENT_TYPES } = require('../services/webhooks/eventPublisher');
 const { groupWebhookEventTypes } = require('../utils/webhookEventGroups');
 const apiWorkflowService = require('../services/apiWorkflowService');
 const apiMetadataService = require('../services/apiMetadataService');
@@ -54,6 +59,16 @@ const constants = require('../utils/constants');
 // almost all settings data is keyed by org. The two genuinely view-scoped panels
 // (LLM Instructions, API Workflows) render for an initial view (default, or the
 // first view) and switch client-side via the in-page view selector.
+// The plans table shows a plan's first two chips (one per limit window); a "+N" chip lists the rest
+// on hover, as the Management Portal does. Each chip carries its hover text, so a narrow table can move
+// a chip that does not fit into "+N" (settings-plans.js).
+const MAX_CHIPS = 2;
+const chipTip = (c) => ({ title: c.custom ? `${c.label} · ${c.first}` : c.label, details: c.details.join(', ') });
+const visibleChips = (chips) => ({
+    conditionChips: chips.slice(0, MAX_CHIPS).map(c => ({ ...c, tip: chipTip(c) })),
+    moreConditions: chips.slice(MAX_CHIPS).map(chipTip),
+});
+
 const loadSettingsPage = async (req, res) => {
 
     let orgId;
@@ -178,7 +193,7 @@ const loadSettingsPage = async (req, res) => {
         try {
             const plansRaw = await subscriptionPlanDao.list(orgId);
             const metersByHandle = new Map((await meterDao.list(orgId)).map(m => [m.handle, m]));
-            // A plan an API offers, or that has subscriptions, can't be deleted: the delete dialog says it is in use.
+            // How many APIs offer each plan and how many subscriptions it has, which the deprecate dialog says.
             const apiCounts = new Map();
             for (const api of allAPIs) {
                 for (const plan of api.subscription_plans || []) {
@@ -192,6 +207,8 @@ const loadSettingsPage = async (req, res) => {
                 planId: p.handle,
                 planName: p.handle,
                 displayName: p.display_name,
+                // Listed after the current plans (subscriptionPlanDao.list), read-only, and not offered to APIs.
+                deprecated: subscriptionPlanDao.isDeprecated(p),
                 description: p.description || '',
                 refId: p.ref_id || '',
                 limits: (p.limits || []).map(l => ({
@@ -200,8 +217,13 @@ const loadSettingsPage = async (req, res) => {
                     timeAmount: l.time_amount,
                     limitCount: Number(l.limit_count),
                 })),
+                conditions: p.conditions || [],
                 pricing: p.pricing ? new PlanPricingDTO(p.pricing) : null,
-            })).map(p => ({ ...p, pricingText: pricingSummary(p.pricing, metersByHandle) }));
+            })).map(p => ({
+                ...p,
+                ...visibleChips(planConditions.conditionChips(p.conditions)),
+                pricingText: pricingSummary(p.pricing, metersByHandle),
+            }));
         } catch (err) {
             logger.warn('Failed to load subscription plans for settings page', { error: err.message });
         }
@@ -253,18 +275,53 @@ const loadSettingsPage = async (req, res) => {
         };
         templateContent.currencies = CURRENCIES;
 
+        // A section in settings.hidden_sections is left out of the page, and its data isn't read.
+        const { hiddenSections } = config.settings;
+        const showWebhooks = !hiddenSections.includes('webhooks');
+        templateContent.showWebhooks = showWebhooks;
+
         let webhookSubscribers = [];
-        try {
-            const webhookSubscriberRecords = await whDao.list(orgId);
-            webhookSubscribers = webhookSubscriberRecords.map(r => new WebhookSubscriberDTO(r));
-        } catch (err) {
-            logger.warn('Failed to load webhook subscribers for settings page', { error: err.message });
+        if (showWebhooks) {
+            try {
+                const webhookSubscriberRecords = await whDao.list(orgId);
+                webhookSubscribers = webhookSubscriberRecords.map(r => new WebhookSubscriberDTO(r));
+            } catch (err) {
+                logger.warn('Failed to load webhook subscribers for settings page', { error: err.message });
+            }
         }
         templateContent.webhookSubscribers = webhookSubscribers;
         // Grouped by event-type prefix so the picker renders as categories rather than a
         // flat list of 12 checkboxes. Derived from VALID_EVENT_TYPES, so a new event type
-        // shows up without editing the template.
-        templateContent.webhookEventGroups = groupWebhookEventTypes(VALID_EVENT_TYPES);
+        // shows up without editing the template. Hidden types aren't offered.
+        templateContent.webhookEventGroups = groupWebhookEventTypes(
+            [...VALID_EVENT_TYPES].filter((type) => !HIDDEN_EVENT_TYPES.has(type)));
+
+        // Access Key groups with their keys: shown by name, last four characters and
+        // last use; never the key. No panel while it is hidden or Access Keys are off.
+        let accessKeyGroups = [];
+        const showAccessKeys = !hiddenSections.includes('access-keys') && accessKeys.isEnabled();
+        let accessKeysLoadError = false;
+        if (showAccessKeys) {
+            try {
+                accessKeyGroups = (await accessKeyService.toDtos(await accessKeyDao.listGroups(orgId)))
+                    .map((dto) => {
+                        // The group's last use: the latest of its keys'.
+                        dto.lastUsedAt = dto.keys.map((k) => k.lastUsedAt).filter(Boolean)
+                            .sort((a, b) => new Date(b) - new Date(a))[0] || null;
+                        return dto;
+                    });
+            } catch (err) {
+                // The panel says the read failed, rather than "no keys yet".
+                accessKeysLoadError = true;
+                logger.warn('Failed to load Access Keys for settings page', { error: err.message });
+            }
+        }
+        templateContent.showAccessKeys = showAccessKeys;
+        // The menu heading over the two, left out when neither is shown.
+        templateContent.showIntegrations = showWebhooks || showAccessKeys;
+        templateContent.accessKeysLoadError = accessKeysLoadError;
+        templateContent.accessKeyLimit = accessKeyService.MAX_GROUPS_PER_ORG;
+        templateContent.accessKeys = accessKeyGroups;
 
         // Both sources, through the one resolver — the same list GET /key-managers
         // returns. Reading kmDao directly here would show only the stored rows, so a

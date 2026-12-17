@@ -49,6 +49,13 @@ const { effectiveScopes, isAuthorizationEnabled, isRoleMode } = require('./autho
 const { CustomError, NotFoundError } = require('../utils/errors/customErrors');
 const userOrganizationMappingDao = require('../dao/userOrganizationMappingDao');
 const sharedKeyAuth = require('./sharedKeyAuth');
+// Access Keys are loaded on first use (a SharedKey that isn't the instance key),
+// so this module doesn't open the database driver when it is loaded.
+let accessKeyAuthModule;
+const accessKeyAuth = () => {
+    if (!accessKeyAuthModule) accessKeyAuthModule = require('./accessKeyAuth');
+    return accessKeyAuthModule;
+};
 
 // In-process cache so an already-known (sub, org) pair doesn't re-hit the DB on
 // every request from the same session — resolveUserUuid runs on every
@@ -405,9 +412,47 @@ async function authResolver(req, res, next) {
         const sharedKeyResult = sharedKeyAuth.tryAuthenticate(req);
         if (sharedKeyResult.matched) {
             if (!sharedKeyResult.auth) {
-                const err = new Error('Authentication required');
-                err.status = 401;
-                return next(err);
+                // Not the instance key: maybe an Access Key an organization admin made.
+                // Its group alone decides the organization; the organization header is not read.
+                let accessKey;
+                try {
+                    accessKey = await accessKeyAuth().authenticate(req);
+                } catch (e) {
+                    logger.error('Access Key lookup failed', { error: e.message });
+                    const err = new Error('Internal Server Error');
+                    err.status = 500;
+                    return next(err);
+                }
+                if (!accessKey) {
+                    const err = new Error('Authentication required');
+                    err.status = 401;
+                    return next(err);
+                }
+                // With multi-organization off only this instance's own organization is
+                // reachable (docs/administer/multi-organization.md, "Turning it off"): a key
+                // another organization's admin made earlier must not keep writing into it.
+                let reachable;
+                try {
+                    reachable = orgContext.isMultiOrganizationEnabled()
+                        || await orgContext.isPinnedOrg(accessKey.orgId);
+                } catch (e) {
+                    logger.error('Access Key organization check failed', { error: e.message });
+                    const err = new Error('Internal Server Error');
+                    err.status = 500;
+                    return next(err);
+                }
+                if (!reachable) {
+                    logger.warn('Refused an Access Key of another organization: multi-organization is off', {
+                        keyId: accessKey.auth.accessKeyId, orgId: accessKey.orgId,
+                    });
+                    const err = new Error('Authentication required');
+                    err.status = 401;
+                    return next(err);
+                }
+                req.orgId = accessKey.orgId;
+                req.auth = accessKey.auth;
+                accessKeyAuth().recordUse(accessKey.key);
+                return next();
             }
             // Service-to-service call against this instance; org is this instance's own.
             const orgErr = await resolvePortalOrg(req);

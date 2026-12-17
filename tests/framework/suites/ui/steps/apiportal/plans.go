@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -48,10 +48,11 @@ func (u *Steps) registerPlanSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the administrator raises that plan's per-minute limit$`, u.editFreePlanLimit)
 	sc.Step(`^the administrator offers that plan on an API in the settings$`, u.offerPlanOnAPI)
 	sc.Step(`^the API page shows that plan's card with both of its limits$`, u.planCardOnAPIPage)
-	sc.Step(`^that plan cannot be deleted while a developer subscribes to it$`, u.planDeleteRefused)
+	sc.Step(`^that plan is deprecated, not deleted, while a developer subscribes to it$`, u.planDeprecatedWhileSubscribed)
 }
 
-// addFreePlan adds a plan with two request limits, refusing a limit count that is not positive.
+// addFreePlan adds a plan with a request-count condition of two limits, refusing a limit count that
+// is not positive.
 func (u *Steps) addFreePlan(ctx context.Context) error {
 	page, err := u.openSettingsPanel(ctx, "cfg-plans")
 	if err != nil {
@@ -64,20 +65,20 @@ func (u *Steps) addFreePlan(ctx context.Context) error {
 	if err := fillAndCheck(page, "#pol-desc", "A free plan with two limits"); err != nil {
 		return err
 	}
-	limits := page.Locator("#pol-limits-list .cfg-limit-row")
-	for range 2 {
-		if err := page.Locator("#pol-add-limit-btn").Click(); err != nil {
-			return fmt.Errorf("adding a limit: %w", err)
-		}
+	// A new plan offers the condition types; choosing one adds it with one limit to fill.
+	if err := page.Locator(`.pln-type-card[data-type="request-count"]`).Click(); err != nil {
+		return fmt.Errorf("choosing a request-count condition: %w", err)
+	}
+	condition := page.Locator(".pln-cond").First()
+	limits := condition.Locator(".cfg-limit-row")
+	if err := condition.Locator("button", playwright.LocatorLocatorOptions{HasText: "Add limit"}).Click(); err != nil {
+		return fmt.Errorf("adding a limit: %w", err)
 	}
 	if err := u.expect.Locator(limits).ToHaveCount(2); err != nil {
 		return err
 	}
 	for i, limit := range []struct{ count, unit string }{{"0", "MINUTE"}, {freePlanDayLimit, "DAY"}} {
 		row := limits.Nth(i)
-		if _, err := row.Locator(".cfg-limit-type").SelectOption(playwright.SelectOptionValues{Values: &[]string{"REQUEST_COUNT"}}); err != nil {
-			return err
-		}
 		if err := row.Locator(".cfg-limit-count").Fill(limit.count); err != nil {
 			return err
 		}
@@ -88,7 +89,7 @@ func (u *Steps) addFreePlan(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := u.saveExpecting(page, "#cfg-plan-modal-save", "Limit count must be -1 (unlimited) or a positive number."); err != nil {
+	if err := u.saveExpecting(page, "#pol-save", "Enter a whole number of at least 1."); err != nil {
 		return err
 	}
 	if err := limits.Nth(0).Locator(".cfg-limit-count").Fill(freePlanMinuteLimit); err != nil {
@@ -99,7 +100,7 @@ func (u *Steps) addFreePlan(ctx context.Context) error {
 		if err := fillAndCheck(page, "#pol-id", bad); err != nil {
 			return err
 		}
-		if err := u.saveExpecting(page, "#cfg-plan-modal-save", "Handle may only contain letters, numbers, hyphens and underscores."); err != nil {
+		if err := u.saveExpecting(page, "#pol-save", "Handle may only contain letters, numbers, hyphens and underscores."); err != nil {
 			return err
 		}
 	}
@@ -112,7 +113,7 @@ func (u *Steps) addFreePlan(ctx context.Context) error {
 	var planID string
 	if err := reloadingSave(ctx, page, "Plan created.", func() error {
 		created, err := createdBy(page, http.MethodPost, portalPath("/subscription-plans"), "id",
-			func() error { return page.Locator("#cfg-plan-modal-save").Click() })
+			func() error { return page.Locator("#pol-save").Click() })
 		if err != nil {
 			return err
 		}
@@ -159,7 +160,12 @@ func (u *Steps) editFreePlanLimit(ctx context.Context) error {
 	if err := planRow(page, name).Locator(".cfg-plan-edit-btn").Click(); err != nil {
 		return fmt.Errorf("opening the plan editor: %w", err)
 	}
-	limits := page.Locator("#pol-limits-list .cfg-limit-row")
+	// A saved plan's conditions open collapsed; open the request-count condition to edit its limits.
+	condition := page.Locator(`.pln-cond[data-type="request-count"]`)
+	if err := condition.Locator(".pln-cond-toggle").Click(); err != nil {
+		return fmt.Errorf("opening the request-count condition: %w", err)
+	}
+	limits := condition.Locator(".cfg-limit-row")
 	if err := u.expect.Locator(limits).ToHaveCount(2); err != nil {
 		return err
 	}
@@ -173,7 +179,7 @@ func (u *Steps) editFreePlanLimit(ctx context.Context) error {
 	if err := minute.Locator(".cfg-limit-count").Fill(freePlanMinuteLimitEdited); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-plan-modal-save"), "Plan updated."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#pol-save"), "Plan updated."); err != nil {
 		return err
 	}
 	status, body, err := u.portalCall(page, http.MethodGet, "/subscription-plans/"+planID, nil)
@@ -263,7 +269,8 @@ func (u *Steps) offerPlanOnAPI(ctx context.Context) error {
 	return u.waitForPortalCards(ctx, "/apis", id)
 }
 
-// planCardOnAPIPage checks the plan's card on the API page and its two limits.
+// planCardOnAPIPage checks the plan's card on the API page and its two limits. The card shows the
+// name; the limits it holds, hidden, are what the plan picker and checkout show.
 func (u *Steps) planCardOnAPIPage(ctx context.Context) error {
 	planID, err := resolveText(ctx, keyBillingPlan)
 	if err != nil {
@@ -288,18 +295,20 @@ func (u *Steps) planCardOnAPIPage(ctx context.Context) error {
 	if err := u.expect.Locator(card.Locator(".aov-plan-name")).ToHaveText(name); err != nil {
 		return err
 	}
-	for _, count := range []string{freePlanMinuteLimitEdited, freePlanDayLimit} {
-		limit := card.Locator(".aov-plan-count").Filter(playwright.LocatorFilterOptions{HasText: regexpExact(count)})
+	lines := card.Locator(".aov-plan-limits li")
+	for _, line := range []string{freePlanMinuteLimitEdited + " requests / minute", "20,000 requests / day"} {
+		limit := lines.Filter(playwright.LocatorFilterOptions{HasText: regexpExact(line)})
 		if err := u.expect.Locator(limit).ToHaveCount(1); err != nil {
-			return fmt.Errorf("the plan card does not show the limit %s: %w", count, err)
+			return fmt.Errorf("the plan card does not hold the limit %q: %w", line, err)
 		}
 	}
-	return u.expect.Locator(card.Locator(".aov-plan-count")).ToHaveCount(2)
+	return u.expect.Locator(lines).ToHaveCount(2)
 }
 
-// planDeleteRefused subscribes the developer to the plan, then checks as the administrator that
-// the delete dialog explains the plan is in use and offers no delete, and that the plan is kept.
-func (u *Steps) planDeleteRefused(ctx context.Context) error {
+// planDeprecatedWhileSubscribed subscribes the developer to the plan, then checks as the
+// administrator that the deprecate dialog says the subscription keeps working, and that deprecating
+// keeps the plan, marked Deprecated and read-only.
+func (u *Steps) planDeprecatedWhileSubscribed(ctx context.Context) error {
 	planID, err := resolveText(ctx, keyBillingPlan)
 	if err != nil {
 		return err
@@ -336,24 +345,39 @@ func (u *Steps) planDeleteRefused(ctx context.Context) error {
 	if err := row.Locator(".cfg-plan-delete-btn").Click(); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-del-plan-blocked")).ToHaveText(name + " is in use and can't be deleted."); err != nil {
+	if err := u.expect.Locator(page.Locator("#cfg-del-plan-name-txt")).ToHaveText(name); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-del-plan-ask")).ToBeHidden(); err != nil {
+	if err := u.expect.Locator(page.Locator("#cfg-del-plan-in-use")).ToContainText("Its subscription keeps working"); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-del-plan-confirm")).ToBeDisabled(); err != nil {
+	if err := u.expect.Locator(page.Locator("#cfg-del-plan-confirm")).ToBeEnabled(); err != nil {
 		return err
 	}
-	if err := page.Locator("#cfg-del-plan-cancel").Click(); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-del-plan-confirm"), "Plan deprecated."); err != nil {
 		return err
 	}
-	status, _, err := u.portalCall(page, http.MethodGet, "/subscription-plans/"+planID, nil)
+	if err := u.expect.Locator(row.Locator(".cfg-plan-deprecated-badge")).ToHaveText("Deprecated"); err != nil {
+		return err
+	}
+	if err := u.expect.Locator(row.Locator(".cfg-plan-edit-btn")).ToHaveCount(0); err != nil {
+		return fmt.Errorf("a deprecated plan should not be editable: %w", err)
+	}
+	status, body, err := u.portalCall(page, http.MethodGet, "/subscription-plans/"+planID, nil)
 	if err != nil {
 		return err
 	}
 	if status != http.StatusOK {
-		return fmt.Errorf("GET /subscription-plans/%s = %d after the refused delete, want 200", planID, status)
+		return fmt.Errorf("GET /subscription-plans/%s = %d after deprecating it, want 200", planID, status)
+	}
+	var plan struct {
+		Deprecated bool `json:"deprecated"`
+	}
+	if err := decodeJSONBody(body, &plan); err != nil {
+		return err
+	}
+	if !plan.Deprecated {
+		return fmt.Errorf("GET /subscription-plans/%s: deprecated = false, want true", planID)
 	}
 	return nil
 }
