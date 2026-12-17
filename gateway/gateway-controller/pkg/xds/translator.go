@@ -596,10 +596,12 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 }
 
 // disablePolicyEngineFilters turns off, for one route, the ext_proc call to the policy
-// engine and the Lua filter. The Lua script only applies the path, host and method
-// rewrites the engine leaves in ext_proc dynamic metadata, so without the engine it has
-// nothing to do. Both overrides are built before either is set, so a route never ends up
-// with Lua off and the engine still on.
+// engine, the Lua filter and the router's upstream path filter. The Lua script only applies
+// the path, host and method rewrites the engine leaves in ext_proc dynamic metadata, so
+// without the engine it has nothing to do. The upstream path filter only writes back a path
+// the Lua script left in dynamic metadata, so without the script it has nothing to do either.
+// All three overrides are built before any is set, so a route never ends up with Lua off and
+// the engine still on.
 func disablePolicyEngineFilters(r *route.Route) error {
 	extProcOff, err := disabledFilterConfig()
 	if err != nil {
@@ -609,11 +611,16 @@ func disablePolicyEngineFilters(r *route.Route) error {
 	if err != nil {
 		return fmt.Errorf("lua per-route override: %w", err)
 	}
+	upstreamPathOff, err := disabledFilterConfig()
+	if err != nil {
+		return fmt.Errorf("upstream path per-route override: %w", err)
+	}
 	if r.TypedPerFilterConfig == nil {
 		r.TypedPerFilterConfig = map[string]*anypb.Any{}
 	}
 	r.TypedPerFilterConfig[constants.ExtProcFilterName] = extProcOff
 	r.TypedPerFilterConfig[constants.LuaFilterName] = luaOff
+	r.TypedPerFilterConfig[upstreamPathFilterName] = upstreamPathOff
 	return nil
 }
 
