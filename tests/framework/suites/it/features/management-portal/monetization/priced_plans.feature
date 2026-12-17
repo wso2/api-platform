@@ -123,7 +123,7 @@ Feature: Priced subscription plans
     Then the response status code should be 409
     And the JSON response field "code" should be "SUBSCRIPTION_PLAN_PRICING_LOCKED"
 
-  Scenario: A plan an API offers keeps its price; attaching it locks nothing else, and deleting it deprecates it
+  Scenario: A plan an API offers keeps its price; attaching it locks nothing else, and deprecating it keeps its price
     Given I generate a unique resource name from "priced-plan-project" and store it as "projectHandle"
     And I create a project "${CTX:projectHandle}" on the control plane
     And I generate a unique resource name from "priced-api" and store it as "apiHandle"

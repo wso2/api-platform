@@ -241,7 +241,7 @@ Feature: Publishing priced plans to an API Portal
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 404
 
-    # A published plan cannot be renamed or re-limited in the control plane; deleting it deprecates it, and the API Portal keeps its copy
+    # A published plan cannot be renamed or re-limited, nor deleted, in the control plane; deprecating it keeps it, and the API Portal keeps its copy
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
     And I generate a unique resource name from "publish-project" and store it as "projectHandle"

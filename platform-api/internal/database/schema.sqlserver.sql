@@ -123,7 +123,7 @@ CREATE TABLE dbo.subscription_plans (
     origin VARCHAR(20),
     -- When the plan last changed at the API Portal that sent it, by the portal's clock; an older event changes nothing.
     source_changed_at DATETIME2(7),
-    -- When the plan was deprecated; NULL while it is current. Plans are deprecated, never deleted.
+    -- When the plan was deprecated; NULL while it is current. A plan in use is deprecated; only one nothing uses is deleted.
     deprecated_at DATETIME2(7),
     FOREIGN KEY (organization_uuid) REFERENCES organizations(uuid) ON DELETE CASCADE,
     UNIQUE(organization_uuid, handle)
