@@ -19,12 +19,20 @@ build runs the Go unit tests and code generation on the host, and the setup scri
 The policy engine pins `sdk/core v0.5.6-alpha`, which lacks the Backend SDK, until `sdk/core`
 v0.6.0 is tagged. Until then, point it at the local SDK for this build only, with a temporary
 replace. `go mod edit` sets it in place, so no backup file is needed, and running the step again
-leaves the same single replace:
+leaves the same single replace. If `go.mod` already replaces `sdk/core` some other way, the step
+stops without changing it, so a replace of your own is never overwritten or, at cleanup, removed:
 
 ```bash
 cd gateway
 (cd gateway-runtime/policy-engine &&
-  go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core)
+  other=$(grep -E 'github\.com/wso2/api-platform/sdk/core( v[^ ]+)? =>' go.mod |
+    grep -v -E 'sdk/core => \.\./\.\./\.\./sdk/core$')
+  if [ -n "$other" ]; then
+    echo "go.mod already replaces sdk/core: $other" >&2
+    echo "remove or comment out that replace, then run this step again" >&2
+    exit 1
+  fi
+  go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core) &&
 make build        # tags ghcr.io/wso2/api-platform/gateway-*:$(cat VERSION), as docker-compose.yaml expects
 ```
 
@@ -37,11 +45,15 @@ make -C gateway-runtime build -o test VERSION=$(cat VERSION)
 make build-gateway-builder build-controller
 ```
 
-Once all three images are built, drop the temporary replace. The policy engine's `go.mod` has no
-other replace for `sdk/core`, so this puts back exactly what was there before step 1:
+Once all three images are built, drop the temporary replace. Step 1 went ahead only when `go.mod`
+had no other replace for `sdk/core`, so this puts back exactly what was there before; it drops
+only the replace step 1 added:
 
 ```bash
-(cd gateway-runtime/policy-engine && go mod edit -dropreplace=github.com/wso2/api-platform/sdk/core)
+(cd gateway-runtime/policy-engine &&
+  if grep -q -E 'github\.com/wso2/api-platform/sdk/core => \.\./\.\./\.\./sdk/core$' go.mod; then
+    go mod edit -dropreplace=github.com/wso2/api-platform/sdk/core
+  fi)
 ```
 
 ## 2. Start the gateway
