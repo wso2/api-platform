@@ -19,8 +19,8 @@
 'use strict';
 
 /*
- * Which subscribers an event goes to, by their stored event patterns. A subscriber that chose
- * subscription_plan.deleted, offered before plans were deprecated instead, gets the deprecations.
+ * Which subscribers an event goes to, by their stored event patterns. A plan's deprecation and its
+ * deletion are separate events: each goes only to the subscribers that chose it.
  */
 
 const test = require('node:test');
@@ -51,17 +51,18 @@ function loadDao(rows) {
 
 const row = (handle, patterns) => ({ handle, uuid: handle, org_uuid: 'org-1', event_patterns: JSON.stringify(patterns), enabled: 1 });
 
-test('a stored subscription_plan.deleted also covers subscription_plan.deprecated, and nothing else', () => {
+test('subscription_plan.deleted and subscription_plan.deprecated each cover only themselves', () => {
     const { patternMatches } = loadDao([]);
-    assert.strictEqual(patternMatches('subscription_plan.deleted', 'subscription_plan.deprecated'), true);
+    assert.strictEqual(patternMatches('subscription_plan.deleted', 'subscription_plan.deprecated'), false);
     assert.strictEqual(patternMatches('subscription_plan.deleted', 'subscription_plan.deleted'), true);
     assert.strictEqual(patternMatches('subscription_plan.deleted', 'subscription_plan.updated'), false);
     assert.strictEqual(patternMatches('subscription_plan.deprecated', 'subscription_plan.deleted'), false);
-    assert.strictEqual(patternMatches('subscription.deleted', 'subscription_plan.deprecated'), false);
+    assert.strictEqual(patternMatches('subscription_plan.deprecated', 'subscription_plan.deprecated'), true);
     assert.strictEqual(patternMatches('subscription_plan.*', 'subscription_plan.deprecated'), true);
+    assert.strictEqual(patternMatches('subscription_plan.*', 'subscription_plan.deleted'), true);
 });
 
-test('a deprecation goes to subscribers of .deleted, .deprecated, subscription_plan.* and all events', async () => {
+test('a deprecation goes to subscribers of .deprecated, subscription_plan.* and all events, not of .deleted', async () => {
     const dao = loadDao([
         row('ticked-deleted', ['subscription_plan.created', 'subscription_plan.updated', 'subscription_plan.deleted']),
         row('ticked-deprecated', ['subscription_plan.deprecated']),
@@ -70,5 +71,7 @@ test('a deprecation goes to subscribers of .deleted, .deprecated, subscription_p
         row('keys-only', ['apikey.*']),
     ]);
     const matched = await dao.matchSubscribers('org-1', 'subscription_plan.deprecated');
-    assert.deepStrictEqual(matched.map((s) => s.handle).sort(), ['all', 'ticked-deleted', 'ticked-deprecated', 'wildcard']);
+    assert.deepStrictEqual(matched.map((s) => s.handle).sort(), ['all', 'ticked-deprecated', 'wildcard']);
+    const deleted = await dao.matchSubscribers('org-1', 'subscription_plan.deleted');
+    assert.deepStrictEqual(deleted.map((s) => s.handle).sort(), ['all', 'ticked-deleted', 'wildcard']);
 });

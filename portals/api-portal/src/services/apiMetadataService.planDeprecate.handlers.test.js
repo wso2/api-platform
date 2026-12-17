@@ -100,7 +100,8 @@ const db = new Database(DB_FILE);
 const count = (q, ...p) => db.prepare(q).get(...p).n;
 const deprecatedEvents = () => count("SELECT COUNT(*) AS n FROM events WHERE type = 'subscription_plan.deprecated'");
 const deletedEvents = () => count("SELECT COUNT(*) AS n FROM events WHERE type = 'subscription_plan.deleted'");
-const deprecate = (planId, req) => call(plans.deleteSubscriptionPlan, (req || as)({ params: { planId } }));
+const deprecate = (planId, req) => call(plans.deprecateSubscriptionPlan, (req || as)({ params: { planId } }));
+const remove = (planId, req) => call(plans.deleteSubscriptionPlan, (req || as)({ params: { planId } }));
 // Reads the plan back; a mutation answers before its transaction commits, and this waits for it.
 const getPlan = (planId) => call(plans.getSubscriptionPlan, as({ params: { planId } }));
 const subscribe = (userId, planId) => call(subscriptions.createSubscription,
@@ -186,12 +187,23 @@ const UPGRADED_PROBE = `
     // --- uses, and keeps one an API offers ---------------------------------------------------------
     out.tempCreated = await call(plans.addSubscriptionPlans, platformApi({ body: { id: 'temp', displayName: 'Temp' } }));
     const eventsBeforeUndo = count('SELECT COUNT(*) AS n FROM events');
-    out.tempRemoved = await deprecate('temp', platformApi);
+    out.tempRemoved = await remove('temp', platformApi);
     out.tempRows = count("SELECT COUNT(*) AS n FROM subscription_plans WHERE handle = 'temp'");
-    out.silverByPlatform = await deprecate('silver', platformApi);
+    out.silverByPlatform = await remove('silver', platformApi);
     out.silverAfter = await getPlan('silver');
     out.undoEvents = count('SELECT COUNT(*) AS n FROM events') - eventsBeforeUndo;
     out.deprecatedEventsAfterSilver = deprecatedEvents();
+
+    // --- an administrator's DELETE deletes a plan nothing uses, with one deleted event, and refuses one
+    // --- an API offers (deprecate it instead) ---------------------------------------------------------
+    out.spareCreated = await call(plans.addSubscriptionPlans, as({ body: { id: 'spare', displayName: 'Spare' } }));
+    const deletedBefore = deletedEvents();
+    out.spareDeleted = await remove('spare');
+    out.spareRows = count("SELECT COUNT(*) AS n FROM subscription_plans WHERE handle = 'spare'");
+    out.spareDeletedEvents = deletedEvents() - deletedBefore;
+    out.silverByAdmin = await remove('silver');
+    out.silverAfterAdmin = await getPlan('silver');
+    out.deletedEventsAfterSilver = deletedEvents() - deletedBefore;
     out.eventsTotal = count('SELECT COUNT(*) AS n FROM events') - eventsBefore;
 
     process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n');
@@ -354,6 +366,23 @@ test('the Platform API\'s DELETE keeps a plan an API offers, as it is: 409 PLAN_
     assert.equal(r.silverByPlatform.body.code, 'PLAN_IN_USE');
     assert.equal(r.silverAfter.body.deprecated, false);
     assert.equal(r.deprecatedEventsAfterSilver, 1, 'only gold\'s deprecation was sent');
+});
+
+test('an administrator\'s DELETE deletes a plan nothing uses and publishes subscription_plan.deleted', () => {
+    const r = upgraded();
+    assert.equal(r.spareCreated.status, 201);
+    assert.equal(r.spareDeleted.status, 204, JSON.stringify(r.spareDeleted.body));
+    assert.equal(r.spareRows, 0);
+    assert.equal(r.spareDeletedEvents, 1);
+});
+
+test('an administrator\'s DELETE refuses a plan an API offers: 409 PLAN_IN_USE, kept and not deprecated', () => {
+    const r = upgraded();
+    assert.equal(r.silverByAdmin.status, 409);
+    assert.equal(r.silverByAdmin.body.code, 'PLAN_IN_USE');
+    assert.match(r.silverByAdmin.body.description || r.silverByAdmin.body.message || '', /Deprecate it instead/);
+    assert.equal(r.silverAfterAdmin.body.deprecated, false);
+    assert.equal(r.deletedEventsAfterSilver, 1, 'only the spare plan\'s deletion was sent');
 });
 
 // ---------------------------------------------------------------------------

@@ -1480,37 +1480,69 @@ async function refuseDeprecatedPlansAdded(orgId, plans, offeredHandles) {
 
 const PLAN_IN_USE = 'PLAN_IN_USE';
 
-/**
- * Removes a plan the Platform API created here for a publish that then failed. No API offers it
- * and nothing subscribes to it, so nothing needs it kept. A plan in use is kept as it is (409
- * PLAN_IN_USE): the publish's listing was saved after all, and offers it. Nothing is published:
- * the Platform API made the request.
- */
-async function removeUnusedPlan(req, res, orgId, planId, existing) {
-    const { deleted, inUse } = await db.withTransaction((t) => subscriptionPlanDao.deleteUnused(orgId, planId, t));
-    if (inUse) {
-        throw Object.assign(new CustomError(409,
-            `The plan ${existing.display_name || existing.handle} is offered by an API or has subscriptions, so it is kept.`),
-            { catalogCode: PLAN_IN_USE });
-    }
-    if (deleted === 0) {
-        throw new CustomError(404, constants.ERROR_CODE[404], constants.ERROR_MESSAGE.SUBSCRIPTION_PLAN_NOT_FOUND);
-    }
-    // A deleted plan can no longer be bought: any checkout opened for it meanwhile is ended.
-    await endOpenCheckouts(orgId, { planUuid: existing.uuid });
-    res.status(204).send();
-    logUserAction('SUBSCRIPTION_PLAN_DELETED', req, { orgId, planId, resourceUuid: planId, resourceType: 'subscription_plan' });
+/** Refuses deleting a plan in use, for example "The plan Gold is in use and can't be deleted. Deprecate it instead." */
+function planInUseMessage(name) {
+    return `The plan ${name} is in use and can't be deleted. Deprecate it instead.`;
 }
 
 /**
- * Deprecates a plan; plans are never deleted. The plan is kept with its conditions, pricing, API
- * offers and subscriptions, which keep working, and it can no longer be edited, subscribed to or
- * newly offered by an API. The deprecation is reported with a subscription_plan.deprecated event,
- * and the Platform API deprecates the plan too. Deprecating a deprecated plan changes nothing and
- * publishes nothing. The Platform API's own request is the undo
- * of a failed publish, and removes the plan instead (removeUnusedPlan).
+ * Deletes a plan, only while nothing uses it: no API offers it and it has no subscriptions (409
+ * PLAN_IN_USE otherwise; deprecate such a plan instead). A plan made here is reported with a
+ * subscription_plan.deleted event. A request from the Platform API is the undo of a failed publish:
+ * it removes the plan it created, and nothing is published, since the Platform API made the request.
  */
 const deleteSubscriptionPlan = async (req, res) => {
+    const orgId = req.orgId;
+    const { planId } = req.params;
+    logger.info('Deleting subscription plan...', {
+        orgId,
+        planId
+    });
+    try {
+        const existing = await subscriptionPlanDao.getByName(orgId, planId);
+        if (!existing) {
+            throw new CustomError(404, constants.ERROR_CODE[404], constants.ERROR_MESSAGE.SUBSCRIPTION_PLAN_NOT_FOUND);
+        }
+        const madeByPlatformApi = sharedKeyAuth.madeByPlatformApi(req);
+        const { deleted, inUse } = await db.withTransaction(async (t) => {
+            const result = await subscriptionPlanDao.deleteUnused(orgId, planId, t);
+            if (result.deleted > 0 && !madeByPlatformApi) {
+                await subscriptionPlanEvents.publishPlanDeleted(orgId, existing, t);
+            }
+            return result;
+        });
+        if (inUse) {
+            const name = existing.display_name || existing.handle;
+            throw Object.assign(new CustomError(409, madeByPlatformApi
+                ? `The plan ${name} is offered by an API or has subscriptions, so it is kept.`
+                : planInUseMessage(name)), { catalogCode: PLAN_IN_USE });
+        }
+        if (deleted === 0) {
+            throw new CustomError(404, constants.ERROR_CODE[404], constants.ERROR_MESSAGE.SUBSCRIPTION_PLAN_NOT_FOUND);
+        }
+        // A deleted plan can no longer be bought: any checkout opened for it meanwhile is ended.
+        await endOpenCheckouts(orgId, { planUuid: existing.uuid });
+        res.status(204).send();
+        logUserAction('SUBSCRIPTION_PLAN_DELETED', req, { orgId, planId, resourceUuid: existing.uuid, resourceType: 'subscription_plan' });
+    } catch (error) {
+        logger.error('subscription plan delete failed', {
+            error: error.message,
+            stack: error.stack,
+            orgId,
+            planId
+        });
+        util.handleError(res, error);
+    }
+};
+
+/**
+ * Deprecates a plan (POST /subscription-plans/{planId}/deprecate). The plan is kept with its
+ * conditions, pricing, API offers and subscriptions, which keep working, and it can no longer be
+ * edited, subscribed to or newly offered by an API. The deprecation is reported with a
+ * subscription_plan.deprecated event, and the Platform API deprecates the plan too. Deprecating a
+ * deprecated plan changes nothing and publishes nothing.
+ */
+const deprecateSubscriptionPlan = async (req, res) => {
     const orgId = req.orgId;
     const { planId } = req.params;
     logger.info('Deprecating subscription plan...', {
@@ -1521,10 +1553,6 @@ const deleteSubscriptionPlan = async (req, res) => {
         const existing = await subscriptionPlanDao.getByName(orgId, planId);
         if (!existing) {
             throw new CustomError(404, constants.ERROR_CODE[404], constants.ERROR_MESSAGE.SUBSCRIPTION_PLAN_NOT_FOUND);
-        }
-        if (sharedKeyAuth.madeByPlatformApi(req)) {
-            await removeUnusedPlan(req, res, orgId, planId, existing);
-            return;
         }
         if (!subscriptionPlanDao.isDeprecated(existing)) {
             // The database must be able to record the deprecation before any checkout is ended: on one
@@ -1550,7 +1578,7 @@ const deleteSubscriptionPlan = async (req, res) => {
         res.status(204).send();
         logUserAction('SUBSCRIPTION_PLAN_DEPRECATED', req, { orgId, planId, resourceUuid: existing.uuid, resourceType: 'subscription_plan' });
     } catch (error) {
-        logger.error('subscription plan deprecate error failed', {
+        logger.error('subscription plan deprecate failed', {
             error: error.message,
             stack: error.stack,
             orgId,
@@ -2357,6 +2385,7 @@ module.exports = {
     addSubscriptionPlans,
     putSubscriptionPlans,
     deleteSubscriptionPlan,
+    deprecateSubscriptionPlan,
     getSubscriptionPlan,
     listSubscriptionPlans,
     createLabel,

@@ -40,7 +40,8 @@ In [multi-organization mode](multi-organization.md#webhooks) one portal delivers
 | `application.deleted` | An application was deleted | — |
 | `subscription_plan.created` | An administrator created a subscription plan | — |
 | `subscription_plan.updated` | A subscription plan's name, description or limits changed | — |
-| `subscription_plan.deprecated` | A subscription plan was deprecated (plans are never deleted) | — |
+| `subscription_plan.deprecated` | A subscription plan was deprecated | — |
+| `subscription_plan.deleted` | A subscription plan nothing used was deleted | — |
 | `meter.created` | An administrator created a meter | — |
 | `meter.updated` | A meter's name, description, type, event key or filter fields changed | — |
 | `meter.deleted` | A meter was deleted | — |
@@ -629,9 +630,13 @@ A paid plan is either a flat rate or usage based. Amounts are decimal strings in
 
 ### `subscription_plan.deprecated`
 
-Fired when a subscription plan is deprecated (`DELETE /subscription-plans/{planId}`): the plan is kept for its subscriptions and no longer offered for new ones. The Platform API deprecates the plan too. `data` carries only `handle`.
+Fired when a subscription plan is deprecated (`POST /subscription-plans/{planId}/deprecate`): the plan is kept for its subscriptions and no longer offered for new ones. The Platform API deprecates the plan too. `data` carries only `handle`.
 
-Plans are never deleted, so the portal doesn't send `subscription_plan.deleted`, and the webhook settings page doesn't offer it. A subscriber that selected `subscription_plan.deleted` earlier also receives `subscription_plan.deprecated`, and its edit form shows **Deprecated** ticked, so saving it keeps the deprecations. One that subscribes to `subscription_plan.*` or to all events receives them already.
+### `subscription_plan.deleted`
+
+Fired when a subscription plan is deleted (`DELETE /subscription-plans/{planId}`), which the portal allows only while no API offers the plan and it has no subscriptions. The Platform API deletes the plan too. `data` carries only `handle`.
+
+The two are separate events: a subscriber gets each only if it selected it, `subscription_plan.*`, or all events.
 
 ### `meter.created` / `meter.updated`
 

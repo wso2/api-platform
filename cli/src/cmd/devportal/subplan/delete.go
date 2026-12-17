@@ -19,7 +19,6 @@
 package subplan
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -34,10 +33,10 @@ import (
 
 const (
 	DeleteCmdLiteral = "delete"
-	DeleteCmdExample = `# Deprecate a subscription plan by policy ID
+	DeleteCmdExample = `# Delete a subscription plan by policy ID
 ap devportal sub-plan delete --policy-id plan_1
 
-# Deprecate using a specific devportal
+# Delete using a specific devportal
 ap devportal sub-plan delete --policy-id plan_1 --display-name my-portal --platform eu`
 )
 
@@ -49,13 +48,9 @@ var (
 )
 
 var deleteCmd = &cobra.Command{
-	Use:   DeleteCmdLiteral,
-	Short: "Deprecate a DevPortal subscription plan",
-	Long: "Deprecates a subscription plan in the WSO2 API Platform DevPortal by its policy ID. Plans are not deleted: " +
-		"a deprecated plan keeps its subscriptions, which keep working, but it can no longer be edited, subscribed to " +
-		"or newly offered by an API. Deprecating a deprecated plan changes nothing, and there is no undo. Its name " +
-		"stays taken: applying a plan with the same metadata.name again is refused (409 PLAN_DEPRECATED). An API " +
-		"Portal from before plan deprecation deletes the plan instead; the command reads the plan back and says which happened.",
+	Use:     DeleteCmdLiteral,
+	Short:   "Delete a DevPortal subscription plan",
+	Long:    "Deletes a subscription plan from the WSO2 API Platform DevPortal by its policy ID.",
 	Example: DeleteCmdExample,
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := runDeleteCommand(); err != nil {
@@ -95,61 +90,11 @@ func runDeleteCommand() error {
 	if err != nil {
 		return internaldevportal.WrapRequestError("delete subscription plan", err, deleteInsecure)
 	}
-	// The DevPortal returns 204 No Content.
+	// The DevPortal returns 204 No Content on a successful delete.
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return utils.FormatHTTPError("delete subscription plan", resp, "DevPortal")
 	}
-	if err := internaldevportal.PrintJSONResponse(resp); err != nil {
-		return err
-	}
 
-	switch planOutcome(client, path) {
-	case planDeprecated:
-		fmt.Printf("Subscription plan deprecated in devportal %s (platform: %s); its subscriptions keep working\n", devPortal.Name, resolvedPlatform)
-		fmt.Println("Its name stays taken: to offer a changed plan, apply it under a new metadata.name.")
-	case planDeleted:
-		fmt.Printf("Subscription plan deleted from devportal %s (platform: %s)\n", devPortal.Name, resolvedPlatform)
-	case planStillActive:
-		fmt.Printf("Subscription plan delete accepted by devportal %s (platform: %s), but the plan still reads back as not deprecated\n", devPortal.Name, resolvedPlatform)
-	default:
-		// The line an API Portal that deletes plans always got, so scripts that look for it still find it.
-		fmt.Printf("Subscription plan deleted from devportal %s (platform: %s); an API Portal that deprecates plans keeps it, deprecated\n", devPortal.Name, resolvedPlatform)
-	}
-	return nil
-}
-
-type deleteOutcome int
-
-const (
-	planOutcomeUnknown deleteOutcome = iota
-	planDeprecated
-	planDeleted
-	planStillActive
-)
-
-// planOutcome reads the plan back to tell what the DELETE did: a current API Portal keeps the
-// plan, deprecated, while one from before plan deprecation deleted it. A read that fails leaves
-// it unknown; the DELETE itself has succeeded either way.
-func planOutcome(client *internaldevportal.Client, path string) deleteOutcome {
-	resp, err := client.Get(path)
-	if err != nil {
-		return planOutcomeUnknown
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		return planDeleted
-	}
-	if resp.StatusCode != http.StatusOK {
-		return planOutcomeUnknown
-	}
-	var plan struct {
-		Deprecated bool `json:"deprecated"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&plan); err != nil {
-		return planOutcomeUnknown
-	}
-	if !plan.Deprecated {
-		return planStillActive
-	}
-	return planDeprecated
+	fmt.Printf("Subscription plan deleted from devportal %s (platform: %s)\n", devPortal.Name, resolvedPlatform)
+	return internaldevportal.PrintJSONResponse(resp)
 }

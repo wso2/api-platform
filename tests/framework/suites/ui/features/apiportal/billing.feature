@@ -17,7 +17,7 @@
 @APIPORTAL
 Feature: API Portal subscription plans, billing and paid subscriptions
   Journey APIPUI-012: an administrator adds a free plan with limits, offers it on an API and
-  deprecates it while it has a subscriber: plans are never deleted.
+  deprecates it while it has a subscriber: the settings page deprecates plans and never deletes them.
   Journey APIPUI-019: an administrator sets up billing with Stripe and Moesif, adds meters and
   prices plans.
   Journey APIPUI-020: a developer pays for plans, follows invoices and usage, and ends paid

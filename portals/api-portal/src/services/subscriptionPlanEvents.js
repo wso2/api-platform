@@ -120,4 +120,14 @@ async function publishPlanDeprecated(orgId, plan, transaction) {
     });
 }
 
-module.exports = { EVENT, buildPlanPayload, publishPlanUpsert, publishPlanDeprecated };
+/** Publishes subscription_plan.deleted for a plan deleted here (only a plan nothing used). */
+async function publishPlanDeleted(orgId, plan, transaction) {
+    await publish(EVENT.DELETED, { handle: platformHandle(plan) }, {
+        transaction,
+        orgId,
+        aggregateType: 'subscription_plan',
+        aggregateId: plan.uuid,
+    });
+}
+
+module.exports = { EVENT, buildPlanPayload, publishPlanUpsert, publishPlanDeprecated, publishPlanDeleted };
