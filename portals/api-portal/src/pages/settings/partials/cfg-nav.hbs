@@ -50,12 +50,21 @@
       </div>
       {{/if}}
 
+      {{#if showIntegrations}}
       <div class="cfg-nav-section">INTEGRATIONS</div>
       <div class="cfg-nav-items">
+        {{#if showWebhooks}}
         <a href="#cfg-webhooks" class="cfg-nav-item" data-panel="cfg-webhooks">
           <i class="bi bi-broadcast"></i><span>Webhooks</span>
         </a>
+        {{/if}}
+        {{#if showAccessKeys}}
+        <a href="#cfg-access-keys" class="cfg-nav-item" data-panel="cfg-access-keys">
+          <i class="bi bi-shield-lock"></i><span>Access Keys</span>
+        </a>
+        {{/if}}
       </div>
+      {{/if}}
 
       <div class="cfg-nav-section">AI &amp; DISCOVERY</div>
       <div class="cfg-nav-items">

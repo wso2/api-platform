@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package repository
@@ -227,6 +228,43 @@ func (r *WebhookSecretRepo) GetVersionByHash(orgID, secretType, hash string) (*m
 		return nil, fmt.Errorf("failed to look up webhook secret by hash: %w", err)
 	}
 	return w, nil
+}
+
+func (r *WebhookSecretRepo) GetVersionOwnerByHash(secretType, hash string) (*model.WebhookSecret, string, error) {
+	query := r.db.Rebind(`SELECT w.uuid, w.secret_uuid, w.secret_version, w.secret_enc,
+	       w.secret_hash, w.masked_secret, w.created_by, w.created_at, i.organization_uuid
+	FROM webhook_secrets w
+	JOIN webhook_secrets_metadata i ON i.uuid = w.secret_uuid
+	WHERE i.type = ? AND w.secret_hash = ?`)
+	rows, err := r.db.Query(query, secretType, hash)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to look up webhook secret by hash: %w", err)
+	}
+	defer rows.Close()
+	var found *model.WebhookSecret
+	var orgID string
+	for rows.Next() {
+		if found != nil {
+			return nil, "", model.ErrWebhookSecretHashAmbiguous
+		}
+		w := &model.WebhookSecret{}
+		var createdBy sql.NullString
+		var createdAt sql.NullTime
+		if err := rows.Scan(&w.UUID, &w.SecretID, &w.Version, &w.SecretEnc,
+			&w.SecretHash, &w.MaskedSecret, &createdBy, &createdAt, &orgID); err != nil {
+			return nil, "", fmt.Errorf("failed to scan webhook secret version: %w", err)
+		}
+		w.CreatedBy = createdBy.String
+		w.CreatedAt = createdAt.Time
+		found = w
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", fmt.Errorf("failed to look up webhook secret by hash: %w", err)
+	}
+	if found == nil {
+		return nil, "", nil
+	}
+	return found, orgID, nil
 }
 
 // lockMetadata takes a write lock on the webhook_secrets_metadata row so concurrent rotations

@@ -123,6 +123,7 @@ roles:
       - dp:webhook_subscriber:update
       - dp:webhook_subscriber:delete
       - dp:webhook_subscriber:manage
+      - dp:access_key:manage
       - dp:event:read
 
   # API publisher — manages catalogue content while retaining read-only access
@@ -207,3 +208,17 @@ roles:
       - dp:organization:read
       - dp:view:read
       - dp:label:read
+
+  # The role shared keys are authorized as: the instance's own key and Access Keys. It has
+  # the scopes the portal ships it with.
+  - name: platform-api-system
+    scopes:
+      - dp:api:manage
+      - dp:api_content:manage
+      - dp:mcp_server:manage
+      - dp:mcp_server_content:manage
+      - dp:agent:manage
+      - dp:agent_content:manage
+      - dp:subscription_plan:manage
+      - dp:webhook_subscriber:manage
+      - dp:meter:manage

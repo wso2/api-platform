@@ -44,7 +44,12 @@
 <script src='{{basePath}}/technical-scripts/revenue-totals.js' defer></script>
 <script src='{{basePath}}/technical-scripts/settings-revenue.js' defer></script>
 {{/if}}
+{{#if showWebhooks}}
 <script src='{{basePath}}/technical-scripts/settings-webhooks.js' defer></script>
+{{/if}}
+{{#if showAccessKeys}}
+<script src='{{basePath}}/technical-scripts/settings-access-keys.js' defer></script>
+{{/if}}
 <script src='{{basePath}}/technical-scripts/settings-keymanagers.js' defer></script>
 {{/pageScripts}}
 
@@ -52,7 +57,12 @@
 <div id="cfg-page-config" data-org-id="{{orgId}}" data-base-url="{{baseUrl}}" hidden></div>
 <script type="application/json" id="cfg-org-apis-data">{{{ json orgAllAPIs }}}</script>
 <script type="application/json" id="cfg-plans-data">{{{ json orgPlans }}}</script>
+{{#if showWebhooks}}
 <script type="application/json" id="cfg-webhooks-data">{{{ json webhookSubscribers }}}</script>
+{{/if}}
+{{#if showAccessKeys}}
+<script type="application/json" id="cfg-access-keys-data">{{{ json accessKeys }}}</script>
+{{/if}}
 <script type="application/json" id="cfg-keymanagers-data">{{{ json keyManagers }}}</script>
 <script type="application/json" id="cfg-views-data">{{{ json views }}}</script>
 <script type="application/json" id="cfg-orglabels-data">{{{ json orgLabels }}}</script>
@@ -109,7 +119,13 @@
       {{> cfg-revenue-panel}}
       {{/if}}
 
+      {{#if showWebhooks}}
       {{> cfg-webhooks-panel}}
+      {{/if}}
+
+      {{#if showAccessKeys}}
+      {{> cfg-access-keys-panel}}
+      {{/if}}
 
       {{> cfg-keymanagers-panel}}
 
@@ -124,3 +140,7 @@
 </div><!-- /.cfg-page -->
 
 {{> cfg-modals}}
+
+{{#if showAccessKeys}}
+{{> cfg-access-keys-modals}}
+{{/if}}

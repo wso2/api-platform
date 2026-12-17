@@ -684,6 +684,43 @@ scenarios:
       refs:
         - feature: suites/it/features/apiportal/subscriptions/subscription_plan_upgrade.feature
           scenario: "Saving the limits of a plan stored before plan conditions moves it to conditions and keeps its other rows"
+  - id: APIP-060
+    title: "Access Keys: publishing, rotation and revocation"
+    priority: P0
+    ui:
+      status: automated
+      refs:
+        - feature: suites/ui/features/apiportal/key_managers.feature
+          scenario: "Journey: an administrator creates, rotates and deletes an Access Key"
+        - feature: suites/ui/features/apiportal/key_managers.feature
+          scenario: "Journey: an organization at its limit of Access Keys cannot create another"
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/multi-organization/access_keys.feature
+          scenario: "A control plane publishes with an Access Key that is rotated, removed and deleted"
+  - id: APIP-061
+    title: "Access Keys: organization isolation and who manages them"
+    priority: P0
+    ui:
+      status: exempt
+      reason: A control plane calls the REST API with the key; the portal UI never uses one.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/multi-organization/access_keys.feature
+          scenario: "An Access Key acts only in its organization, and only an administrator manages keys"
+  - id: APIP-062
+    title: "Access Keys: keys of other organizations while multi-organization is off"
+    priority: P0
+    ui:
+      status: exempt
+      reason: A control plane calls the REST API with the key; the portal UI never uses one.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/organizations/foreign_org_access_keys.feature
+          scenario: "A single-organization portal accepts its own Access Keys and refuses another organization's"
   - id: APIP-063
     title: "While agents are not enabled, the /agents API answers 404"
     priority: P1

@@ -1196,6 +1196,7 @@
 }
 
 .cfg-btn-secondary:hover { background: var(--primary-surface); color: var(--primary); text-decoration: none; }
+.cfg-btn-secondary:disabled { opacity: 0.45; cursor: default; background: var(--white); }
 
 /* ── Delete confirmation modal ───────────────────────────── */
 

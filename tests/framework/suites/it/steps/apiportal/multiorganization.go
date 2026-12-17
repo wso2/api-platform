@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -109,6 +109,7 @@ func (s *Steps) registerMultiOrganizationSteps(sc *godog.ScenarioContext) {
 		s.publishWithTheSharedKey)
 	sc.Step(`^I publish a unique REST API to API Portal "([^"]*)" with the shared key and header "([^"]*)" set to "([^"]*)" and store its id as "([^"]*)"$`,
 		s.publishWithTheSharedKeyAndHeader)
+	s.registerAccessKeySteps(sc)
 	sc.Step(`^the API Portal browser "([^"]*)" has an IDP session with claims:$`, s.setBrowserIDPSession)
 	sc.Step(`^the API Portal browser "([^"]*)" has no IDP session$`, s.clearBrowserIDPSession)
 	sc.Step(`^I browse API Portal page "([^"]*)" using portal "([^"]*)" as browser "([^"]*)"$`, s.browse)
@@ -242,11 +243,10 @@ func (s *Steps) tokenRequest(ctx context.Context, method, path, portal, tokenKey
 	if err != nil {
 		return err
 	}
-	response, err := s.client.Do(ctx, request, 0, 0)
-	if err != nil {
+	if _, err := s.portalFunnel().Send(ctx, request); err != nil {
 		return fmt.Errorf("API Portal %s %s: %w", method, path, err)
 	}
-	return tcontext.Set(ctx, httpx.ResponseKey, response)
+	return nil
 }
 
 func (s *Steps) bearerRequest(ctx context.Context, method, path, portal, tokenKey string, body []byte) (httpx.Request, error) {
@@ -381,9 +381,9 @@ func restAPIMetadata(id string) string {
 	return string(metadata)
 }
 
-// createAPI publishes a REST API with the given credential headers and registers it for
-// cleanup with the same headers.
-func (s *Steps) createAPI(ctx context.Context, portal string, headers map[string]string, actor, storeAs string) (*httpx.Response, error) {
+// createAPI publishes a REST API with the given credential headers and registers it for cleanup
+// with cleanupHeaders: the same credential, unless the scenario may revoke that one.
+func (s *Steps) createAPI(ctx context.Context, portal string, headers, cleanupHeaders map[string]string, actor, storeAs string) (*httpx.Response, error) {
 	id, err := unique.Unique(ctx, "mt-api")
 	if err != nil {
 		return nil, err
@@ -403,7 +403,7 @@ func (s *Steps) createAPI(ctx context.Context, portal string, headers map[string
 	if response.StatusCode != http.StatusCreated {
 		return response, nil
 	}
-	registry, resource, deleteNow, err := s.idpCleanup(ctx, "api-portal-idp-api", idpAPIOrder, id, portal, deletion("/apis/"+url.PathEscape(id)), headers, actor)
+	registry, resource, deleteNow, err := s.idpCleanup(ctx, "api-portal-idp-api", idpAPIOrder, id, portal, deletion("/apis/"+url.PathEscape(id)), cleanupHeaders, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -444,7 +444,7 @@ func (s *Steps) createAPIWithToken(ctx context.Context, portal, tokenKey, storeA
 	if err != nil {
 		return err
 	}
-	response, err := s.createAPI(ctx, portal, headers, "token:"+tokenKey, storeAs)
+	response, err := s.createAPI(ctx, portal, headers, headers, "token:"+tokenKey, storeAs)
 	if err != nil {
 		return err
 	}
@@ -754,7 +754,7 @@ func (s *Steps) publishWithTheSharedKeyAndHeader(ctx context.Context, portal, he
 // Cleanup deletes it with the shared key, without the extra headers.
 func (s *Steps) publishShared(ctx context.Context, portal string, headers map[string]string, storeAs string) error {
 	tcontext.Remove(ctx, httpx.ResponseKey)
-	response, err := s.createAPI(ctx, portal, headers, "shared-key", storeAs)
+	response, err := s.createAPI(ctx, portal, headers, headers, "shared-key", storeAs)
 	if err != nil {
 		return err
 	}
@@ -1051,6 +1051,11 @@ func (s *Steps) portalDB(ctx context.Context, portal string) (*portalDatabase, e
 	if !ok {
 		return nil, fmt.Errorf("API Portal component %q has no known portal_id", portal)
 	}
+	return s.openPortalDB(ctx, portal, portalID)
+}
+
+// openPortalDB connects to the database of a portal that serves portalID.
+func (s *Steps) openPortalDB(ctx context.Context, portal, portalID string) (*portalDatabase, error) {
 	store, ok := s.topo.Storage.Plan.StoreFor(portal, 0)
 	if !ok {
 		return nil, fmt.Errorf("API Portal component %q has no database", portal)

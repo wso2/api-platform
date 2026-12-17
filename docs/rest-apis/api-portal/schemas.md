@@ -2668,6 +2668,141 @@ What a paid subscription plan costs, in one currency and billing period. A plan 
 |billingPeriod|MONTH|
 |billingPeriod|YEAR|
 
+## AccessKeyRequest
+
+<a id="schemaaccesskeyrequest"></a>
+<a id="schema_AccessKeyRequest"></a>
+<a id="tocSaccesskeyrequest"></a>
+<a id="tocsaccesskeyrequest"></a>
+
+```json
+{
+  "displayName": "AI Control Plane (production)"
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|displayName|string|true|none|A name that says which control plane uses the key.|
+
+## AccessKeyKeyResponse
+
+<a id="schemaaccesskeykeyresponse"></a>
+<a id="schema_AccessKeyKeyResponse"></a>
+<a id="tocSaccesskeykeyresponse"></a>
+<a id="tocsaccesskeykeyresponse"></a>
+
+```json
+{
+  "id": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33",
+  "keyHint": "9f3a",
+  "lastUsedAt": "2019-08-24T14:15:22Z",
+  "createdBy": "string",
+  "createdAt": "2019-08-24T14:15:22Z"
+}
+
+```
+
+One key of an Access Key. The raw key is never included.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|id|string|false|none|none|
+|keyHint|string|false|none|The key's last four characters, to tell keys apart.|
+|lastUsedAt|string(date-time)¦null|false|none|When a control plane last called the portal with the key (refreshed at most every five minutes); null if never.|
+|createdBy|string|false|none|Display name of the user who created this key (with the Access Key, or in a rotation).|
+|createdAt|string(date-time)|false|none|none|
+
+## AccessKeyResponse
+
+<a id="schemaaccesskeyresponse"></a>
+<a id="schema_AccessKeyResponse"></a>
+<a id="tocSaccesskeyresponse"></a>
+<a id="tocsaccesskeyresponse"></a>
+
+```json
+{
+  "id": "5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43",
+  "orgId": "org-12345",
+  "displayName": "AI Control Plane (production)",
+  "keys": [
+    {
+      "id": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33",
+      "keyHint": "9f3a",
+      "lastUsedAt": "2019-08-24T14:15:22Z",
+      "createdBy": "string",
+      "createdAt": "2019-08-24T14:15:22Z"
+    }
+  ],
+  "createdBy": "string",
+  "createdAt": "2019-08-24T14:15:22Z"
+}
+
+```
+
+An Access Key (a key group): the named credential given to one control plane, with its keys (one, or more during a rotation, newest first).
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|id|string|false|none|none|
+|orgId|string|false|none|none|
+|displayName|string|false|none|none|
+|keys|[[AccessKeyKeyResponse](#schemaaccesskeykeyresponse)]|false|none|[One key of an Access Key. The raw key is never included.]|
+|createdBy|string|false|none|Who created the Access Key, or `deleted_user` if that user no longer exists.|
+|createdAt|string(date-time)|false|none|none|
+
+## AccessKeyCreatedResponse
+
+<a id="schemaaccesskeycreatedresponse"></a>
+<a id="schema_AccessKeyCreatedResponse"></a>
+<a id="tocSaccesskeycreatedresponse"></a>
+<a id="tocsaccesskeycreatedresponse"></a>
+
+```json
+{
+  "id": "5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43",
+  "orgId": "org-12345",
+  "displayName": "AI Control Plane (production)",
+  "keys": [
+    {
+      "id": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33",
+      "keyHint": "9f3a",
+      "lastUsedAt": "2019-08-24T14:15:22Z",
+      "createdBy": "string",
+      "createdAt": "2019-08-24T14:15:22Z"
+    }
+  ],
+  "createdBy": "string",
+  "createdAt": "2019-08-24T14:15:22Z",
+  "key": "ae99168811f41b62a3c6c64f08523f40ab7094155f06c2854839be483bca9f3a",
+  "keyId": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33"
+}
+
+```
+
+#### Properties
+
+allOf
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|[AccessKeyResponse](#schemaaccesskeyresponse)|false|none|An Access Key (a key group): the named credential given to one control plane, with its keys (one, or more during a rotation, newest first).|
+
+and
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|object|false|none|none|
+|» key|string|true|none|The new raw key (64 hexadecimal characters). Shown once; the portal cannot show it again.|
+|» keyId|string|true|none|The `id` of the new key in `keys`.|
+
 ## WebhookSubscriberResponseSchema
 
 <a id="schemawebhooksubscriberresponseschema"></a>

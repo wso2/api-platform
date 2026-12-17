@@ -1520,6 +1520,12 @@ func TestAssertWebhookDeliveryEnvelopesRefusesMissingInput(t *testing.T) {
 	require.ErrorContains(t, s.assertWebhookDeliveryEnvelopes(ctx, "app-1", 0), "positive count")
 }
 
+// TestAccessKeyHashMatchesThePortal pins the SHA3-256 hex the portal looks a key up by; a seeded
+// key with any other hash would be refused as unknown, whatever its organization.
+func TestAccessKeyHashMatchesThePortal(t *testing.T) {
+	require.Equal(t, "c6fdd7a7f70862b36a26ccd14752268061e98103299b28fe7763bd9629926f4b", hashAccessKey(strings.Repeat("0", 64)))
+}
+
 func TestAgentDefinitions(t *testing.T) {
 	ctx := context.Background()
 	for _, empty := range []string{"", "  ", "none", "NONE"} {
