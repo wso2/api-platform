@@ -59,6 +59,7 @@ type upsertCall struct {
 type fakePlanService struct {
 	upserts          []upsertCall
 	deletes          []string
+	deprecations     []string
 	deleteOccurredAt time.Time
 	deleteErr        error
 }
@@ -70,6 +71,12 @@ func (f *fakePlanService) UpsertPlanFromWebhook(orgUUID, handle, name, descripti
 
 func (f *fakePlanService) DeletePlanFromWebhook(orgUUID, handle string, occurredAt time.Time) error {
 	f.deletes = append(f.deletes, orgUUID+"/"+handle)
+	f.deleteOccurredAt = occurredAt
+	return f.deleteErr
+}
+
+func (f *fakePlanService) DeprecatePlanFromWebhook(orgUUID, handle string, occurredAt time.Time) error {
+	f.deprecations = append(f.deprecations, orgUUID+"/"+handle)
 	f.deleteOccurredAt = occurredAt
 	return f.deleteErr
 }
@@ -321,9 +328,9 @@ func TestSubscriptionPlanCreated_RejectsMalformedPricing(t *testing.T) {
 	}
 }
 
-// subscription_plan.deprecated, and subscription_plan.deleted from a portal that predates it, both
-// deprecate the plan by handle.
-func TestSubscriptionPlanDeprecated_DeprecatesByHandle(t *testing.T) {
+// subscription_plan.deprecated deprecates the plan by handle, and subscription_plan.deleted deletes it.
+// Each carries the time the API Portal made the change.
+func TestSubscriptionPlanDeprecatedAndDeleted_ByHandle(t *testing.T) {
 	for _, eventType := range []string{EventSubscriptionPlanDeprecated, EventSubscriptionPlanDeleted} {
 		t.Run(eventType, func(t *testing.T) {
 			r, plans, cfg := newPlanTestReceiver(t)
@@ -332,10 +339,13 @@ func TestSubscriptionPlanDeprecated_DeprecatesByHandle(t *testing.T) {
 			if err != nil || rec.Code != http.StatusOK {
 				t.Fatalf("status = %d, err = %v", rec.Code, err)
 			}
-			if len(plans.deletes) != 1 || plans.deletes[0] != planTestOrgUUID+"/silver" {
-				t.Errorf("deprecations = %v", plans.deletes)
+			got, other := plans.deprecations, plans.deletes
+			if eventType == EventSubscriptionPlanDeleted {
+				got, other = plans.deletes, plans.deprecations
 			}
-			// The deprecation carries the time the API Portal made it.
+			if len(got) != 1 || got[0] != planTestOrgUUID+"/silver" || len(other) != 0 {
+				t.Errorf("deprecations = %v, deletes = %v", plans.deprecations, plans.deletes)
+			}
 			if want := time.Date(2026, 10, 11, 9, 30, 0, 0, time.UTC); !plans.deleteOccurredAt.Equal(want) {
 				t.Errorf("occurredAt = %v, want %v", plans.deleteOccurredAt, want)
 			}

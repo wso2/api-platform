@@ -148,9 +148,12 @@ Feature: Meters for usage-based plans
     And the JSON response field "code" should be "METER_IN_USE"
     And the JSON response field "message" should be "The meter is in use, so it can't be deleted."
 
-    # Deleting the plan deprecates it: it keeps its pricing for its subscribers, so the meter stays locked.
-    When I send a "DELETE" request to the control plane at "/subscription-plans/${CTX:planId}"
-    Then the response status code should be 204
+    # Deprecating the plan keeps its pricing for its subscribers, so the meter stays locked.
+    When I send a "POST" request to the control plane at "/subscription-plans/deprecate" with body:
+      """
+      {"id": "${CTX:planId}"}
+      """
+    Then the response status code should be 200
     When I send a "DELETE" request to the control plane at "/meters/${CTX:meterId}"
     Then the response status code should be 409
     And the JSON response field "code" should be "METER_IN_USE"

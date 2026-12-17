@@ -44,8 +44,18 @@ type webhookPlanRepo struct {
 	creates      int
 	updates      int
 	deprecations int
+	deletes      int
 	// holders is what GatewaysWithSubscriptionsOnPlan answers: the gateways that hold a plan.
 	holders []string
+}
+
+func (f *webhookPlanRepo) DeleteWithReferences(planUUID, handle, _ string) (bool, error) {
+	if p, ok := f.plans[handle]; !ok || p.UUID != planUUID {
+		return false, nil
+	}
+	delete(f.plans, handle)
+	f.deletes++
+	return true, nil
 }
 
 func (f *webhookPlanRepo) GatewaysWithSubscriptionsOnPlan(string, string) ([]string, error) {
@@ -209,16 +219,16 @@ func TestUpsertPlanFromWebhook_ClearsRemovedLimit(t *testing.T) {
 	}
 }
 
-// The API Portal's deletion of a plan deprecates it here: plans are never deleted, so its
-// subscriptions keep working. A repeated delivery changes nothing.
-func TestDeletePlanFromWebhook_DeprecatesThePlan(t *testing.T) {
+// The API Portal's deprecation of a plan deprecates it here, so its subscriptions keep working. A
+// repeated delivery changes nothing.
+func TestDeprecatePlanFromWebhook_DeprecatesThePlan(t *testing.T) {
 	repo := &webhookPlanRepo{plans: map[string]*model.SubscriptionPlan{
 		"gold": {UUID: "u1", Handle: "gold", Name: "Gold"},
 	}}
 	svc := NewSubscriptionPlanService(repo, nil, nil, nil, nil, nil)
 
-	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deprecations != 1 {
-		t.Fatalf("delete: err = %v, deprecations = %d", err, repo.deprecations)
+	if err := svc.DeprecatePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deprecations != 1 || repo.deletes != 0 {
+		t.Fatalf("deprecate: err = %v, deprecations = %d, deletes = %d", err, repo.deprecations, repo.deletes)
 	}
 	if repo.plans["gold"] == nil || !repo.plans["gold"].Deprecated() {
 		t.Fatalf("plan = %+v, want it kept and deprecated", repo.plans["gold"])
@@ -226,19 +236,36 @@ func TestDeletePlanFromWebhook_DeprecatesThePlan(t *testing.T) {
 	if got := repo.plans["gold"].SourceChangedAt; got == nil || !got.Equal(planEventT0) {
 		t.Errorf("sourceChangedAt = %v, want the portal's time %v", got, planEventT0)
 	}
-	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deprecations != 1 {
-		t.Fatalf("a repeated delete must succeed and change nothing, got %v, deprecations = %d", err, repo.deprecations)
+	if err := svc.DeprecatePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deprecations != 1 {
+		t.Fatalf("a repeated deprecation must succeed and change nothing, got %v, deprecations = %d", err, repo.deprecations)
 	}
 }
 
-// The API Portal's deletion of a plan deprecates it here whatever offers or uses it.
-func TestDeletePlanFromWebhook_FollowsThePortalEvenWhenThePlanIsUsed(t *testing.T) {
+// The API Portal's deletion of a plan nothing uses here deletes it here too; a repeated delivery, of a
+// plan now gone, succeeds.
+func TestDeletePlanFromWebhook_DeletesAnUnusedPlan(t *testing.T) {
+	repo := &webhookPlanRepo{plans: map[string]*model.SubscriptionPlan{
+		"gold": {UUID: "u1", Handle: "gold", Name: "Gold"},
+	}}
+	svc := NewSubscriptionPlanService(repo, nil, nil, nil, nil, nil)
+
+	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deletes != 1 || repo.plans["gold"] != nil {
+		t.Fatalf("delete: err = %v, deletes = %d, plan = %+v", err, repo.deletes, repo.plans["gold"])
+	}
+	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deletes != 1 {
+		t.Fatalf("a repeated delete must succeed and change nothing, got %v, deletes = %d", err, repo.deletes)
+	}
+}
+
+// The API Portal's deletion of a plan deletes it here too, whatever uses it here: a deletion is a
+// deletion (a plan to keep for its subscribers is deprecated instead, with its own event).
+func TestDeletePlanFromWebhook_DeletesEvenWhenUsedHere(t *testing.T) {
 	repo := &webhookPlanRepo{plans: map[string]*model.SubscriptionPlan{"gold": {UUID: "u1", Handle: "gold", Name: "Gold"}},
 		usage: model.SubscriptionPlanUsage{RESTAPIs: 1, Subscriptions: 3}}
 	svc := NewSubscriptionPlanService(repo, nil, nil, nil, nil, nil)
 
-	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deprecations != 1 {
-		t.Fatalf("delete: err = %v, deprecations = %d", err, repo.deprecations)
+	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deletes != 1 || repo.deprecations != 0 {
+		t.Fatalf("delete: err = %v, deprecations = %d, deletes = %d", err, repo.deprecations, repo.deletes)
 	}
 }
 
@@ -250,8 +277,8 @@ func TestDeletePlanFromWebhook_LeavesAPlanCreatedAfterTheDeletion(t *testing.T) 
 	}}
 	svc := NewSubscriptionPlanService(repo, nil, nil, nil, nil, nil)
 
-	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deprecations != 0 {
-		t.Fatalf("late deletion: err = %v, deprecations = %d; want the newer plan kept", err, repo.deprecations)
+	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deletes != 0 {
+		t.Fatalf("late deletion: err = %v, deletes = %d; want the newer plan kept", err, repo.deletes)
 	}
 	if got := repo.plans["gold"]; got == nil || got.Name != "Gold" {
 		t.Fatalf("plan = %+v, want the newer plan unchanged", got)
@@ -259,8 +286,8 @@ func TestDeletePlanFromWebhook_LeavesAPlanCreatedAfterTheDeletion(t *testing.T) 
 
 	// A plan created before the deletion is the one deleted.
 	repo.plans["gold"].CreatedAt = planEventT0.Add(-time.Minute)
-	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deprecations != 1 {
-		t.Fatalf("deletion: err = %v, deprecations = %d", err, repo.deprecations)
+	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deletes != 1 {
+		t.Fatalf("deletion: err = %v, deletes = %d", err, repo.deletes)
 	}
 }
 
@@ -277,8 +304,8 @@ func TestDeletePlanFromWebhook_DeletesACopyCreatedFromAnEarlierEvent(t *testing.
 	if got := repo.plans["gold"]; got == nil || !got.CreatedAt.Equal(planEventT0) {
 		t.Fatalf("plan = %+v, want it dated at the created event's time", got)
 	}
-	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0.Add(time.Second)); err != nil || repo.deprecations != 1 {
-		t.Fatalf("deleted event: err = %v, deprecations = %d; want the copy deleted", err, repo.deprecations)
+	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0.Add(time.Second)); err != nil || repo.deletes != 1 {
+		t.Fatalf("deleted event: err = %v, deletes = %d; want the copy deleted", err, repo.deletes)
 	}
 }
 
@@ -500,11 +527,11 @@ func TestUpsertPlanFromWebhook_OriginOrderAndDeprecation(t *testing.T) {
 		t.Fatalf("gold = %q at %v, want the newer change kept", got.Name, got.SourceChangedAt)
 	}
 
-	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0.Add(30*time.Second)); err != nil || repo.deprecations != 0 {
-		t.Fatalf("an out-of-date deletion: err = %v, deprecations = %d, want nothing changed", err, repo.deprecations)
+	if err := svc.DeprecatePlanFromWebhook("org-1", "gold", planEventT0.Add(30*time.Second)); err != nil || repo.deprecations != 0 {
+		t.Fatalf("an out-of-date deprecation: err = %v, deprecations = %d, want nothing changed", err, repo.deprecations)
 	}
-	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0.Add(2*time.Minute)); err != nil || repo.deprecations != 1 {
-		t.Fatalf("deletion: err = %v, deprecations = %d", err, repo.deprecations)
+	if err := svc.DeprecatePlanFromWebhook("org-1", "gold", planEventT0.Add(2*time.Minute)); err != nil || repo.deprecations != 1 {
+		t.Fatalf("deprecation: err = %v, deprecations = %d", err, repo.deprecations)
 	}
 	if _, err := svc.UpsertPlanFromWebhook("org-1", "gold", "Gold Again", "", nil, nil, nil, planEventT0.Add(3*time.Minute)); err != nil {
 		t.Fatalf("change to a deprecated plan: %v", err)

@@ -300,11 +300,37 @@ func TestPlanEvents_PlanChangesSendNothing(t *testing.T) {
 	if _, err := svc.UpdatePlan("gold", "org-1", "", &model.SubscriptionPlanUpdate{RequestLimit: requestLimit(5, "DAY")}); err != nil {
 		t.Fatalf("UpdatePlan: %v", err)
 	}
-	if err := svc.DeletePlan("gold", "org-1", ""); err != nil {
-		t.Fatalf("DeletePlan: %v", err)
+	if _, err := svc.DeprecatePlan("gold", "org-1", ""); err != nil {
+		t.Fatalf("DeprecatePlan: %v", err)
 	}
 	if len(hub.events) != 0 {
 		t.Fatalf("plan changes sent %+v, want nothing", hub.events)
+	}
+}
+
+// Deleting a plan nothing uses deletes it and tells every gateway of the organization; a plan in use
+// is refused (409 SUBSCRIPTION_PLAN_IN_USE) and kept.
+func TestDeletePlan_DeletesOnlyAnUnusedPlanAndTellsTheGateways(t *testing.T) {
+	hub := &planEventHub{}
+	repo := &webhookPlanRepo{plans: map[string]*model.SubscriptionPlan{}}
+	svc := NewSubscriptionPlanService(repo, &stubOrgGatewaysRepo{gateways: []*model.Gateway{{ID: "gw-1"}, {ID: "gw-2"}}}, nil,
+		NewGatewayEventsService(hub, nil, slog.Default()), nil, nil)
+	if _, err := svc.CreatePlan("org-1", "", &model.SubscriptionPlan{Handle: "gold", Name: "Gold"}, nil); err != nil {
+		t.Fatalf("CreatePlan: %v", err)
+	}
+
+	repo.usage = model.SubscriptionPlanUsage{Drafts: 1}
+	err := svc.DeletePlan("gold", "org-1", "")
+	if !apperror.SubscriptionPlanInUse.Is(err) || repo.plans["gold"] == nil || len(hub.events) != 0 {
+		t.Fatalf("in use: err = %v, plan = %+v, events = %+v", err, repo.plans["gold"], hub.events)
+	}
+
+	repo.usage = model.SubscriptionPlanUsage{}
+	if err := svc.DeletePlan("gold", "org-1", ""); err != nil || repo.plans["gold"] != nil {
+		t.Fatalf("unused: err = %v, plan = %+v", err, repo.plans["gold"])
+	}
+	if len(hub.events) != 2 {
+		t.Fatalf("events = %+v, want subscriptionPlan.deleted to both gateways", hub.events)
 	}
 }
 
