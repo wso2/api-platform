@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package handler
@@ -209,23 +210,19 @@ func (h *SubscriptionHandler) ListSubscriptions(w http.ResponseWriter, r *http.R
 		billingMap = nil
 	}
 	items := make([]map[string]any, 0, len(list))
-	disclosed, withheld := 0, 0
 	for _, sub := range list {
 		item := h.toSubscriptionResponseWithMaps(sub, orgId, artifactMetaMap, planNameMap, createdByMap)
 		if b := billingMap[sub.UUID]; b != nil {
 			item["billing"] = billingResponse(b)
 		}
-		if addOwnerSubscriptionToken(item, r, sub) {
-			disclosed++
-		} else if sub.SubscriptionToken != "" {
-			withheld++
-		}
 		items = append(items, item)
 	}
-	// A list is summarised in one log line rather than one audit row per subscription: a
-	// publisher listing an API's subscribers withholds a token on nearly every item, which
-	// would bury the audit table in rows that carry no signal. The single-subscription read
-	// below is the one that is recorded.
+	disclosed, withheld := addOwnerSubscriptionTokens(items, r, list, func(subUUID string) {
+		h.subscriptionService.RecordTokenRead(subUUID, orgId, h.auditActor(r))
+	})
+	// Each disclosed token is recorded. Withheld tokens are summarised in one log line rather
+	// than one audit row each: a publisher listing an API's subscribers withholds a token on
+	// nearly every item, which would bury the audit table in rows that carry no signal.
 	if disclosed > 0 || withheld > 0 {
 		h.slogger.Info("Served subscription tokens on a list",
 			"organizationId", orgId, "performedBy", h.auditActor(r),
@@ -384,6 +381,21 @@ func callerOwnsSubscription(r *http.Request, sub *model.Subscription) bool {
 	}
 	identity, ok := middleware.GetActorIdentityFromRequest(r)
 	return ok && identity != "" && identity == sub.SubscriberID
+}
+
+// addOwnerSubscriptionTokens adds each owned token to its list item and calls recordRead
+// for every token disclosed. items[i] is the response for list[i].
+func addOwnerSubscriptionTokens(items []map[string]any, r *http.Request, list []*model.Subscription,
+	recordRead func(subUUID string)) (disclosed, withheld int) {
+	for i, sub := range list {
+		if addOwnerSubscriptionToken(items[i], r, sub) {
+			disclosed++
+			recordRead(sub.UUID)
+		} else if sub.SubscriptionToken != "" {
+			withheld++
+		}
+	}
+	return disclosed, withheld
 }
 
 // addOwnerSubscriptionToken adds the subscription's token to resp when the caller owns the

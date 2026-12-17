@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -1259,5 +1260,42 @@ func TestArtifactImport_DifferentGatewaySameRevisionRecordsOwnDeployment(t *test
 	}
 	if got := countDeployments(t, d, cpID, gw2); got != 1 {
 		t.Errorf("gw2 deployments = %d, want 1", got)
+	}
+}
+
+func TestArtifactImport_RecordsCreateAuditOnlyForNewArtifacts(t *testing.T) {
+	d := setupImportTest(t)
+	audit := &mockAPIPortalAuditRepository{}
+	d.svc.SetAuditRepository(audit)
+
+	req := withDeployedAt(restImportRequest("11111111-1111-1111-1111-111111111111", "weather-api", "Weather API"), baseDeployedAt)
+	resp, err := d.svc.Import(importTestOrgID, importTestGatewayID, req)
+	if err != nil {
+		t.Fatalf("first Import() error = %v", err)
+	}
+	// A later push of the same artifact updates it and records no CREATE.
+	if _, err := d.svc.Import(importTestOrgID, importTestGatewayID, withDeployedAt(req, newerDeployedAt)); err != nil {
+		t.Fatalf("second Import() error = %v", err)
+	}
+
+	want := auditRecord{"CREATE", resp.ID, "rest_api", importTestOrgID, ""}
+	if len(audit.records) != 1 || audit.records[0] != want {
+		t.Fatalf("audit records = %+v, want [%+v]", audit.records, want)
+	}
+}
+
+func TestArtifactImport_RecordsCreateWhenTheDeploymentWriteFails(t *testing.T) {
+	d := setupImportTest(t)
+	audit := &mockAPIPortalAuditRepository{}
+	d.svc.SetAuditRepository(audit)
+	// An invalid limit makes the deployment write fail after the artifact is stored.
+	d.svc.cfg.Deployments.MaxPerAPIGateway = 0
+
+	req := withDeployedAt(restImportRequest("11111111-1111-1111-1111-111111111111", "weather-api", "Weather API"), baseDeployedAt)
+	if _, err := d.svc.Import(importTestOrgID, importTestGatewayID, req); err == nil {
+		t.Fatal("expected the deployment write to fail")
+	}
+	if len(audit.records) != 1 || audit.records[0].action != "CREATE" || audit.records[0].resourceUUID == "" {
+		t.Fatalf("audit records = %+v, want one CREATE with the artifact id", audit.records)
 	}
 }

@@ -573,7 +573,51 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 		}
 	}
 
+	if t.routerConfig.PolicyEngine.EnableEmptyChainBypass && !rdc.RouteNeedsPolicyEngine(routeKey, rdcRoute) {
+		if err := disablePolicyEngineFilters(r); err != nil {
+			// Fail closed: keep the policy engine in the path rather than drop the route.
+			t.logger.Warn("Failed to build per-route filter overrides; keeping the policy engine on the route",
+				"route", routeKey, "error", err)
+		} else if cluster, ok := rdcRoute.Upstream.PinnedCluster(); ok {
+			// The engine would have set the cluster header to this default on every request;
+			// with the engine skipped, name the cluster on the route instead. The header is
+			// still stripped, so a client cannot steer the request through it.
+			r.GetRoute().ClusterSpecifier = &route.RouteAction_Cluster{Cluster: cluster}
+		}
+	}
+
 	return r
+}
+
+// disablePolicyEngineFilters turns off, for one route, the ext_proc call to the policy
+// engine and the Lua filter. The Lua script only applies the path, host and method
+// rewrites the engine leaves in ext_proc dynamic metadata, so without the engine it has
+// nothing to do. Both overrides are built before either is set, so a route never ends up
+// with Lua off and the engine still on.
+func disablePolicyEngineFilters(r *route.Route) error {
+	extProcOff, err := disabledFilterConfig()
+	if err != nil {
+		return fmt.Errorf("ext_proc per-route override: %w", err)
+	}
+	luaOff, err := disabledFilterConfig()
+	if err != nil {
+		return fmt.Errorf("lua per-route override: %w", err)
+	}
+	if r.TypedPerFilterConfig == nil {
+		r.TypedPerFilterConfig = map[string]*anypb.Any{}
+	}
+	r.TypedPerFilterConfig[constants.ExtProcFilterName] = extProcOff
+	r.TypedPerFilterConfig[constants.LuaFilterName] = luaOff
+	return nil
+}
+
+// disabledFilterConfig returns the per-route config that turns an HTTP filter off for one
+// route. Envoy then never creates the filter for that route's requests. A filter's own
+// override, such as ExtProcPerRoute or LuaPerRoute with disabled set, has the same effect
+// on the request but leaves Envoy to create the filter for every request first, only for
+// it to step aside, and that costs CPU on every request.
+func disabledFilterConfig() (*anypb.Any, error) {
+	return anypb.New(&route.FilterConfig{Disabled: true})
 }
 
 // buildMatchHeaders builds the Envoy header matchers for a route: the mandatory :method matcher
@@ -1617,9 +1661,9 @@ func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.Virtual
 	// Build HTTP filters chain
 	httpFilters := make([]*hcm.HttpFilter, 0)
 
-	// RBAC runs first, with no rules: only routes that enable it per route (the
-	// gateway health routes) are restricted, and a request it refuses never
-	// reaches the policy engine.
+	// RBAC comes first, with no rules and disabled by default: it runs only on routes
+	// that enable it per route (the gateway health routes), and a request it refuses
+	// there never reaches the policy engine.
 	rbacFilter, err := createRBACFilter()
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create rbac filter: %w", err)
@@ -3898,15 +3942,16 @@ func (t *Translator) createLuaFilter() (*hcm.HttpFilter, error) {
 	}
 
 	return &hcm.HttpFilter{
-		Name: "envoy.filters.http.lua",
+		Name: constants.LuaFilterName,
 		ConfigType: &hcm.HttpFilter_TypedConfig{
 			TypedConfig: luaAny,
 		},
 	}, nil
 }
 
-// createRBACFilter returns the RBAC HTTP filter with no rules. It enforces nothing on its
-// own; a route that needs access control enables it with per-route config.
+// createRBACFilter returns the RBAC HTTP filter with no rules, disabled by default. With no
+// rules it would enforce nothing, so Envoy creates it only on routes that enable it with
+// per-route RBAC config (the gateway health routes); every other request skips it.
 func createRBACFilter() (*hcm.HttpFilter, error) {
 	rbacAny, err := anypb.New(&rbacv3.RBAC{})
 	if err != nil {
@@ -3915,6 +3960,7 @@ func createRBACFilter() (*hcm.HttpFilter, error) {
 	return &hcm.HttpFilter{
 		Name:       constants.RBACFilterName,
 		ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: rbacAny},
+		Disabled:   true,
 	}, nil
 }
 

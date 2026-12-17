@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -60,7 +61,7 @@ type GraphQLAPIDeploymentService struct {
 	builds               *BuildService
 	cfg                  *config.Server
 	slogger              *slog.Logger
-	auditService         *AuditService
+	auditService         repository.AuditRepository
 }
 
 // NewGraphQLAPIDeploymentService creates a new GraphQL API deployment service.
@@ -78,15 +79,20 @@ func NewGraphQLAPIDeploymentService(
 	slogger *slog.Logger,
 	auditService *AuditService,
 ) *GraphQLAPIDeploymentService {
+	// A nil *AuditService must stay a nil interface for the nil checks.
+	var buildAudit repository.AuditRepository
+	if auditService != nil {
+		buildAudit = auditService
+	}
 	return &GraphQLAPIDeploymentService{
-		auditService:         auditService,
+		auditService:         buildAudit,
 		graphqlRepo:          graphqlRepo,
 		deploymentRepo:       deploymentRepo,
 		gatewayRepo:          gatewayRepo,
 		orgRepo:              orgRepo,
 		apiKeyRepo:           apiKeyRepo,
 		gatewayEventsService: gatewayEventsService,
-		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, cfg, slogger),
+		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, buildAudit, cfg, slogger),
 		cfg:                  cfg,
 		slogger:              slogger,
 	}
@@ -217,12 +223,12 @@ func (s *GraphQLAPIDeploymentService) GetBuildsByHandle(apiHandle, orgUUID strin
 }
 
 // DeleteBuildByHandle removes one of a GraphQL API's builds.
-func (s *GraphQLAPIDeploymentService) DeleteBuildByHandle(apiHandle, buildID, orgUUID string) error {
+func (s *GraphQLAPIDeploymentService) DeleteBuildByHandle(apiHandle, buildID, orgUUID, actor string) error {
 	apiUUID, err := s.getGraphQLAPIUUIDByHandle(apiHandle, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.builds.Delete(apiUUID, buildID, orgUUID, constants.GraphQLApi)
+	return s.builds.Delete(apiUUID, buildID, orgUUID, constants.GraphQLApi, actor)
 }
 
 // DeployGraphQLAPI creates a new immutable deployment artifact and deploys it to a
@@ -573,13 +579,18 @@ func (s *GraphQLAPIDeploymentService) UndeployGraphQLAPIDeployment(apiID, deploy
 
 // DeleteGraphQLAPIDeployment permanently deletes an undeployed deployment
 // artifact. Mirrors LLMProviderDeploymentService.DeleteLLMProviderDeployment.
-func (s *GraphQLAPIDeploymentService) DeleteGraphQLAPIDeployment(apiID, deploymentID, orgUUID string) error {
+func (s *GraphQLAPIDeploymentService) DeleteGraphQLAPIDeployment(apiID, deploymentID, orgUUID, actor string) error {
 	apiModel, err := s.graphqlRepo.GetByHandle(apiID, orgUUID)
 	if err != nil {
 		return err
 	}
 	if apiModel == nil {
 		return apperror.GraphQLAPINotFound.New()
+	}
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureOriginMutable(apiModel.Origin); err != nil {
+		return err
 	}
 
 	deployment, err := s.deploymentRepo.GetWithState(deploymentID, apiModel.ID, orgUUID)
@@ -597,6 +608,9 @@ func (s *GraphQLAPIDeploymentService) DeleteGraphQLAPIDeployment(apiID, deployme
 		return fmt.Errorf("failed to delete deployment: %w", err)
 	}
 
+	if s.auditService != nil {
+		_ = s.auditService.Record("DELETE", deploymentID, "deployment", orgUUID, actor)
+	}
 	return nil
 }
 

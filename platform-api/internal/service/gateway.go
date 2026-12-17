@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -652,7 +653,7 @@ func (s *GatewayService) GetCustomPolicyByUUID(orgID, policyUUID, version string
 }
 
 // DeleteCustomPolicyByUUID deletes a custom policy by UUID, verifying org ownership, version, and no active usages.
-func (s *GatewayService) DeleteCustomPolicyByUUID(orgID, policyUUID, version string) error {
+func (s *GatewayService) DeleteCustomPolicyByUUID(orgID, policyUUID, version, deletedBy string) error {
 	policy, err := s.customPolicyRepo.GetCustomPolicyByUUID(orgID, policyUUID)
 	if err != nil {
 		return fmt.Errorf("failed to retrieve custom policy (org_id=%s, policy_uuid=%s): %w", orgID, policyUUID, err)
@@ -673,7 +674,7 @@ func (s *GatewayService) DeleteCustomPolicyByUUID(orgID, policyUUID, version str
 		return err
 	}
 	if s.auditRepo != nil {
-		_ = s.auditRepo.Record("DELETE", policyUUID, "custom_policy", orgID, "")
+		_ = s.auditRepo.Record("DELETE", policyUUID, "custom_policy", orgID, deletedBy)
 	}
 	return nil
 }

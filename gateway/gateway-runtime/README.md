@@ -122,8 +122,8 @@ Configuration is via environment variables. The `docker-entrypoint.sh` script ap
 | `ROUTER_XDS_PORT` | `18000` | xDS port on the Gateway Controller for the Router |
 | `POLICY_ENGINE_XDS_PORT` | `18001` | xDS port on the Gateway Controller for the Policy Engine |
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
-| `ROUTER_CONCURRENCY` | `0` (auto) | Envoy worker threads (0 = one per CPU core) |
-| `GOMAXPROCS` | `2` | Max Go CPU cores for the Policy Engine |
+| `ROUTER_CONCURRENCY` | `0` (auto) | Envoy worker threads. Unset or `0` means one per available CPU (the cgroup CPU limit when one is set) |
+| `GOMAXPROCS` | half the available CPUs, minimum 2 | Max Go CPU cores for the Policy Engine |
 | `PYTHON_POLICY_WORKERS` | `4` | Python Executor gRPC worker pool size |
 | `PYTHON_POLICY_MAX_CONCURRENT` | `100` | Max concurrent Python policy executions |
 | `PYTHON_POLICY_TIMEOUT` | `30` | Python policy execution timeout (seconds) |

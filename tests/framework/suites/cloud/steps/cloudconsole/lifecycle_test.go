@@ -12524,6 +12524,74 @@ func TestWebhookReceiverStepsWaitForTheScenariosEventAndItsSignature(t *testing.
 	require.ErrorContains(t, steps.assertWebhookSigned(ctx, "apikey.generated", "key-1", ""), "against a secret")
 }
 
+func TestAssertNoWebhookEventWatchesOnlyTheQuietWindow(t *testing.T) {
+	delivered := []webhookDelivery{{Body: json.RawMessage(`{"event_type":"apikey.regenerated","data":{"handle":"key-1"}}`)}}
+	var mu sync.Mutex
+	requests := 0
+	// answer returns the mock's reply to its n-th read, counted from 1.
+	var answer func(n int) (int, []webhookDelivery)
+	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		status, deliveries := answer(requests)
+		mu.Unlock()
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		writeJSON(w, status, deliveries)
+	}))
+	defer mock.Close()
+	t.Setenv(webhookReceiverEnv, mock.URL)
+	webhookPollInterval = 10 * time.Millisecond
+	webhookQuietWindow = 500 * time.Millisecond
+	t.Cleanup(func() {
+		webhookPollInterval = 2 * time.Second
+		webhookQuietWindow = 20 * time.Second
+	})
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	require.NoError(t, steps.useWebhookReceiver(ctx))
+	watch := func(reply func(n int) (int, []webhookDelivery)) error {
+		mu.Lock()
+		requests, answer = 0, reply
+		mu.Unlock()
+		return steps.assertNoWebhookEvent(ctx, "apikey.regenerated", "key-1")
+	}
+
+	start := time.Now()
+	require.NoError(t, watch(func(int) (int, []webhookDelivery) { return http.StatusOK, nil }), "an empty receiver passes")
+	elapsed := time.Since(start)
+	require.GreaterOrEqual(t, elapsed, webhookQuietWindow, "the whole window is watched")
+	require.Less(t, elapsed, 5*time.Second, "the window is not raised to the retry ceiling")
+
+	require.ErrorContains(t, watch(func(n int) (int, []webhookDelivery) {
+		if n == 1 {
+			return http.StatusOK, nil
+		}
+		return http.StatusOK, delivered
+	}), "was delivered", "a delivery seen on a later read fails")
+
+	require.ErrorContains(t, watch(func(int) (int, []webhookDelivery) { return http.StatusBadGateway, nil }),
+		"could not be checked", "an unreadable mock never passes")
+
+	require.ErrorContains(t, watch(func(n int) (int, []webhookDelivery) {
+		if n == 1 {
+			return http.StatusOK, nil
+		}
+		return http.StatusBadGateway, nil
+	}), "last read failed", "a window whose end was not observed fails")
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	mu.Lock()
+	requests, answer = 0, func(int) (int, []webhookDelivery) { return http.StatusOK, nil }
+	mu.Unlock()
+	require.ErrorIs(t, steps.assertNoWebhookEvent(cancelled, "apikey.regenerated", "key-1"), context.Canceled,
+		"a cancelled watch never passes")
+}
+
 func TestStoreResponseValueKeepsAHeaderOrAField(t *testing.T) {
 	steps, ctx, _, _ := cloudSteps(t, nil)
 	headers := http.Header{}
