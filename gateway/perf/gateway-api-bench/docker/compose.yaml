@@ -1,0 +1,72 @@
+# The WSO2 API Platform Gateway, its backend and the load generator on one Docker host,
+# without Kubernetes. docker/up.sh fills in every variable and starts it; run it through
+# that script rather than with `docker compose up` directly.
+#
+# Each container gets its own CPU set (cpuset) and a CPU limit of the same size (cpus),
+# the same placement the Kubernetes approach gets from the kubelet's static CPU manager.
+# The gateway-runtime sizes its Envoy workers and the policy engine's GOMAXPROCS from its
+# CPU limit, so RUNTIME_CPUS is the gateway size under test.
+
+name: gwbench
+
+services:
+  gateway-controller:
+    image: ${WSO2_GW_CONTROLLER_IMAGE}
+    command: ["-config", "/etc/gateway-controller/config.toml"]
+    cpuset: "${CONTROLLER_CPUSET}"
+    cpus: ${CONTROLLER_CPUS}
+    mem_limit: 2g
+    env_file:
+      - path: .state/api-platform.env
+        required: true
+        format: raw
+    ports:
+      - "127.0.0.1:${CONTROLLER_PORT:-9090}:9090" # REST API, used by docker/up.sh to deploy the two APIs
+    volumes:
+      - controller-data:/app/data
+      - ./.state/config.toml:/etc/gateway-controller/config.toml:ro
+      - ./.state/listener-certs:/app/listener-certs:ro
+      - ./.state/aesgcm-keys/default-aesgcm256-v1.bin:/app/data/aesgcm-keys/default-aesgcm256-v1.bin:ro
+
+  gateway-runtime:
+    image: ${WSO2_GW_RUNTIME_IMAGE}
+    command: ["--pol.config", "/etc/policy-engine/config.toml"]
+    cpuset: "${RUNTIME_CPUSET}"
+    cpus: ${RUNTIME_CPUS}
+    mem_limit: ${RUNTIME_MEMORY:-4g}
+    env_file:
+      - path: .state/api-platform.env
+        required: true
+        format: raw
+    ports:
+      - "127.0.0.1:${GATEWAY_HTTP_PORT:-8080}:8080" # HTTP ingress, for a manual check; the test calls it inside the network
+    volumes:
+      - ./.state/config.toml:/etc/policy-engine/config.toml:ro
+    depends_on:
+      - gateway-controller
+
+  backend:
+    image: ${BACKEND_IMAGE:-howardjohn/hyper-server}
+    cpuset: "${BACKEND_CPUSET}"
+    cpus: ${BACKEND_CPUS}
+    mem_limit: 1g
+
+  fortio:
+    image: ${FORTIO_IMAGE:-fortio/fortio:1.77.0}
+    command: ["server", "-http-port", "8080"]
+    cpuset: "${LOADGEN_CPUSET}"
+    cpus: ${LOADGEN_CPUS}
+    mem_limit: 4g
+
+  # Reads each container's cumulative CPU (cpu.stat in its cgroup) for the results, the
+  # same measurement the Kubernetes approach reads from the pod cgroups.
+  cgroup-reader:
+    image: ${READER_IMAGE:-busybox:1.37}
+    command: ["sleep", "infinity"]
+    cgroup: host
+    cpuset: "${CONTROLLER_CPUSET}"
+    volumes:
+      - /sys/fs/cgroup:/host/cgroup:ro
+
+volumes:
+  controller-data:

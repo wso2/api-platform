@@ -19,12 +19,15 @@ package devportal
 
 import (
 	"archive/zip"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	internaldevportal "github.com/wso2/api-platform/cli/internal/devportal"
+	"github.com/wso2/api-platform/cli/test/testutil"
 )
 
 func TestResolveApplyTarget(t *testing.T) {
@@ -32,11 +35,12 @@ func TestResolveApplyTarget(t *testing.T) {
 		kind           string
 		wantField      string
 		wantSupportsUp bool
+		wantUpsert     bool
 		wantEndpoint   string
 	}{
-		{kindSubscriptionPolicy, "subscriptionPolicy", false, internaldevportal.ResourcePath("subscription-plans")},
-		{kindSubscriptionPolicyList, "subscriptionPolicy", false, internaldevportal.ResourcePath("subscription-plans")},
-		{kindRestAPI, "artifact", true, internaldevportal.ResourcePath("apis")},
+		{kindSubscriptionPlan, "subscriptionPlan", false, true, internaldevportal.ResourcePath("subscription-plans")},
+		{kindSubscriptionPlanList, "subscriptionPlan", false, true, internaldevportal.ResourcePath("subscription-plans")},
+		{kindRestAPI, "artifact", true, false, internaldevportal.ResourcePath("apis")},
 	}
 	for _, tc := range cases {
 		target, err := resolveApplyTarget(tc.kind)
@@ -48,6 +52,9 @@ func TestResolveApplyTarget(t *testing.T) {
 		}
 		if target.supportsUpdate != tc.wantSupportsUp {
 			t.Errorf("%s: supportsUpdate = %v, want %v", tc.kind, target.supportsUpdate, tc.wantSupportsUp)
+		}
+		if target.upsert != tc.wantUpsert {
+			t.Errorf("%s: upsert = %v, want %v", tc.kind, target.upsert, tc.wantUpsert)
 		}
 		if target.collection != tc.wantEndpoint {
 			t.Errorf("%s: collection = %q, want %q", tc.kind, target.collection, tc.wantEndpoint)
@@ -69,8 +76,8 @@ func TestDetectApplyResource_YAMLCRKinds(t *testing.T) {
 		wantKind   string
 		wantHandle string
 	}{
-		{"plan.yaml", "kind: SubscriptionPolicy\nmetadata:\n  name: Gold\n", kindSubscriptionPolicy, "Gold"},
-		{"plans.yaml", "kind: SubscriptionPolicyList\nitems:\n  - metadata:\n      name: Gold\n", kindSubscriptionPolicyList, ""},
+		{"plan.yaml", "kind: SubscriptionPlan\nmetadata:\n  name: Gold\n", kindSubscriptionPlan, "Gold"},
+		{"plans.yaml", "kind: SubscriptionPlanList\nitems:\n  - metadata:\n      name: Gold\n", kindSubscriptionPlanList, ""},
 	}
 	for _, tc := range cases {
 		path := filepath.Join(dir, tc.name)
@@ -115,8 +122,10 @@ func TestDetectApplyResource_YAMLValidation(t *testing.T) {
 		wantErr string
 	}{
 		{"no-kind.yaml", "metadata:\n  name: x\n", "'kind' field is required"},
-		{"no-name.yaml", "kind: SubscriptionPolicy\nspec:\n  displayName: Gold\n", "metadata.name is required"},
-		{"empty-list.yaml", "kind: SubscriptionPolicyList\nitems: []\n", "at least one entry"},
+		{"no-name.yaml", "kind: SubscriptionPlan\nspec:\n  displayName: Gold\n", "metadata.name is required"},
+		{"empty-list.yaml", "kind: SubscriptionPlanList\nitems: []\n", "at least one entry"},
+		{"legacy.yaml", "kind: SubscriptionPolicy\nmetadata:\n  name: Gold\n", "rename it to SubscriptionPlan"},
+		{"legacy-list.yaml", "kind: SubscriptionPolicyList\nitems:\n  - metadata:\n      name: Gold\n", "rename it to SubscriptionPlanList"},
 	}
 	for _, tc := range cases {
 		path := filepath.Join(dir, tc.name)
@@ -131,7 +140,7 @@ func TestDetectApplyResource_YAMLValidation(t *testing.T) {
 }
 
 func TestDetectApplyResource_ZipArtifact(t *testing.T) {
-	// A REST API artifact whose devportal.yaml declares kind: RestApi resolves to
+	// A REST API artifact whose metadata.yaml declares kind: RestApi resolves to
 	// the RestApi kind and its handle (metadata.name), both read from the zip.
 	zipPath := writeArtifactZip(t, "kind: RestApi\nmetadata:\n  name: foo-1.0.0\n")
 	kind, handle, err := detectApplyResource(zipPath)
@@ -171,7 +180,7 @@ func TestDetectApplyResource_ZipMissingManifest(t *testing.T) {
 	}
 }
 
-// writeArtifactZip creates a zip in a temp dir containing a devportal.yaml with
+// writeArtifactZip creates a zip in a temp dir containing a metadata.yaml with
 // the given content, mirroring what `ap devportal build` produces.
 func writeArtifactZip(t *testing.T, manifest string) string {
 	t.Helper()
@@ -194,4 +203,79 @@ func writeArtifactZip(t *testing.T, manifest string) string {
 		t.Fatalf("close zip: %v", err)
 	}
 	return zipPath
+}
+
+func TestFindArtifactMetadataFile(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []string
+		want    string
+	}{
+		{"metadata.yaml", []string{"definition.yaml", "metadata.yaml"}, "metadata.yaml"},
+		{"api.yaml", []string{"api.yaml", "definition.yaml"}, "api.yaml"},
+		{"wrapped", []string{"pkg/metadata.yaml", "pkg/definition.yaml"}, "pkg/metadata.yaml"},
+		{"top level wins", []string{"pkg/metadata.yaml", "metadata.yaml"}, "metadata.yaml"},
+		{"not under docs or web", []string{"docs/metadata.yaml", "web/api.yaml"}, ""},
+		{"old manifest name", []string{"devportal.yaml"}, ""},
+	}
+	for _, tc := range cases {
+		files := make([]*zip.File, 0, len(tc.entries))
+		for _, entry := range tc.entries {
+			files = append(files, &zip.File{FileHeader: zip.FileHeader{Name: entry}})
+		}
+		got := ""
+		if file := findArtifactMetadataFile(files); file != nil {
+			got = file.Name
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestApplyResource_SubscriptionPlanPutsYAMLPart(t *testing.T) {
+	planYAML := "kind: SubscriptionPlan\nmetadata:\n  name: Gold\nspec:\n  displayName: Gold\n"
+	planPath := filepath.Join(t.TempDir(), "plan.yaml")
+	if err := os.WriteFile(planPath, []byte(planYAML), 0644); err != nil {
+		t.Fatalf("write plan: %v", err)
+	}
+
+	for _, tc := range []struct {
+		status     int
+		wantAction string
+	}{
+		{http.StatusCreated, "applied"},
+		{http.StatusOK, "updated"},
+	} {
+		server := testutil.NewDevPortalServer(t, func(w http.ResponseWriter, req *http.Request) {
+			if req.Method != http.MethodPut || req.URL.Path != "/api/v0.9/subscription-plans" {
+				t.Fatalf("unexpected request %s %s", req.Method, req.URL.Path)
+			}
+			file, header, err := req.FormFile("subscriptionPlan")
+			if err != nil {
+				t.Fatalf("expected subscriptionPlan part: %v", err)
+			}
+			defer file.Close()
+			body, _ := io.ReadAll(file)
+			if header.Filename != "plan.yaml" || string(body) != planYAML {
+				t.Fatalf("unexpected part %q: %q", header.Filename, body)
+			}
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(`{"id":"Gold"}`))
+		})
+		target, err := resolveApplyTarget(kindSubscriptionPlan)
+		if err != nil {
+			t.Fatalf("resolve target: %v", err)
+		}
+		client := internaldevportal.NewClient(baseDevPortalConfig(server.URL).Platforms["default"].DevPortals["portal"])
+		resp, action, err := applyResource(client, target, target.collection, "Gold", planPath, kindSubscriptionPlan)
+		if err != nil {
+			t.Fatalf("apply: %v", err)
+		}
+		_ = resp.Body.Close()
+		if action != tc.wantAction {
+			t.Fatalf("status %d: action = %q, want %q", tc.status, action, tc.wantAction)
+		}
+		server.Close()
+	}
 }

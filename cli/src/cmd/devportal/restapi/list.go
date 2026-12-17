@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -54,13 +55,24 @@ var (
 
 const defaultView = "default"
 
+// listPageSize is the largest page the API Portal returns.
+const listPageSize = 100
+
 type apiListRow struct {
-	APIID     string `json:"apiID"`
-	APIHandle string `json:"apiHandle"`
-	APIInfo   struct {
-		APIName    string `json:"apiName"`
-		APIVersion string `json:"apiVersion"`
-	} `json:"apiInfo"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+}
+
+// apiListPage is the API Portal's paginated list response.
+type apiListPage struct {
+	Count      int          `json:"count"`
+	List       []apiListRow `json:"list"`
+	Pagination struct {
+		Total int `json:"total"`
+	} `json:"pagination"`
 }
 
 var listCmd = &cobra.Command{
@@ -100,72 +112,64 @@ func runListCommand() error {
 	}
 
 	client := internaldevportal.NewClientWithOptions(devPortal, listInsecure)
-	resource := "apis?view=" + url.QueryEscape(view)
-	path := internaldevportal.ResourcePath(resource)
-	resp, err := client.Get(path)
+	apiRows, err := fetchAllAPIs(client, view)
 	if err != nil {
-		return internaldevportal.WrapRequestError("list api artifacts", err, listInsecure)
+		return err
 	}
-
-	return printAPIListResponse(resp)
-}
-
-func printAPIListResponse(resp *http.Response) error {
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return fmt.Errorf("failed to read response: %w", err)
-	}
-
-	apiRows, err := extractAPIListRows(body)
-	if err != nil {
-		return fmt.Errorf("failed to parse API list response: %w", err)
-	}
-
-	if len(apiRows) == 0 {
-		fmt.Println("No APIs found in the organization.")
-		return nil
-	}
-
-	headers := []string{"API_ID", "API_HANDLE", "API_NAME", "API_VERSION"}
-	rows := make([][]string, 0, len(apiRows))
-	for _, api := range apiRows {
-		rows = append(rows, []string{
-			api.APIID,
-			api.APIHandle,
-			api.APIInfo.APIName,
-			api.APIInfo.APIVersion,
-		})
-	}
-
-	utils.PrintTable(headers, rows)
+	printAPIList(apiRows)
 	return nil
 }
 
-func extractAPIListRows(body []byte) ([]apiListRow, error) {
-	var directRows []apiListRow
-	if err := json.Unmarshal(body, &directRows); err == nil {
-		return directRows, nil
+// fetchAllAPIs pages through GET /apis until every API in the view is read.
+func fetchAllAPIs(client *internaldevportal.Client, view string) ([]apiListRow, error) {
+	rows := []apiListRow{}
+	for offset := 0; ; {
+		query := url.Values{}
+		query.Set("view", view)
+		query.Set("limit", strconv.Itoa(listPageSize))
+		query.Set("offset", strconv.Itoa(offset))
+		resp, err := client.Get(internaldevportal.ResourcePath("apis?" + query.Encode()))
+		if err != nil {
+			return nil, internaldevportal.WrapRequestError("list api artifacts", err, listInsecure)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, utils.FormatHTTPError("list api artifacts", resp, "DevPortal")
+		}
+		page, err := decodeAPIListPage(resp)
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, page.List...)
+		offset += len(page.List)
+		if len(page.List) == 0 || offset >= page.Pagination.Total {
+			return rows, nil
+		}
+	}
+}
+
+func decodeAPIListPage(resp *http.Response) (*apiListPage, error) {
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	var page apiListPage
+	if err := json.Unmarshal(body, &page); err != nil {
+		return nil, fmt.Errorf("failed to parse API list response: %w", err)
+	}
+	return &page, nil
+}
+
+func printAPIList(apiRows []apiListRow) {
+	if len(apiRows) == 0 {
+		fmt.Println("No APIs found in the organization.")
+		return
 	}
 
-	var wrapped struct {
-		APIs  []apiListRow `json:"apis"`
-		Items []apiListRow `json:"items"`
-		Data  []apiListRow `json:"data"`
+	headers := []string{"ID", "NAME", "VERSION", "TYPE", "STATUS"}
+	rows := make([][]string, 0, len(apiRows))
+	for _, api := range apiRows {
+		rows = append(rows, []string{api.ID, api.Name, api.Version, api.Type, api.Status})
 	}
-	if err := json.Unmarshal(body, &wrapped); err != nil {
-		return nil, err
-	}
-
-	switch {
-	case len(wrapped.APIs) > 0:
-		return wrapped.APIs, nil
-	case len(wrapped.Items) > 0:
-		return wrapped.Items, nil
-	case len(wrapped.Data) > 0:
-		return wrapped.Data, nil
-	default:
-		return []apiListRow{}, nil
-	}
+	utils.PrintTable(headers, rows)
 }

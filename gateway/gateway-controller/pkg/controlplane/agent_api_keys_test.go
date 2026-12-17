@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -260,6 +260,7 @@ func TestSyncAPIKeysForExistingArtifacts_BackfillsAgentKeys(t *testing.T) {
 		"/llm-proxies/api-keys",
 		"/agents/api-keys",
 		"/graphql-apis/api-keys",
+		"/model-endpoints/api-keys",
 	}, srv.requested(), "every existing kind is still synced, and Agent is added")
 
 	key, err := h.db.GetAPIKeysByAPIAndName(agentEvtID, agentKeyName)
@@ -302,6 +303,7 @@ func TestSyncAPIKeysForExistingArtifacts_BackfillsAndReconcilesEveryKind(t *test
 		webSubID   = "0199a1b2-0000-7000-8000-00000000a004"
 		brokerID   = "0199a1b2-0000-7000-8000-00000000a005"
 		graphqlID  = "0199a1b2-0000-7000-8000-00000000a006"
+		endpointID = "0199a1b2-0000-7000-8000-00000000a007"
 	)
 	require.NoError(t, h.db.SaveConfig(agentEvtRestConfig(restID, "backfill-rest")))
 	require.NoError(t, h.db.SaveConfig(backfillLLMProviderConfig(providerID, "backfill-provider")))
@@ -315,6 +317,7 @@ func TestSyncAPIKeysForExistingArtifacts_BackfillsAndReconcilesEveryKind(t *test
 		{kind: models.KindLlmProxy, path: "/llm-proxies/api-keys", artifactID: proxyID, local: true},
 		{kind: models.KindAgent, path: "/agents/api-keys", artifactID: agentEvtID, local: true},
 		{kind: models.KindGraphQLApi, path: "/graphql-apis/api-keys", artifactID: graphqlID},
+		{kind: models.KindModelEndpoint, path: "/model-endpoints/api-keys", artifactID: endpointID},
 	}
 	bodies := make(map[string]string, len(kinds))
 	for i := range kinds {

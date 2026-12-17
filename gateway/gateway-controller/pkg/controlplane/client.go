@@ -143,6 +143,10 @@ type Client struct {
 	wg                          sync.WaitGroup
 	writeMu                     sync.Mutex // serializes writes to the WebSocket connection
 	store                       *storage.ConfigStore
+	modelServing                ModelServingSource  // where Models are served; nil until main wires the compiler
+	servingMu                   sync.Mutex          // guards servingPending and servingWake
+	servingPending              map[string]struct{} // Model handles whose serving waits to be sent
+	servingWake                 chan struct{}       // wakes runModelServingReports
 	db                          storage.Storage
 	snapshotManager             *xds.SnapshotManager
 	parser                      *config.Parser
@@ -440,6 +444,13 @@ func (c *Client) Start() error {
 		}()
 	}
 
+	// Models' serving is sent from its own goroutine, never from the compile that noticed the change.
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.runModelServingReports(c.stopChan)
+	}()
+
 	return nil
 }
 
@@ -625,6 +636,7 @@ func (c *Client) Connect() error {
 			c.syncSubscriptionsForExistingAPIs(gwID)
 			// Sync API keys for LlmProvider, LlmProxy, and RestApi artifacts.
 			c.syncAPIKeysForExistingArtifacts(gwID)
+			c.resendModelServing()
 		}(gatewayID)
 	})
 
@@ -650,6 +662,7 @@ func (c *Client) Connect() error {
 			c.SubmitArtifactPush(c.PushGatewayArtifactsToControlPlane)
 			c.syncSubscriptionPlans(gwID)
 			c.syncBudgets()
+			c.resendModelServing()
 			c.syncSubscriptionsForExistingAPIs(gwID)
 			// Sync API keys for LlmProvider, LlmProxy, and RestApi artifacts.
 			c.syncAPIKeysForExistingArtifacts(gwID)
@@ -857,6 +870,15 @@ func (c *Client) sendMessage(message []byte) error {
 
 // sendDeploymentAck sends a deployment acknowledgement message back to the control plane
 func (c *Client) sendDeploymentAck(deploymentID, artifactID, resourceType, action, status string, performedAt time.Time, errorCode string) {
+	c.sendDeploymentAckWithMessage(deploymentID, artifactID, resourceType, action, status, performedAt, errorCode, "")
+}
+
+// maxAckErrorMessage bounds the detail a failed ack carries.
+const maxAckErrorMessage = 2000
+
+// sendDeploymentAckWithMessage is sendDeploymentAck with the failure's detail.
+func (c *Client) sendDeploymentAckWithMessage(deploymentID, artifactID, resourceType, action, status string,
+	performedAt time.Time, errorCode, errorMessage string) {
 	// Skip ack if control plane is not configured — no connection will be active.
 	if c.config.Host == "" {
 		return
@@ -871,6 +893,7 @@ func (c *Client) sendDeploymentAck(deploymentID, artifactID, resourceType, actio
 			Status:       status,
 			PerformedAt:  performedAt,
 			ErrorCode:    errorCode,
+			ErrorMessage: truncateRunes(errorMessage, maxAckErrorMessage),
 		},
 	}
 
@@ -1024,7 +1047,7 @@ func (c *Client) syncSubscriptionPlans(gatewayID string) {
 }
 
 // syncSubscriptionsForExistingAPIs performs a one-time bulk sync of subscriptions
-// for all REST APIs persisted in the local DB after the WebSocket connection is
+// for all REST APIs and MCP proxies persisted in the local DB after the WebSocket connection is
 // established. Enumeration uses the DB (not the in-memory config store) so bulk
 // sync still runs when EventHub is enabled: deployment sync writes rows to the DB
 // before the EventListener updates the store.
@@ -1047,16 +1070,22 @@ func (c *Client) syncSubscriptionsForExistingAPIs(gatewayID string) {
 
 	resourceService := c.getSubscriptionResourceService()
 
-	restCfgs, err := c.db.GetAllConfigsByKind(models.KindRestApi)
-	if err != nil {
-		c.logger.Warn("Failed to list REST APIs from DB for subscription bulk sync",
-			slog.String("gateway_id", gatewayID),
-			slog.Any("error", err),
-		)
-		return
+	// A kind that can't be listed is skipped, so the other kind still syncs.
+	var subscribableCfgs []*models.StoredConfig
+	for _, kind := range []string{models.KindRestApi, models.KindMcp} {
+		cfgs, err := c.db.GetAllConfigsByKind(kind)
+		if err != nil {
+			c.logger.Warn("Failed to list APIs from DB for subscription bulk sync",
+				slog.String("gateway_id", gatewayID),
+				slog.String("kind", kind),
+				slog.Any("error", err),
+			)
+			continue
+		}
+		subscribableCfgs = append(subscribableCfgs, cfgs...)
 	}
 
-	for _, cfg := range restCfgs {
+	for _, cfg := range subscribableCfgs {
 		// Abort promptly if the client is shutting down.
 		select {
 		case <-c.ctx.Done():
@@ -1157,6 +1186,9 @@ var apiKeyBulkSyncKinds = []string{
 	models.KindLlmProxy,
 	models.KindAgent,
 	models.KindGraphQLApi,
+	// A model endpoint's keys: the control plane issues keys on the endpoint a client calls,
+	// not on a Model, so Model keys are not bulk-synced.
+	models.KindModelEndpoint,
 }
 
 // isAPIKeyBulkSyncKind reports whether kind is in apiKeyBulkSyncKinds.
@@ -1574,6 +1606,18 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		c.handleLLMProviderDeletedEvent(event)
 	case "llmproxy.deleted":
 		c.handleLLMProxyDeletedEvent(event)
+	case "model.deployed":
+		c.handleModelDeployedEvent(event)
+	case "model.undeployed":
+		c.handleModelUndeployedEvent(event)
+	case "model.deleted":
+		c.handleModelDeletedEvent(event)
+	case "modelendpoint.deployed":
+		c.handleModelEndpointDeployedEvent(event)
+	case "modelendpoint.undeployed":
+		c.handleModelEndpointUndeployedEvent(event)
+	case "modelendpoint.deleted":
+		c.handleModelEndpointDeletedEvent(event)
 	case "llmprovidertemplate.created", "llmprovidertemplate.updated":
 		c.handleLLMProviderTemplateChangedEvent(event)
 	case "llmprovidertemplate.deleted":
@@ -3431,7 +3475,9 @@ const (
 	// ackCodeUpstreamURLNotAllowed reports an artifact whose upstream or policy URL
 	// controller.server.network_security.access_control refuses — a definition the
 	// gateway rejects by configuration, not a gateway fault.
-	ackCodeUpstreamURLNotAllowed = "UPSTREAM_URL_NOT_ALLOWED"
+	ackCodeUpstreamURLNotAllowed  = "UPSTREAM_URL_NOT_ALLOWED"
+	ackCodeModelRouteAccessDenied = "MODEL_ROUTE_ACCESS_DENIED"
+	ackCodeModelValidationFailed  = "MODEL_VALIDATION_FAILED"
 )
 
 // deployFailureCode classifies a deploy failure for the deployment ack: a URL
@@ -3442,6 +3488,24 @@ func deployFailureCode(err error) string {
 		return ackCodeUpstreamURLNotAllowed
 	}
 	return ackCodeGatewayProcessingError
+}
+
+// modelAckFailureCode classifies a Model apply failure into the code the
+// deployment ack reports: a path a target's provider route refuses through its
+// accessControl, any other reason the gateway refuses the definition, or what
+// deployFailureCode reports for any other failure. The control plane shows the
+// code as the deployment's reason.
+func modelAckFailureCode(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, utils.ErrModelRouteAccessDenied):
+		return ackCodeModelRouteAccessDenied
+	case errors.Is(err, utils.ErrModelValidation):
+		return ackCodeModelValidationFailed
+	default:
+		return deployFailureCode(err)
+	}
 }
 
 // agentAckFailureCode classifies an Agent apply failure into the code the
@@ -4549,6 +4613,7 @@ func (c *Client) handleSubscriptionPlanCreatedEvent(event map[string]interface{}
 		ThrottleLimitUnit:  throttleLimitUnit,
 		ExpiryTime:         payload.ExpiryTime,
 		Status:             models.SubscriptionPlanStatus(payload.Status),
+		Conditions:         payload.Conditions,
 	}
 
 	if err := resourceService.UpsertSubscriptionPlan(plan, "CREATE", created.CorrelationID, logger); err != nil {
@@ -4610,6 +4675,9 @@ func (c *Client) handleSubscriptionPlanUpdatedEvent(event map[string]interface{}
 	if payload.Status != "" {
 		existing.Status = models.SubscriptionPlanStatus(payload.Status)
 	}
+	// A control plane that predates conditions sends none: the plan is then held by its throttle
+	// limit alone, as the event's other fields describe it.
+	existing.Conditions = payload.Conditions
 
 	if err := resourceService.UpdateSubscriptionPlan(existing, updated.CorrelationID, "", logger); err != nil {
 		logger.Error("Failed to update subscription plan from subscriptionPlan.updated event",
@@ -5041,4 +5109,13 @@ func (c *Client) pushGatewayManifestOnConnect(gatewayID string) {
 		slog.String("gateway_id", gatewayID),
 		slog.Int("policy_count", len(policies)),
 	)
+}
+
+// truncateRunes cuts s to at most n runes, marking the cut.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
 }
