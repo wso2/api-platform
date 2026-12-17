@@ -155,11 +155,11 @@ func TestApplyBillingFromWebhook_RecordsTheChangeWithoutAnActor(t *testing.T) {
 	svc, _ := newBillingApplyService(&billingApplyStore{}, billingApplyGateways{})
 	svc.auditRepo = audit
 
-	if err := svc.ApplyBillingFromWebhook("org-1", "weather", "RestApi", "alice", unpaid(now)); err != nil {
+	if err := svc.ApplyBillingFromWebhook("org-1", "sub-1", "weather", "RestApi", "alice", nil, unpaid(now)); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	// A stale state is ignored and not recorded.
-	if err := svc.ApplyBillingFromWebhook("org-1", "weather", "RestApi", "alice", unpaid(now.Add(-time.Hour))); err != nil {
+	if err := svc.ApplyBillingFromWebhook("org-1", "sub-1", "weather", "RestApi", "alice", nil, unpaid(now.Add(-time.Hour))); err != nil {
 		t.Fatalf("stale apply: %v", err)
 	}
 	assertAuditRecords(t, audit.records, []auditRecord{{"UPDATE", "sub-1", "subscription_billing", "org-1", ""}})
