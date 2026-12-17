@@ -204,11 +204,6 @@ func (c *Client) Delete(path string) (*http.Response, error) {
 	return c.sendRequestWithoutBody("DELETE", path)
 }
 
-// Post sends a POST with no body, for actions such as deprecating a resource.
-func (c *Client) Post(path string) (*http.Response, error) {
-	return c.sendRequestWithoutBody("POST", path)
-}
-
 func (c *Client) PostJSON(path string, body []byte) (*http.Response, error) {
 	return c.sendJSON("POST", path, body)
 }

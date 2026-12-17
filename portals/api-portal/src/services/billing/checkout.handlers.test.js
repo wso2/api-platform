@@ -487,7 +487,7 @@ async function receive(type, objectId) {
     out.lateStarted = await call(checkout.createCheckoutSession, as('zed', { body: { artifactId: 'weather', subscriptionPlanId: 'gold' } }));
     run("UPDATE subscription_plans SET deprecated_at = ? WHERE uuid = 'plan-gold'", new Date().toISOString());
     stripeCalls.length = 0;
-    out.lateDeprecated = await call(planService.deprecateSubscriptionPlan, as('admin', { params: { planId: 'gold' } }));
+    out.lateDeprecated = await call(planService.deprecateSubscriptionPlan, as('admin', { body: { id: 'gold' } }));
     out.lateAfter = { kept: Boolean(await billingCheckoutDao.getCheckout(out.lateStarted.body.id)),
         expired: stripeCalls.filter((c) => c[0] === 'expire' && c[1] === sessionOf(out.lateStarted.body.id).id).length };
 

@@ -1536,20 +1536,24 @@ const deleteSubscriptionPlan = async (req, res) => {
 };
 
 /**
- * Deprecates a plan (POST /subscription-plans/{planId}/deprecate). The plan is kept with its
- * conditions, pricing, API offers and subscriptions, which keep working, and it can no longer be
- * edited, subscribed to or newly offered by an API. The deprecation is reported with a
- * subscription_plan.deprecated event, and the Platform API deprecates the plan too. Deprecating a
- * deprecated plan changes nothing and publishes nothing.
+ * Deprecates a plan (POST /subscription-plans/deprecate, with the plan's id in the body: the planId
+ * GET and DELETE /subscription-plans/{planId} take). The plan is kept with its conditions, pricing,
+ * API offers and subscriptions, which keep working, and it can no longer be edited, subscribed to or
+ * newly offered by an API. The deprecation is reported with a subscription_plan.deprecated event, and
+ * the Platform API deprecates the plan too. Deprecating a deprecated plan changes nothing and publishes
+ * nothing.
  */
 const deprecateSubscriptionPlan = async (req, res) => {
     const orgId = req.orgId;
-    const { planId } = req.params;
+    const planId = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
     logger.info('Deprecating subscription plan...', {
         orgId,
         planId
     });
     try {
+        if (!planId) {
+            throw new CustomError(400, constants.ERROR_CODE[400], 'id is required: the id of the plan to deprecate');
+        }
         const existing = await subscriptionPlanDao.getByName(orgId, planId);
         if (!existing) {
             throw new CustomError(404, constants.ERROR_CODE[404], constants.ERROR_MESSAGE.SUBSCRIPTION_PLAN_NOT_FOUND);

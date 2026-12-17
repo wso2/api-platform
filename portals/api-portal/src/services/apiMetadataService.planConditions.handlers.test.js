@@ -209,7 +209,7 @@ const UPGRADED_PROBE = `
     out.fullPlusLimit = await put({ id: 'full', displayName: 'Full', limits: [{ limitType: 'REQUEST_COUNT', limitCount: 5, timeUnit: 'MINUTE' }] });
 
     // Deprecating the plan keeps it, with its conditions.
-    out.goldDelete = await call(plans.deprecateSubscriptionPlan, as({ params: { planId: 'gold' } }));
+    out.goldDelete = await call(plans.deprecateSubscriptionPlan, as({ body: { id: 'gold' } }));
     out.goldRowsAfterDelete = conditionRows('gold');
     out.goldDeprecated = db.prepare('SELECT deprecated_at FROM subscription_plans WHERE handle = ?').get('gold').deprecated_at !== null;
     out.orphanRows = db.prepare('SELECT COUNT(*) AS n FROM subscription_plan_conditions WHERE plan_uuid NOT IN (SELECT uuid FROM subscription_plans)').get().n;

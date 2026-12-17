@@ -219,11 +219,12 @@ curl -k -X PUT https://localhost:9543/api-portal/api/v0.9/subscription-plans \
 
 Once a plan has subscriptions, only its description can be edited: its subscribers keep the name, reference ID and conditions they subscribed to. The settings page shows those fields read-only, and the API refuses a change to them with `409` and code `PLAN_SUBSCRIBED`. Updates the Platform API sends are applied, since it locks the same fields on its side.
 
-Deprecate a plan with `POST /subscription-plans/{planId}/deprecate`. The settings page's **Deprecate** button does this; it offers no delete.
+Deprecate a plan with `POST /subscription-plans/deprecate` with `{"id": "<planId>"}`. The settings page's **Deprecate** button does this; it offers no delete.
 
 ```bash
-curl -k -X POST "https://localhost:9543/api-portal/api/v0.9/subscription-plans/{planId}/deprecate" \
-  -H "Authorization: Bearer $TOKEN"
+curl -k -X POST "https://localhost:9543/api-portal/api/v0.9/subscription-plans/deprecate" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"id": "{planId}"}'
 ```
 
 A deprecated plan is kept with its conditions, pricing and subscriptions: existing subscriptions keep working and are billed as before, and an API that offers the plan keeps offering it to them. The plan is no longer offered for new subscriptions or checkouts, can't be added to an API that doesn't offer it yet, and can't be edited (`409` with code `PLAN_DEPRECATED`). Plan lists show it after the current plans with `deprecated: true`, and the settings page marks it **Deprecated**. Deprecating a deprecated plan changes nothing. The portal sends a `subscription_plan.deprecated` event, and the Platform API deprecates the plan there too.

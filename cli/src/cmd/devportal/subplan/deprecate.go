@@ -19,9 +19,9 @@
 package subplan
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 
@@ -89,8 +89,11 @@ func runDeprecateCommand() error {
 	}
 
 	client := internaldevportal.NewClientWithOptions(devPortal, deprecateInsecure)
-	path := internaldevportal.ResourcePath("subscription-plans/" + url.PathEscape(policyID) + "/deprecate")
-	resp, err := client.Post(path)
+	body, err := json.Marshal(map[string]string{"id": policyID})
+	if err != nil {
+		return fmt.Errorf("failed to build the deprecate request: %w", err)
+	}
+	resp, err := client.PostJSON(internaldevportal.ResourcePath("subscription-plans/deprecate"), body)
 	if err != nil {
 		return internaldevportal.WrapRequestError("deprecate subscription plan", err, deprecateInsecure)
 	}

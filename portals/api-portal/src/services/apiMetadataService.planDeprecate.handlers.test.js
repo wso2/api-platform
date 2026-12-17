@@ -100,7 +100,7 @@ const db = new Database(DB_FILE);
 const count = (q, ...p) => db.prepare(q).get(...p).n;
 const deprecatedEvents = () => count("SELECT COUNT(*) AS n FROM events WHERE type = 'subscription_plan.deprecated'");
 const deletedEvents = () => count("SELECT COUNT(*) AS n FROM events WHERE type = 'subscription_plan.deleted'");
-const deprecate = (planId, req) => call(plans.deprecateSubscriptionPlan, (req || as)({ params: { planId } }));
+const deprecate = (planId, req) => call(plans.deprecateSubscriptionPlan, (req || as)({ body: { id: planId } }));
 const remove = (planId, req) => call(plans.deleteSubscriptionPlan, (req || as)({ params: { planId } }));
 // Reads the plan back; a mutation answers before its transaction commits, and this waits for it.
 const getPlan = (planId) => call(plans.getSubscriptionPlan, as({ params: { planId } }));
@@ -140,6 +140,7 @@ const UPGRADED_PROBE = `
     out.deprecatedAtAfterAgain = db.prepare("SELECT deprecated_at FROM subscription_plans WHERE handle = 'gold'").get().deprecated_at;
     out.deprecatedEventsAfterAgain = deprecatedEvents();
     out.missing = await deprecate('no-such-plan');
+    out.noId = await call(plans.deprecateSubscriptionPlan, as({ body: {} }));
 
     // --- listed after the current plans --------------------------------------
     out.list = await call(plans.listSubscriptionPlans, as());
@@ -343,6 +344,10 @@ test('deprecating a deprecated plan answers 204 and changes nothing', () => {
 
 test('deprecating a plan that does not exist answers 404', () => {
     assert.equal(upgraded().missing.status, 404);
+});
+
+test('deprecating without an id in the body answers 400', () => {
+    assert.equal(upgraded().noId.status, 400);
 });
 
 test('plan lists show deprecated plans after the current ones', () => {

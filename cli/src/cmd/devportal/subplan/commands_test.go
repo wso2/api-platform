@@ -19,6 +19,7 @@
 package subplan
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -135,8 +136,12 @@ func TestRunDeprecateCommand_DeprecatesPlanByPolicyID(t *testing.T) {
 		if req.Method != http.MethodPost {
 			t.Fatalf("expected POST request, got %s", req.Method)
 		}
-		if req.URL.Path != "/api/v0.9/subscription-plans/plan-1/deprecate" {
+		if req.URL.Path != "/api/v0.9/subscription-plans/deprecate" {
 			t.Fatalf("unexpected request path %s", req.URL.Path)
+		}
+		body, _ := io.ReadAll(req.Body)
+		if strings.TrimSpace(string(body)) != `{"id":"plan-1"}` {
+			t.Fatalf("unexpected request body %s", body)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})

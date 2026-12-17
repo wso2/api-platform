@@ -218,7 +218,7 @@ const calls = {
 
     // --- deprecating a plan keeps its pricing, so the meter stays in use -----
     const goldUuid = db.prepare('SELECT uuid FROM subscription_plans WHERE handle = ?').get('gold').uuid;
-    out.goldDeprecated = await call(plans.deprecateSubscriptionPlan, as({ params: { planId: 'gold' } }));
+    out.goldDeprecated = await call(plans.deprecateSubscriptionPlan, as({ body: { id: 'gold' } }));
     // The deprecation answers before its transaction commits; this next call waits for it.
     out.pricingAfterDeprecation = await call(pricing.getPlanPricing, as({ params: { planId: 'gold' } }));
     out.goldPricingRows = count('SELECT COUNT(*) AS n FROM subscription_plan_pricing WHERE subscription_plan_uuid = ?', goldUuid);
@@ -226,7 +226,7 @@ const calls = {
         params: { meterId: 'successful-calls' }, body: { ...calls, displayName: 'Billed calls' },
     }));
     out.deleteInUseByDeprecated = await call(meters.deleteMeter, as({ params: { meterId: 'successful-calls' } }));
-    out.silverDeprecated = await call(plans.deprecateSubscriptionPlan, as({ params: { planId: 'silver' } }));
+    out.silverDeprecated = await call(plans.deprecateSubscriptionPlan, as({ body: { id: 'silver' } }));
     out.deleteAfterAllDeprecated = await call(meters.deleteMeter, as({ params: { meterId: 'successful-calls' } }));
     // A meter no plan prices can still be deleted.
     out.spareCreated = await call(meters.createMeter, as({ body: { ...calls, id: 'spare-calls', displayName: 'Spare calls' } }));

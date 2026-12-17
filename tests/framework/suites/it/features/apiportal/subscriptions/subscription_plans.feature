@@ -66,7 +66,10 @@ Feature: The limits of a subscription plan, and a plan that subscriptions still 
     And the JSON response array field "conditions" should have 0 items
 
     # Deprecating the plan keeps it, read-only
-    When I send an authenticated API Portal "POST" request to "/subscription-plans/${CTX:planId}/deprecate" as "admin"
+    When I send an authenticated API Portal "POST" request to "/subscription-plans/deprecate" as "admin" with JSON body:
+      """
+      {"id": "${CTX:planId}"}
+      """
     Then the response status code should be 204
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 200
@@ -76,7 +79,10 @@ Feature: The limits of a subscription plan, and a plan that subscriptions still 
       | displayName | Team again ${CTX:planId}  |
     Then the response status code should be 409
     And the JSON response field "code" should be "PLAN_DEPRECATED"
-    When I send an authenticated API Portal "POST" request to "/subscription-plans/${CTX:planId}/deprecate" as "admin"
+    When I send an authenticated API Portal "POST" request to "/subscription-plans/deprecate" as "admin" with JSON body:
+      """
+      {"id": "${CTX:planId}"}
+      """
     Then the response status code should be 204
 
     # A plan nothing uses, deprecated or not, can be deleted through the REST API
@@ -273,7 +279,10 @@ Feature: The limits of a subscription plan, and a plan that subscriptions still 
     Then the response status code should be 403
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "publisher"
     Then the response status code should be 403
-    When I send an authenticated API Portal "POST" request to "/subscription-plans/${CTX:planId}/deprecate" as "publisher"
+    When I send an authenticated API Portal "POST" request to "/subscription-plans/deprecate" as "publisher" with JSON body:
+      """
+      {"id": "${CTX:planId}"}
+      """
     Then the response status code should be 403
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 200
@@ -306,7 +315,10 @@ Feature: The limits of a subscription plan, and a plan that subscriptions still 
     Then the response status code should be 403
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "developer"
     Then the response status code should be 403
-    When I send an authenticated API Portal "POST" request to "/subscription-plans/${CTX:planId}/deprecate" as "developer"
+    When I send an authenticated API Portal "POST" request to "/subscription-plans/deprecate" as "developer" with JSON body:
+      """
+      {"id": "${CTX:planId}"}
+      """
     Then the response status code should be 403
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 200
@@ -333,7 +345,10 @@ Feature: The limits of a subscription plan, and a plan that subscriptions still 
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 409
     And the JSON response field "code" should be "PLAN_IN_USE"
-    When I send an authenticated API Portal "POST" request to "/subscription-plans/${CTX:planId}/deprecate" as "admin"
+    When I send an authenticated API Portal "POST" request to "/subscription-plans/deprecate" as "admin" with JSON body:
+      """
+      {"id": "${CTX:planId}"}
+      """
     Then the response status code should be 204
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 200

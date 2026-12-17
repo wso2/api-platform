@@ -630,7 +630,7 @@ A paid plan is either a flat rate or usage based. Amounts are decimal strings in
 
 ### `subscription_plan.deprecated`
 
-Fired when a subscription plan is deprecated (`POST /subscription-plans/{planId}/deprecate`): the plan is kept for its subscriptions and no longer offered for new ones. The Platform API deprecates the plan too. `data` carries only `handle`.
+Fired when a subscription plan is deprecated (`POST /subscription-plans/deprecate` with `{"id": "<planId>"}`): the plan is kept for its subscriptions and no longer offered for new ones. The Platform API deprecates the plan too. `data` carries only `handle`.
 
 ### `subscription_plan.deleted`
 

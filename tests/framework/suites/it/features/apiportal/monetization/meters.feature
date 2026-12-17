@@ -220,7 +220,13 @@ Feature: Meters in the API Portal
     When I send an authenticated API Portal "GET" request to "/meters/${CTX:meterId}" as "admin"
     Then the JSON response field "displayName" should be "Locked calls ${CTX:meterId}"
 
-    When I send an authenticated API Portal "POST" request to "/subscription-plans/${CTX:planId}/deprecate" as "admin"
+    When I send an authenticated API Portal "POST" request to "/subscription-plans/deprecate" as "admin" with JSON body:
+
+      """
+
+      {"id": "${CTX:planId}"}
+
+      """
     Then the response status code should be 204
     When I send an authenticated API Portal "DELETE" request to "/meters/${CTX:meterId}" as "admin"
     Then the response status code should be 409

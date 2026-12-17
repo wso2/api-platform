@@ -190,9 +190,10 @@
     setInert(true);
     withButtonBusy(this, 'Deprecating…', async function() {
       try {
-        var res = await fetch(window.apiPortalApi.root('/subscription-plans/'+encodeURIComponent(pendingDelPlanId)+'/deprecate'), {
+        var res = await fetch(window.apiPortalApi.root('/subscription-plans/deprecate'), {
           method: 'POST',
-          headers: { 'X-CSRF-Token': window.apiPortalApi.csrfToken() },
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() },
+          body: JSON.stringify({ id: pendingDelPlanId }),
         });
         if (res.ok || res.status===204) {
           await showAlert('Plan deprecated.', 'success');

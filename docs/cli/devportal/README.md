@@ -679,7 +679,7 @@ ap devportal sub-plan deprecate --policy-id plan_1 --display-name my-portal --pl
 
 Notes:
 
-- Calls `POST /subscription-plans/{planId}/deprecate`; a successful deprecation returns `204 No Content`, and deprecating a deprecated plan changes nothing.
+- Calls `POST /subscription-plans/deprecate` with `{"id": "<planId>"}`; a successful deprecation returns `204 No Content`, and deprecating a deprecated plan changes nothing.
 - The plan's name stays taken: applying a plan with the same `metadata.name` again is refused (`409 PLAN_DEPRECATED`).
 - A DevPortal from before plan deprecation has no deprecate endpoint and answers `404`.
 
