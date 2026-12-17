@@ -825,3 +825,46 @@ Feature: Agents are managed through the API Portal's /agents API
     When I send an authenticated API Portal "DELETE" request to "/agents/${CTX:agentId}" as "publisher"
     Then the response status code should be 200
     And I deregister API Portal resource "${CTX:agentId}" at "/agents" from cleanup
+
+  @APIP-073
+  Scenario: An A2A agent without a card URL shows its default one, which follows its production address until the publisher sets one
+    Given I generate a unique resource name from "portal-agent-cardurl" and store it as "agentId"
+    And I create an API Portal agent from "resources/templates/api-portal-api.yaml" as "publisher" in flat JSON form with files "a2aDefinition=card" with values:
+      | id    | ${CTX:agentId} |
+      | name  | ${CTX:agentId} |
+      | type  | Agent          |
+      | agent | {"types":["API"],"interfaces":[{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}]} |
+    And the response status code should be 201
+    # The default card URL is the A2A well-known path under the production address
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}" as "publisher"
+    Then the response status code should be 200
+    And the JSON response field "agent.interfaces[0].cardUrl" should be "https://agents.example.invalid/invoice/.well-known/agent-card.json"
+    When I send the API Portal agent "${CTX:agentId}" GET response back as flat JSON metadata as "publisher"
+    Then the response status code should be 200
+    And the JSON response field "agent.interfaces[0].cardUrl" should be "https://agents.example.invalid/invoice/.well-known/agent-card.json"
+
+    # Sending the default back with a new production address does not keep the old one
+    When I update the API Portal agent "${CTX:agentId}" from "resources/templates/api-portal-api.yaml" as "publisher" in flat JSON form with values:
+      | id    | ${CTX:agentId} |
+      | name  | ${CTX:agentId} |
+      | type  | Agent          |
+      | agent | {"types":["API"],"interfaces":[{"type":"A2A","cardUrl":"https://agents.example.invalid/invoice/.well-known/agent-card.json","endpoints":{"productionUrl":"https://gw.example.invalid/invoice","sandboxUrl":"https://agents.example.invalid/invoice"}}]} |
+    Then the response status code should be 200
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}" as "publisher"
+    Then the JSON response field "agent.interfaces[0].cardUrl" should be "https://gw.example.invalid/invoice/.well-known/agent-card.json"
+
+    # A card URL the publisher sets is kept as set, also when the production address changes
+    When I update the API Portal agent "${CTX:agentId}" from "resources/templates/api-portal-api.yaml" as "publisher" in flat JSON form with values:
+      | id    | ${CTX:agentId} |
+      | name  | ${CTX:agentId} |
+      | type  | Agent          |
+      | agent | {"types":["API"],"interfaces":[{"type":"A2A","cardUrl":"https://cards.example.invalid/invoice.json","endpoints":{"productionUrl":"https://gw.example.invalid/invoice","sandboxUrl":"https://agents.example.invalid/invoice"}}]} |
+    Then the response status code should be 200
+    When I update the API Portal agent "${CTX:agentId}" from "resources/templates/api-portal-api.yaml" as "publisher" in flat JSON form with values:
+      | id    | ${CTX:agentId} |
+      | name  | ${CTX:agentId} |
+      | type  | Agent          |
+      | agent | {"types":["API"],"interfaces":[{"type":"A2A","cardUrl":"https://cards.example.invalid/invoice.json","endpoints":{"productionUrl":"https://gw2.example.invalid/invoice","sandboxUrl":"https://agents.example.invalid/invoice"}}]} |
+    Then the response status code should be 200
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}" as "publisher"
+    Then the JSON response field "agent.interfaces[0].cardUrl" should be "https://cards.example.invalid/invoice.json"

@@ -766,3 +766,35 @@ scenarios:
       refs:
         - feature: suites/it/features/apiportal/ai/agents.feature
           scenario: "Updating or deleting an agent that does not exist answers 404, and adding an agent twice answers 409"
+  - id: APIP-071
+    title: "An organization's ARD manifest lists its agents, an A2A agent by its Agent Card and any other by its Markdown view, and its pages link to it"
+    priority: P1
+    ui:
+      status: exempt
+      reason: "A machine-readable document for AI clients; no page shows it"
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agent_pages.feature
+          scenario: "An organization's ARD manifest lists its agents for AI clients, an A2A agent by its Agent Card and any other by its Markdown view"
+  - id: APIP-072
+    title: "AI clients read agents in Markdown and llms.txt, except agents hidden from AI"
+    priority: P1
+    ui:
+      status: exempt
+      reason: "Markdown and llms.txt are for AI clients; the pages they mirror are covered by APIP-064 to APIP-066"
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agent_pages.feature
+          scenario: "AI clients read agents in Markdown and llms.txt, except agents hidden from AI"
+  - id: APIP-073
+    title: "An A2A agent without a card URL shows its default one, which follows its production address until the publisher sets one"
+    priority: P1
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agents.feature
+          scenario: "An A2A agent without a card URL shows its default one, which follows its production address until the publisher sets one"

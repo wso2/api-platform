@@ -21,6 +21,7 @@ spec:
       description: Asks the policyholder what happened, when and where, and files a draft claim.
       examples:
         - I was rear-ended at a junction this morning.
+        - A tree fell on my parked car last night.
 
   interfaces:
     - type: REST

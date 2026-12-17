@@ -149,7 +149,8 @@ Feature: Agents are shown in the API Portal catalogue
     And the response body should match pattern "agent-subhead.>Capabilities<"
     And the response body should contain "Streaming"
     And the response body should not contain "Push notifications"
-    And the response body should not contain "/.well-known/agent-card.json"
+    # Without a card URL in the document, the card is at the A2A well-known path under the address
+    And the response body should contain "https://agents.example.invalid/invoice/.well-known/agent-card.json"
     And the response body should contain "agent-id-marker"
     And the response body should not match pattern "role=.tablist."
     And the response body should match pattern "href=.[^ ]*/agent/${CTX:a2aId}/docs/specification. data-agent-docs-link"
@@ -173,7 +174,7 @@ Feature: Agents are shown in the API Portal catalogue
     When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/views/default/agent/${CTX:a2aId}/docs/specification/openapi"
     Then the response status code should be 404
 
-    # The live card URL is shown only when the document gives cardUrl
+    # A card URL the document gives is shown in place of the well-known path
     Given I generate a unique resource name from "portal-page-cardurl" and store it as "cardUrlId"
     And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "a2aDefinition=card" with values:
       | name             | ${CTX:cardUrlId}       |
@@ -183,7 +184,7 @@ Feature: Agents are shown in the API Portal catalogue
     And the response status code should be 201
     When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/views/default/agent/${CTX:cardUrlId}"
     Then the response body should contain "https://gw.example.invalid/agents/triage/card.json"
-    And the response body should not contain "/.well-known/agent-card.json"
+    And the response body should not contain "https://agents.example.invalid/invoice/.well-known/agent-card.json"
 
     # A card whose URLs are not under the endpoint is accepted, and the page shows the endpoint
     Given I generate a unique resource name from "portal-page-cardwarn" and store it as "cardWarnId"
@@ -390,3 +391,131 @@ Feature: Agents are shown in the API Portal catalogue
     When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/views/default/agents"
     Then the response status code should be 200
     And the response body should not contain "agentCard-${CTX:labelledId}"
+
+  @APIP-071
+  Scenario: An organization's ARD manifest lists its agents for AI clients, an A2A agent by its Agent Card and any other by its Markdown view
+    Given I generate a unique resource name from "portal-ard-a2a" and store it as "a2aId"
+    And I generate a unique resource name from "portal-ard-card" and store it as "cardId"
+    And I generate a unique resource name from "portal-ard-rest" and store it as "restId"
+    And I generate a unique resource name from "portal-ard-local" and store it as "localId"
+    And I generate a unique resource name from "portal-ard-hidden" and store it as "hiddenId"
+    And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "a2aDefinition=card" with values:
+      | name             | ${CTX:a2aId}       |
+      | spec.displayName | Agent ${CTX:a2aId} |
+      | types            | ["API"]            |
+      | spec.interfaces  | [{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
+    And the response status code should be 201
+    And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "a2aDefinition=card" with values:
+      | name             | ${CTX:cardId}       |
+      | spec.displayName | Agent ${CTX:cardId} |
+      | types            | ["API"]             |
+      | spec.interfaces  | [{"type":"A2A","cardUrl":"https://cards.example.invalid/${CTX:cardId}.json","endpoints":{"productionUrl":"https://agents.example.invalid/invoice"}}] |
+    And the response status code should be 201
+    And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "restDefinition=openapi responses" with values:
+      | name             | ${CTX:restId}       |
+      | spec.displayName | Agent ${CTX:restId} |
+      | spec.version     | v1.0                |
+      | types            | ["API"]             |
+      | spec.interfaces  | [{"type":"REST","protocol":"OPENAI_RESPONSES","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
+    And the response status code should be 201
+    And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
+      | name             | ${CTX:localId}       |
+      | spec.displayName | Agent ${CTX:localId} |
+      | spec.version     | v1.0                 |
+      | types            | ["LOCAL"]            |
+    And the response status code should be 201
+    And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
+      | name                 | ${CTX:hiddenId}       |
+      | spec.displayName     | Agent ${CTX:hiddenId} |
+      | spec.version         | v1.0                  |
+      | types                | ["LOCAL"]             |
+      | spec.agentVisibility | HIDDEN                |
+    And the response status code should be 201
+
+    # The organization's manifest is an AI Catalog document, public and without a session
+    When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/.well-known/ard.json"
+    Then the response status code should be 200
+    And the response header "Content-Type" should contain "application/ai-catalog+json"
+    And the JSON response field "specVersion" should be "1.0"
+    # An A2A agent points at its Agent Card: the well-known path under its address, or the card URL it gives
+    And the JSON response array "entries" item with "displayName" equal to "Agent ${CTX:a2aId}" should have "type" equal to "application/a2a-agent-card+json"
+    And the JSON response array "entries" item with "displayName" equal to "Agent ${CTX:a2aId}" should have "url" equal to "https://agents.example.invalid/invoice/.well-known/agent-card.json"
+    And the JSON response array "entries" item with "displayName" equal to "Agent ${CTX:cardId}" should have "url" equal to "https://cards.example.invalid/${CTX:cardId}.json"
+    # The entry carries the card's own version, not the agent's
+    And the JSON response array "entries" item with "displayName" equal to "Agent ${CTX:a2aId}" should have "version" equal to "1.2.0"
+    # Any other agent points at its Markdown view
+    And the JSON response array "entries" item with "displayName" equal to "Agent ${CTX:restId}" should have "type" equal to "text/markdown"
+    And the JSON response array "entries" item with "displayName" equal to "Agent ${CTX:localId}" should have "type" equal to "text/markdown"
+    And the response body should match pattern ".url.:.https?://[^,]+/api-portal/default/views/default/agent/${CTX:restId}\.md."
+    # Every version of an agent shares one identifier: the organization and the agent's name, not its version
+    And the response body should match pattern ".identifier.:.urn:air:[^:]+:default/agent-${CTX:restId}:agent."
+    # An agent hidden from AI is left out, though its page is still shown
+    And the JSON response array "entries" should not contain an item with "displayName" equal to "Agent ${CTX:hiddenId}"
+    When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/views/default/agent/${CTX:hiddenId}"
+    Then the response status code should be 200
+
+    # A portal of one organization answers at the root too, with the same entries
+    When I send an unauthenticated API Portal "GET" request to the root path "/.well-known/ard.json"
+    Then the response status code should be 200
+    And the JSON response array "entries" should contain an item with "displayName" equal to "Agent ${CTX:restId}"
+    And the JSON response array "entries" should not contain an item with "displayName" equal to "Agent ${CTX:hiddenId}"
+
+    # AI clients find the manifest from the organization's pages and from robots.txt
+    When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/views/default/agents"
+    Then the response status code should be 200
+    And the response header "Link" should match pattern "</api-portal/default/\.well-known/ard\.json>; rel=.ard."
+    And the response body should match pattern "<link rel=.ard. href=./api-portal/default/\.well-known/ard\.json."
+    When I send an unauthenticated API Portal "GET" request to the root path "/robots.txt"
+    Then the response status code should be 200
+    And the response body should match pattern "Agentmap: https?://[^ ]+/api-portal/default/\.well-known/ard\.json"
+
+  @APIP-072
+  Scenario: AI clients read agents in Markdown and llms.txt, except agents hidden from AI
+    Given I generate a unique resource name from "portal-md-rest" and store it as "restId"
+    And I generate a unique resource name from "portal-md-hidden" and store it as "hiddenId"
+    And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "restDefinition=openapi responses" with values:
+      | name             | ${CTX:restId}       |
+      | spec.displayName | Agent ${CTX:restId} |
+      | spec.version     | v1.0                |
+      | types            | ["API"]             |
+      | spec.skills      | [{"id":"draft","name":"Draft a reply","description":"Writes a reply"}] |
+      | spec.interfaces  | [{"type":"REST","protocol":"OPENAI_RESPONSES","endpoints":{"productionUrl":"https://agents.example.invalid/rest"}}] |
+    And the response status code should be 201
+    And I create an API Portal agent from "resources/templates/api-portal-agent.yaml" as "publisher" in JSON form with files "localDefinition=run locally" with values:
+      | name                 | ${CTX:hiddenId}       |
+      | spec.displayName     | Agent ${CTX:hiddenId} |
+      | spec.version         | v1.0                  |
+      | types                | ["LOCAL"]             |
+      | spec.agentVisibility | HIDDEN                |
+    And the response status code should be 201
+
+    # An agent's Markdown view, served as Markdown that a browser never sniffs as HTML
+    When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/views/default/agent/${CTX:restId}.md"
+    Then the response status code should be 200
+    And the response header "Content-Type" should contain "text/markdown"
+    And the response header "X-Content-Type-Options" should be "nosniff"
+    And the response body should contain "# Agent ${CTX:restId} v1.0"
+    And the response body should contain "Draft a reply"
+    And the response body should contain "https://agents.example.invalid/rest"
+    # The agents index lists the visible agent only
+    When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/views/default/agents.md"
+    Then the response status code should be 200
+    And the response body should contain "/agent/${CTX:restId}.md"
+    And the response body should not contain "${CTX:hiddenId}"
+    # A hidden agent has no Markdown view, though its page is still shown
+    When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/views/default/agent/${CTX:hiddenId}.md"
+    Then the response status code should be 404
+    When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/views/default/agent/${CTX:hiddenId}"
+    Then the response status code should be 200
+
+    # The view's llms.txt has an Agents section and names the organization's ARD manifest
+    When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/views/default/llms.txt"
+    Then the response status code should be 200
+    And the response body should contain "## Agents"
+    And the response body should contain "/api-portal/default/views/default/agent/${CTX:restId}.md"
+    And the response body should not contain "${CTX:hiddenId}"
+    And the response body should contain "/api-portal/default/.well-known/ard.json"
+    # So does the portal-wide llms.txt
+    When I send an unauthenticated API Portal public "GET" request to "/llms.txt"
+    Then the response status code should be 200
+    And the response body should contain "/api-portal/default/.well-known/ard.json"
