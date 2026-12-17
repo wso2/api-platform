@@ -902,6 +902,9 @@ type Deployments struct {
 type Organizations struct {
 	// CreateDefaultProject creates a project named "default" with every new organization.
 	CreateDefaultProject bool `koanf:"create_default_project"`
+	// CreateDefaultSubscriptionPlans creates the default subscription plans (Requests Bronze, Silver,
+	// Gold and Unlimited) with every new organization.
+	CreateDefaultSubscriptionPlans bool `koanf:"create_default_subscription_plans"`
 }
 
 // APIKey holds API key-specific configuration.
