@@ -19,8 +19,9 @@
 'use strict';
 
 /*
- * Deprecating a subscription plan (DELETE /subscription-plans/{planId}), against a real database.
- * Plans are never deleted: a deprecated plan is kept with its conditions, offers and subscriptions,
+ * Deprecating a subscription plan (POST /subscription-plans/deprecate), and deleting one (DELETE
+ * /subscription-plans/{planId}, only a plan nothing uses), against a real database. A deprecated plan
+ * is kept with its conditions, offers and subscriptions,
  * which keep working; it can't be edited, subscribed to or newly offered by an API, and one
  * subscription_plan.deprecated event tells the Platform API, which deprecates it too. A database not
  * upgraded yet (no subscription_plans.deprecated_at) reads every plan as current and refuses to

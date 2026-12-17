@@ -272,7 +272,7 @@ CREATE TABLE dbo.subscription_plans (
     created_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
     updated_by VARCHAR(255) NOT NULL,
     updated_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
-    -- Set when the plan is deprecated (DELETE /subscription-plans/{planId}). A deprecated plan is kept,
+    -- Set when the plan is deprecated (POST /subscription-plans/deprecate). A deprecated plan is kept,
     -- read-only, for its subscriptions, and is not offered for new ones. NULL: the plan is current.
     deprecated_at DATETIME2(7) NULL,
     PRIMARY KEY (portal_id, uuid),

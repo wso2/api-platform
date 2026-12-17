@@ -798,7 +798,7 @@ continued
 |orgId|string|false|none|none|
 |paid|boolean|false|none|Whether subscribers pay for this plan. A paid plan has `pricing`.|
 |pricing|[PlanPricing](#schemaplanpricing)|false|none|What the plan costs; absent for a free plan. Given when the plan is created and can't be updated after that.|
-|deprecated|boolean|false|none|Whether the plan is deprecated (`POST /subscription-plans/{planId}/deprecate`). A deprecated plan is kept, read-only, for its subscriptions and the APIs that offer it; it is not offered for new subscriptions.|
+|deprecated|boolean|false|none|Whether the plan is deprecated (`POST /subscription-plans/deprecate`). A deprecated plan is kept, read-only, for its subscriptions and the APIs that offer it; it is not offered for new subscriptions.|
 |deprecatedAt|string(date-time)|false|none|When the plan was deprecated; absent for a current plan.|
 |createdBy|string|false|none|Identity of the user who created this subscription plan, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses and list items.|
 |updatedBy|string|false|none|Identity of the user who last updated this subscription plan, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses only, omitted on list items.|
