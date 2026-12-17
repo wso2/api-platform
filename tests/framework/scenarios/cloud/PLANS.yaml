@@ -79,13 +79,13 @@ scenarios:
         - feature: suites/cloud/features/apip_subscription_plans.feature
           scenario: "The managed gateway rejects a subscriber's requests over the plan's request-count condition with 429"
   - id: ID_APIP_PLANS_007
-    title: "Deleting a plan deprecates it: it keeps its conditions, can't be edited, and deleting it again changes nothing."
+    title: "Deprecating a plan keeps its conditions, can't be edited, deprecating it again changes nothing, and an unused plan can be deleted."
     priority: P0
     cloud:
       status: automated
       refs:
         - feature: suites/cloud/features/apip_subscription_plans.feature
-          scenario: "Deleting a plan deprecates it: it keeps its conditions, can't be edited, and deleting it again changes nothing"
+          scenario: "Deprecating a plan keeps its conditions, can't be edited, deprecating it again changes nothing, and an unused plan can be deleted"
   - id: ID_APIP_PLANS_008
     title: "A plan name can't be reused in the organisation, even the name of a deprecated plan."
     priority: P1

@@ -89,6 +89,7 @@ func (s *Steps) publicationStepDefinitions() []stepDefinition {
 		{`^I create another synthetic subscription plan$`, s.createSecondPlan},
 		{`^I deactivate the synthetic subscription plan$`, s.deactivatePlan},
 		{`^I try to delete the synthetic subscription plan$`, s.tryDeletePlan},
+		{`^I deprecate the synthetic subscription plan$`, s.deprecatePlan},
 		{`^I create a synthetic GraphQL API in the APIP test project$`, s.createGraphQLAPI},
 		{`^I create a synthetic document for the synthetic REST API$`, s.createDocument},
 		{`^I save a publication draft of the ` + subjectPattern + `$`, s.saveDraft},
@@ -297,6 +298,17 @@ func (s *Steps) tryDeletePlan(ctx context.Context) error {
 		deregister(ctx, cleanup.KindSubscriptionPlan, id)
 	}
 	return nil
+}
+
+// deprecatePlan deprecates the synthetic plan with POST /subscription-plans/deprecate and its id in the
+// body. The answer is left for the steps that follow to assert.
+func (s *Steps) deprecatePlan(ctx context.Context) error {
+	id, err := requiredValue(ctx, keyPlanID)
+	if err != nil {
+		return err
+	}
+	_, err = s.doAuthenticated(ctx, http.MethodPost, "/subscription-plans/deprecate", map[string]string{"id": id})
+	return err
 }
 
 func documentsPath(apiType, apiID string) string {

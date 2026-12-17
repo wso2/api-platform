@@ -134,13 +134,13 @@ Feature: APIP cloud subscription plan conditions
     Then I send a "GET" request to "${CTX:cloudGatewayEndpoint}/${CTX:cloudAPIID}/v1/posts/1" with header "Subscription-Key" set to the subscription token until status 429
 
   @ID_APIP_PLANS_007
-  Scenario: Deleting a plan deprecates it: it keeps its conditions, can't be edited, and deleting it again changes nothing
+  Scenario: Deprecating a plan keeps its conditions, can't be edited, deprecating it again changes nothing, and an unused plan can be deleted
     Given I obtain an APIP cloud console token
     And I create a synthetic subscription plan with:
       | description | Deprecated in this scenario |
       | conditions  | [{"type":"request-count","params":{"limits":[{"count":10,"timeUnit":"MINUTE"}]}}] |
-    When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
-    Then the cloud API response status code should be 204
+    When I deprecate the synthetic subscription plan
+    Then the cloud API response status code should be 200
     When I read the synthetic subscription plan
     Then the cloud API response status code should be 200
     And the cloud API response should report:
@@ -154,14 +154,19 @@ Feature: APIP cloud subscription plan conditions
       | description | Changed after deprecation |
     Then the cloud API response status code should be 409
     And the cloud API error code should be "SUBSCRIPTION_PLAN_DEPRECATED"
-    When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
-    Then the cloud API response status code should be 204
-    # The second delete leaves the plan as the first one left it
+    When I deprecate the synthetic subscription plan
+    Then the cloud API response status code should be 200
+    # The second deprecation leaves the plan as the first one left it
     When I read the synthetic subscription plan
     Then the cloud API response should report:
       | deprecated   | true                        |
       | deprecatedAt | ${CTX:firstDeprecatedAt}    |
       | description  | Deprecated in this scenario |
+    # Nothing uses the plan, so it can be deleted
+    When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
+    Then the cloud API response status code should be 204
+    When I read the synthetic subscription plan
+    Then the cloud API response status code should be 404
 
   @ID_APIP_PLANS_008 @type:negative
   Scenario: A plan name can't be reused in the organisation, even the name of a deprecated plan
@@ -176,8 +181,8 @@ Feature: APIP cloud subscription plan conditions
     When I generate a portal handle stored as "deprecatedName"
     And I create a synthetic subscription plan with:
       | displayName | Synthetic ${CTX:deprecatedName} |
-    And I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
-    And the cloud API response status code should be 204
+    And I deprecate the synthetic subscription plan
+    And the cloud API response status code should be 200
     And I try to create a synthetic subscription plan with:
       | displayName | Synthetic ${CTX:deprecatedName} |
     Then the cloud API response status code should be 409
@@ -201,7 +206,11 @@ Feature: APIP cloud subscription plan conditions
     Then the cloud API response's "subscriptionPlans" item with "id" "${CTX:cloudSubscriptionPlanID}" should report:
       | displayName  | Renamed ${CTX:cloudSubscriptionPlanID} |
       | sourceStatus | UPDATED                                |
+    # The API offers the plan, so it can't be deleted; it is deprecated instead
     When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
+    Then the cloud API response status code should be 409
+    And the cloud API error code should be "SUBSCRIPTION_PLAN_IN_USE"
+    When I deprecate the synthetic subscription plan
     And I read the synthetic REST API
     Then the cloud API response's "subscriptionPlans" item with "id" "${CTX:cloudSubscriptionPlanID}" should report:
       | sourceStatus | DEPRECATED |
@@ -243,6 +252,9 @@ Feature: APIP cloud subscription plan conditions
       | conditions  | [{"type":"request-count","params":{"limits":[{"count":100,"timeUnit":"MINUTE"}]}}] |
     Then the cloud API response status code should be 200
     When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
-    Then the cloud API response status code should be 204
+    Then the cloud API response status code should be 409
+    And the cloud API error code should be "SUBSCRIPTION_PLAN_IN_USE"
+    When I deprecate the synthetic subscription plan
+    Then the cloud API response status code should be 200
     When the consumer reads the synthetic subscription on the managed API Portal
     Then the cloud API response status code should be 200
