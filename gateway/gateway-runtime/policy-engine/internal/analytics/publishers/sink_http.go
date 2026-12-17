@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package publishers
@@ -72,6 +73,8 @@ const (
 // deliberate trade for never touching the disk, and
 // policy_engine_traffic_log_dropped_total is the series that makes it visible.
 type httpSink struct {
+	// label identifies the sink in metrics and logs ("http" for the traffic log).
+	label  string
 	cfg    config.TrafficLogHTTPConfig
 	client *http.Client
 
@@ -104,6 +107,13 @@ type httpSink struct {
 // It returns an error rather than degrading: an HTTP sink that cannot be built must
 // fail startup, never silently leave the operator writing bodies to stdout.
 func newHTTPSink(cfg config.TrafficLogHTTPConfig) (*httpSink, error) {
+	return newLabelledHTTPSink(cfg, sinkNameHTTP)
+}
+
+// newLabelledHTTPSink builds the sink with label as its metric and log identifier, so a
+// second stream (policy events) can share the implementation without its
+// counts landing in the traffic log's series.
+func newLabelledHTTPSink(cfg config.TrafficLogHTTPConfig, label string) (*httpSink, error) {
 	// config.Validate already rejects these, but this constructor is documented
 	// fail-closed and must behave that way for any caller. Without the check a
 	// non-positive FlushInterval panics inside time.NewTicker and a negative
@@ -137,7 +147,8 @@ func newHTTPSink(cfg config.TrafficLogHTTPConfig) (*httpSink, error) {
 	}
 
 	s := &httpSink{
-		cfg: cfg,
+		label: label,
+		cfg:   cfg,
 		client: &http.Client{
 			Timeout: cfg.RequestTimeout,
 			Transport: &http.Transport{
@@ -170,10 +181,10 @@ func newHTTPSink(cfg config.TrafficLogHTTPConfig) (*httpSink, error) {
 	// every capacity but one. Set here, next to the config it describes, rather
 	// than in the factory — otherwise any sink built by another path reports a
 	// depth with nothing to divide it by.
-	mQueueCapacity(sinkNameHTTP, cfg.QueueCapacity)
+	mQueueCapacity(s.label, cfg.QueueCapacity)
 
 	go s.run()
-	slog.Info("Traffic logging HTTP sink ready",
+	slog.Info("HTTP sink ready", "sink", label,
 		"endpoint", cfg.Endpoint,
 		"queueCapacity", cfg.QueueCapacity,
 		"batchMaxEvents", cfg.BatchMaxEvents,
@@ -182,7 +193,7 @@ func newHTTPSink(cfg config.TrafficLogHTTPConfig) (*httpSink, error) {
 }
 
 // Name returns the sink's identifier.
-func (s *httpSink) Name() string { return sinkNameHTTP }
+func (s *httpSink) Name() string { return s.label }
 
 // Write enqueues the line for delivery. It never blocks: on a full queue it drops
 // according to the configured policy and returns immediately.
@@ -196,7 +207,7 @@ func (s *httpSink) Write(line []byte) {
 	// it explicitly instead, matching the file sink's closed-handle behaviour.
 	select {
 	case <-s.done:
-		mDropped(sinkNameHTTP, dropReasonSendFailed, 1)
+		mDropped(s.label, dropReasonSendFailed, 1)
 		return
 	default:
 	}
@@ -206,7 +217,7 @@ func (s *httpSink) Write(line []byte) {
 
 	select {
 	case s.queue <- queued:
-		mQueueDepth(sinkNameHTTP, len(s.queue))
+		mQueueDepth(s.label, len(s.queue))
 		return
 	default:
 	}
@@ -217,19 +228,19 @@ func (s *httpSink) Write(line []byte) {
 		// non-blocking Write into an unbounded one.
 		select {
 		case <-s.queue:
-			mDropped(sinkNameHTTP, dropReasonQueueFull, 1)
+			mDropped(s.label, dropReasonQueueFull, 1)
 		default:
 		}
 		select {
 		case s.queue <- queued:
-			mQueueDepth(sinkNameHTTP, len(s.queue))
+			mQueueDepth(s.label, len(s.queue))
 			return
 		default:
 		}
 	}
 
-	mDropped(sinkNameHTTP, dropReasonQueueFull, 1)
-	s.throttle.logError("Traffic-log HTTP queue is full; dropping event", sinkNameHTTP,
+	mDropped(s.label, dropReasonQueueFull, 1)
+	s.throttle.logError("Traffic-log HTTP queue is full; dropping event", s.label,
 		fmt.Errorf("queue capacity %d exhausted", s.cfg.QueueCapacity))
 }
 
@@ -244,13 +255,13 @@ func (s *httpSink) run() {
 		for {
 			select {
 			case <-s.queue:
-				mDropped(sinkNameHTTP, dropReasonSendFailed, 1)
+				mDropped(s.label, dropReasonSendFailed, 1)
 				continue
 			default:
 			}
 			break
 		}
-		mQueueDepth(sinkNameHTTP, 0)
+		mQueueDepth(s.label, 0)
 		close(s.stopped)
 	}()
 
@@ -291,7 +302,7 @@ func (s *httpSink) run() {
 			return
 
 		case line := <-s.queue:
-			mQueueDepth(sinkNameHTTP, len(s.queue))
+			mQueueDepth(s.label, len(s.queue))
 			batch = append(batch, line)
 			batchBytes += len(line) + 1
 			if len(batch) >= s.cfg.BatchMaxEvents || batchBytes >= s.cfg.BatchMaxBytes {
@@ -311,7 +322,7 @@ func (s *httpSink) deliver(batch [][]byte) {
 	body := encodeNDJSON(batch)
 	start := time.Now()
 	defer func() {
-		mFlushDuration(sinkNameHTTP, time.Since(start).Seconds())
+		mFlushDuration(s.label, time.Since(start).Seconds())
 	}()
 
 	var lastErr error
@@ -338,9 +349,9 @@ func (s *httpSink) deliver(batch [][]byte) {
 			// draining — one batch lost deliberately instead of an unbounded number
 			// lost as a side effect.
 			if depth := len(s.queue); depth >= s.retryAbortDepth {
-				mDropped(sinkNameHTTP, dropReasonBackpressure, len(batch))
+				mDropped(s.label, dropReasonBackpressure, len(batch))
 				s.throttle.logError("Abandoning traffic-log batch retries to resume draining; "+
-					"the receiver is accepting but too slow to keep up", sinkNameHTTP,
+					"the receiver is accepting but too slow to keep up", s.label,
 					fmt.Errorf("%d event(s) dropped after %d attempt(s) with queue at %d/%d: %w",
 						len(batch), attempt, depth, s.cfg.QueueCapacity, lastErr))
 				return
@@ -357,7 +368,7 @@ func (s *httpSink) deliver(batch [][]byte) {
 
 		retryAfter, err := s.post(body)
 		if err == nil {
-			mWritten(sinkNameHTTP, len(batch))
+			mWritten(s.label, len(batch))
 			return
 		}
 		lastErr = err
@@ -369,8 +380,8 @@ func (s *httpSink) deliver(batch [][]byte) {
 		nextDelay = retryAfter // 0 unless the receiver asked for a specific delay
 	}
 
-	mDropped(sinkNameHTTP, dropReasonSendFailed, len(batch))
-	s.throttle.logError("Failed to deliver traffic-log batch; dropping events", sinkNameHTTP,
+	mDropped(s.label, dropReasonSendFailed, len(batch))
+	s.throttle.logError("Failed to deliver traffic-log batch; dropping events", s.label,
 		fmt.Errorf("%d event(s) dropped after %d attempt(s): %w", len(batch), s.cfg.MaxRetries+1, lastErr))
 }
 
@@ -399,7 +410,7 @@ func (s *httpSink) post(body []byte) (time.Duration, error) {
 
 	resp, err := s.client.Do(req)
 	if err != nil {
-		mWriteError(sinkNameHTTP, errCodeTransport, 1)
+		mWriteError(s.label, errCodeTransport, 1)
 		// The error can embed the endpoint URL but never the body, so no
 		// request/response payload can leak into the application log here.
 		return 0, fmt.Errorf("posting batch: %w", err)
@@ -412,7 +423,7 @@ func (s *httpSink) post(body []byte) (time.Duration, error) {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return 0, nil
 	}
-	mWriteError(sinkNameHTTP, strconv.Itoa(resp.StatusCode), 1)
+	mWriteError(s.label, strconv.Itoa(resp.StatusCode), 1)
 
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return parseRetryAfter(resp.Header.Get("Retry-After")), fmt.Errorf("receiver is rate limiting (429)")
