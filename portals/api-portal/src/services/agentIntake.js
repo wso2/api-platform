@@ -86,7 +86,8 @@ const sameValue = (sent, stored) => isDeepStrictEqual(sent, stored)
 // The flat JSON form (as /mcp-servers takes, agent fields under `agent`) as a kind: Agent document.
 // Read-only response fields are ignored, so a GET response can be sent back as is.
 // options.id is the agent being updated; options.stored is its stored state, so values the card
-// filled and sent back unchanged stay filled from the card.
+// filled and sent back unchanged stay filled from the card. options.newCard says the update brings
+// another card: a name, version or description sent with it is then kept, not taken from that card.
 function flatToAgentDocument(flat, options = {}) {
     const agent = isPlainObject(flat.agent) ? flat.agent : {};
     const owners = isPlainObject(flat.owners) ? withoutEmpty(flat.owners) : flat.owners;
@@ -111,6 +112,7 @@ function flatToAgentDocument(flat, options = {}) {
         && agent.interfaces.some((entry) => entry?.type === constants.AGENT_INTERFACE_TYPES.A2A)
         && Boolean(stored?.definitions?.[constants.DOC_TYPES.AGENT_CARD]);
     for (const key of keepsCard && Array.isArray(stored?.fromCard) ? stored.fromCard : []) {
+        if (options.newCard && key !== 'provider') continue;
         if (Object.hasOwn(listing, key) && isGiven(listing[key]) && sameValue(listing[key], stored.listing?.[key])) {
             listing[key] = undefined;
         }
@@ -301,9 +303,13 @@ function prepareAgentArtifact(apiMetadata, uploads, existing) {
     if (!spec) {
         throw new ValidationError("Field 'kind' must be 'Agent'.");
     }
+    // A card URL that is only the default one is not stored, so it follows the production address. It is
+    // dropped before the checks: a long production address can make it longer than a given one may be.
+    const given = Array.isArray(spec.interfaces)
+        ? { ...spec, interfaces: withoutDefaultCardUrls(spec.interfaces, existing?.interfaces) } : spec;
     let result;
     try {
-        result = validateAgentArtifact(apiMetadata.agentDocumentMetadata, spec, uploads, {
+        result = validateAgentArtifact(apiMetadata.agentDocumentMetadata, given, uploads, {
             maxDefinitionBytes: config.uploads?.maxAgentDefinitionBytes || DEFAULT_MAX_AGENT_DEFINITION_BYTES,
             maxMarkdownBytes: maxMarkdownBytes(),
             existing: existing || undefined,
@@ -371,8 +377,7 @@ function prepareAgentArtifact(apiMetadata, uploads, existing) {
         models: doc.models,
         skills: result.skills,
         skillIds: assignSkillIds(result.skills, card, existing?.skillIds),
-        // A card URL that is only the default one is not stored, so it follows the production address.
-        interfaces: result.interfaces.length ? withoutDefaultCardUrls(result.interfaces, existing?.interfaces) : undefined,
+        interfaces: result.interfaces.length ? result.interfaces : undefined,
         fromCard: fromCard.length ? fromCard : undefined,
         cardSkills: cardSkillSummary(card),
     };

@@ -47,8 +47,11 @@
 
   // The card URL an A2A agent with this production URL gets when it gives none, or ''.
   function defaultCardUrl(productionUrl) {
-    var base = str(productionUrl).replace(/\/+$/, '');
-    return /^https?:\/\//i.test(base) ? base + CARD_PATH : '';
+    var parsed;
+    try { parsed = new URL(str(productionUrl)); } catch (e) { return ''; }
+    if (!/^https?:$/.test(parsed.protocol)) return '';
+    // As the server does: the path only, with no query or fragment.
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '') + CARD_PATH;
   }
 
   // Form values for an agent from GET /agents/{id}, or empty ones for a new agent.
@@ -104,8 +107,7 @@
     return str(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
   }
 
-  // `base`: the GET response (null on create). Values the Agent Card filled and that are sent back unchanged
-  // stay filled from the card: the server keeps track of them.
+  // `base`: the GET response (null on create).
   function applyForm(base, form) {
     var out = clone(base) || {};
     var stored = out.agent || {};
@@ -116,8 +118,9 @@
     out.description = str(form.description);
     out.status = form.status === 'DEPRECATED' ? 'DEPRECATED' : 'PUBLISHED';
     out.agentVisibility = form.agentVisibility === 'HIDDEN' ? 'HIDDEN' : 'VISIBLE';
-    // An explicit [] removes stored labels and tags, as for MCP servers.
-    out.labels = list(form.labels);
+    // An explicit [] removes stored labels and tags, as for MCP servers. Without a label picker (null) labels
+    // are left out, which keeps the stored ones.
+    if (form.labels) out.labels = list(form.labels); else delete out.labels;
     out.tags = list(form.tags);
     // Only the owner fields filled in; none (an empty object) removes the stored ones.
     var owners = {};
@@ -222,7 +225,7 @@
     var match = /^Field '([^']+)'/.exec(str(message));
     if (!match) return null;
     var path = match[1];
-    var iface = /^agent\.interfaces\[(\d+)\]\.(?:endpoints\.(productionUrl|sandboxUrl)|(cardUrl))$/.exec(path);
+    var iface = /^agent\.interfaces\[(\d+)\]\.(?:endpoints\.(productionUrl|sandboxUrl)|(cardUrl|protocol))$/.exec(path);
     if (iface) {
       var list = sent && sent.agent && Array.isArray(sent.agent.interfaces) ? sent.agent.interfaces : [];
       var entry = list[Number(iface[1])];

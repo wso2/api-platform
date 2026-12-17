@@ -231,6 +231,15 @@ test('agent Markdown views follow the API rules: AI access on, and not hidden', 
     assert.equal(response.statusCode, 404);
 });
 
+test('the Markdown view shows the public address, also for JSON a YAML parser refuses', async () => {
+    definitions = [{ type: 'API_DEFINITION', file_content: Buffer.from('{"openapi":"3.0.0","info":{"title":"t","version":"1"},'
+        + '"servers":[{"url":"http://10.0.0.7:8080/internal"}],"paths":{},"x-note":1,"x-note":2}') }];
+    await run(controller.loadAgentMd, req({}));
+    const { text } = rendered.agentView.tabs.find((tab) => tab.isRest).rawDefinition;
+    assert.ok(!text.includes('10.0.0.7'), 'the backend address must not be served');
+    assert.deepEqual(JSON.parse(text).servers, [{ url: PROD }]);
+});
+
 test('the agents Markdown index leaves out agents hidden from AI', async () => {
     listed = [listedAgent('shown', { interfaces: [] }), listedAgent('secret', { interfaces: [] }, { agentVisibility: 'HIDDEN' })];
     await run(controller.loadAgentsMd, req({}));
@@ -289,6 +298,14 @@ test('ARD: two agents with one name and version are told apart by handle', async
     listed = [a2aAgent('sales-a', { name: 'Sales' }), a2aAgent('sales-b', { name: 'Sales' })];
     const { manifest } = await ardOf();
     assert.deepEqual(manifest.entries.map((entry) => entry.identifier), [urn('sales'), urn('sales-b')]);
+});
+
+test('ARD: an agent whose handle is already another one\'s name gets a free identifier', async () => {
+    listed = [a2aAgent('q', { name: 'Bar' }), a2aAgent('x', { name: 'Foo!' }), a2aAgent('bar', { name: 'Foo?' })];
+    const ids = (await ardOf()).manifest.entries.map((entry) => entry.identifier);
+    assert.equal(ids.length, 3);
+    assert.equal(new Set(ids).size, 3);
+    assert.equal(ids[2], urn('bar-2'));
 });
 
 test('ARD: a loopback base_url gives way to the request host', async () => {

@@ -76,8 +76,8 @@ tags:
 
       An unknown field under `agent` is rejected, and so is `kind`: the `kind: Agent` document is uploaded as a
       file or in a ZIP, not sent as a JSON string. A name, version, description or provider that the Agent Card
-      filled and that is sent back unchanged stays filled from the card. Both forms are checked by the same
-      rules. Errors in the flat form name the fields as they were sent (`id`, `name`, `owners`, `agent.types`).
+      filled and that is sent back unchanged stays filled from the card; when the update also sends a new Agent
+      Card, a name, version or description sent with it is kept. Both forms are checked by the same rules. Errors in the flat form name the fields as they were sent (`id`, `name`, `owners`, `agent.types`).
   - name: Agent Content
   - name: Subscription Plans
   - name: Labels
@@ -4908,7 +4908,8 @@ components:
                   and `removeThumbnail` may be sent in it; and without `subscriptionPlans` an update keeps
                   the agent's plans. An unknown field under `agent` is rejected. A name, version,
                   description or provider that the Agent Card filled and that is sent back unchanged
-                  stays filled from the card. Both forms are checked by the same rules. Errors in the
+                  stays filled from the card; when the update also sends a new Agent Card, a name, version or
+                  description sent with it is kept. Both forms are checked by the same rules. Errors in the
                   flat form name the fields as they were sent (`id`, `name`, `owners`, `agent.types`).
                 example: >-
                   {"id":"invoice-agent","name":"Invoice agent","version":"1.0.0","description":"Sorts

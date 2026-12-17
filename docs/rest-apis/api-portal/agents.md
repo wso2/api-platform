@@ -29,8 +29,8 @@ For agents, `docsToRemove` and `removeThumbnail` may also be sent as their own f
 
 An unknown field under `agent` is rejected, and so is `kind`: the `kind: Agent` document is uploaded as a
 file or in a ZIP, not sent as a JSON string. A name, version, description or provider that the Agent Card
-filled and that is sent back unchanged stays filled from the card. Both forms are checked by the same
-rules. Errors in the flat form name the fields as they were sent (`id`, `name`, `owners`, `agent.types`).
+filled and that is sent back unchanged stays filled from the card; when the update also sends a new Agent
+Card, a name, version or description sent with it is kept. Both forms are checked by the same rules. Errors in the flat form name the fields as they were sent (`id`, `name`, `owners`, `agent.types`).
 
 ## Create an agent
 

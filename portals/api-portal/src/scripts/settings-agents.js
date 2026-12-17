@@ -66,7 +66,7 @@
     models: 'ag-models', agentId: 'ag-agent-id',
     labels: 'ag-labels', tags: 'ag-tags-wrap', plans: 'ag-plans-wrap', skills: 'ag-skills',
     'a2a.productionUrl': 'ag-a2a-prod', 'a2a.sandboxUrl': 'ag-a2a-sandbox', 'a2a.cardUrl': 'ag-a2a-card-url',
-    'rest.productionUrl': 'ag-rest-prod', 'rest.sandboxUrl': 'ag-rest-sandbox',
+    'rest.productionUrl': 'ag-rest-prod', 'rest.sandboxUrl': 'ag-rest-sandbox', 'rest.protocol': 'ag-rest-protocol',
     'owners.technicalOwner': 'ag-tech-owner', 'owners.technicalOwnerEmail': 'ag-tech-email',
     'owners.businessOwner': 'ag-biz-owner', 'owners.businessOwnerEmail': 'ag-biz-email',
   };
@@ -114,9 +114,10 @@
   }
 
   // ── Labels ───────────────────────────────────────────────────────────────
+  // The chosen values, or null when the page has no picker (no labels, or they could not be loaded).
   function pickerValues(id) {
     var root = el(id);
-    if (!root) return [];
+    if (!root) return null;
     return Array.prototype.slice.call(root.querySelectorAll('.cfg-label-toggle[aria-pressed="true"]'))
       .map(function (b) { return b.dataset.value; });
   }
@@ -243,9 +244,10 @@
       docsToRemove: [],
       existingDocs: agent ? ((rowOf(agent.id) || {}).existingDocs || []) : [],
       handleTouched: Boolean(agent),
-      // Name, version and description the card in force supplies; for a stored card, set once it is read.
-      cardValues: null,
-      storedCardValues: null,
+      // The fields a newly chosen card filled, with the value it gave.
+      cardFilled: {},
+      // True once the agent is saved while the wizard stays open: the list behind it is out of date.
+      listStale: false,
       assetsMode: 'docs',
       contentZip: null,
       thumbChange: { action: 'none' },
@@ -258,7 +260,11 @@
     return checked('ag-use-a2a') && (Boolean(fileOf('ag-a2a-file')) || state.form.hasFile.A2A);
   }
 
+  // Raised by every wizard or row action, so an Edit still loading can't replace a newer one.
+  var openRequest = 0;
+
   function openWizard(agent) {
+    openRequest++;
     state = freshState(agent);
     var f = state.form;
     el('ag-card-skills-list').innerHTML = '';
@@ -309,10 +315,11 @@
     show('cfg-agents-list', false);
     show('cfg-agents-wizard', true);
     goTo(0);
-    if (agent && f.hasFile.A2A) storedCard();
   }
 
   function closeWizard() {
+    if (state && state.listStale) { window.location.reload(); return; }
+    openRequest++;
     state = null;
     show('cfg-agents-wizard', false);
     show('cfg-agents-list', true);
@@ -417,7 +424,8 @@
 
   var LISTING_FIELDS = { displayName: 'ag-name', version: 'ag-version', description: 'ag-desc' };
 
-  // A chosen card fills fields that are empty or still hold the previous card's value.
+  // A chosen card fills fields that are empty or still hold what a card chosen before it filled. A saved
+  // agent's name, version and description are its own: a new card doesn't change them.
   async function readCardValues() {
     var file = fileOf('ag-a2a-file');
     if (!file) return;
@@ -426,28 +434,27 @@
     try { card = JSON.parse(await file.text()); } catch (e) { card = null; }
     if (run !== state || file !== fileOf('ag-a2a-file')) return;
     if (!card || typeof card !== 'object') return;
-    var before = state.cardValues || {};
     var next = cardListingValues(card);
     Object.keys(LISTING_FIELDS).forEach(function (key) {
       var id = LISTING_FIELDS[key];
       var current = val(id);
-      if (next[key] && (!current || current === before[key])) setVal(id, next[key]);
-      else if (!next[key] && before[key] && current === String(before[key]).trim()) setVal(id, '');
+      if (current && current !== state.cardFilled[key]) return;
+      setVal(id, next[key]);
+      // Read back: an input may normalize what it is given.
+      state.cardFilled[key] = val(id);
     });
     autoHandle();
-    state.cardValues = next;
     if (state.thumbChange.action !== 'replace') renderThumbnail();
   }
 
   // Fields still holding the removed card's values go back to their opening values.
   function forgetChosenCard() {
     var opened = Doc.formFromAgent(state.agent);
-    var before = state.cardValues || {};
     Object.keys(LISTING_FIELDS).forEach(function (key) {
       var id = LISTING_FIELDS[key];
-      if (before[key] && val(id) === String(before[key]).trim()) setVal(id, opened[key] || '');
+      if (state.cardFilled[key] && val(id) === state.cardFilled[key]) setVal(id, opened[key]);
     });
-    state.cardValues = state.storedCardValues;
+    state.cardFilled = {};
   }
 
   ['ag-use-a2a', 'ag-use-rest', 'ag-use-event', 'ag-use-local'].forEach(function (id) {
@@ -525,39 +532,25 @@
       }
     }
     if (!state || !state.agent || !state.form.hasFile.A2A) return [];
-    var stored = await storedCard();
-    if (stored === UNREAD) return UNREAD;
-    return Array.isArray(stored && stored.skills) ? stored.skills : [];
-  }
-
-  // The stored Agent Card, fetched once per wizard run; UNREAD when it can't be read.
-  function storedCard() {
-    if (!state.storedCard) {
-      var run = state;
-      state.storedCard = fetch(url(agentPath(state.agent.id) + '/assets?type=AGENT_CARD'))
+    // The stored card is fetched once per wizard run.
+    if (!state.storedCardSkills) {
+      state.storedCardSkills = fetch(url(agentPath(state.agent.id) + '/assets?type=AGENT_CARD'))
         .then(function (res) {
           if (!res.ok) throw new Error(res.statusText);
           return res.json();
         })
-        .then(function (card) {
-          // The listing values it supplies, so a newly chosen card replaces them.
-          var values = cardListingValues(card);
-          run.storedCardValues = values;
-          if (!run.cardValues && !fileOf('ag-a2a-file')) run.cardValues = values;
-          return card;
-        })
+        .then(function (card) { return Array.isArray(card && card.skills) ? card.skills : []; })
         .catch(function () { return UNREAD; });
     }
-    return state.storedCard;
+    return state.storedCardSkills;
   }
 
+  // As the server does, a long description is cut to what a listing may hold.
+  var MAX_DESCRIPTION = 1023;
   function cardListingValues(card) {
-    if (!card || typeof card !== 'object') return null;
-    return {
-      displayName: typeof card.name === 'string' ? card.name.trim() : null,
-      version: typeof card.version === 'string' ? card.version.trim() : null,
-      description: typeof card.description === 'string' ? card.description.trim() : null,
-    };
+    var text = function (value) { return typeof value === 'string' ? value.trim() : ''; };
+    return { displayName: text(card.name), version: text(card.version),
+      description: text(card.description).slice(0, MAX_DESCRIPTION) };
   }
   var UNREAD = 'unread';
   var skillsRender = 0;
@@ -916,6 +909,7 @@
       window.location.reload();
       return;
     }
+    state.listStale = true;
     goTo(step);
     setAssetsMode('import');
     el('ag-content-error').textContent = 'Not uploaded: ' + contentError;
@@ -997,6 +991,8 @@
     var problem = !/\.zip$/i.test(file.name) ? 'Unsupported file type. Accepted: .zip'
       : !file.size ? 'The selected ZIP is empty.' : '';
     if (problem) {
+      // A ZIP chosen before is dropped too, as for APIs.
+      resetContentUpload();
       el('ag-content-error').textContent = problem;
       show('ag-content-error', true);
       return;
@@ -1021,6 +1017,12 @@
       return e.message;
     }
   }
+
+  // The sidebar leaves the wizard: an Edit still loading is dropped, and an out-of-date list is reloaded.
+  document.addEventListener('cfg:panel-shown', function () {
+    openRequest++;
+    if (state && state.listStale) window.location.reload();
+  });
 
   // ── Row actions ──────────────────────────────────────────────────────────
   async function setStatus(id, name, status) {
@@ -1144,8 +1146,14 @@
     if (!button) return;
     document.querySelectorAll('.cfg-dropdown').forEach(function (d) { d.style.display = 'none'; });
     var id = button.dataset.id;
+    var request = ++openRequest;
     if (button.classList.contains('ag-edit')) {
-      try { openWizard(await getAgent(id)); } catch (err) { await alertMsg('Error: ' + err.message, 'error'); }
+      try {
+        var agent = await getAgent(id);
+        if (request === openRequest) openWizard(agent);
+      } catch (err) {
+        if (request === openRequest) await alertMsg('Error: ' + err.message, 'error');
+      }
     } else if (button.classList.contains('ag-status')) {
       if (button.dataset.status === 'DEPRECATED') {
         pendingDeprecate = { id: id, name: button.dataset.name };

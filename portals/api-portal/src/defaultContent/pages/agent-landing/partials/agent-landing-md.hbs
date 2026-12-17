@@ -55,7 +55,7 @@ Event-driven: send and receive messages on the broker; nothing is called directl
 {{#each operations}}
 
 - {{direction}}{{#if summary}}: {{summary}}{{/if}}
-{{#each messages}}  - Message `{{name}}`{{#if summary}}: {{summary}}{{/if}}
+{{#each messages}}  - Message {{mdCode name}}{{#if summary}}: {{summary}}{{/if}}
 {{/each}}
 {{/each}}
 {{/each}}
@@ -95,7 +95,7 @@ Authentication:
 
 Resources:
 {{#each resources.items}}
-- `{{method}} {{path}}`{{#if summary}} — {{summary}}{{/if}}
+- {{mdCode method path}}{{#if summary}} — {{summary}}{{/if}}
 {{/each}}
 {{/if}}
 {{#if isRest}}{{#if rawDefinition}}

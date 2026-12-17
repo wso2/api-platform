@@ -89,7 +89,7 @@ not named in the YAML: they are uploaded beside it, one field per kind (see [Upl
 |---|---|---|---|
 | `endpoints.productionUrl` | required | required | — |
 | Definition file | `a2aDefinition`, required: an Agent Card (JSON) | `restDefinition`, required: an OpenAPI document | `eventDefinition`, required: an AsyncAPI 2 or 3 document |
-| `cardUrl` | optional: where A2A clients read the live card, e.g. at your gateway (stored and returned, never fetched; the portal never guesses one) | — | — |
+| `cardUrl` | optional: where A2A clients read the live card, e.g. at your gateway (stored and returned, never fetched). Without one, `<production URL>/.well-known/agent-card.json` is shown; it isn't stored, so it follows the production URL | — | — |
 | `protocol` | — | optional label, any value | — |
 
 Every interface needs its definition file, as every API needs its OpenAPI. The YAML gives an interface only its URLs:
@@ -168,7 +168,8 @@ A file without its interface (or without `LOCAL`) is rejected.
 it may be left out) must be the agent's handle. A field that isn't sent keeps the stored file. Removing an interface
 (or `LOCAL`) removes its file. Flat JSON without `subscriptionPlans` keeps the agent's plans, as for MCP servers; a
 name, version, description or provider that the Agent Card filled and that is sent back unchanged stays filled from
-the card.
+the card. When the update also sends a new Agent Card, a name, version or description sent with it is kept; one left out
+comes from the new card.
 
 Other operations:
 
@@ -196,7 +197,8 @@ Admins manage agents under **Settings → Agents** (shown when `agents` is enabl
 
 - **Add Agent** and **Edit** open the same four-step form:
   - **Interfaces:** A2A, REST, Events and Run it yourself, at most one of each, each with its URLs and its definition
-    file. An Agent Card fills the name, version and description in the next step (change them to use your own). The
+    file. An Agent Card fills the name, version and description of a new agent in the next step (change them to use your
+    own); once the agent is saved, a new card doesn't change them. The
     A2A **Card URL** is optional: left empty, the card is at `<production URL>/.well-known/agent-card.json`.
   - **Details:** General (thumbnail, name, version, description, handle, visibility; the handle is made from the name
     and version, as for APIs), then optional sections that start folded: Labels and tags, Ownership and Subscription

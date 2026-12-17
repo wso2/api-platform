@@ -568,7 +568,7 @@ const updateAPIMetadata = async (req, res) => {
             if (req.__forceApiType === constants.API_TYPE.AGENT) {
                 existingAgent = await agentIntake.loadExistingAgentState(orgId, apiId);
                 apiMetadata = agentIntake.mapAgentJsonMetadata(apiMetadata, mapArtifactYamlToApiMetadata,
-                    { id: existingRecord?.handle, stored: existingAgent });
+                    { id: existingRecord?.handle, stored: existingAgent, newCard: Boolean(req.files?.a2aDefinition?.[0]) });
             }
             // Type is resolved centrally below, using this raw (possibly omitted) value —
             // don't resolve here, or an omitted type on a /mcp-servers request can no

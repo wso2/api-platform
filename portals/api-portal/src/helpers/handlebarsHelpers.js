@@ -162,6 +162,15 @@ const helpers = {
     isMiddle: (index, length) => index === Math.floor(length / 2),
     maskToken: (token) => (!token || token.length <= 4) ? '****' : '****' + token.slice(-4),
     isCurrentPlan: (planName, subs) => Array.isArray(subs) && !!planName && subs.some(s => (s.policyName || s.subscriptionPlanName) === planName),
+    // Markdown views only: text as a code span. HTML escaping would show in it literally, so the text is kept
+    // as it is, on one line, inside more backticks than it contains.
+    mdCode: (...args) => {
+        const text = args.slice(0, -1).map((part) => String(part ?? '')).join(' ').replace(/\s+/g, ' ').trim();
+        const longest = Math.max(0, ...(text.match(/`+/g) || []).map((run) => run.length));
+        const fence = '`'.repeat(longest + 1);
+        const pad = longest ? ' ' : '';
+        return new Handlebars.SafeString(`${fence}${pad}${text}${pad}${fence}`);
+    },
     currentYear: () => new Date().getFullYear(),
     pageHead: function(options) {
         if (this.slots) {

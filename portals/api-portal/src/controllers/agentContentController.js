@@ -572,12 +572,7 @@ const loadAgentsMd = async (req, res) => {
 // As on an API's .md view: the REST definition names the interface's endpoints, not the file's servers.
 function withPortalServers(tab) {
     if (!tab.isRest || !tab.rawDefinition) return tab;
-    let parsed;
-    try {
-        parsed = yaml.load(tab.rawDefinition.text);
-    } catch {
-        return tab;
-    }
+    const parsed = parseDefinition(tab.rawDefinition.text)?.parsed;
     if (!parsed || typeof parsed !== 'object') return tab;
     const text = JSON.stringify(replaceEndpointParams(parsed, tab.productionUrl || '', tab.sandboxUrl || ''), null, 2);
     return { ...tab, rawDefinition: { ...tab.rawDefinition, text } };
@@ -693,19 +688,21 @@ async function buildArdManifest(req, orgHandle) {
             seenAgents.add(agent.id);
             const definitions = await loadDefinitions(orgId, apiId);
             const markdownUrl = `${origin}${viewBaseUrl(org.handle, viewName)}/agent/${encodeURIComponent(agent.id)}.md`;
+            const name = nameSlug(agent.name) || agent.id;
             const draft = ardEntry(agent, {
-                identifier: ardIdentifier(publisher, org.handle, nameSlug(agent.name) || agent.id),
+                identifier: ardIdentifier(publisher, org.handle, name),
                 markdownUrl,
                 storedCard: definitions[constants.DOC_TYPES.AGENT_CARD],
             });
             // Two agents with one name and version would read as one artifact (section 4.6): the later
-            // one is named by its handle instead.
-            const key = `${draft.identifier}\n${draft.version || ''}`;
-            const entry = seenIds.has(key)
-                ? { ...draft, identifier: ardIdentifier(publisher, org.handle, agent.id) }
-                : draft;
-            seenIds.add(`${entry.identifier}\n${entry.version || ''}`);
-            entries.push(entry);
+            // one is named by its handle instead, numbered if another agent's name already took that.
+            const keyOf = (identifier) => `${identifier}\n${draft.version || ''}`;
+            let { identifier } = draft;
+            for (let n = 1; seenIds.has(keyOf(identifier)); n += 1) {
+                identifier = ardIdentifier(publisher, org.handle, n === 1 ? agent.id : `${agent.id}-${n}`);
+            }
+            seenIds.add(keyOf(identifier));
+            entries.push({ ...draft, identifier });
         }
     }
     const host = { displayName: org.display_name || org.handle };

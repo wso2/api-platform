@@ -124,6 +124,13 @@ test('the card URL: sent only when typed; the default the response shows opens a
     assert.equal(fieldFor("Field 'agent.interfaces[0].cardUrl' must be an http or https URL.", flat), 'a2a.cardUrl');
 });
 
+test('the form and the server give the same default card URL', () => {
+    const server = require('../utils/agentCardUrl').defaultCardUrl;
+    for (const productionUrl of ['https://A.example.com/x/', 'https://a.example.com', 'https://a.example.com/x?r=us#f', 'http://a.example.com:8080/x//']) {
+        assert.equal(defaultCardUrl(productionUrl), server({ type: 'A2A', endpoints: { productionUrl } }), productionUrl);
+    }
+});
+
 test('the Status field round-trips, and anything but DEPRECATED saves as PUBLISHED', () => {
     const form = { ...blank(), rest: { productionUrl: 'https://r.example.com' }, status: 'DEPRECATED' };
     const flat = applyForm(null, form);
@@ -189,6 +196,7 @@ test('a server message is placed under the form field it names', () => {
     assert.equal(fieldFor("Field 'id' is invalid.", sent), 'handle');
     assert.equal(fieldFor("Field 'agent.interfaces[1].endpoints.productionUrl' is invalid.", sent), 'a2a.productionUrl');
     assert.equal(fieldFor("Field 'agent.interfaces[0].endpoints.sandboxUrl' is invalid.", sent), 'rest.sandboxUrl');
+    assert.equal(fieldFor("Field 'agent.interfaces[0].protocol' is too long.", sent), 'rest.protocol');
     assert.equal(fieldFor("Field 'owners.technicalOwnerEmail' is invalid.", sent), 'owners.technicalOwnerEmail');
     assert.equal(fieldFor("Field 'agent.skills[0].name' is required.", sent), 'skills');
     assert.equal(fieldFor("Field 'subscriptionPlans[0]' names an unknown plan.", sent), 'plans');
@@ -222,4 +230,6 @@ test('unticking every label or tag sends an empty list, as for MCP servers', () 
     const flat = applyForm(base, { ...formFromAgent(base), labels: [], tags: [] });
     assert.deepEqual(flat.labels, []);
     assert.deepEqual(flat.tags, []);
+    // No label picker on the page: labels are not sent, so the stored ones stay.
+    assert.equal('labels' in applyForm(base, { ...formFromAgent(base), labels: null }), false);
 });

@@ -70,6 +70,15 @@ function prepare(extra = {}, card = CARD, existing = null) {
     return apiMetadata;
 }
 
+test('a default card URL sent back is dropped before its length is checked; a given one is still checked', () => {
+    const productionUrl = `${URL}/${'p'.repeat(255 - URL.length - 1)}`;
+    const withCard = (cardUrl) => ({ agentSpec: { types: ['API'], interfaces: [{ type: 'A2A', cardUrl, endpoints: { productionUrl } }] } });
+    const card = { ...CARD, supportedInterfaces: [{ ...CARD.supportedInterfaces[0], url: productionUrl }] };
+    const meta = prepare(withCard(`${productionUrl}/.well-known/agent-card.json`), card);
+    assert.equal(meta.agent.interfaces[0].cardUrl, undefined);
+    assert.throws(() => prepare(withCard(`${productionUrl}/card.json`), card), /cardUrl.*too long/);
+});
+
 test('the card fills the listing and its skills are kept on the agent for the listing', () => {
     const meta = prepare();
     assert.equal(meta.name, 'Invoice agent');
@@ -290,6 +299,11 @@ test('values from the card are kept when the agent drops its A2A interface or pl
     const withCard = { ...restOnly, agent: { ...restOnly.agent, interfaces: [{ type: 'A2A', endpoints: { productionUrl: 'https://agents.example.com/a' } }] } };
     const linked = flatToAgentDocument(withCard, { id: 'a', stored });
     assert.equal(linked.spec.displayName, undefined);
+
+    // With a new card, the name and version sent are kept; one left out comes from that card.
+    const newCard = flatToAgentDocument({ ...withCard, version: undefined }, { id: 'a', stored, newCard: true });
+    assert.equal(newCard.spec.displayName, 'Card name');
+    assert.equal(newCard.spec.version, undefined);
 
     const mapped = mapAgentJsonMetadata(restOnly, mapDocument, { id: 'a', stored });
     assert.equal(mapped.subscriptionPlans, undefined);

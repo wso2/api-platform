@@ -28,6 +28,9 @@ test('without a card URL, an A2A interface uses the well-known path under its pr
     assert.equal(cardLocation(a2a('https://gw.example.com/sales/')), 'https://gw.example.com/sales/.well-known/agent-card.json');
     assert.equal(cardLocation(a2a('https://gw.example.com/sales', 'https://cards.example.com/s.json')),
         'https://cards.example.com/s.json');
+    // The suffix goes on the path, not after a query or fragment.
+    assert.equal(cardLocation(a2a('https://gw.example.com/sales/?region=us#x')),
+        'https://gw.example.com/sales/.well-known/agent-card.json');
     assert.equal(cardLocation({ type: 'A2A' }), null);
     assert.equal(cardLocation(REST), null);
     assert.equal(cardLocation(a2a('javascript:alert(1)')), null);

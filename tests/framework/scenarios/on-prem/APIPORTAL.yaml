@@ -743,8 +743,6 @@ scenarios:
           scenario: "An agent page shows how to use the agent, one tab per way of use, with its publisher content inert"
   - id: APIP-066
     title: "An agent's landing page, icon and documents follow what its publisher uploads, and an agent is shown only in the views its labels put it in"
-  - id: APIP-069
-    title: "An agent's content is added and removed as an MCP server's is, and only its images are public"
     priority: P1
     ui:
       status: planned
@@ -753,6 +751,14 @@ scenarios:
       refs:
         - feature: suites/it/features/apiportal/ai/agent_pages.feature
           scenario: "An agent's landing page, icon, documents and views follow what its publisher uploads"
+  - id: APIP-069
+    title: "An agent's content is added and removed as an MCP server's is, and only its images are public"
+    priority: P1
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
         - feature: suites/it/features/apiportal/ai/agents.feature
           scenario: "An agent's content is added and removed as an MCP server's is, and only its images are public"
   - id: APIP-070

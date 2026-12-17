@@ -39,7 +39,10 @@ const httpHref = (value) => {
 function defaultCardUrl(entry) {
     if (!isPlainObject(entry) || entry.type !== A2A) return null;
     const production = httpHref(entry.endpoints?.productionUrl);
-    return production ? `${production.replace(/\/+$/, '')}${WELL_KNOWN_CARD_PATH}` : null;
+    if (!production) return null;
+    // The path only: a query or fragment belongs to the endpoint, not to the card.
+    const { origin, pathname } = new URL(production);
+    return `${origin}${pathname.replace(/\/+$/, '')}${WELL_KNOWN_CARD_PATH}`;
 }
 
 // The card URL of an A2A interface: the one given, else the default; null for other interfaces.
