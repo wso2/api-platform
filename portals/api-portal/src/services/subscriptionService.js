@@ -44,7 +44,7 @@ function managesAllSubscriptions(req) {
     return (req?.auth?.scopes || []).includes(SUBSCRIPTION_ADMIN_SCOPE);
 }
 
-// GET /subscriptions?query=user:<user>: the subscriptions of one user, as on GitHub. `@me` is the caller (their own,
+// GET /subscriptions?query=user:<user>: the subscriptions of one user. `@me` is the caller (their own,
 // for an admin too; a plain `me` is a user named me); any other value is a user's IdP subject, or display name ignoring case. Only an admin lists
 // another user's subscriptions.
 const OWN_SUBSCRIPTIONS_QUERY = 'user:@me';

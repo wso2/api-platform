@@ -157,7 +157,7 @@ curl -X GET https://localhost:9543/api-portal/api/v0.9/subscriptions \
 
 ```
 
-Lists subscriptions owned by the authenticated user; for an administrator (a portal admin session, or a token with `dp:subscription:admin`), every subscription in the organization, with `subscriptionToken` null on those the caller does not own. `query=user:@me` lists only the caller's own subscriptions, administrators included, and `query=user:<user>` one user's (administrators only, except for the caller's own). When `artifactId` is provided, results are additionally filtered by the API ID.
+Lists subscriptions owned by the authenticated user; for an administrator (a portal admin session, or a token with `dp:subscription:admin`), every subscription in the organization, with `subscriptionToken` null on those the caller does not own. Use `query` to list one user's subscriptions. When `artifactId` is provided, results are additionally filtered by the API ID.
 
 ### Authentication
 
@@ -173,7 +173,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:read`, 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
 |artifactId|query|string|false|Optional API ID used to filter results.|
-|query|query|string|false|Limits the list to one user's subscriptions, as `user:<user>`. `user:@me` is the caller's own (`@me` is the authenticated user, as on GitHub; `user:me` is a user named me), so an administrator gets their own rather than every subscription in the organization. Any other `<user>` is matched against each user's IdP subject exactly, or their display name (the `createdBy` the API shows) ignoring case, so users who share a display name all match, and an unknown user lists nothing. Only an administrator lists another user's subscriptions; anyone else gets `403`. A query of any other form returns `400`.|
+|query|query|string|false|Lists only one user's subscriptions, in the form `user:<user>`. Use `user:@me` for the caller's own subscriptions. Any other `<user>` matches a user's ID or display name. Only an administrator can list another user's subscriptions.|
 |limit|query|integer|false|Maximum number of records to return.|
 |offset|query|integer|false|Number of records to skip before returning results.|
 
