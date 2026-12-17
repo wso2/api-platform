@@ -389,7 +389,7 @@ describe('SubscriptionPlansPage', () => {
           subscriptions: 4,
         },
       }),
-      noContent('post', `${PLANS}/bronze/deprecate`, { record: requests }),
+      noContent('post', `${PLANS}/deprecate`, { record: requests }),
     );
     const { user } = renderPage();
 
@@ -422,7 +422,7 @@ describe('SubscriptionPlansPage', () => {
       collection(PLANS, plans),
       // The deprecate dialog reads the plan's usage for its message.
       planRead(plans.find((plan) => plan.id === 'bronze')!),
-      failure('post', `${PLANS}/bronze/deprecate`, 404, 'SUBSCRIPTION_PLAN_NOT_FOUND', {
+      failure('post', `${PLANS}/deprecate`, 404, 'SUBSCRIPTION_PLAN_NOT_FOUND', {
         message,
         record: requests,
       }),

@@ -96,16 +96,17 @@ export const updateSubscriptionPlan = async (
 };
 
 /**
- * Deprecates a plan (`POST /subscription-plans/{id}/deprecate`). A deprecated plan is kept, read
- * only, for the subscriptions on it; it can't be changed, attached to an API, offered in a
- * publication or subscribed to again. Deprecating a deprecated plan changes nothing. The console
- * never deletes a plan: `DELETE` is for the REST API, and only for a plan nothing uses.
+ * Deprecates a plan (`POST /subscription-plans/deprecate`, with the plan's id, its handle, in the
+ * body). A deprecated plan is kept, read only, for the subscriptions on it; it can't be changed,
+ * attached to an API, offered in a publication or subscribed to again. Deprecating a deprecated plan
+ * changes nothing. The console never deletes a plan: `DELETE` is for the REST API, and only for a
+ * plan nothing uses.
  */
 export const deprecateSubscriptionPlan = async (
   subscriptionPlanId: string,
   options?: RequestOptions
 ): Promise<void> => {
-  await http.post<void>(`${resourcePath(subscriptionPlanId)}/deprecate`, undefined, {
+  await http.post<void>(`${BASE}/deprecate`, { id: subscriptionPlanId }, {
     ...options,
     operationName: 'DeprecateSubscriptionPlan',
   });

@@ -3364,7 +3364,7 @@ export interface paths {
         post?: never;
         /**
          * Delete subscription plan
-         * @description Deletes the plan, only while nothing offers or uses it: no REST API or MCP proxy offers it, no API Portal publication draft or publication offers it, and it has no subscriptions. Otherwise the answer is `409` SUBSCRIPTION_PLAN_IN_USE; deprecate such a plan instead (POST /subscription-plans/{subscriptionPlanId}/deprecate). The organization's gateways are told the plan is deleted.
+         * @description Deletes the plan, only while nothing offers or uses it: no REST API or MCP proxy offers it, no API Portal publication draft or publication offers it, and it has no subscriptions. Otherwise the answer is `409` SUBSCRIPTION_PLAN_IN_USE; deprecate such a plan instead (POST /subscription-plans/deprecate). The organization's gateways are told the plan is deleted.
          */
         delete: operations["DeleteSubscriptionPlan"];
         options?: never;
@@ -3372,7 +3372,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/subscription-plans/{subscriptionPlanId}/deprecate": {
+    "/subscription-plans/deprecate": {
         parameters: {
             query?: never;
             header?: never;
@@ -3383,7 +3383,7 @@ export interface paths {
         put?: never;
         /**
          * Deprecate subscription plan
-         * @description Deprecates the plan, so the subscriptions on it keep working. A deprecated plan stays, read only, and is listed after the current ones; it can't be changed, attached to an API, offered in a publication or subscribed to again. The APIs and publications that already offer it keep it until it is removed from them. Gateways aren't told: they keep the plan for its subscriptions. Deprecating a deprecated plan changes nothing. A plan nothing uses can be deleted instead (DELETE /subscription-plans/{subscriptionPlanId}).
+         * @description Deprecates the plan named by `id` in the body (its id, as in GET and DELETE /subscription-plans/{subscriptionPlanId}), so the subscriptions on it keep working. A deprecated plan stays, read only, and is listed after the current ones; it can't be changed, attached to an API, offered in a publication or subscribed to again. The APIs and publications that already offer it keep it until it is removed from them. Gateways aren't told: they keep the plan for its subscriptions. Deprecating a deprecated plan changes nothing. A plan nothing uses can be deleted instead (DELETE /subscription-plans/{subscriptionPlanId}).
          */
         post: operations["DeprecateSubscriptionPlan"];
         delete?: never;
@@ -3914,6 +3914,14 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description The plan to deprecate. */
+        DeprecateSubscriptionPlanRequest: {
+            /**
+             * @description The plan's id (handle), as in GET and DELETE /subscription-plans/{subscriptionPlanId}.
+             * @example gold
+             */
+            id: string;
+        };
         APIKeyItem: {
             /** @description URL-safe handle (identifier) of the API key (generated from displayName when not supplied) */
             id?: string;
@@ -6018,7 +6026,7 @@ export interface components {
              * @example control-plane
              */
             readonly origin?: string;
-            /** @description Whether the plan is deprecated (POST /subscription-plans/{subscriptionPlanId}/deprecate): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again. */
+            /** @description Whether the plan is deprecated (POST /subscription-plans/deprecate): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again. */
             readonly deprecated?: boolean;
             /**
              * Format: date-time
@@ -15887,12 +15895,14 @@ export interface operations {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                subscriptionPlanId: string;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeprecateSubscriptionPlanRequest"];
+            };
+        };
         responses: {
             /** @description The deprecated subscription plan */
             200: {
@@ -15903,6 +15913,7 @@ export interface operations {
                     "application/json": components["schemas"]["SubscriptionPlan"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
