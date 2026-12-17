@@ -63,6 +63,19 @@ func TestGlobalPropertyEvaluator_ResolvesRequestAndAPIContext(t *testing.T) {
 	assert.Equal(t, "project-123", resolved["project"])
 }
 
+// request.path is the path the client sent, matching the traffic log's operation.path, and
+// falls back to the access-log path when the policy engine captured none.
+func TestGlobalPropertyEvaluator_RequestPathIsClientPath(t *testing.T) {
+	e := newGlobalPropertyEvaluator(map[string]string{"path": "$ctx:request.path"}, nil, 0)
+
+	event := createBaseEvent()
+	event.Operation.APIResourceTemplate = "/orders/v1/products" // path after a rewrite
+	assert.Equal(t, "/orders/v1/products", e.resolve(event)["path"], "no capture: access-log path")
+
+	event.Properties = map[string]interface{}{dto.PropKeyClientPath: "/orders/v1/items"}
+	assert.Equal(t, "/orders/v1/items", e.resolve(event)["path"])
+}
+
 // request.pathTemplate is the matched operation template, not the concrete request path,
 // and falls back to empty when the collector did not stamp it.
 func TestGlobalPropertyEvaluator_ResolvesRequestPathTemplate(t *testing.T) {
