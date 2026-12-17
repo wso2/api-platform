@@ -21,7 +21,6 @@ package subplan
 import (
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 
@@ -32,7 +31,7 @@ import (
 
 // Subscription plan create/publish moved to the unified `ap devportal apply`
 // command; its kind detection and CR validation are covered in the devportal
-// package's apply tests. Get/list/delete remain under this group.
+// package's apply tests. Get/list/delete/deprecate remain under this group.
 
 func TestRunGetCommand_GetsPlanByPolicyID(t *testing.T) {
 	testutil.WithTempHome(t)
@@ -95,98 +94,29 @@ func TestRunListCommand_ListsPlans(t *testing.T) {
 	}
 }
 
-// The DELETE is sent as before; the plan is then read back to say what the API Portal did.
-func TestRunDeleteCommand_SaysWhatThePortalDid(t *testing.T) {
-	for _, tt := range []struct {
-		name       string
-		getStatus  int
-		getBody    string
-		wantOutput string
-	}{
-		{"a current API Portal deprecates the plan", http.StatusOK, `{"id":"plan-1","deprecated":true}`, "Subscription plan deprecated in devportal"},
-		{"an API Portal from before plan deprecation deletes it", http.StatusNotFound, `{"code":"404"}`, "Subscription plan deleted from devportal"},
-		{"a plan that reads back as not deprecated", http.StatusOK, `{"id":"plan-1"}`, "but the plan still reads back as not deprecated"},
-		{"a read back that fails keeps the old line", http.StatusInternalServerError, `{}`, "Subscription plan deleted from devportal"},
-		{"a read back that is not JSON keeps the old line", http.StatusOK, `<html>`, "Subscription plan deleted from devportal"},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			testutil.WithTempHome(t)
-			var calls []string
-			server := testutil.NewDevPortalServer(t, func(w http.ResponseWriter, req *http.Request) {
-				calls = append(calls, req.Method+" "+req.URL.Path)
-				if req.URL.Path != "/api/v0.9/subscription-plans/plan-1" {
-					t.Fatalf("unexpected request path %s", req.URL.Path)
-				}
-				switch req.Method {
-				case http.MethodDelete:
-					w.WriteHeader(http.StatusNoContent)
-				case http.MethodGet:
-					w.Header().Set("Content-Type", "application/json")
-					w.WriteHeader(tt.getStatus)
-					_, _ = w.Write([]byte(tt.getBody))
-				default:
-					t.Fatalf("unexpected method %s", req.Method)
-				}
-			})
-			writeSubPlanConfig(t, server.URL)
-			deletePolicyID, deleteName, deletePlatform, deleteInsecure = "plan-1", "", "", false
-
-			out := captureStdout(t, func() {
-				if err := runDeleteCommand(); err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
-			})
-			if !strings.Contains(out, tt.wantOutput) {
-				t.Fatalf("expected %q in output, got %q", tt.wantOutput, out)
-			}
-			if len(calls) != 2 || calls[0] != "DELETE /api/v0.9/subscription-plans/plan-1" || calls[1] != "GET /api/v0.9/subscription-plans/plan-1" {
-				t.Fatalf("unexpected calls %v", calls)
-			}
-		})
-	}
-}
-
-// A refused DELETE is reported as before, and the plan is not read back.
-func TestRunDeleteCommand_RefusedShowsThePortalMessage(t *testing.T) {
+func TestRunDeleteCommand_DeletesPlanByPolicyID(t *testing.T) {
 	testutil.WithTempHome(t)
-	gets := 0
+
 	server := testutil.NewDevPortalServer(t, func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodGet {
-			gets++
+		if req.Method != http.MethodDelete {
+			t.Fatalf("expected DELETE request, got %s", req.Method)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"message":"apply this release's database migration steps to deprecate plans"}`))
+		if req.URL.Path != "/api/v0.9/subscription-plans/plan-1" {
+			t.Fatalf("unexpected request path %s", req.URL.Path)
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
+
 	writeSubPlanConfig(t, server.URL)
-	deletePolicyID, deleteName, deletePlatform, deleteInsecure = "plan-1", "", "", false
 
-	err := runDeleteCommand()
-	if err == nil || !strings.Contains(err.Error(), "delete subscription plan") || !strings.Contains(err.Error(), "migration steps") {
-		t.Fatalf("expected the portal's message, got %v", err)
-	}
-	if gets != 0 {
-		t.Fatalf("a refused delete must not read the plan back, got %d reads", gets)
-	}
-}
+	deletePolicyID = "plan-1"
+	deleteName = ""
+	deletePlatform = ""
+	deleteInsecure = false
 
-func captureStdout(t *testing.T, fn func()) string {
-	t.Helper()
-	old := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
+	if err := runDeleteCommand(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
 	}
-	os.Stdout = w
-	defer func() { os.Stdout = old }()
-	done := make(chan string)
-	go func() {
-		out, _ := io.ReadAll(r)
-		done <- string(out)
-	}()
-	fn()
-	_ = w.Close()
-	return <-done
 }
 
 func TestRunDeleteCommand_MissingPolicyID(t *testing.T) {
@@ -195,6 +125,63 @@ func TestRunDeleteCommand_MissingPolicyID(t *testing.T) {
 	deletePolicyID = ""
 
 	if err := runDeleteCommand(); err == nil || !strings.Contains(err.Error(), "policy ID is required") {
+		t.Fatalf("expected policy ID validation error, got %v", err)
+	}
+}
+
+func TestRunDeprecateCommand_DeprecatesPlanByPolicyID(t *testing.T) {
+	testutil.WithTempHome(t)
+
+	server := testutil.NewDevPortalServer(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			t.Fatalf("expected POST request, got %s", req.Method)
+		}
+		if req.URL.Path != "/api/v0.9/subscription-plans/deprecate" {
+			t.Fatalf("unexpected request path %s", req.URL.Path)
+		}
+		body, _ := io.ReadAll(req.Body)
+		if strings.TrimSpace(string(body)) != `{"id":"plan-1"}` {
+			t.Fatalf("unexpected request body %s", body)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	writeSubPlanConfig(t, server.URL)
+
+	deprecatePolicyID = "plan-1"
+	deprecateName = ""
+	deprecatePlatform = ""
+	deprecateInsecure = false
+
+	if err := runDeprecateCommand(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRunDeprecateCommand_RefusedShowsTheStatus(t *testing.T) {
+	testutil.WithTempHome(t)
+
+	server := testutil.NewDevPortalServer(t, func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	writeSubPlanConfig(t, server.URL)
+
+	deprecatePolicyID = "plan-1"
+	deprecateName = ""
+	deprecatePlatform = ""
+	deprecateInsecure = false
+
+	if err := runDeprecateCommand(); err == nil || !strings.Contains(err.Error(), "deprecate subscription plan") {
+		t.Fatalf("expected a deprecate error, got %v", err)
+	}
+}
+
+func TestRunDeprecateCommand_MissingPolicyID(t *testing.T) {
+	testutil.WithTempHome(t)
+
+	deprecatePolicyID = ""
+
+	if err := runDeprecateCommand(); err == nil || !strings.Contains(err.Error(), "policy ID is required") {
 		t.Fatalf("expected policy ID validation error, got %v", err)
 	}
 }

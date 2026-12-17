@@ -218,7 +218,7 @@ const calls = {
 
     // --- deprecating a plan keeps its pricing, so the meter stays in use -----
     const goldUuid = db.prepare('SELECT uuid FROM subscription_plans WHERE handle = ?').get('gold').uuid;
-    out.goldDeprecated = await call(plans.deleteSubscriptionPlan, as({ params: { planId: 'gold' } }));
+    out.goldDeprecated = await call(plans.deprecateSubscriptionPlan, as({ body: { id: 'gold' } }));
     // The deprecation answers before its transaction commits; this next call waits for it.
     out.pricingAfterDeprecation = await call(pricing.getPlanPricing, as({ params: { planId: 'gold' } }));
     out.goldPricingRows = count('SELECT COUNT(*) AS n FROM subscription_plan_pricing WHERE subscription_plan_uuid = ?', goldUuid);
@@ -226,7 +226,7 @@ const calls = {
         params: { meterId: 'successful-calls' }, body: { ...calls, displayName: 'Billed calls' },
     }));
     out.deleteInUseByDeprecated = await call(meters.deleteMeter, as({ params: { meterId: 'successful-calls' } }));
-    out.silverDeprecated = await call(plans.deleteSubscriptionPlan, as({ params: { planId: 'silver' } }));
+    out.silverDeprecated = await call(plans.deprecateSubscriptionPlan, as({ body: { id: 'silver' } }));
     out.deleteAfterAllDeprecated = await call(meters.deleteMeter, as({ params: { meterId: 'successful-calls' } }));
     // A meter no plan prices can still be deleted.
     out.spareCreated = await call(meters.createMeter, as({ body: { ...calls, id: 'spare-calls', displayName: 'Spare calls' } }));
@@ -828,12 +828,13 @@ test('the Platform API\'s own meter, plan and pricing changes are not sent back 
     assert.deepEqual(results().quietEvents, []);
 });
 
-// Subscribers see a plan that an API offers on that API's page. This also covers a Platform API
-// publish that timed out after its listing was saved: the API keeps offering the plan.
-test('a plan an API offers is deprecated, not deleted, and the API keeps offering it', () => {
-    assert.equal(results().offeredDelete.status, 204, JSON.stringify(results().offeredDelete.body));
+// Subscribers see a plan that an API offers on that API's page, so it can't be deleted (409 PLAN_IN_USE):
+// it is kept as it is, still offered, and not deprecated (deprecating is its own request).
+test('a plan an API offers is not deleted: 409 PLAN_IN_USE, and the API keeps offering it', () => {
+    assert.equal(results().offeredDelete.status, 409, JSON.stringify(results().offeredDelete.body));
+    assert.equal(results().offeredDelete.body.code, 'PLAN_IN_USE', JSON.stringify(results().offeredDelete.body));
     assert.equal(results().offeredRows, 1);
-    assert.ok(results().offeredDeprecatedAt, 'deprecated_at is set');
+    assert.ok(!results().offeredDeprecatedAt, 'deprecated_at is not set');
     assert.equal(results().offeredMappings, 1);
 });
 

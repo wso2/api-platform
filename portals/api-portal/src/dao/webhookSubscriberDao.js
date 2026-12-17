@@ -145,19 +145,10 @@ const list = async (orgId) => {
     return rows.map(toSubscriber);
 };
 
-/*
- * Events a stored pattern also stands for. Plans are deprecated, never deleted: a subscriber that
- * chose subscription_plan.deleted (offered before subscription_plan.deprecated existed) gets the
- * deprecations, so a Platform API subscribed that way still hears about them.
- */
-const IMPLIED_EVENTS = Object.freeze({
-    'subscription_plan.deleted': Object.freeze(['subscription_plan.deprecated']),
-});
-
-/** Whether a stored event pattern (exact, `prefix.*`, or one with implied events) covers `eventType`. */
+/** Whether a stored event pattern (exact, or `prefix.*`) covers `eventType`. */
 const patternMatches = (pattern, eventType) => {
     if (pattern.endsWith('.*')) return eventType.startsWith(pattern.slice(0, -1));
-    return pattern === eventType || (IMPLIED_EVENTS[pattern] || []).includes(eventType);
+    return pattern === eventType;
 };
 
 /**

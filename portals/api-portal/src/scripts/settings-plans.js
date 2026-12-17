@@ -133,7 +133,8 @@
   window.addEventListener('hashchange', fitSoon);
 
   /* ── deprecate; adding and editing a plan open its own page ── */
-  // DELETE deprecates the plan: it is kept for its subscriptions and offers, which keep working.
+  // Deprecating keeps the plan for its subscriptions and offers, which keep working. The UI never deletes
+  // a plan; DELETE is for the REST API, and only for a plan nothing uses.
   var pendingDelPlanId = null;
   // The button that opened the deprecation dialog, to give the focus back to when it closes.
   var deprecateOpener = null;
@@ -189,9 +190,10 @@
     setInert(true);
     withButtonBusy(this, 'Deprecating…', async function() {
       try {
-        var res = await fetch(window.apiPortalApi.root('/subscription-plans/'+encodeURIComponent(pendingDelPlanId)), {
-          method: 'DELETE',
-          headers: { 'X-CSRF-Token': window.apiPortalApi.csrfToken() },
+        var res = await fetch(window.apiPortalApi.root('/subscription-plans/deprecate'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': window.apiPortalApi.csrfToken() },
+          body: JSON.stringify({ id: pendingDelPlanId }),
         });
         if (res.ok || res.status===204) {
           await showAlert('Plan deprecated.', 'success');

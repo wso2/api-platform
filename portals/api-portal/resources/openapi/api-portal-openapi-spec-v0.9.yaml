@@ -544,16 +544,60 @@ paths:
     delete:
       tags:
         - Subscription Plans
-      summary: Deprecate a subscription plan
+      summary: Delete a subscription plan
       operationId: deleteSubscriptionPlan
       description: >-
-        Deprecates a subscription plan by `planId`; plans are never deleted. A deprecated plan is kept with its
-        conditions, pricing, API offers and subscriptions, which keep working. It can't be edited (`409` with code
-        `PLAN_DEPRECATED`), subscribed to, or added to an API that doesn't offer it yet, and it is listed after the
-        current plans with `deprecated: true`. Deprecating a deprecated plan changes nothing. Returns `503` when the
-        database has not been upgraded for deprecation yet. A request from the Platform API (shared key) is the undo
-        of a failed publish: it removes the plan when no API offers it and it has no subscriptions, and otherwise
-        keeps it as it is (`409` with code `PLAN_IN_USE`).
+        Deletes a subscription plan by `planId`, only while nothing uses it: no API offers it and it has no
+        subscriptions. Otherwise the plan is kept and the answer is `409` with code `PLAN_IN_USE`; deprecate such a
+        plan instead (`POST /subscription-plans/deprecate`). A deletion is reported with a
+        `subscription_plan.deleted` webhook event. A request from the Platform API (shared key) is the undo of a
+        failed publish and publishes nothing.
+      responses:
+        "204":
+          description: Subscription plan deleted.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The plan is offered by an API or has subscriptions, so it is kept (`PLAN_IN_USE`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:subscription_plan:delete
+            - dp:subscription_plan:manage
+  /subscription-plans/deprecate:
+    post:
+      tags:
+        - Subscription Plans
+      summary: Deprecate a subscription plan
+      operationId: deprecateSubscriptionPlan
+      description: >-
+        Deprecates the subscription plan named by `id` in the body: the `planId` that GET and DELETE
+        `/subscription-plans/{planId}` take. A deprecated plan is kept with its conditions, pricing, API
+        offers and subscriptions, which keep working. It can't be edited (`409` with code `PLAN_DEPRECATED`),
+        subscribed to, or added to an API that doesn't offer it yet, and it is listed after the current plans with
+        `deprecated: true`. Deprecating a deprecated plan changes nothing. A deprecation is reported with a
+        `subscription_plan.deprecated` webhook event. Returns `503` when the database has not been upgraded for
+        deprecation yet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - id
+              properties:
+                id:
+                  type: string
+                  description: The plan's id, as in GET and DELETE `/subscription-plans/{planId}`.
+                  example: gold
       responses:
         "204":
           description: Subscription plan deprecated, or already deprecated.
@@ -561,12 +605,6 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
-        "409":
-          description: Platform API requests only. The plan is offered by an API or has subscriptions, so it is kept.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "503":
@@ -6322,7 +6360,7 @@ components:
         deprecated:
           type: boolean
           description: >-
-            Whether the plan is deprecated (`DELETE /subscription-plans/{planId}`). A deprecated plan is kept, read-only,
+            Whether the plan is deprecated (`POST /subscription-plans/deprecate`). A deprecated plan is kept, read-only,
             for its subscriptions and the APIs that offer it; it is not offered for new subscriptions.
         deprecatedAt:
           type: string

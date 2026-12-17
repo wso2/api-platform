@@ -208,8 +208,8 @@ const UPGRADED_PROBE = `
     out.full = await create({ id: 'full', displayName: 'Full', conditions: Array.from({ length: 20 }, (_, i) => ({ id: 'c' + i, type: 'custom', params: {} })) });
     out.fullPlusLimit = await put({ id: 'full', displayName: 'Full', limits: [{ limitType: 'REQUEST_COUNT', limitCount: 5, timeUnit: 'MINUTE' }] });
 
-    // An administrator's DELETE deprecates the plan: it is kept, with its conditions.
-    out.goldDelete = await call(plans.deleteSubscriptionPlan, as({ params: { planId: 'gold' } }));
+    // Deprecating the plan keeps it, with its conditions.
+    out.goldDelete = await call(plans.deprecateSubscriptionPlan, as({ body: { id: 'gold' } }));
     out.goldRowsAfterDelete = conditionRows('gold');
     out.goldDeprecated = db.prepare('SELECT deprecated_at FROM subscription_plans WHERE handle = ?').get('gold').deprecated_at !== null;
     out.orphanRows = db.prepare('SELECT COUNT(*) AS n FROM subscription_plan_conditions WHERE plan_uuid NOT IN (SELECT uuid FROM subscription_plans)').get().n;
@@ -432,7 +432,7 @@ test('an empty conditions list removes them all, and deprecating a plan keeps it
     const r = upgraded();
     assert.deepEqual(r.cleared.body.conditions, []);
     assert.deepEqual(r.clearedRows, []);
-    // An administrator's DELETE deprecates: the plan stays, with its condition rows.
+    // Deprecating keeps the plan, with its condition rows.
     assert.equal(r.goldDelete.status, 204);
     assert.equal(r.goldDeprecated, true);
     assert.ok(r.goldRowsAfterDelete.length > 0, 'the deprecated plan keeps its conditions');

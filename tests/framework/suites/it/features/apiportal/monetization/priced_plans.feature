@@ -154,7 +154,10 @@ Feature: Subscription plans and their prices in the API Portal
       | subscriptionPlans | [{"id":"Gold"},{"id":"${CTX:planId}"}] |
     Then the response status code should be 200
     And the JSON response array "subscriptionPlans" should contain an item with "id" equal to "${CTX:planId}"
-    When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
+    When I send an authenticated API Portal "POST" request to "/subscription-plans/deprecate" as "admin" with JSON body:
+      """
+      {"id": "${CTX:planId}"}
+      """
     Then the response status code should be 204
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 200
@@ -430,8 +433,11 @@ Feature: Subscription plans and their prices in the API Portal
       | subscriptionPlans | [{"id":"Gold"}]   |
     Then the response status code should be 200
     And the JSON response array "subscriptionPlans" should not contain an item with "id" equal to "${CTX:planId}"
-    # Plans are never deleted: DELETE deprecates the plan, which is kept with its pricing.
-    When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
+    # Deprecating the plan keeps it with its pricing.
+    When I send an authenticated API Portal "POST" request to "/subscription-plans/deprecate" as "admin" with JSON body:
+      """
+      {"id": "${CTX:planId}"}
+      """
     Then the response status code should be 204
     When I send an authenticated API Portal "GET" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 200

@@ -97,7 +97,7 @@ const platformApi = (extra) => as({ ...extra, auth: { mode: 'shared-key', userId
 const db = new Database(DB_FILE);
 const count = (q, ...p) => db.prepare(q).get(...p).n;
 const deprecatedEvents = () => count("SELECT COUNT(*) AS n FROM events WHERE type = 'subscription_plan.deprecated'");
-const deprecate = (planId, req) => call(plans.deleteSubscriptionPlan, (req || as)({ params: { planId } }));
+const deprecate = (planId, req) => call(plans.deprecateSubscriptionPlan, (req || as)({ body: { id: planId } }));
 // Reads the plan back; a mutation answers before its transaction commits, and this waits for it.
 const getPlan = (planId) => call(plans.getSubscriptionPlan, as({ params: { planId } }));
 const subscribe = (userId, planId) => call(subscriptions.createSubscription,

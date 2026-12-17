@@ -48,11 +48,9 @@ const VALID_EVENT_TYPES = new Set([
     'meter.deleted'
 ]);
 
-// Event types the webhook settings page doesn't offer. Plans are deprecated, never deleted, so
-// nothing publishes subscription_plan.deleted yet; it stays a valid type for plan sync.
-const HIDDEN_EVENT_TYPES = new Set([
-    'subscription_plan.deleted',
-]);
+// Event types the webhook settings page doesn't offer. Every type is offered now:
+// subscription_plan.deleted reports a plan deleted while nothing used it.
+const HIDDEN_EVENT_TYPES = new Set([]);
 
 /**
  * Publish a domain event inside an existing db.withTransaction() transaction handle.

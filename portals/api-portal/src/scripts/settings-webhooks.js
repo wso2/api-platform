@@ -104,9 +104,6 @@
           eventChecksIn(name.slice(0, -2)).forEach(function(m) { m.checked = true; });
           return;
         }
-        // subscription_plan.deleted is no longer offered: plans are deprecated, and a subscriber
-        // that chose it gets the deprecations. Its box is Deprecated now, so saving keeps them.
-        if (name === 'subscription_plan.deleted') name = 'subscription_plan.deprecated';
         var cb = document.querySelector('.wh-event-check[value="'+name+'"]');
         if (cb) cb.checked = true;
       });

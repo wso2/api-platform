@@ -219,16 +219,26 @@ curl -k -X PUT https://localhost:9543/api-portal/api/v0.9/subscription-plans \
 
 Once a plan has subscriptions, only its description can be edited: its subscribers keep the name, reference ID and conditions they subscribed to. The settings page shows those fields read-only, and the API refuses a change to them with `409` and code `PLAN_SUBSCRIBED`. Updates the Platform API sends are applied, since it locks the same fields on its side.
 
-Plans are never deleted. `DELETE` deprecates the plan:
+Deprecate a plan with `POST /subscription-plans/deprecate` with `{"id": "<planId>"}`. The settings page's **Deprecate** button does this; it offers no delete.
+
+```bash
+curl -k -X POST "https://localhost:9543/api-portal/api/v0.9/subscription-plans/deprecate" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"id": "{planId}"}'
+```
+
+A deprecated plan is kept with its conditions, pricing and subscriptions: existing subscriptions keep working and are billed as before, and an API that offers the plan keeps offering it to them. The plan is no longer offered for new subscriptions or checkouts, can't be added to an API that doesn't offer it yet, and can't be edited (`409` with code `PLAN_DEPRECATED`). Plan lists show it after the current plans with `deprecated: true`, and the settings page marks it **Deprecated**. Deprecating a deprecated plan changes nothing. The portal sends a `subscription_plan.deprecated` event, and the Platform API deprecates the plan there too.
+
+## Delete a Subscription Plan
+
+`DELETE /subscription-plans/{planId}` deletes a plan, only through the REST API and only while nothing uses it: no API offers it and it has no subscriptions. Otherwise the plan is kept and the request is refused with `409` and code `PLAN_IN_USE`; deprecate such a plan instead.
 
 ```bash
 curl -k -X DELETE "https://localhost:9543/api-portal/api/v0.9/subscription-plans/{planId}" \
   -H "Authorization: Bearer $TOKEN"
 ```
 
-A deprecated plan is kept with its conditions, pricing and subscriptions: existing subscriptions keep working and are billed as before, and an API that offers the plan keeps offering it to them. The plan is no longer offered for new subscriptions or checkouts, can't be added to an API that doesn't offer it yet, and can't be edited (`409` with code `PLAN_DEPRECATED`). Plan lists show it after the current plans with `deprecated: true`, and the settings page marks it **Deprecated**. Deprecating a deprecated plan changes nothing. The portal sends a `subscription_plan.deprecated` event, and the Platform API deprecates the plan there too.
-
-The Platform API's own `DELETE` (with the shared key) is different: it undoes a publish that failed, removing the plans that publish created here. It removes a plan only when no API offers it and it has no subscriptions; otherwise the plan is kept as it is (`409` with code `PLAN_IN_USE`).
+The portal sends a `subscription_plan.deleted` event, and the Platform API deletes the plan there too. The Platform API's own `DELETE` (with the shared key) undoes a publish that failed, removing the plans that publish created here, and sends no event.
 
 **Upgrading:** deprecation is stored in the `subscription_plans.deprecated_at` column. SQLite adds it at startup. For PostgreSQL and SQL Server, apply the same migration step. Until then, every plan reads as current and deprecating a plan is refused with `503`.
 
