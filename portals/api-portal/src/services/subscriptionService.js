@@ -44,6 +44,33 @@ function managesAllSubscriptions(req) {
     return (req?.auth?.scopes || []).includes(SUBSCRIPTION_ADMIN_SCOPE);
 }
 
+// GET /subscriptions?query=user:<user>: the subscriptions of one user, as on GitHub. `@me` is the caller (their own,
+// for an admin too; a plain `me` is a user named me); any other value is a user's IdP subject, or display name ignoring case. Only an admin lists
+// another user's subscriptions.
+const OWN_SUBSCRIPTIONS_QUERY = 'user:@me';
+const ME = '@me';
+const USER_QUERY = /^user:(.+)$/;
+
+/**
+ * The owners GET /subscriptions?query= limits the list to: { owner } (a uuid, or a list of them), or { error }
+ * with the status and message to answer.
+ */
+async function queryOwners(req, query) {
+    const match = USER_QUERY.exec(String(query).trim());
+    const name = match ? match[1].trim() : '';
+    if (!name) {
+        return { error: [400, 'Unsupported query. Use user:@me for your own subscriptions, or user:<user> (an IdP '
+            + 'subject or display name) for another user\'s.'] };
+    }
+    const self = util.resolveActor(req);
+    if (name === ME) return { owner: self };
+    const owners = await userIdpReferenceDao.findUuidsByName(name);
+    if (managesAllSubscriptions(req)) return { owner: owners };
+    // Anyone else lists only their own, under any name of theirs, and isn't told whether another user exists.
+    if (owners.includes(self)) return { owner: self };
+    return { error: [403, 'Only an administrator can list another user\'s subscriptions.'] };
+}
+
 /** The owner a subscription query is limited to: none for an admin, else the caller. */
 function subscriptionOwner(req) {
     return managesAllSubscriptions(req) ? null : util.resolveActor(req);
@@ -257,6 +284,17 @@ const listSubscriptions = async (req, res) => {
     let apiId;
 
     try {
+        let owner = subscriptionOwner(req);
+        if (req.query.query !== undefined) {
+            const scoped = await queryOwners(req, req.query.query);
+            if (scoped.error) {
+                const [status, message] = scoped.error;
+                return util.sendError(res, status, status === 403 ? 'Forbidden' : 'Bad Request',
+                    { errors: [{ message }] });
+            }
+            owner = scoped.owner;
+        }
+
         if (apiHandle) {
             apiId = await apiDao.getId(orgId, apiHandle);
             if (!apiId) {
@@ -264,7 +302,7 @@ const listSubscriptions = async (req, res) => {
             }
         }
 
-        const subs = await subDao.list(orgId, { apiId, createdBy: subscriptionOwner(req) });
+        const subs = await subDao.list(orgId, { apiId, createdBy: owner });
         const auditList = await userIdpReferenceDao.buildListAuditFields(subs);
         return res.status(200).json(util.toPaginatedList(subs.map((sub, i) => formatSubscriptionResponse(sub, auditList[i], util.resolveActor(req))), req));
     } catch (error) {
@@ -544,6 +582,7 @@ async function listAllForAdmin(orgId, viewerId) {
 
 module.exports = {
     SUBSCRIPTION_ADMIN_SCOPE,
+    OWN_SUBSCRIPTIONS_QUERY,
     listAllForAdmin,
     managesAllSubscriptions,
     existingSubscriptionMessage,

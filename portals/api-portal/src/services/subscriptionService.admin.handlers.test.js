@@ -77,6 +77,13 @@ const SEED = `
         ('map-1-silver', 'api-1', 'plan-silver', '${PORTAL}', 'test'),
         ('map-1-gold', 'api-1', 'plan-gold', '${PORTAL}', 'test'),
         ('map-2-free', 'api-2', 'plan-free', '${PORTAL}', 'test');
+    -- The users: created_by holds their uuid; user:<user> matches the IdP subject or the display name. user-3
+    -- shares user-1's display name and has no subscriptions.
+    INSERT INTO user_idp_references (portal_id, uuid, idp_id, display_name) VALUES
+        ('${PORTAL}', 'user-1', 'sub-alice', 'Alice'),
+        ('${PORTAL}', 'user-2', 'sub-bob', 'Bob'),
+        ('${PORTAL}', 'user-3', 'sub-alice-2', 'alice'),
+        ('${PORTAL}', 'admin-1', 'sub-admin', 'Admin');
 `;
 
 const PROBE = `
@@ -128,6 +135,26 @@ const sub = (userId, artifactId, planId) => call(subscriptions.createSubscriptio
     out.listAdminToken = await call(subscriptions.listSubscriptions, adminToken());
     out.listForeignAdmin = await call(subscriptions.listSubscriptions, foreignAdmin());
     out.listAdminFiltered = await call(subscriptions.listSubscriptions, adminSession({ query: { artifactId: 'docs-mcp' } }));
+    const listAs = (req) => call(subscriptions.listSubscriptions, req);
+    const q = (query, extra) => ({ query: { query, ...extra } });
+    out.byQuery = {
+        meUser2: await listAs(user('user-2', q('user:@me'))),
+        meAdminSession: await listAs(adminSession(q('user:@me'))),
+        meAdminToken: await listAs(adminToken(q(' user:@me '))),
+        meAdminFiltered: await listAs(adminSession(q('user:@me', { artifactId: 'weather-v1' }))),
+        adminBySubject: await listAs(adminSession(q('user:sub-bob'))),
+        adminByName: await listAs(adminToken(q('user:BOB'))),
+        adminBySharedName: await listAs(adminSession(q('user:Alice'))),
+        adminByNameFiltered: await listAs(adminSession(q('user:Bob', { artifactId: 'docs-mcp' }))),
+        adminUnknown: await listAs(adminSession(q('user:nobody'))),
+        adminPlainMe: await listAs(adminSession(q('user:me'))),
+        userOwnName: await listAs(user('user-2', q('user:bob'))),
+        userOther: await listAs(user('user-2', q('user:Alice'))),
+        userUnknown: await listAs(user('user-2', q('user:nobody'))),
+        badForm: await listAs(adminSession(q('author:Bob'))),
+        emptyUser: await listAs(adminSession(q('user:'))),
+    };
+    for (const [k, v] of Object.entries(out.byQuery)) out.byQuery[k] = { status: v.status, ids: ids(v) };
     out.listIds = {
         user1: ids(out.listUser1), adminSession: ids(out.listAdminSession), adminToken: ids(out.listAdminToken),
         foreignAdmin: ids(out.listForeignAdmin), adminFiltered: ids(out.listAdminFiltered),
@@ -225,6 +252,39 @@ test('an admin session and a dp:subscription:admin token list every subscription
     assert.deepEqual(listIds.adminSession, all);
     assert.deepEqual(listIds.adminToken, all);
     assert.deepEqual(listIds.adminFiltered, [ids.s3], 'artifactId still filters');
+});
+
+test('query=user:@me lists only the caller\'s own subscriptions, for an admin too', () => {
+    const { byQuery: b, ids: i } = r();
+    assert.equal(b.meUser2.status, 200);
+    assert.deepEqual(b.meUser2.ids, [i.s2, i.s3].sort());
+    assert.deepEqual(b.meAdminSession.ids, [], 'an admin session gets its own (none), not the organization\'s');
+    assert.deepEqual(b.meAdminToken.ids, [], 'so does a dp:subscription:admin token');
+    assert.deepEqual(b.meAdminFiltered.ids, [], 'with artifactId too');
+});
+
+test('an admin lists one user\'s subscriptions by IdP subject or display name', () => {
+    const { byQuery: b, ids: i } = r();
+    assert.deepEqual(b.adminBySubject.ids, [i.s2, i.s3].sort(), 'by IdP subject');
+    assert.deepEqual(b.adminByName.ids, [i.s2, i.s3].sort(), 'by display name, ignoring case');
+    assert.deepEqual(b.adminBySharedName.ids, [i.s1], 'users who share a display name all match');
+    assert.deepEqual(b.adminByNameFiltered.ids, [i.s3], 'with artifactId too');
+    assert.equal(b.adminUnknown.status, 200);
+    assert.deepEqual(b.adminUnknown.ids, [], 'an unknown user lists nothing');
+    assert.deepEqual(b.adminPlainMe.ids, [], 'user:me is a user named me, not the caller');
+});
+
+test('anyone else lists only their own, by any of their names; another user\'s is 403', () => {
+    const { byQuery: b, ids: i } = r();
+    assert.deepEqual(b.userOwnName.ids, [i.s2, i.s3].sort());
+    assert.equal(b.userOther.status, 403);
+    assert.equal(b.userUnknown.status, 403, 'whether the user exists is not told');
+});
+
+test('a query of any other form is 400', () => {
+    const { byQuery: b } = r();
+    assert.equal(b.badForm.status, 400);
+    assert.equal(b.emptyUser.status, 400);
 });
 
 test('an admin session of another organization is not an admin here', () => {

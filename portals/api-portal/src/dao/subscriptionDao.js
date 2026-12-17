@@ -169,7 +169,12 @@ async function list(orgId, { apiId, createdBy } = {}) {
         where.push('api_uuid = ?');
         params.push(apiId);
     }
-    if (createdBy) {
+    if (Array.isArray(createdBy)) {
+        // Several owners (users who share a display name); none matches nothing.
+        if (createdBy.length === 0) return [];
+        where.push(`created_by IN (${createdBy.map(() => '?').join(', ')})`);
+        params.push(...createdBy);
+    } else if (createdBy) {
         where.push('created_by = ?');
         params.push(createdBy);
     }

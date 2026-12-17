@@ -1640,14 +1640,41 @@ paths:
       description: >-
         Lists subscriptions owned by the authenticated user; for an administrator (a portal admin session, or a token
         with `dp:subscription:admin`), every subscription in the organization, with `subscriptionToken` null on those
-        the caller does not own. When `artifactId` is provided, results are additionally filtered by the API ID.
+        the caller does not own. `query=user:@me` lists only the caller's own subscriptions, administrators
+        included, and `query=user:<user>` one user's (administrators only, except for the caller's own). When
+        `artifactId` is provided, results are additionally filtered by the API ID.
       parameters:
         - $ref: "#/components/parameters/artifactIdQueryOptional"
+        - name: query
+          in: query
+          required: false
+          schema:
+            type: string
+            example: "user:@me"
+          description: >-
+            Limits the list to one user's subscriptions, as `user:<user>`. `user:@me` is the caller's own (`@me` is
+            the authenticated user, as on GitHub; `user:me` is a user named me), so an administrator gets their own rather than every subscription in the
+            organization. Any other `<user>` is matched against each user's IdP subject exactly, or their display
+            name (the `createdBy` the API shows) ignoring case, so users who share a display name all match, and an
+            unknown user lists nothing. Only an administrator lists another user's subscriptions; anyone else gets
+            `403`. A query of any other form returns `400`.
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
       responses:
         "200":
           $ref: "#/components/responses/SubscriptionListResponse"
+        "400":
+          description: Returned when `query` is not of the form `user:<user>`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Returned when someone other than an administrator asks for another user's subscriptions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Returned when `artifactId` is provided but does not match an existing API.
           content:
