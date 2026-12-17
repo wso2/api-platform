@@ -36,6 +36,9 @@ const (
 	CreateCmdExample = `# Create a platform subscription
 ap devportal subscription create --api-id api_1 --subscription-plan gold
 
+# Create a named subscription; a user may hold several to one API and plan
+ap devportal subscription create --api-id api_1 --subscription-plan gold --subscription-name "Mobile app"
+
 # Create using a specific devportal
 ap devportal subscription create --api-id api_1 --subscription-plan gold --display-name my-portal --platform eu`
 )
@@ -43,6 +46,7 @@ ap devportal subscription create --api-id api_1 --subscription-plan gold --displ
 var (
 	createAPIID            string
 	createSubscriptionPlan string
+	createSubscriptionName string
 	createName             string
 	createPlatform         string
 	createInsecure         bool
@@ -64,6 +68,7 @@ var createCmd = &cobra.Command{
 func init() {
 	utils.AddStringFlag(createCmd, utils.FlagAPIID, &createAPIID, "", "API ID")
 	utils.AddStringFlag(createCmd, utils.FlagSubscriptionPlan, &createSubscriptionPlan, "", "Subscription plan name")
+	utils.AddStringFlag(createCmd, utils.FlagSubscriptionName, &createSubscriptionName, "", "Optional name that tells your subscriptions apart")
 	utils.AddStringFlag(createCmd, utils.FlagName, &createName, "", "DevPortal display name")
 	utils.AddStringFlag(createCmd, utils.FlagPlatform, &createPlatform, "", "Platform name")
 	createCmd.Flags().BoolVar(&createInsecure, utils.FlagInsecure, false, "Skip TLS certificate verification")
@@ -112,6 +117,9 @@ func buildCreatePayload() ([]byte, error) {
 	}
 	if subscriptionPlan != "" {
 		payload["subscriptionPlanId"] = subscriptionPlan
+	}
+	if name := strings.TrimSpace(createSubscriptionName); name != "" {
+		payload["name"] = name
 	}
 
 	data, err := json.Marshal(payload)

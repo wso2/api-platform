@@ -37,6 +37,12 @@ const (
 	EditCmdExample = `# Update a platform subscription status
 ap devportal subscription edit --sub-id sub_1 --status ACTIVE
 
+# Rename a subscription
+ap devportal subscription edit --sub-id sub_1 --subscription-name "Mobile app (production)"
+
+# Remove a subscription's name
+ap devportal subscription edit --sub-id sub_1 --clear-subscription-name
+
 # Update using a specific devportal
 ap devportal subscription edit --sub-id sub_1 --status ACTIVE --display-name my-portal --platform eu`
 )
@@ -44,6 +50,8 @@ ap devportal subscription edit --sub-id sub_1 --status ACTIVE --display-name my-
 var (
 	editSubscription string
 	editStatus       string
+	editSubName      string
+	editClearSubName bool
 	editName         string
 	editPlatform     string
 	editInsecure     bool
@@ -52,7 +60,7 @@ var (
 var editCmd = &cobra.Command{
 	Use:     EditCmdLiteral,
 	Short:   "Update a DevPortal platform subscription",
-	Long:    "Updates a platform subscription in the selected DevPortal using request flags or a JSON request body from a file.",
+	Long:    "Updates a platform subscription's status, its name, or both in the selected DevPortal.",
 	Example: EditCmdExample,
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := runEditCommand(); err != nil {
@@ -64,12 +72,13 @@ var editCmd = &cobra.Command{
 
 func init() {
 	utils.AddStringFlag(editCmd, utils.FlagSubID, &editSubscription, "", "Subscription ID")
-	utils.AddStringFlag(editCmd, utils.FlagStatus, &editStatus, "", "Subscription status")
+	utils.AddStringFlag(editCmd, utils.FlagStatus, &editStatus, "", "Subscription status (ACTIVE or INACTIVE)")
+	utils.AddStringFlag(editCmd, utils.FlagSubscriptionName, &editSubName, "", "New name for the subscription")
+	utils.AddBoolFlag(editCmd, utils.FlagClearSubscriptionName, &editClearSubName, false, "Remove the subscription's name")
 	utils.AddStringFlag(editCmd, utils.FlagName, &editName, "", "DevPortal display name")
 	utils.AddStringFlag(editCmd, utils.FlagPlatform, &editPlatform, "", "Platform name")
 	editCmd.Flags().BoolVar(&editInsecure, utils.FlagInsecure, false, "Skip TLS certificate verification")
 	_ = editCmd.MarkFlagRequired(utils.FlagSubID)
-	_ = editCmd.MarkFlagRequired(utils.FlagStatus)
 }
 
 func runEditCommand() error {
@@ -109,13 +118,23 @@ func runEditCommand() error {
 
 func buildEditPayload() ([]byte, error) {
 	status := strings.TrimSpace(editStatus)
+	name := strings.TrimSpace(editSubName)
 
-	if status == "" {
-		return nil, fmt.Errorf("status is required")
+	if name != "" && editClearSubName {
+		return nil, fmt.Errorf("--%s and --%s cannot be used together", utils.FlagSubscriptionName, utils.FlagClearSubscriptionName)
+	}
+	if status == "" && name == "" && !editClearSubName {
+		return nil, fmt.Errorf("provide --%s, --%s or --%s", utils.FlagStatus, utils.FlagSubscriptionName, utils.FlagClearSubscriptionName)
 	}
 
-	payload := map[string]string{
-		"status": status,
+	payload := map[string]any{}
+	if status != "" {
+		payload["status"] = status
+	}
+	if name != "" {
+		payload["name"] = name
+	} else if editClearSubName {
+		payload["name"] = nil
 	}
 
 	data, err := json.Marshal(payload)
