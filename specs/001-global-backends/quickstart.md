@@ -19,20 +19,26 @@ build runs the Go unit tests and code generation on the host, and the setup scri
 The policy engine pins `sdk/core v0.5.6-alpha`, which lacks the Backend SDK, until `sdk/core`
 v0.6.0 is tagged. Until then, point it at the local SDK for this build only, with a temporary
 replace. `go mod edit` sets it in place, so no backup file is needed, and running the step again
-leaves the same single replace. If `go.mod` already replaces `sdk/core` some other way, the step
-stops without changing it, so a replace of your own is never overwritten or, at cleanup, removed:
+leaves the same single replace. The step never changes a replace that was already there: if
+`go.mod` already points `sdk/core` at the local SDK, the build uses that replace as it is, and if
+it replaces `sdk/core` with anything else, the step stops. When the step adds the replace itself,
+it leaves a marker file in the Git directory, so the cleanup removes only a replace the step added:
 
 ```bash
 cd gateway
 (cd gateway-runtime/policy-engine &&
-  other=$(grep -E 'github\.com/wso2/api-platform/sdk/core( v[^ ]+)? =>' go.mod |
-    grep -v -E 'sdk/core => \.\./\.\./\.\./sdk/core$')
+  marker=$(git rev-parse --git-path quickstart-sdk-core-replace) || exit 1
+  replaces=$(grep -E 'github\.com/wso2/api-platform/sdk/core( v[^ ]+)? =>' go.mod)
+  other=$(printf '%s\n' "$replaces" | grep -v -E 'sdk/core => \.\./\.\./\.\./sdk/core$')
   if [ -n "$other" ]; then
     echo "go.mod already replaces sdk/core: $other" >&2
     echo "remove or comment out that replace, then run this step again" >&2
     exit 1
   fi
-  go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core) &&
+  if [ -z "$replaces" ]; then
+    go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core &&
+      touch "$marker"
+  fi) &&
 make build        # tags ghcr.io/wso2/api-platform/gateway-*:$(cat VERSION), as docker-compose.yaml expects
 ```
 
@@ -45,14 +51,16 @@ make -C gateway-runtime build -o test VERSION=$(cat VERSION)
 make build-gateway-builder build-controller
 ```
 
-Once all three images are built, drop the temporary replace. Step 1 went ahead only when `go.mod`
-had no other replace for `sdk/core`, so this puts back exactly what was there before; it drops
-only the replace step 1 added:
+Once all three images are built, drop the temporary replace. This does nothing unless step 1
+added the replace, so `go.mod` ends up exactly as it was before step 1:
 
 ```bash
 (cd gateway-runtime/policy-engine &&
-  if grep -q -E 'github\.com/wso2/api-platform/sdk/core => \.\./\.\./\.\./sdk/core$' go.mod; then
-    go mod edit -dropreplace=github.com/wso2/api-platform/sdk/core
+  marker=$(git rev-parse --git-path quickstart-sdk-core-replace) &&
+  if [ -f "$marker" ]; then
+    if grep -q -E 'github\.com/wso2/api-platform/sdk/core => \.\./\.\./\.\./sdk/core$' go.mod; then
+      go mod edit -dropreplace=github.com/wso2/api-platform/sdk/core
+    fi && rm -f "$marker"
   fi)
 ```
 
