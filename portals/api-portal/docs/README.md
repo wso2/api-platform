@@ -7,7 +7,7 @@ The API Portal is a self-hosted, multi-tenant web application where API publishe
 | Section | Audience | What you'll find |
 |---|---|---|
 | [Introduction](introduction/what-is-api-portal.md) | Everyone | Overview, quick start, and core concepts |
-| [Administer](administer/manage-organizations.md) | Admins / Operators | The organization, views, subscription plans, gateway and key manager integration, theming, design mode, IDP authentication, portal access keys for control planes |
+| [Administer](administer/manage-organizations.md) | Admins / Operators | The organization, views, subscription plans, gateway and key manager integration, theming, design mode, IDP authentication, access keys for control planes |
 | [Publish APIs](publish-apis/publishing-apis.md) | API Publishers / Admins | Registering APIs, uploading definitions and docs, managing API workflows |
 | [Discover APIs](discover-apis/search-apis.md) | Developers | Searching the API catalog, reading documentation, AI agent discovery |
 | [Consume an API](consume-an-api/subscriptions.md) | Developers | Subscribing to APIs, generating API keys and OAuth2 credentials |
@@ -33,7 +33,7 @@ The API Portal is a self-hosted, multi-tenant web application where API publishe
 2. [WSO2 Identity Server Setup](administer/wso2-is-setup.md)
 
 **Letting a control plane publish into an organization**
-1. [Portal Access Keys](administer/portal-access-keys.md)
+1. [Access Keys](administer/access-keys.md)
 2. [Webhook Integration](administer/webhook-integration.md)
 
 **As a developer consuming APIs**

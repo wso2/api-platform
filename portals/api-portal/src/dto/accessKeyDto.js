@@ -20,10 +20,10 @@
 const { applyAudit } = require('./dtoUtils');
 
 /**
- * One key of a Portal Access Key group, as the API returns it. The raw key is never
+ * One key of an Access Key group, as the API returns it. The raw key is never
  * part of it: it is returned once, as `key`, by the call that made it.
  */
-class PortalAccessKeyDTO {
+class AccessKeyDTO {
     /** names: user uuid → display name (userIdpReferenceDao.resolveDisplayNames); optional. */
     constructor(row, names) {
         this.id = row.uuid;
@@ -35,18 +35,18 @@ class PortalAccessKeyDTO {
 }
 
 /**
- * A Portal Access Key group: the named credential an organization's admin gives to one
+ * An Access Key group: the named credential an organization's admin gives to one
  * control plane, with its keys (one, or more during a rotation).
  */
-class PortalAccessKeyGroupDTO {
+class AccessKeyGroupDTO {
     constructor(row, audit, names) {
         this.id = row.uuid;
         this.orgId = row.org_uuid;
         this.displayName = row.display_name;
-        this.keys = (row.keys || []).map((k) => new PortalAccessKeyDTO(k, names));
+        this.keys = (row.keys || []).map((k) => new AccessKeyDTO(k, names));
         this.createdAt = row.created_at;
         applyAudit(this, audit);
     }
 }
 
-module.exports = { PortalAccessKeyDTO, PortalAccessKeyGroupDTO };
+module.exports = { AccessKeyDTO, AccessKeyGroupDTO };

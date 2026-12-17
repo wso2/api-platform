@@ -20,7 +20,7 @@
 
 /*
  * [api_portal.settings] hidden_sections, as the Settings page shows it: Webhooks and Portal
- * Access Keys can each be left out (showWebhooks, showPortalAccessKeys), and the Integrations
+ * Access Keys can each be left out (showWebhooks, showAccessKeys), and the Integrations
  * heading goes when both are (showIntegrations). Rendered as in settingsMonetization.test.js.
  */
 
@@ -53,7 +53,7 @@ const renderPage = Handlebars.compile(page);
 
 function render({ webhooks, keys }) {
     const context = { basePath: '/portal', slots: {}, showMonetization: true, showWebhooks: webhooks,
-        showPortalAccessKeys: keys, showIntegrations: webhooks || keys, webhookSubscribers: [], portalAccessKeys: [] };
+        showAccessKeys: keys, showIntegrations: webhooks || keys, webhookSubscribers: [], accessKeys: [] };
     const html = renderPage(context);
     return html + (context.slots.scripts || '');
 }
@@ -67,7 +67,7 @@ const links = (out) => [...out.matchAll(/data-panel="([^"]+)"/g)].map((m) => m[1
 
 for (const webhooks of [true, false]) {
     for (const keys of [true, false]) {
-        test(`Settings with Webhooks ${webhooks ? 'shown' : 'hidden'} and Portal Access Keys ${keys ? 'shown' : 'hidden'}`, () => {
+        test(`Settings with Webhooks ${webhooks ? 'shown' : 'hidden'} and Access Keys ${keys ? 'shown' : 'hidden'}`, () => {
             const out = render({ webhooks, keys });
             for (const part of WEBHOOKS) assert.equal(out.includes(part), webhooks, part);
             for (const part of KEYS) assert.equal(out.includes(part), keys, part);

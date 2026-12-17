@@ -685,22 +685,22 @@ scenarios:
         - feature: suites/it/features/apiportal/subscriptions/subscription_plan_upgrade.feature
           scenario: "Saving the limits of a plan stored before plan conditions moves it to conditions and keeps its other rows"
   - id: APIP-060
-    title: "Portal Access Keys: publishing, rotation and revocation"
+    title: "Access Keys: publishing, rotation and revocation"
     priority: P0
     ui:
       status: automated
       refs:
         - feature: suites/ui/features/apiportal/key_managers.feature
-          scenario: "Journey: an administrator creates, rotates and deletes a Portal Access Key"
+          scenario: "Journey: an administrator creates, rotates and deletes an Access Key"
         - feature: suites/ui/features/apiportal/key_managers.feature
-          scenario: "Journey: an organization at its limit of Portal Access Keys cannot create another"
+          scenario: "Journey: an organization at its limit of Access Keys cannot create another"
     it:
       status: automated
       refs:
-        - feature: suites/it/features/apiportal/multi-organization/portal_access_keys.feature
-          scenario: "A control plane publishes with a Portal Access Key that is rotated, removed and deleted"
+        - feature: suites/it/features/apiportal/multi-organization/access_keys.feature
+          scenario: "A control plane publishes with an Access Key that is rotated, removed and deleted"
   - id: APIP-061
-    title: "Portal Access Keys: organization isolation and who manages them"
+    title: "Access Keys: organization isolation and who manages them"
     priority: P0
     ui:
       status: exempt
@@ -708,10 +708,10 @@ scenarios:
     it:
       status: automated
       refs:
-        - feature: suites/it/features/apiportal/multi-organization/portal_access_keys.feature
-          scenario: "A Portal Access Key acts only in its organization, and only an administrator manages keys"
+        - feature: suites/it/features/apiportal/multi-organization/access_keys.feature
+          scenario: "An Access Key acts only in its organization, and only an administrator manages keys"
   - id: APIP-062
-    title: "Portal Access Keys: keys of other organizations while multi-organization is off"
+    title: "Access Keys: keys of other organizations while multi-organization is off"
     priority: P0
     ui:
       status: exempt
@@ -720,4 +720,4 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/apiportal/organizations/foreign_org_access_keys.feature
-          scenario: "A single-organization portal accepts its own Portal Access Keys and refuses another organization's"
+          scenario: "A single-organization portal accepts its own Access Keys and refuses another organization's"

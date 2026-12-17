@@ -17,25 +17,25 @@
  */
 
 /*
- * Tag: Portal Access Keys
+ * Tag: Access Keys
  */
-const portalAccessKeyService = require('../../../services/portalAccessKeyService');
+const accessKeyService = require('../../../services/accessKeyService');
 const { compose } = require('./compose');
 const { requireCsrfForMutatingApi } = require('../../../middlewares/csrfProtection');
 const { SHARED_KEY_AUTH_MODE } = require('../../../middlewares/sharedKeyAuth');
 const util = require('../../../utils/util');
-const portalAccessKeys = require('../../../utils/portalAccessKeys');
+const accessKeys = require('../../../utils/accessKeys');
 
 /*
  * Keys are never managed with a shared key: a SharedKey caller (the instance key or a
- * Portal Access Key) is refused here whatever the scope check says, so a leaked key can't
+ * Access Key) is refused here whatever the scope check says, so a leaked key can't
  * mint itself a replacement that outlives its revocation (scope checks are skipped when
- * auth.authorization.enabled is false). Other callers need dp:portal_access_key:manage,
+ * auth.authorization.enabled is false). Other callers need dp:access_key:manage,
  * which the shipped role mappings give only to the organization admin roles.
  */
 function refuseSharedKeyCaller(req, res, next) {
     if (req.auth?.mode === SHARED_KEY_AUTH_MODE) {
-        return util.sendError(res, 403, 'Portal Access Keys can only be managed by an organization admin, not with a shared key.');
+        return util.sendError(res, 403, 'Access Keys can only be managed by an organization admin, not with a shared key.');
     }
     return next();
 }
@@ -50,36 +50,36 @@ function refuseSharedKeyCaller(req, res, next) {
 function requireAdminSession(req, res, next) {
     const isSession = typeof req.isAuthenticated === 'function' && req.isAuthenticated() && req.user;
     if (isSession && !req.user.isAdmin) {
-        return util.sendError(res, 403, 'Portal Access Keys can only be managed by an organization admin.');
+        return util.sendError(res, 403, 'Access Keys can only be managed by an organization admin.');
     }
     return next();
 }
 
 /*
- * These routes exist only while Portal Access Keys are on; otherwise 404, as for an artifact
+ * These routes exist only while Access Keys are on; otherwise 404, as for an artifact
  * type the portal doesn't serve.
  */
-function requirePortalAccessKeys(req, res, next) {
-    if (!portalAccessKeys.isEnabled()) {
+function requireAccessKeys(req, res, next) {
+    if (!accessKeys.isEnabled()) {
         return util.sendError(res, 404, 'Not Found');
     }
     return next();
 }
 
 module.exports = {
-    createPortalAccessKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
-        portalAccessKeyService.createPortalAccessKey),
-    getPortalAccessKeys: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession,
-        portalAccessKeyService.getPortalAccessKeys),
-    getPortalAccessKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession,
-        portalAccessKeyService.getPortalAccessKey),
-    deletePortalAccessKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
-        portalAccessKeyService.deletePortalAccessKey),
-    rotatePortalAccessKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
-        portalAccessKeyService.rotatePortalAccessKey),
-    removeKeyFromPortalAccessKey: compose(requirePortalAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
-        portalAccessKeyService.removeKeyFromPortalAccessKey),
+    createAccessKey: compose(requireAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+        accessKeyService.createAccessKey),
+    getAccessKeys: compose(requireAccessKeys, refuseSharedKeyCaller, requireAdminSession,
+        accessKeyService.getAccessKeys),
+    getAccessKey: compose(requireAccessKeys, refuseSharedKeyCaller, requireAdminSession,
+        accessKeyService.getAccessKey),
+    deleteAccessKey: compose(requireAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+        accessKeyService.deleteAccessKey),
+    rotateAccessKey: compose(requireAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+        accessKeyService.rotateAccessKey),
+    removeKeyFromAccessKey: compose(requireAccessKeys, refuseSharedKeyCaller, requireAdminSession, requireCsrfForMutatingApi,
+        accessKeyService.removeKeyFromAccessKey),
     refuseSharedKeyCaller,
     requireAdminSession,
-    requirePortalAccessKeys,
+    requireAccessKeys,
 };

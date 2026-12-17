@@ -1,4 +1,4 @@
-# **Portal Access Keys**
+# **Access Keys**
 
 | | |
 | :---- | :---- |
@@ -6,7 +6,7 @@
 | Status | Under review |
 | Last updated | 2026-12-16 |
 | GitHub issue | NOT ANSWERED |
-| Related docs | Pull request https://github.com/wso2/api-platform/pull/4639; in this set: Portal Access Keys - Specification, Feature Capabilities, Portal Access Keys - Implementation, REST APIs, Proposed DB Schema, UIs, Test Scenarios, Security Impact Review Questionnaire, R&D Task Completion Questionnaire |
+| Related docs | Pull request https://github.com/wso2/api-platform/pull/4639; in this set: Access Keys - Specification, Feature Capabilities, Access Keys - Implementation, REST APIs, Proposed DB Schema, UIs, Test Scenarios, Security Impact Review Questionnaire, R&D Task Completion Questionnaire |
 
 # What is the problem we are trying to solve?
 
@@ -31,9 +31,9 @@ The problem has two main parts:
 
 # Proposed Solution
 
-An organization's administrator creates a **Portal Access Key** for each control plane, under **Settings → Portal Access Keys**. The administrator copies the key, which is shown once, and enters it in the control plane with the portal's URL. The portal looks up the key on each call, and the key alone decides the organization the call acts in.
+An organization's administrator creates a **Access Key** for each control plane, under **Settings → Access Keys**. The administrator copies the key, which is shown once, and enters it in the control plane with the portal's URL. The portal looks up the key on each call, and the key alone decides the organization the call acts in.
 
-A Portal Access Key is a named group that holds one key, or more while it is being rotated.
+An Access Key is a named group that holds one key, or more while it is being rotated.
 
 **API Portal responsibilities**
 
@@ -53,13 +53,13 @@ A Portal Access Key is a named group that holds one key, or more while it is bei
 
 ## **Rotating a key**
 
-1. The administrator rotates the Portal Access Key. A new key is added and shown once; the old one still works.
+1. The administrator rotates the Access Key. A new key is added and shown once; the old one still works.
 2. The administrator enters the new key in the control plane.
 3. When the new key's **Last used** updates, the administrator removes the old key.
 
 ## **Key Behaviours**
 
-* **Same rights as the instance key** - A Portal Access Key can change or remove anything a control plane may publish in its organization, not only what it created itself.
+* **Same rights as the instance key** - An Access Key can change or remove anything a control plane may publish in its organization, not only what it created itself.
 * **Revoking does not unpublish** - What a deleted key published stays in the portal.
 * **Multi-organization off** - Keys of organizations the portal does not serve are refused, and work again if it is turned back on.
 
@@ -67,10 +67,10 @@ A Portal Access Key is a named group that holds one key, or more while it is bei
 
 | Challenge | Solution |
 | :---- | :---- |
-| Replacing a key in two systems would cause an outage if only one key could exist. | A Portal Access Key holds several keys at once (three by default), and all of them work. |
+| Replacing a key in two systems would cause an outage if only one key could exist. | An Access Key holds several keys at once (three by default), and all of them work. |
 | PostgreSQL and SQL Server databases get new tables only when the operator runs the schema file, so new code can run on an old database. | The operator runs the schema file before starting the upgraded portal, as for any new table. The administrator guide says so. |
 | Recording each use would turn every read into a database write. | The last use is written at most every five minutes per key. |
-| Parallel requests could pass a limit, or remove a key's last key. | Each change counts and writes in one transaction that first locks the organization or the Portal Access Key. |
+| Parallel requests could pass a limit, or remove a key's last key. | Each change counts and writes in one transaction that first locks the organization or the Access Key. |
 
 # Out of Scope
 

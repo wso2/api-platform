@@ -4,7 +4,7 @@
 
 | Portal | Screen / Component | Change | Notes |
 | :---- | :---- | :---- | :---- |
-| API Portal | Settings → Portal Access Keys | New | A list, with dialogs to create, open, remove and delete |
+| API Portal | Settings → Access Keys | New | A list, with dialogs to create, open, remove and delete |
 
 # 2. User Flows
 
@@ -12,15 +12,15 @@
 
 1. The administrator chooses **Create key**, enters a name and saves.
 2. The portal shows the key once, with **Copy**.
-3. The administrator chooses **I've copied the key**. The list shows the new Portal Access Key.
+3. The administrator chooses **I've copied the key**. The list shows the new Access Key.
 
 **Rotate a key**
 
-1. The administrator chooses a Portal Access Key in the list. A dialog shows its keys.
+1. The administrator chooses an Access Key in the list. A dialog shows its keys.
 2. The administrator chooses **Rotate**. The new key is shown once in the dialog, above the list of keys.
 3. After moving the control plane to the new key, the administrator removes the old one in the same dialog.
 
-# 3. Screen: Portal Access Keys
+# 3. Screen: Access Keys
 
 **Purpose**: give control planes access to the organization, and take it away.
 
@@ -38,7 +38,7 @@
 | Copy | Button | Copies the key and says **Copied**. | - |
 | Rotate | Button | Adds a key and shows it once. Always available; the portal holds the limit. | - |
 | Remove | Button per key | Asks to confirm, then revokes the key. Off for the only key. | - |
-| Delete | Button per row | Asks to confirm, then deletes the Portal Access Key and all its keys. | - |
+| Delete | Button per row | Asks to confirm, then deletes the Access Key and all its keys. | - |
 
 **States**
 
@@ -56,9 +56,9 @@
 | Trigger | Type | Text |
 | :---- | :---- | :---- |
 | A key is created or rotated | Warning | "Copy it now. It won't be shown again." / "Copy the new key now. It won't be shown again." |
-| Rotate at the key limit | Error | "This Portal Access Key has the most keys it can hold. Remove an old key, then rotate." |
+| Rotate at the key limit | Error | "This Access Key has the most keys it can hold. Remove an old key, then rotate." |
 | A key is removed | Success | "Key removed." |
-| A Portal Access Key is deleted | Success | "Key deleted." |
+| An Access Key is deleted | Success | "Key deleted." |
 
 # 4. Cross-cutting UI Concerns
 

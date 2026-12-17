@@ -49,12 +49,12 @@ const { effectiveScopes, isAuthorizationEnabled, isRoleMode } = require('./autho
 const { CustomError, NotFoundError } = require('../utils/errors/customErrors');
 const userOrganizationMappingDao = require('../dao/userOrganizationMappingDao');
 const sharedKeyAuth = require('./sharedKeyAuth');
-// Portal Access Keys are loaded on first use (a SharedKey that isn't the instance key),
+// Access Keys are loaded on first use (a SharedKey that isn't the instance key),
 // so this module doesn't open the database driver when it is loaded.
-let portalAccessKeyAuthModule;
-const portalAccessKeyAuth = () => {
-    if (!portalAccessKeyAuthModule) portalAccessKeyAuthModule = require('./portalAccessKeyAuth');
-    return portalAccessKeyAuthModule;
+let accessKeyAuthModule;
+const accessKeyAuth = () => {
+    if (!accessKeyAuthModule) accessKeyAuthModule = require('./accessKeyAuth');
+    return accessKeyAuthModule;
 };
 
 // In-process cache so an already-known (sub, org) pair doesn't re-hit the DB on
@@ -412,13 +412,13 @@ async function authResolver(req, res, next) {
         const sharedKeyResult = sharedKeyAuth.tryAuthenticate(req);
         if (sharedKeyResult.matched) {
             if (!sharedKeyResult.auth) {
-                // Not the instance key: maybe a Portal Access Key an organization admin made.
+                // Not the instance key: maybe an Access Key an organization admin made.
                 // Its group alone decides the organization; the organization header is not read.
                 let accessKey;
                 try {
-                    accessKey = await portalAccessKeyAuth().authenticate(req);
+                    accessKey = await accessKeyAuth().authenticate(req);
                 } catch (e) {
-                    logger.error('Portal Access Key lookup failed', { error: e.message });
+                    logger.error('Access Key lookup failed', { error: e.message });
                     const err = new Error('Internal Server Error');
                     err.status = 500;
                     return next(err);
@@ -436,14 +436,14 @@ async function authResolver(req, res, next) {
                     reachable = orgContext.isMultiOrganizationEnabled()
                         || await orgContext.isPinnedOrg(accessKey.orgId);
                 } catch (e) {
-                    logger.error('Portal Access Key organization check failed', { error: e.message });
+                    logger.error('Access Key organization check failed', { error: e.message });
                     const err = new Error('Internal Server Error');
                     err.status = 500;
                     return next(err);
                 }
                 if (!reachable) {
-                    logger.warn('Refused a Portal Access Key of another organization: multi-organization is off', {
-                        keyId: accessKey.auth.portalAccessKeyId, orgId: accessKey.orgId,
+                    logger.warn('Refused an Access Key of another organization: multi-organization is off', {
+                        keyId: accessKey.auth.accessKeyId, orgId: accessKey.orgId,
                     });
                     const err = new Error('Authentication required');
                     err.status = 401;
@@ -451,7 +451,7 @@ async function authResolver(req, res, next) {
                 }
                 req.orgId = accessKey.orgId;
                 req.auth = accessKey.auth;
-                portalAccessKeyAuth().recordUse(accessKey.key);
+                accessKeyAuth().recordUse(accessKey.key);
                 return next();
             }
             // Service-to-service call against this instance; org is this instance's own.

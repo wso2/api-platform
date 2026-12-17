@@ -54,7 +54,7 @@ subscriber = "ap_subscriber"
 
 [api_portal.internal_auth]
 # SHA-256 hash of the instance key. Empty turns the instance key off.
-# Portal Access Keys are turned on or off separately, in [api_portal.portal_access_keys].
+# Access Keys are turned on or off separately, in [api_portal.access_keys].
 hash = ""
 
 [api_portal.organization]
@@ -65,12 +65,12 @@ portal_id    = '{{ env "APIP_AP_ORGANIZATION_PORTAL_ID" "portal_id" }}'
 [api_portal.monetization]
 disabled = '{{ env "APIP_AP_MONETIZATION_DISABLED" "false" }}'
 
-[api_portal.portal_access_keys]
-enabled = '{{ env "APIP_AP_PORTAL_ACCESS_KEYS_ENABLED" "true" }}'
-max_keys_per_group = '{{ env "APIP_AP_PORTAL_ACCESS_KEYS_MAX_KEYS_PER_GROUP" "3" }}'
+[api_portal.access_keys]
+enabled = '{{ env "APIP_AP_ACCESS_KEYS_ENABLED" "true" }}'
+max_keys_per_group = '{{ env "APIP_AP_ACCESS_KEYS_MAX_KEYS_PER_GROUP" "3" }}'
 
 [api_portal.settings]
-# Comma-separated, e.g. "webhooks,portal-access-keys"; empty hides nothing.
+# Comma-separated, e.g. "webhooks,access-keys"; empty hides nothing.
 hidden_sections = '{{ env "APIP_AP_SETTINGS_HIDDEN_SECTIONS" "" }}'
 
 [api_portal.billing.moesif]

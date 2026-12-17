@@ -58,12 +58,12 @@ tags:
   - name: Webhook Events
   - name: Webhook Subscribers
   - name: Billing
-  - name: Portal Access Keys
+  - name: Access Keys
     description: >-
-      Portal Access Keys: keys an organization admin creates for the control planes that publish into
-      the organization. In this API a Portal Access Key is a key group (`/portal-access-keys`):
+      Access Keys: keys an organization admin creates for the control planes that publish into
+      the organization. In this API an Access Key is a key group (`/access-keys`):
       it holds one key, or more while the key is being rotated. These operations answer 404 when
-      Portal Access Keys are turned off ([api_portal.portal_access_keys] enabled = false).
+      Access Keys are turned off ([api_portal.access_keys] enabled = false).
 paths:
   /organizations:
     post:
@@ -3472,43 +3472,43 @@ paths:
         - OAuth2Security:
             - dp:oauth2_key:read
             - dp:oauth2_key:manage
-  /portal-access-keys:
+  /access-keys:
     post:
       tags:
-        - Portal Access Keys
-      summary: Create a Portal Access Key
+        - Access Keys
+      summary: Create an Access Key
       description: >-
-        Creates a Portal Access Key (a key group) with its first key, for a control plane (an AI Control Plane
+        Creates an Access Key (a key group) with its first key, for a control plane (an AI Control Plane
         or a Platform API) that publishes into this organization. The control plane sends the key as
         `Authorization: SharedKey <key>`, and every such call acts in this organization: the key decides
         it, not a header or the body. The raw key is in this response only; the portal keeps just its
         SHA3-256 hash. To replace a key, rotate it (both the old and the new key work), switch the control plane to it, then
-        remove the old one. A Portal Access Key can only use the operations the `platform-api-system`
+        remove the old one. An Access Key can only use the operations the `platform-api-system`
         role grants (publishing APIs and MCP servers, their content, subscription plans, meters
-        and webhook subscribers, across the whole organization); it cannot manage Portal Access Keys.
-        An organization can have up to 10 Portal Access Keys; creating one more answers 409.
-      operationId: createPortalAccessKey
+        and webhook subscribers, across the whole organization); it cannot manage Access Keys.
+        An organization can have up to 10 Access Keys; creating one more answers 409.
+      operationId: createAccessKey
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/PortalAccessKeyRequest"
+              $ref: "#/components/schemas/AccessKeyRequest"
             example:
               displayName: AI Control Plane (production)
       responses:
         "201":
-          description: The Portal Access Key and its first key were created. `key` is the raw key, returned only here.
+          description: The Access Key and its first key were created. `key` is the raw key, returned only here.
           headers:
             Location:
-              description: URL of the created Portal Access Key.
+              description: URL of the created Access Key.
               schema:
                 type: string
                 format: uri
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PortalAccessKeyCreatedResponse"
+                $ref: "#/components/schemas/AccessKeyCreatedResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
         "403":
@@ -3521,20 +3521,20 @@ paths:
           $ref: "#/components/responses/InternalServerError"
       security:
         - OAuth2Security:
-            - dp:portal_access_key:create
-            - dp:portal_access_key:manage
+            - dp:access_key:create
+            - dp:access_key:manage
     get:
       tags:
-        - Portal Access Keys
-      summary: List Portal Access Keys
-      description: Returns the organization's Portal Access Keys (key groups) with their keys. Raw keys are never included.
-      operationId: getPortalAccessKeys
+        - Access Keys
+      summary: List Access Keys
+      description: Returns the organization's Access Keys (key groups) with their keys. Raw keys are never included.
+      operationId: getAccessKeys
       parameters:
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
       responses:
         "200":
-          $ref: "#/components/responses/PortalAccessKeyListResponse"
+          $ref: "#/components/responses/AccessKeyListResponse"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -3543,24 +3543,24 @@ paths:
           $ref: "#/components/responses/InternalServerError"
       security:
         - OAuth2Security:
-            - dp:portal_access_key:read
-            - dp:portal_access_key:manage
-  /portal-access-keys/{portalAccessKeyId}:
+            - dp:access_key:read
+            - dp:access_key:manage
+  /access-keys/{accessKeyId}:
     parameters:
-      - $ref: "#/components/parameters/portalAccessKeyId"
+      - $ref: "#/components/parameters/accessKeyId"
     get:
       tags:
-        - Portal Access Keys
-      summary: Get a Portal Access Key
-      description: Returns one Portal Access Key (key group) with its keys. Raw keys are never included.
-      operationId: getPortalAccessKey
+        - Access Keys
+      summary: Get an Access Key
+      description: Returns one Access Key (key group) with its keys. Raw keys are never included.
+      operationId: getAccessKey
       responses:
         "200":
-          description: The Portal Access Key.
+          description: The Access Key.
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PortalAccessKeyResponse"
+                $ref: "#/components/schemas/AccessKeyResponse"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -3569,19 +3569,19 @@ paths:
           $ref: "#/components/responses/InternalServerError"
       security:
         - OAuth2Security:
-            - dp:portal_access_key:read
-            - dp:portal_access_key:manage
+            - dp:access_key:read
+            - dp:access_key:manage
     delete:
       tags:
-        - Portal Access Keys
-      summary: Delete a Portal Access Key
+        - Access Keys
+      summary: Delete an Access Key
       description: >-
-        Deletes a Portal Access Key and every key in it. Calls made with those keys are refused
+        Deletes an Access Key and every key in it. Calls made with those keys are refused
         from then on. What the control plane already published stays.
-      operationId: deletePortalAccessKey
+      operationId: deleteAccessKey
       responses:
         "204":
-          description: The Portal Access Key and its keys were deleted.
+          description: The Access Key and its keys were deleted.
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
@@ -3590,59 +3590,59 @@ paths:
           $ref: "#/components/responses/InternalServerError"
       security:
         - OAuth2Security:
-            - dp:portal_access_key:delete
-            - dp:portal_access_key:manage
-  /portal-access-keys/{portalAccessKeyId}/rotate:
+            - dp:access_key:delete
+            - dp:access_key:manage
+  /access-keys/{accessKeyId}/rotate:
     parameters:
-      - $ref: "#/components/parameters/portalAccessKeyId"
+      - $ref: "#/components/parameters/accessKeyId"
     post:
       tags:
-        - Portal Access Keys
-      summary: Rotate a Portal Access Key
+        - Access Keys
+      summary: Rotate an Access Key
       description: >-
-        Adds a new key to a Portal Access Key, so the control plane can switch to it without
-        downtime: every key works until it is removed. A Portal Access Key holds at most three keys by default
-        ([api_portal.portal_access_keys] max_keys_per_group); rotating a full one answers 409. The raw key is
+        Adds a new key to an Access Key, so the control plane can switch to it without
+        downtime: every key works until it is removed. An Access Key holds at most three keys by default
+        ([api_portal.access_keys] max_keys_per_group); rotating a full one answers 409. The raw key is
         in this response only.
-      operationId: rotatePortalAccessKey
+      operationId: rotateAccessKey
       responses:
         "201":
           description: The key was added. `key` is the raw key, returned only here.
           headers:
             Location:
-              description: URL of the Portal Access Key the key was added to.
+              description: URL of the Access Key the key was added to.
               schema:
                 type: string
                 format: uri
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/PortalAccessKeyCreatedResponse"
+                $ref: "#/components/schemas/AccessKeyCreatedResponse"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/PortalAccessKeyRotationLimit"
+          $ref: "#/components/responses/AccessKeyRotationLimit"
         "500":
           $ref: "#/components/responses/InternalServerError"
       security:
         - OAuth2Security:
-            - dp:portal_access_key:create
-            - dp:portal_access_key:manage
-  /portal-access-keys/{portalAccessKeyId}/keys/{keyId}:
+            - dp:access_key:create
+            - dp:access_key:manage
+  /access-keys/{accessKeyId}/keys/{keyId}:
     parameters:
-      - $ref: "#/components/parameters/portalAccessKeyId"
-      - $ref: "#/components/parameters/portalAccessKeyKeyId"
+      - $ref: "#/components/parameters/accessKeyId"
+      - $ref: "#/components/parameters/accessKeyKeyId"
     delete:
       tags:
-        - Portal Access Keys
-      summary: Remove a key from a Portal Access Key
+        - Access Keys
+      summary: Remove a key from an Access Key
       description: >-
-        Removes (revokes) one key of a Portal Access Key, typically the old key after a rotation.
+        Removes (revokes) one key of an Access Key, typically the old key after a rotation.
         Calls made with it are refused from then on. The last key can't be removed (409): delete the
-        Portal Access Key instead.
-      operationId: removeKeyFromPortalAccessKey
+        Access Key instead.
+      operationId: removeKeyFromAccessKey
       responses:
         "204":
           description: The key was removed.
@@ -3656,8 +3656,8 @@ paths:
           $ref: "#/components/responses/InternalServerError"
       security:
         - OAuth2Security:
-            - dp:portal_access_key:delete
-            - dp:portal_access_key:manage
+            - dp:access_key:delete
+            - dp:access_key:manage
   /webhook-subscribers:
     post:
       tags:
@@ -3996,10 +3996,10 @@ components:
             dp:webhook_subscriber:update: Update webhook subscriber configurations.
             dp:webhook_subscriber:delete: Delete webhook subscriber configurations.
             dp:webhook_subscriber:manage: Manage webhook subscriber configurations (including creating, updating, and deleting).
-            dp:portal_access_key:read: List Portal Access Keys.
-            dp:portal_access_key:create: Create Portal Access Keys.
-            dp:portal_access_key:delete: Delete Portal Access Keys.
-            dp:portal_access_key:manage: Manage Portal Access Keys (including creating and deleting).
+            dp:access_key:read: List Access Keys.
+            dp:access_key:create: Create Access Keys.
+            dp:access_key:delete: Delete Access Keys.
+            dp:access_key:manage: Manage Access Keys (including creating and deleting).
             dp:billing_configuration:read: Read the billing configuration.
             dp:billing_configuration:create: Set up the billing configuration.
             dp:billing_configuration:delete: Remove the billing configuration.
@@ -4095,22 +4095,22 @@ components:
         type: string
         example: Asgardeo
       description: The key manager's handle (its `id` in request/response payloads), not the internal database uuid.
-    portalAccessKeyId:
-      name: portalAccessKeyId
+    accessKeyId:
+      name: accessKeyId
       in: path
       required: true
       schema:
         type: string
         example: 5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43
-      description: The Portal Access Key's `id` (its key group).
-    portalAccessKeyKeyId:
+      description: The Access Key's `id` (its key group).
+    accessKeyKeyId:
       name: keyId
       in: path
       required: true
       schema:
         type: string
         example: 0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33
-      description: The `id` of one key in the Portal Access Key (from its `keys`).
+      description: The `id` of one key in the Access Key (from its `keys`).
     subscriberId:
       name: subscriberId
       in: path
@@ -5248,9 +5248,9 @@ components:
             errors:
               - message: "Content already exists: A.md (DOC_HowTo)"
               - message: "Content already exists: image slot api-icon"
-    PortalAccessKeyRotationLimit:
+    AccessKeyRotationLimit:
       description: >-
-        The Portal Access Key already holds the most keys it can. Code `PORTAL_ACCESS_KEY_ROTATION_LIMIT`.
+        The Access Key already holds the most keys it can. Code `ACCESS_KEY_ROTATION_LIMIT`.
         Remove a key first.
       content:
         application/json:
@@ -5258,7 +5258,7 @@ components:
             $ref: "#/components/schemas/ErrorResponse"
           example:
             status: error
-            code: PORTAL_ACCESS_KEY_ROTATION_LIMIT
+            code: ACCESS_KEY_ROTATION_LIMIT
             message: >-
               "AI Control Plane (production)" already has 3 keys, the most it can hold. Remove one the control
               plane no longer uses first.
@@ -5870,8 +5870,8 @@ components:
                 example: 1
               pagination:
                 $ref: "#/components/schemas/Pagination"
-    PortalAccessKeyListResponse:
-      description: The organization's Portal Access Keys.
+    AccessKeyListResponse:
+      description: The organization's Access Keys.
       content:
         application/json:
           schema:
@@ -5880,7 +5880,7 @@ components:
               list:
                 type: array
                 items:
-                  $ref: "#/components/schemas/PortalAccessKeyResponse"
+                  $ref: "#/components/schemas/AccessKeyResponse"
               count:
                 type: integer
                 description: Number of items returned in this page.
@@ -8215,7 +8215,7 @@ components:
           type: string
           format: date-time
           readOnly: true
-    PortalAccessKeyRequest:
+    AccessKeyRequest:
       type: object
       required:
         - displayName
@@ -8226,9 +8226,9 @@ components:
           maxLength: 255
           description: A name that says which control plane uses the key.
           example: AI Control Plane (production)
-    PortalAccessKeyKeyResponse:
+    AccessKeyKeyResponse:
       type: object
-      description: One key of a Portal Access Key. The raw key is never included.
+      description: One key of an Access Key. The raw key is never included.
       properties:
         id:
           type: string
@@ -8244,14 +8244,14 @@ components:
           description: When a control plane last called the portal with the key (refreshed at most every five minutes); null if never.
         createdBy:
           type: string
-          description: Display name of the user who created this key (with the Portal Access Key, or in a rotation).
+          description: Display name of the user who created this key (with the Access Key, or in a rotation).
         createdAt:
           type: string
           format: date-time
-    PortalAccessKeyResponse:
+    AccessKeyResponse:
       type: object
       description: >-
-        A Portal Access Key (a key group): the named credential given to one control plane, with its
+        An Access Key (a key group): the named credential given to one control plane, with its
         keys (one, or more during a rotation, newest first).
       properties:
         id:
@@ -8266,16 +8266,16 @@ components:
         keys:
           type: array
           items:
-            $ref: "#/components/schemas/PortalAccessKeyKeyResponse"
+            $ref: "#/components/schemas/AccessKeyKeyResponse"
         createdBy:
           type: string
-          description: Who created the Portal Access Key, or `deleted_user` if that user no longer exists.
+          description: Who created the Access Key, or `deleted_user` if that user no longer exists.
         createdAt:
           type: string
           format: date-time
-    PortalAccessKeyCreatedResponse:
+    AccessKeyCreatedResponse:
       allOf:
-        - $ref: "#/components/schemas/PortalAccessKeyResponse"
+        - $ref: "#/components/schemas/AccessKeyResponse"
         - type: object
           required:
             - key

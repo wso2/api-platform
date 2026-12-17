@@ -330,26 +330,26 @@ const deleteOrgDependents = async (orgUuid, t) => {
     await exec.execute('DELETE FROM labels WHERE org_uuid = ?', [orgUuid]);
     await exec.execute('DELETE FROM tags WHERE org_uuid = ?', [orgUuid]);
     await exec.execute('DELETE FROM webhook_subscribers WHERE org_uuid = ?', [orgUuid]);
-    await deletePortalAccessKeys(exec, orgUuid);
+    await deleteAccessKeys(exec, orgUuid);
 };
 
-// Removed whether or not Portal Access Keys are switched on, so no key outlives its organization.
-const deletePortalAccessKeys = async (exec, orgUuid) => {
+// Removed whether or not Access Keys are switched on, so no key outlives its organization.
+const deleteAccessKeys = async (exec, orgUuid) => {
     // By group, and with portal_id, so both deletes use the tables' indexes.
     const portalId = getPortalId();
     // Locks in the order the key code takes them: the organization's row (as creating a key
-    // does, portalAccessKeyDao.lockOrg), then its groups (as deleteGroup / addKey / deleteKey
+    // does, accessKeyDao.lockOrg), then its groups (as deleteGroup / addKey / deleteKey
     // do), so an organization delete can't deadlock with a create or a rotation on SQL Server.
     await exec.execute('UPDATE organizations SET handle = handle WHERE uuid = ? AND portal_id = ?', [orgUuid, portalId]);
     await exec.execute(
-        'UPDATE portal_access_key_groups SET display_name = display_name WHERE portal_id = ? AND org_uuid = ?',
+        'UPDATE access_key_groups SET display_name = display_name WHERE portal_id = ? AND org_uuid = ?',
         [portalId, orgUuid]);
     await exec.execute(
-        `DELETE FROM portal_access_keys WHERE portal_id = ? AND group_uuid IN
-            (SELECT uuid FROM portal_access_key_groups WHERE portal_id = ? AND org_uuid = ?)`,
+        `DELETE FROM access_keys WHERE portal_id = ? AND group_uuid IN
+            (SELECT uuid FROM access_key_groups WHERE portal_id = ? AND org_uuid = ?)`,
         [portalId, portalId, orgUuid]);
     await exec.execute(
-        'DELETE FROM portal_access_key_groups WHERE portal_id = ? AND org_uuid = ?', [portalId, orgUuid]);
+        'DELETE FROM access_key_groups WHERE portal_id = ? AND org_uuid = ?', [portalId, orgUuid]);
 };
 
 // NOTE: Removes current portal and all its dependents. In a multi-portal scenario

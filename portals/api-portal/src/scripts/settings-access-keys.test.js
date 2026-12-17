@@ -19,7 +19,7 @@
 'use strict';
 
 /*
- * The Portal Access Keys panel of Settings. A key is shown once, so the page must
+ * The Access Keys panel of Settings. A key is shown once, so the page must
  * show it, must not lose it to a stray click, and must forget it when its dialog is
  * closed. The browser journey (tests/framework/suites/ui) covers the panel against
  * a real portal; this covers the page's own rules.
@@ -165,7 +165,7 @@ test('a created key is shown once, and forgotten when its dialog is closed', asy
     page.el('access-key-name').value = '  AI Control Plane  ';
     await page.el('cfg-access-key-modal-save').click();
 
-    assert.deepEqual(page.requests, [{ method: 'POST', path: '/portal-access-keys', body: { displayName: 'AI Control Plane' } }]);
+    assert.deepEqual(page.requests, [{ method: 'POST', path: '/access-keys', body: { displayName: 'AI Control Plane' } }]);
     assert.equal(page.shown('cfg-access-key-created-modal'), true);
     assert.equal(page.el('access-key-value').value, OLD_KEY);
     assert.equal(page.reloads, 0);
@@ -223,15 +223,15 @@ test('a rotated key is shown in the dialog, survives a click outside, and is for
     assert.equal(page.el('cfg-access-key-detail-issued').style.display, 'none');
 });
 
-test('a full Portal Access Key says to remove an old key; any other failure shows its own message', async () => {
+test('a full Access Key says to remove an old key; any other failure shows its own message', async () => {
     const full = openPanel({
         groups: [GROUP],
-        answer: portalWith({ status: 409, body: { code: 'PORTAL_ACCESS_KEY_ROTATION_LIMIT', message: 'server text' } }),
+        answer: portalWith({ status: 409, body: { code: 'ACCESS_KEY_ROTATION_LIMIT', message: 'server text' } }),
     });
     await full.openKey('group-1');
     await full.el('cfg-access-key-detail-rotate').click();
     assert.deepEqual(full.alerts, [{
-        message: 'This Portal Access Key has the most keys it can hold. Remove an old key, then rotate.', type: 'error',
+        message: 'This Access Key has the most keys it can hold. Remove an old key, then rotate.', type: 'error',
     }]);
     assert.equal(full.el('access-key-rotated-value').value, '');
 
@@ -252,7 +252,7 @@ test('Remove deletes only the key it was asked for', async () => {
     await page.el('cfg-rem-access-key-confirm').click();
 
     assert.deepEqual(page.requests.filter((r) => r.method === 'DELETE').map((r) => r.path),
-        ['/portal-access-keys/group-1/keys/key-2']);
+        ['/access-keys/group-1/keys/key-2']);
 });
 
 test('a name is written as text, never as markup', async () => {

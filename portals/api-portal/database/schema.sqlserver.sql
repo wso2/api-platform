@@ -890,10 +890,10 @@ CREATE TABLE dbo.webhook_subscribers (
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_webhook_subscriber_org_handle' AND object_id = OBJECT_ID(N'dbo.webhook_subscribers'))
 CREATE UNIQUE INDEX uq_webhook_subscriber_org_handle ON dbo.webhook_subscribers(org_uuid, handle, portal_id);
 
--- A key group is one control plane's named Portal Access Key; it holds several keys while rotating.
+-- A key group is one control plane's named Access Key; it holds several keys while rotating.
 -- Only a key's SHA3-256 hash is stored; key_hint is its last 4 characters.
-IF OBJECT_ID(N'dbo.portal_access_key_groups', N'U') IS NULL
-CREATE TABLE dbo.portal_access_key_groups (
+IF OBJECT_ID(N'dbo.access_key_groups', N'U') IS NULL
+CREATE TABLE dbo.access_key_groups (
     uuid VARCHAR(40) NOT NULL,
     org_uuid VARCHAR(40) NOT NULL,
     portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
@@ -903,8 +903,8 @@ CREATE TABLE dbo.portal_access_key_groups (
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
-IF OBJECT_ID(N'dbo.portal_access_keys', N'U') IS NULL
-CREATE TABLE dbo.portal_access_keys (
+IF OBJECT_ID(N'dbo.access_keys', N'U') IS NULL
+CREATE TABLE dbo.access_keys (
     uuid VARCHAR(40) NOT NULL,
     group_uuid VARCHAR(40) NOT NULL,
     portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
@@ -914,14 +914,14 @@ CREATE TABLE dbo.portal_access_keys (
     created_by VARCHAR(255) NOT NULL,
     created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
     PRIMARY KEY (portal_id, uuid),
-    FOREIGN KEY (portal_id, group_uuid) REFERENCES portal_access_key_groups(portal_id, uuid) ON DELETE CASCADE
+    FOREIGN KEY (portal_id, group_uuid) REFERENCES access_key_groups(portal_id, uuid) ON DELETE CASCADE
 );
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_portal_access_key_group_org' AND object_id = OBJECT_ID(N'dbo.portal_access_key_groups'))
-CREATE INDEX idx_portal_access_key_group_org ON dbo.portal_access_key_groups(portal_id, org_uuid);
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_portal_access_key_hash' AND object_id = OBJECT_ID(N'dbo.portal_access_keys'))
-CREATE UNIQUE INDEX uq_portal_access_key_hash ON dbo.portal_access_keys(portal_id, key_hash);
-IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_portal_access_key_group' AND object_id = OBJECT_ID(N'dbo.portal_access_keys'))
-CREATE INDEX idx_portal_access_key_group ON dbo.portal_access_keys(portal_id, group_uuid);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_access_key_group_org' AND object_id = OBJECT_ID(N'dbo.access_key_groups'))
+CREATE INDEX idx_access_key_group_org ON dbo.access_key_groups(portal_id, org_uuid);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_access_key_hash' AND object_id = OBJECT_ID(N'dbo.access_keys'))
+CREATE UNIQUE INDEX uq_access_key_hash ON dbo.access_keys(portal_id, key_hash);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_access_key_group' AND object_id = OBJECT_ID(N'dbo.access_keys'))
+CREATE INDEX idx_access_key_group ON dbo.access_keys(portal_id, group_uuid);
 
 -- Meters (monetization): what a paid plan charges for.
 --   - type REQUEST_COUNT counts requests; type TOKENS adds up a number from each request's event,

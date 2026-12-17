@@ -22,8 +22,8 @@ const util = require('../utils/util');
 const constants = require('../utils/constants');
 const { SENSITIVE_FIELDS, redactObject, redactQuery, redactUrl, sessionRef } = require('../utils/logRedaction');
 
-// performed_by / userId of an audit entry made with a portal access key: this prefix + its key group's id.
-const PORTAL_ACCESS_KEY_ACTOR_PREFIX = 'portal-access-key:';
+// performed_by / userId of an audit entry made with an access key: this prefix + its key group's id.
+const ACCESS_KEY_ACTOR_PREFIX = 'access-key:';
 
 /**
  * Middleware for audit logging user interactions
@@ -60,7 +60,7 @@ function auditMiddleware(options = {}) {
             // Create and log audit log entry
             const auditEntry = {
                 userId: auditActor(req, req.user ? (req.user[constants.USER_ID] || 'unknown') : 'anonymous'),
-                ...portalAccessKeyFields(req),
+                ...accessKeyFields(req),
                 sessionId: sessionRef(req.sessionID),
                 ip: getClientIP(req),
                 requestBody: Object.keys(sanitizedBody).length > 0 ? sanitizedBody : "",
@@ -88,20 +88,20 @@ function getClientIP(req) {
 }
 
 /**
- * Who a request acts as, for the audit trail. A call made with a portal access key
- * (a Portal Access Key) is named after its key group, so changes made by different
+ * Who a request acts as, for the audit trail. A call made with an access key
+ * (an Access Key) is named after its key group, so changes made by different
  * control planes can be told apart; the row's created_by stays the system actor.
  */
 function auditActor(req, fallback) {
-    const groupId = req?.auth?.portalAccessKeyGroupId;
-    return groupId ? `${PORTAL_ACCESS_KEY_ACTOR_PREFIX}${groupId}` : fallback;
+    const groupId = req?.auth?.accessKeyGroupId;
+    return groupId ? `${ACCESS_KEY_ACTOR_PREFIX}${groupId}` : fallback;
 }
 
-/** The key's ids, added to audit entries of calls made with a portal access key. */
-function portalAccessKeyFields(req) {
+/** The key's ids, added to audit entries of calls made with an access key. */
+function accessKeyFields(req) {
     const auth = req?.auth;
-    if (!auth?.portalAccessKeyGroupId) return {};
-    return { portalAccessKeyGroupId: auth.portalAccessKeyGroupId, portalAccessKeyId: auth.portalAccessKeyId };
+    if (!auth?.accessKeyGroupId) return {};
+    return { accessKeyGroupId: auth.accessKeyGroupId, accessKeyId: auth.accessKeyId };
 }
 
 /**
@@ -120,7 +120,7 @@ function logUserAction(action, req, additionalData = {}) {
     const auditEntry = {
         action: action,
         userId: userId,
-        ...portalAccessKeyFields(req),
+        ...accessKeyFields(req),
         sessionId: sessionRef(req.sessionID),
         timestamp: new Date().toISOString(),
         ...additionalData
@@ -141,5 +141,5 @@ module.exports = {
     auditMiddleware,
     logUserAction,
     auditActor,
-    PORTAL_ACCESS_KEY_ACTOR_PREFIX,
+    ACCESS_KEY_ACTOR_PREFIX,
 };

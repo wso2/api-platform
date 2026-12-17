@@ -19,7 +19,7 @@
 'use strict';
 
 /*
- * The Settings page with and without Portal Access Keys (showPortalAccessKeys: the switch is
+ * The Settings page with and without Access Keys (showAccessKeys: the switch is
  * on and the database has their tables): the menu link, the panel, its script, its data and its
  * dialogs. Rendered as in settingsMonetization.test.js: the menu as it is, the other partials
  * replaced by markers.
@@ -52,15 +52,15 @@ Handlebars.registerPartial('cfg-nav', read('partials/cfg-nav.hbs'));
 Handlebars.registerPartial('cfg-modals', modals);
 const renderPage = Handlebars.compile(page);
 
-function render(showPortalAccessKeys) {
-    const context = { basePath: '/portal', slots: {}, showMonetization: true, showIntegrations: true, showWebhooks: true, showPortalAccessKeys, portalAccessKeys: [] };
+function render(showAccessKeys) {
+    const context = { basePath: '/portal', slots: {}, showMonetization: true, showIntegrations: true, showWebhooks: true, showAccessKeys, accessKeys: [] };
     const html = renderPage(context);
     return { html, scripts: context.slots.scripts || '' };
 }
 
 const PARTS = ['data-panel="cfg-access-keys"', '[partial cfg-access-keys-panel]', '[partial cfg-access-keys-modals]', 'id="cfg-access-keys-data"'];
 
-test('with Portal Access Keys available, Settings has their menu link, panel, data, script and dialogs', () => {
+test('with Access Keys available, Settings has their menu link, panel, data, script and dialogs', () => {
     const { html, scripts } = render(true);
     for (const part of PARTS) assert.ok(html.includes(part), part);
     assert.ok(scripts.includes('/technical-scripts/settings-access-keys.js'));
@@ -80,7 +80,7 @@ test('without them, Settings leaves all of that out and the rest is unchanged', 
 
 test('the panel states the per-organization limit and names each Delete button', () => {
     const panel = Handlebars.compile(read('partials/cfg-access-keys-panel.hbs'));
-    const html = panel({ portalAccessKeyLimit: 10, portalAccessKeys: [{ id: 'g1', displayName: 'AI CP <prod>', createdAt: null }] });
+    const html = panel({ accessKeyLimit: 10, accessKeys: [{ id: 'g1', displayName: 'AI CP <prod>', createdAt: null }] });
     assert.match(html, /Up to 10 per organization/);
     assert.match(html, /data-limit="10"/);
     assert.match(html, /aria-label="Delete AI CP &lt;prod&gt;"/);
@@ -88,11 +88,11 @@ test('the panel states the per-organization limit and names each Delete button',
 
 test('a failed read says so (as the Revenue panel does), instead of "No keys yet"; Create is off', () => {
     const panel = Handlebars.compile(read('partials/cfg-access-keys-panel.hbs'));
-    const failed = panel({ portalAccessKeyLimit: 10, portalAccessKeys: [], portalAccessKeysLoadError: true });
+    const failed = panel({ accessKeyLimit: 10, accessKeys: [], accessKeysLoadError: true });
     assert.match(failed, /The keys could not be loaded\. Try again later\./);
     assert.doesNotMatch(failed, /No keys yet/);
     assert.match(failed, /id="cfg-add-access-key-btn"[^>]*disabled/);
-    const empty = panel({ portalAccessKeyLimit: 10, portalAccessKeys: [] });
+    const empty = panel({ accessKeyLimit: 10, accessKeys: [] });
     assert.match(empty, /No keys yet/);
     assert.doesNotMatch(empty, /id="cfg-add-access-key-btn"[^>]*disabled/);
 });

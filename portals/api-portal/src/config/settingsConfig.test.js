@@ -85,8 +85,8 @@ test('no section is hidden by default, also with an empty [api_portal.settings] 
 
 test('one section or both can be hidden from the file', () => {
     assert.deepEqual(boot('[api_portal.settings]\nhidden_sections = ["webhooks"]\n').hidden, ['webhooks']);
-    assert.deepEqual(boot('[api_portal.settings]\nhidden_sections = ["portal-access-keys", "webhooks"]\n').hidden,
-        ['portal-access-keys', 'webhooks']);
+    assert.deepEqual(boot('[api_portal.settings]\nhidden_sections = ["access-keys", "webhooks"]\n').hidden,
+        ['access-keys', 'webhooks']);
 });
 
 test('the list can come, comma-separated, from its environment variable', () => {
@@ -94,12 +94,12 @@ test('the list can come, comma-separated, from its environment variable', () => 
     const hidden = (value) => boot(overlay, { APIP_AP_SETTINGS_HIDDEN_SECTIONS: value }).hidden;
     assert.deepEqual(boot(overlay).hidden, []);
     assert.deepEqual(hidden('webhooks'), ['webhooks']);
-    assert.deepEqual(hidden('webhooks, portal-access-keys'), ['webhooks', 'portal-access-keys']);
+    assert.deepEqual(hidden('webhooks, access-keys'), ['webhooks', 'access-keys']);
 });
 
 test('an unknown entry, or a value that is not a list, stops the portal from starting', () => {
     for (const [value, message] of [
-        ['["webhook"]', /contains unknown entry: "webhook"\. Valid entries are "webhooks", "portal-access-keys"/],
+        ['["webhook"]', /contains unknown entry: "webhook"\. Valid entries are "webhooks", "access-keys"/],
         ['"webhooks,keys"', /contains unknown entry: "keys"/],
         ['true', /must be a list, got true/],
     ]) {

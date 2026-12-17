@@ -28,7 +28,7 @@ const labelDao = require('../dao/labelDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
 const planConditions = require('../utils/subscriptionPlanConditions');
 const whDao = require('../dao/webhookSubscriberDao');
-const portalAccessKeyDao = require('../dao/portalAccessKeyDao');
+const accessKeyDao = require('../dao/accessKeyDao');
 const meterDao = require('../dao/meterDao');
 const billingConfigurationService = require('../services/billing/billingConfigurationService');
 const { FILTER_PRESETS, filterFieldsLabel, meterTypeLabel } = require('../utils/meterLabels');
@@ -37,8 +37,8 @@ const { pricingSummary } = require('../utils/pricingLabels');
 const { CURRENCIES } = require('../utils/currencies');
 const PlanPricingDTO = require('../dto/planPricingDto');
 const { WebhookSubscriberDTO } = require('../dto/webhookSubscriberDto');
-const portalAccessKeyService = require('../services/portalAccessKeyService');
-const portalAccessKeys = require('../utils/portalAccessKeys');
+const accessKeyService = require('../services/accessKeyService');
+const accessKeys = require('../utils/accessKeys');
 const kmDao = require('../dao/keyManagerDao');
 const kmRegistry = require('../services/keyManagerRegistry');
 const kmConfigDao = require('../dao/keyManagerConfigurationDao');
@@ -296,14 +296,14 @@ const loadSettingsPage = async (req, res) => {
         templateContent.webhookEventGroups = groupWebhookEventTypes(
             [...VALID_EVENT_TYPES].filter((type) => !HIDDEN_EVENT_TYPES.has(type)));
 
-        // Portal Access Key groups with their keys: shown by name, last four characters and
-        // last use; never the key. No panel while it is hidden or Portal Access Keys are off.
+        // Access Key groups with their keys: shown by name, last four characters and
+        // last use; never the key. No panel while it is hidden or Access Keys are off.
         let accessKeyGroups = [];
-        const showPortalAccessKeys = !hiddenSections.includes('portal-access-keys') && portalAccessKeys.isEnabled();
-        let portalAccessKeysLoadError = false;
-        if (showPortalAccessKeys) {
+        const showAccessKeys = !hiddenSections.includes('access-keys') && accessKeys.isEnabled();
+        let accessKeysLoadError = false;
+        if (showAccessKeys) {
             try {
-                accessKeyGroups = (await portalAccessKeyService.toDtos(await portalAccessKeyDao.listGroups(orgId)))
+                accessKeyGroups = (await accessKeyService.toDtos(await accessKeyDao.listGroups(orgId)))
                     .map((dto) => {
                         // The group's last use: the latest of its keys'.
                         dto.lastUsedAt = dto.keys.map((k) => k.lastUsedAt).filter(Boolean)
@@ -312,16 +312,16 @@ const loadSettingsPage = async (req, res) => {
                     });
             } catch (err) {
                 // The panel says the read failed, rather than "no keys yet".
-                portalAccessKeysLoadError = true;
-                logger.warn('Failed to load Portal Access Keys for settings page', { error: err.message });
+                accessKeysLoadError = true;
+                logger.warn('Failed to load Access Keys for settings page', { error: err.message });
             }
         }
-        templateContent.showPortalAccessKeys = showPortalAccessKeys;
+        templateContent.showAccessKeys = showAccessKeys;
         // The menu heading over the two, left out when neither is shown.
-        templateContent.showIntegrations = showWebhooks || showPortalAccessKeys;
-        templateContent.portalAccessKeysLoadError = portalAccessKeysLoadError;
-        templateContent.portalAccessKeyLimit = portalAccessKeyService.MAX_GROUPS_PER_ORG;
-        templateContent.portalAccessKeys = accessKeyGroups;
+        templateContent.showIntegrations = showWebhooks || showAccessKeys;
+        templateContent.accessKeysLoadError = accessKeysLoadError;
+        templateContent.accessKeyLimit = accessKeyService.MAX_GROUPS_PER_ORG;
+        templateContent.accessKeys = accessKeyGroups;
 
         // Both sources, through the one resolver — the same list GET /key-managers
         // returns. Reading kmDao directly here would show only the stored rows, so a

@@ -17,16 +17,16 @@
 # --------------------------------------------------------------------
 
 @APIPORTAL
-Feature: Portal Access Keys while multi-organization is off
+Feature: Access Keys while multi-organization is off
 
   # A portal that serves one organization refuses the keys other organizations made while it
   # served them. Runs in the api-portal-foreign-org block, whose "api-portal" serves "default".
 
-  @APIP-058 @type:security
-  Scenario: A single-organization portal accepts its own Portal Access Keys and refuses another organization's
+  @APIP-062 @type:security
+  Scenario: A single-organization portal accepts its own Access Keys and refuses another organization's
     # Its own key works
     Given I generate a unique value from "Own key" and store it as "displayName"
-    And a unique API Portal resource is created at "/portal-access-keys" as "admin" with values and stored as "accessKeyId":
+    And a unique API Portal resource is created at "/access-keys" as "admin" with values and stored as "accessKeyId":
       | displayName | ${CTX:displayName} |
     Then the response status code should be 201
     And I store the JSON response field "key" as "ownKey"
@@ -34,6 +34,6 @@ Feature: Portal Access Keys while multi-organization is off
     Then the response status code should be 200
 
     # A key of an organization it does not serve is refused as an unknown key is
-    Given a Portal Access Key of an organization portal "api-portal" does not serve is seeded and stored as "foreignKey"
+    Given an Access Key of an organization portal "api-portal" does not serve is seeded and stored as "foreignKey"
     When I send an API Portal "GET" request to "/apis" using portal "api-portal" with shared key "${CTX:foreignKey}"
     Then the response status code should be 401

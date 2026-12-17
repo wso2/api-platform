@@ -19,7 +19,7 @@
 'use strict';
 
 /*
- * The Portal Access Key operations over HTTP through the real API router, so the router's own
+ * The Access Key operations over HTTP through the real API router, so the router's own
  * choice of handler file (by the operation's OpenAPI tag, apiPortalRouter.tagToFileName) is
  * covered: a tag without a matching file answers 501, which tests that call the handlers
  * directly can't see. Runs in a child process against a throwaway SQLite database.
@@ -38,7 +38,7 @@ const SCHEMA = path.join(PROJECT_ROOT, 'database', 'schema.sqlite.sql');
 const MAPPING = path.join(PROJECT_ROOT, 'resources', 'role-to-scope-mapping.yaml');
 const MOD = (rel) => JSON.stringify(path.join(PROJECT_ROOT, 'src', rel));
 const DEP = (name) => JSON.stringify(require.resolve(name));
-const INSTANCE_RAW = 'instance-key-for-portal-access-key-route-tests-xxxxxxxxxxxxxx';
+const INSTANCE_RAW = 'instance-key-for-access-key-route-tests-xxxxxxxxxxxxxx';
 const INSTANCE_HASH = crypto.createHash('sha256').update(INSTANCE_RAW, 'utf8').digest('hex');
 
 const CONFIG = (dir) => `
@@ -76,7 +76,7 @@ const { generateKeyPair, exportSPKI, SignJWT } = require(${DEP('jose')});
 (async () => {
     const { publicKey, privateKey } = await generateKeyPair('RS256');
     fs.writeFileSync(${JSON.stringify(path.join(dir, 'jwt.pub.pem'))}, await exportSPKI(publicKey));
-    const token = await new SignJWT({ scope: 'dp:portal_access_key:manage', org_handle: 'default' })
+    const token = await new SignJWT({ scope: 'dp:access_key:manage', org_handle: 'default' })
         .setProtectedHeader({ alg: 'RS256' }).setSubject('admin-1').setIssuedAt().setExpirationTime('5m').sign(privateKey);
 
     const db = require(${MOD('db/driver.js')});
@@ -101,7 +101,7 @@ const { generateKeyPair, exportSPKI, SignJWT } = require(${DEP('jose')});
         return { status: res.status, location: res.headers.get('location'), body: text ? JSON.parse(text) : null };
     }
     const admin = 'Bearer ' + token;
-    const GROUPS = '/portal-access-keys';
+    const GROUPS = '/access-keys';
 
     out.callInstanceKey = await send('GET', '/webhook-subscribers', 'SharedKey ${INSTANCE_RAW}');
     out.callWrongKey = await send('GET', '/webhook-subscribers', 'SharedKey ' + 'e'.repeat(64));
@@ -150,7 +150,7 @@ test.after(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('a control plane calls the portal with the instance key or a Portal Access Key', () => {
+test('a control plane calls the portal with the instance key or an Access Key', () => {
     assert.equal(results.callInstanceKey.status, 200);
     assert.equal(results.callAccessKey.status, 200);
     assert.equal(results.callWrongKey.status, 401);
@@ -159,14 +159,14 @@ test('a control plane calls the portal with the instance key or a Portal Access 
 test('an admin creates, lists, reads, rotates, removes and deletes keys', () => {
     assert.equal(results.create.status, 201);
     assert.match(results.create.body.key, /^[0-9a-f]{64}$/);
-    const url = `/api-portal/api/v0.9/portal-access-keys/${results.create.body.id}`;
+    const url = `/api-portal/api/v0.9/access-keys/${results.create.body.id}`;
     assert.equal(results.create.location, url);
     assert.equal(results.list.status, 200);
     assert.equal(results.list.body.list.length, 1);
     assert.equal(results.get.status, 200);
     assert.equal(results.get.body.displayName, 'AI Control Plane');
     assert.equal(results.rotate.status, 201);
-    // A single key has no URL: rotate answers with the URL of the Portal Access Key.
+    // A single key has no URL: rotate answers with the URL of the Access Key.
     assert.equal(results.rotate.location, url);
     assert.equal(results.removeOld.status, 204);
     assert.equal(results.removeLast.status, 409);
@@ -174,6 +174,6 @@ test('an admin creates, lists, reads, rotates, removes and deletes keys', () => 
     assert.equal(results.callAfterDelete.status, 401);
 });
 
-test('a Portal Access Key cannot manage keys', () => {
+test('an Access Key cannot manage keys', () => {
     assert.equal(results.keyManagesKeys.status, 403);
 });

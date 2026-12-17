@@ -1,18 +1,18 @@
-<h1 id="wso2-api-portal-and-mcp-hub-portal-access-keys">Portal Access Keys</h1>
+<h1 id="wso2-api-portal-and-mcp-hub-access-keys">Access Keys</h1>
 
-Portal Access Keys: keys an organization admin creates for the control planes that publish into the organization. In this API a Portal Access Key is a key group (`/portal-access-keys`): it holds one key, or more while the key is being rotated. These operations answer 404 when Portal Access Keys are turned off ([api_portal.portal_access_keys] enabled = false).
+Access Keys: keys an organization admin creates for the control planes that publish into the organization. In this API an Access Key is a key group (`/access-keys`): it holds one key, or more while the key is being rotated. These operations answer 404 when Access Keys are turned off ([api_portal.access_keys] enabled = false).
 
-## Create a Portal Access Key
+## Create an Access Key
 
-<a id="opIdcreatePortalAccessKey"></a>
+<a id="opIdcreateAccessKey"></a>
 
-`POST /portal-access-keys`
+`POST /access-keys`
 
 > Code samples
 
 ```shell
 
-curl -X POST https://localhost:9543/api-portal/api/v0.9/portal-access-keys \
+curl -X POST https://localhost:9543/api-portal/api/v0.9/access-keys \
   -H 'Authorization: Bearer {access_token}' \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json' \
@@ -20,7 +20,7 @@ curl -X POST https://localhost:9543/api-portal/api/v0.9/portal-access-keys \
 
 ```
 
-Creates a Portal Access Key (a key group) with its first key, for a control plane (an AI Control Plane or a Platform API) that publishes into this organization. The control plane sends the key as `Authorization: SharedKey <key>`, and every such call acts in this organization: the key decides it, not a header or the body. The raw key is in this response only; the portal keeps just its SHA3-256 hash. To replace a key, rotate it (both the old and the new key work), switch the control plane to it, then remove the old one. A Portal Access Key can only use the operations the `platform-api-system` role grants (publishing APIs and MCP servers, their content, subscription plans, meters and webhook subscribers, across the whole organization); it cannot manage Portal Access Keys. An organization can have up to 10 Portal Access Keys; creating one more answers 409.
+Creates an Access Key (a key group) with its first key, for a control plane (an AI Control Plane or a Platform API) that publishes into this organization. The control plane sends the key as `Authorization: SharedKey <key>`, and every such call acts in this organization: the key decides it, not a header or the body. The raw key is in this response only; the portal keeps just its SHA3-256 hash. To replace a key, rotate it (both the old and the new key work), switch the control plane to it, then remove the old one. An Access Key can only use the operations the `platform-api-system` role grants (publishing APIs and MCP servers, their content, subscription plans, meters and webhook subscribers, across the whole organization); it cannot manage Access Keys. An organization can have up to 10 Access Keys; creating one more answers 409.
 
 > Payload
 
@@ -35,15 +35,15 @@ Creates a Portal Access Key (a key group) with its first key, for a control plan
 <aside class="warning">
 This operation requires a <strong>Bearer JWT</strong> access token in the <code>Authorization</code> header.
 
-Required scopes (the token must carry at least one of): `dp:portal_access_key:create`, `dp:portal_access_key:manage`
+Required scopes (the token must carry at least one of): `dp:access_key:create`, `dp:access_key:manage`
 
 </aside>
 
-<h3 id="create-a-portal-access-key-parameters">Parameters</h3>
+<h3 id="create-an-access-key-parameters">Parameters</h3>
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|body|body|[PortalAccessKeyRequest](schemas.md#schemaportalaccesskeyrequest)|true|none|
+|body|body|[AccessKeyRequest](schemas.md#schemaaccesskeyrequest)|true|none|
 
 > Example responses
 >
@@ -126,18 +126,18 @@ Required scopes (the token must carry at least one of): `dp:portal_access_key:cr
 }
 ```
 
-<h3 id="create-a-portal-access-key-responses">Responses</h3>
+<h3 id="create-an-access-key-responses">Responses</h3>
 
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
-|201|[Created](https://tools.ietf.org/html/rfc7231#section-6.3.2)|The Portal Access Key and its first key were created. `key` is the raw key, returned only here.|[PortalAccessKeyCreatedResponse](schemas.md#schemaportalaccesskeycreatedresponse)|
+|201|[Created](https://tools.ietf.org/html/rfc7231#section-6.3.2)|The Access Key and its first key were created. `key` is the raw key, returned only here.|[AccessKeyCreatedResponse](schemas.md#schemaaccesskeycreatedresponse)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Bad request. Validation and other bad-request errors are returned as a standard error object (field-level details, when present, are carried in its `errors` array); some legacy handlers return a message-only object.|Inline|
 |403|[Forbidden](https://tools.ietf.org/html/rfc7231#section-6.5.3)|Request is forbidden — because the caller lacks the required permission, because the current runtime mode disallows the operation (read-only mode), or because an organization was named that is not the single one this instance serves. In that last case an organization that does not exist is answered identically to one belonging to someone else, so the response cannot be used to discover what a shared database holds.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The request conflicts with an existing resource.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
-<h3 id="create-a-portal-access-key-responseschema">Response Schema</h3>
+<h3 id="create-an-access-key-responseschema">Response Schema</h3>
 
 #### Enumerated Values
 
@@ -149,36 +149,36 @@ Required scopes (the token must carry at least one of): `dp:portal_access_key:cr
 
 |Status|Header|Type|Format|Description|
 |---|---|---|---|---|
-|201|Location|string|uri|URL of the created Portal Access Key.|
+|201|Location|string|uri|URL of the created Access Key.|
 
-## List Portal Access Keys
+## List Access Keys
 
-<a id="opIdgetPortalAccessKeys"></a>
+<a id="opIdgetAccessKeys"></a>
 
-`GET /portal-access-keys`
+`GET /access-keys`
 
 > Code samples
 
 ```shell
 
-curl -X GET https://localhost:9543/api-portal/api/v0.9/portal-access-keys \
+curl -X GET https://localhost:9543/api-portal/api/v0.9/access-keys \
   -H 'Authorization: Bearer {access_token}' \
   -H 'Accept: application/json'
 
 ```
 
-Returns the organization's Portal Access Keys (key groups) with their keys. Raw keys are never included.
+Returns the organization's Access Keys (key groups) with their keys. Raw keys are never included.
 
 ### Authentication
 
 <aside class="warning">
 This operation requires a <strong>Bearer JWT</strong> access token in the <code>Authorization</code> header.
 
-Required scopes (the token must carry at least one of): `dp:portal_access_key:read`, `dp:portal_access_key:manage`
+Required scopes (the token must carry at least one of): `dp:access_key:read`, `dp:access_key:manage`
 
 </aside>
 
-<h3 id="list-portal-access-keys-parameters">Parameters</h3>
+<h3 id="list-access-keys-parameters">Parameters</h3>
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
@@ -248,32 +248,32 @@ Required scopes (the token must carry at least one of): `dp:portal_access_key:re
 }
 ```
 
-<h3 id="list-portal-access-keys-responses">Responses</h3>
+<h3 id="list-access-keys-responses">Responses</h3>
 
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
-|200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|The organization's Portal Access Keys.|Inline|
+|200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|The organization's Access Keys.|Inline|
 |403|[Forbidden](https://tools.ietf.org/html/rfc7231#section-6.5.3)|Request is forbidden — because the caller lacks the required permission, because the current runtime mode disallows the operation (read-only mode), or because an organization was named that is not the single one this instance serves. In that last case an organization that does not exist is answered identically to one belonging to someone else, so the response cannot be used to discover what a shared database holds.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
-<h3 id="list-portal-access-keys-responseschema">Response Schema</h3>
+<h3 id="list-access-keys-responseschema">Response Schema</h3>
 
 Status Code **200**
 
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
-|» list|[[PortalAccessKeyResponse](schemas.md#schemaportalaccesskeyresponse)]|false|none|[A Portal Access Key (a key group): the named credential given to one control plane, with its keys (one, or more during a rotation, newest first).]|
+|» list|[[AccessKeyResponse](schemas.md#schemaaccesskeyresponse)]|false|none|[An Access Key (a key group): the named credential given to one control plane, with its keys (one, or more during a rotation, newest first).]|
 |»» id|string|false|none|none|
 |»» orgId|string|false|none|none|
 |»» displayName|string|false|none|none|
-|»» keys|[[PortalAccessKeyKeyResponse](schemas.md#schemaportalaccesskeykeyresponse)]|false|none|[One key of a Portal Access Key. The raw key is never included.]|
+|»» keys|[[AccessKeyKeyResponse](schemas.md#schemaaccesskeykeyresponse)]|false|none|[One key of an Access Key. The raw key is never included.]|
 |»»» id|string|false|none|none|
 |»»» keyHint|string|false|none|The key's last four characters, to tell keys apart.|
 |»»» lastUsedAt|string(date-time)¦null|false|none|When a control plane last called the portal with the key (refreshed at most every five minutes); null if never.|
-|»»» createdBy|string|false|none|Display name of the user who created this key (with the Portal Access Key, or in a rotation).|
+|»»» createdBy|string|false|none|Display name of the user who created this key (with the Access Key, or in a rotation).|
 |»»» createdAt|string(date-time)|false|none|none|
-|»» createdBy|string|false|none|Who created the Portal Access Key, or `deleted_user` if that user no longer exists.|
+|»» createdBy|string|false|none|Who created the Access Key, or `deleted_user` if that user no longer exists.|
 |»» createdAt|string(date-time)|false|none|none|
 |» count|integer|false|none|Number of items returned in this page.|
 |» pagination|[Pagination](schemas.md#schemapagination)|false|none|Standard pagination metadata returned with collection responses.|
@@ -281,38 +281,38 @@ Status Code **200**
 |»» limit|integer|true|none|Maximum number of records returned in this response.|
 |»» offset|integer|true|none|Number of records skipped before this page.|
 
-## Get a Portal Access Key
+## Get an Access Key
 
-<a id="opIdgetPortalAccessKey"></a>
+<a id="opIdgetAccessKey"></a>
 
-`GET /portal-access-keys/{portalAccessKeyId}`
+`GET /access-keys/{accessKeyId}`
 
 > Code samples
 
 ```shell
 
-curl -X GET https://localhost:9543/api-portal/api/v0.9/portal-access-keys/{portalAccessKeyId} \
+curl -X GET https://localhost:9543/api-portal/api/v0.9/access-keys/{accessKeyId} \
   -H 'Authorization: Bearer {access_token}' \
   -H 'Accept: application/json'
 
 ```
 
-Returns one Portal Access Key (key group) with its keys. Raw keys are never included.
+Returns one Access Key (key group) with its keys. Raw keys are never included.
 
 ### Authentication
 
 <aside class="warning">
 This operation requires a <strong>Bearer JWT</strong> access token in the <code>Authorization</code> header.
 
-Required scopes (the token must carry at least one of): `dp:portal_access_key:read`, `dp:portal_access_key:manage`
+Required scopes (the token must carry at least one of): `dp:access_key:read`, `dp:access_key:manage`
 
 </aside>
 
-<h3 id="get-a-portal-access-key-parameters">Parameters</h3>
+<h3 id="get-an-access-key-parameters">Parameters</h3>
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|portalAccessKeyId|path|string|true|The Portal Access Key's `id` (its key group).|
+|accessKeyId|path|string|true|The Access Key's `id` (its key group).|
 
 > Example responses
 >
@@ -367,47 +367,47 @@ Required scopes (the token must carry at least one of): `dp:portal_access_key:re
 }
 ```
 
-<h3 id="get-a-portal-access-key-responses">Responses</h3>
+<h3 id="get-an-access-key-responses">Responses</h3>
 
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
-|200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|The Portal Access Key.|[PortalAccessKeyResponse](schemas.md#schemaportalaccesskeyresponse)|
+|200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|The Access Key.|[AccessKeyResponse](schemas.md#schemaaccesskeyresponse)|
 |403|[Forbidden](https://tools.ietf.org/html/rfc7231#section-6.5.3)|Request is forbidden — because the caller lacks the required permission, because the current runtime mode disallows the operation (read-only mode), or because an organization was named that is not the single one this instance serves. In that last case an organization that does not exist is answered identically to one belonging to someone else, so the response cannot be used to discover what a shared database holds.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
-## Delete a Portal Access Key
+## Delete an Access Key
 
-<a id="opIddeletePortalAccessKey"></a>
+<a id="opIddeleteAccessKey"></a>
 
-`DELETE /portal-access-keys/{portalAccessKeyId}`
+`DELETE /access-keys/{accessKeyId}`
 
 > Code samples
 
 ```shell
 
-curl -X DELETE https://localhost:9543/api-portal/api/v0.9/portal-access-keys/{portalAccessKeyId} \
+curl -X DELETE https://localhost:9543/api-portal/api/v0.9/access-keys/{accessKeyId} \
   -H 'Authorization: Bearer {access_token}' \
   -H 'Accept: application/json'
 
 ```
 
-Deletes a Portal Access Key and every key in it. Calls made with those keys are refused from then on. What the control plane already published stays.
+Deletes an Access Key and every key in it. Calls made with those keys are refused from then on. What the control plane already published stays.
 
 ### Authentication
 
 <aside class="warning">
 This operation requires a <strong>Bearer JWT</strong> access token in the <code>Authorization</code> header.
 
-Required scopes (the token must carry at least one of): `dp:portal_access_key:delete`, `dp:portal_access_key:manage`
+Required scopes (the token must carry at least one of): `dp:access_key:delete`, `dp:access_key:manage`
 
 </aside>
 
-<h3 id="delete-a-portal-access-key-parameters">Parameters</h3>
+<h3 id="delete-an-access-key-parameters">Parameters</h3>
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|portalAccessKeyId|path|string|true|The Portal Access Key's `id` (its key group).|
+|accessKeyId|path|string|true|The Access Key's `id` (its key group).|
 
 > Example responses
 >
@@ -441,47 +441,47 @@ Required scopes (the token must carry at least one of): `dp:portal_access_key:de
 }
 ```
 
-<h3 id="delete-a-portal-access-key-responses">Responses</h3>
+<h3 id="delete-an-access-key-responses">Responses</h3>
 
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
-|204|[No Content](https://tools.ietf.org/html/rfc7231#section-6.3.5)|The Portal Access Key and its keys were deleted.|None|
+|204|[No Content](https://tools.ietf.org/html/rfc7231#section-6.3.5)|The Access Key and its keys were deleted.|None|
 |403|[Forbidden](https://tools.ietf.org/html/rfc7231#section-6.5.3)|Request is forbidden — because the caller lacks the required permission, because the current runtime mode disallows the operation (read-only mode), or because an organization was named that is not the single one this instance serves. In that last case an organization that does not exist is answered identically to one belonging to someone else, so the response cannot be used to discover what a shared database holds.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
-## Rotate a Portal Access Key
+## Rotate an Access Key
 
-<a id="opIdrotatePortalAccessKey"></a>
+<a id="opIdrotateAccessKey"></a>
 
-`POST /portal-access-keys/{portalAccessKeyId}/rotate`
+`POST /access-keys/{accessKeyId}/rotate`
 
 > Code samples
 
 ```shell
 
-curl -X POST https://localhost:9543/api-portal/api/v0.9/portal-access-keys/{portalAccessKeyId}/rotate \
+curl -X POST https://localhost:9543/api-portal/api/v0.9/access-keys/{accessKeyId}/rotate \
   -H 'Authorization: Bearer {access_token}' \
   -H 'Accept: application/json'
 
 ```
 
-Adds a new key to a Portal Access Key, so the control plane can switch to it without downtime: every key works until it is removed. A Portal Access Key holds at most three keys by default ([api_portal.portal_access_keys] max_keys_per_group); rotating a full one answers 409. The raw key is in this response only.
+Adds a new key to an Access Key, so the control plane can switch to it without downtime: every key works until it is removed. An Access Key holds at most three keys by default ([api_portal.access_keys] max_keys_per_group); rotating a full one answers 409. The raw key is in this response only.
 
 ### Authentication
 
 <aside class="warning">
 This operation requires a <strong>Bearer JWT</strong> access token in the <code>Authorization</code> header.
 
-Required scopes (the token must carry at least one of): `dp:portal_access_key:create`, `dp:portal_access_key:manage`
+Required scopes (the token must carry at least one of): `dp:access_key:create`, `dp:access_key:manage`
 
 </aside>
 
-<h3 id="rotate-a-portal-access-key-parameters">Parameters</h3>
+<h3 id="rotate-an-access-key-parameters">Parameters</h3>
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|portalAccessKeyId|path|string|true|The Portal Access Key's `id` (its key group).|
+|accessKeyId|path|string|true|The Access Key's `id` (its key group).|
 
 > Example responses
 >
@@ -533,7 +533,7 @@ Required scopes (the token must carry at least one of): `dp:portal_access_key:cr
 ```json
 {
   "status": "error",
-  "code": "PORTAL_ACCESS_KEY_ROTATION_LIMIT",
+  "code": "ACCESS_KEY_ROTATION_LIMIT",
   "message": "\"AI Control Plane (production)\" already has 3 keys, the most it can hold. Remove one the control plane no longer uses first."
 }
 ```
@@ -548,55 +548,55 @@ Required scopes (the token must carry at least one of): `dp:portal_access_key:cr
 }
 ```
 
-<h3 id="rotate-a-portal-access-key-responses">Responses</h3>
+<h3 id="rotate-an-access-key-responses">Responses</h3>
 
 |Status|Meaning|Description|Schema|
 |---|---|---|---|
-|201|[Created](https://tools.ietf.org/html/rfc7231#section-6.3.2)|The key was added. `key` is the raw key, returned only here.|[PortalAccessKeyCreatedResponse](schemas.md#schemaportalaccesskeycreatedresponse)|
+|201|[Created](https://tools.ietf.org/html/rfc7231#section-6.3.2)|The key was added. `key` is the raw key, returned only here.|[AccessKeyCreatedResponse](schemas.md#schemaaccesskeycreatedresponse)|
 |403|[Forbidden](https://tools.ietf.org/html/rfc7231#section-6.5.3)|Request is forbidden — because the caller lacks the required permission, because the current runtime mode disallows the operation (read-only mode), or because an organization was named that is not the single one this instance serves. In that last case an organization that does not exist is answered identically to one belonging to someone else, so the response cannot be used to discover what a shared database holds.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
-|409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The Portal Access Key already holds the most keys it can. Code `PORTAL_ACCESS_KEY_ROTATION_LIMIT`. Remove a key first.|[ErrorResponse](schemas.md#schemaerrorresponse)|
+|409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The Access Key already holds the most keys it can. Code `ACCESS_KEY_ROTATION_LIMIT`. Remove a key first.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 ### Response Headers
 
 |Status|Header|Type|Format|Description|
 |---|---|---|---|---|
-|201|Location|string|uri|URL of the Portal Access Key the key was added to.|
+|201|Location|string|uri|URL of the Access Key the key was added to.|
 
-## Remove a key from a Portal Access Key
+## Remove a key from an Access Key
 
-<a id="opIdremoveKeyFromPortalAccessKey"></a>
+<a id="opIdremoveKeyFromAccessKey"></a>
 
-`DELETE /portal-access-keys/{portalAccessKeyId}/keys/{keyId}`
+`DELETE /access-keys/{accessKeyId}/keys/{keyId}`
 
 > Code samples
 
 ```shell
 
-curl -X DELETE https://localhost:9543/api-portal/api/v0.9/portal-access-keys/{portalAccessKeyId}/keys/{keyId} \
+curl -X DELETE https://localhost:9543/api-portal/api/v0.9/access-keys/{accessKeyId}/keys/{keyId} \
   -H 'Authorization: Bearer {access_token}' \
   -H 'Accept: application/json'
 
 ```
 
-Removes (revokes) one key of a Portal Access Key, typically the old key after a rotation. Calls made with it are refused from then on. The last key can't be removed (409): delete the Portal Access Key instead.
+Removes (revokes) one key of an Access Key, typically the old key after a rotation. Calls made with it are refused from then on. The last key can't be removed (409): delete the Access Key instead.
 
 ### Authentication
 
 <aside class="warning">
 This operation requires a <strong>Bearer JWT</strong> access token in the <code>Authorization</code> header.
 
-Required scopes (the token must carry at least one of): `dp:portal_access_key:delete`, `dp:portal_access_key:manage`
+Required scopes (the token must carry at least one of): `dp:access_key:delete`, `dp:access_key:manage`
 
 </aside>
 
-<h3 id="remove-a-key-from-a-portal-access-key-parameters">Parameters</h3>
+<h3 id="remove-a-key-from-an-access-key-parameters">Parameters</h3>
 
 |Name|In|Type|Required|Description|
 |---|---|---|---|---|
-|portalAccessKeyId|path|string|true|The Portal Access Key's `id` (its key group).|
-|keyId|path|string|true|The `id` of one key in the Portal Access Key (from its `keys`).|
+|accessKeyId|path|string|true|The Access Key's `id` (its key group).|
+|keyId|path|string|true|The `id` of one key in the Access Key (from its `keys`).|
 
 > Example responses
 >
@@ -640,7 +640,7 @@ Required scopes (the token must carry at least one of): `dp:portal_access_key:de
 }
 ```
 
-<h3 id="remove-a-key-from-a-portal-access-key-responses">Responses</h3>
+<h3 id="remove-a-key-from-an-access-key-responses">Responses</h3>
 
 |Status|Meaning|Description|Schema|
 |---|---|---|---|

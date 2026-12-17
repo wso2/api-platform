@@ -254,9 +254,9 @@ blocks:
       - name: webhooks
         features:
           - features/apiportal/multi-organization/webhooks.feature
-      - name: portal-access-keys
+      - name: access-keys
         features:
-          - features/apiportal/multi-organization/portal_access_keys.feature
+          - features/apiportal/multi-organization/access_keys.feature
 
   # A second API Portal pinned to another organization (api-portal-other-org): a portal serves
   # only its own organization, and a credential logs in only to its matching portal.

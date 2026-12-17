@@ -502,8 +502,8 @@ func registerUIDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) 
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalAPIKey, portalDeleterAsActor(byActor, developerAuth, portalAPIKeyRevoker))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalWebhook, portalAPIDeleter(portalAuth, "webhook-subscribers"))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalWebhookByName, portalByNameDeleter(portalAuth, "webhook-subscribers"))
-	reg.RegisterDeleter(apiportalsteps.KindAPIPortalAccessKey, portalAPIDeleter(portalAuth, "portal-access-keys"))
-	reg.RegisterDeleter(apiportalsteps.KindAPIPortalAccessKeyByName, portalByNameDeleter(portalAuth, "portal-access-keys"))
+	reg.RegisterDeleter(apiportalsteps.KindAPIPortalAccessKey, portalAPIDeleter(portalAuth, "access-keys"))
+	reg.RegisterDeleter(apiportalsteps.KindAPIPortalAccessKeyByName, portalByNameDeleter(portalAuth, "access-keys"))
 	reg.RegisterDeleter(apiportalsteps.KindAPIPortalOrganization, portalOrganizationRestorer(portalAuth))
 }
 

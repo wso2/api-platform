@@ -1,11 +1,11 @@
-      <!-- ══ Portal Access Keys ══ -->
+      <!-- ══ Access Keys ══ -->
       <div class="cfg-panel" id="cfg-access-keys">
         <div class="cfg-panel-header">
           <div>
-            <h2 class="cfg-panel-title">Portal Access Keys</h2>
-            <p class="cfg-panel-desc">Keys that let a control plane publish to this organization. Up to {{portalAccessKeyLimit}} per organization.</p>
+            <h2 class="cfg-panel-title">Access Keys</h2>
+            <p class="cfg-panel-desc">Keys that let a control plane publish to this organization. Up to {{accessKeyLimit}} per organization.</p>
           </div>
-          <button class="cfg-btn-primary" id="cfg-add-access-key-btn" type="button" data-limit="{{portalAccessKeyLimit}}"{{#if portalAccessKeysLoadError}} disabled title="The keys could not be loaded."{{/if}}>
+          <button class="cfg-btn-primary" id="cfg-add-access-key-btn" type="button" data-limit="{{accessKeyLimit}}"{{#if accessKeysLoadError}} disabled title="The keys could not be loaded."{{/if}}>
             <i class="bi bi-plus"></i> Create key
           </button>
         </div>
@@ -22,7 +22,7 @@
               </tr>
             </thead>
             <tbody id="cfg-access-keys-tbody">
-              {{#portalAccessKeys}}
+              {{#accessKeys}}
               {{!-- The row opens the key's details (its keys, Rotate, Remove); Delete is on the row,
                     as other settings tables keep it. --}}
               <tr id="cfg-access-key-row-{{id}}" class="cfg-access-key-row" data-id="{{id}}" style="cursor:pointer;">
@@ -44,11 +44,11 @@
                   </div>
                 </td>
               </tr>
-              {{/portalAccessKeys}}
-              {{#if portalAccessKeysLoadError}}
+              {{/accessKeys}}
+              {{#if accessKeysLoadError}}
               <tr><td colspan="5" class="cfg-tbl-empty">The keys could not be loaded. Try again later.</td></tr>
               {{else}}
-              {{#unless portalAccessKeys.length}}
+              {{#unless accessKeys.length}}
               <tr><td colspan="5" class="cfg-tbl-empty">No keys yet. Create one, then enter it in the control plane.</td></tr>
               {{/unless}}
               {{/if}}

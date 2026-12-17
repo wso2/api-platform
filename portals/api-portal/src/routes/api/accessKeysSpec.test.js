@@ -18,7 +18,7 @@
 'use strict';
 
 /*
- * The portal access key routes (/portal-access-keys) as the
+ * The access key routes (/access-keys) as the
  * request validator sees them: the paths and methods exist in the OpenAPI spec, and a group
  * is created only with a name of 1 to 255 characters.
  */
@@ -31,7 +31,7 @@ const OpenApiValidator = require('express-openapi-validator');
 
 const { OPENAPI_SPEC_PATH: SPEC_PATH } = require('../../utils/constants');
 const BASE = '/api-portal/api/v0.9';
-const GROUPS = `${BASE}/portal-access-keys`;
+const GROUPS = `${BASE}/access-keys`;
 
 let server;
 
@@ -68,7 +68,7 @@ function send(method, path, body) {
     });
 }
 
-test('every portal access key route is in the spec', async () => {
+test('every access key route is in the spec', async () => {
     assert.equal(await send('GET', GROUPS), 200);
     assert.equal(await send('GET', `${GROUPS}/g1`), 200);
     assert.equal(await send('DELETE', `${GROUPS}/g1`), 200);

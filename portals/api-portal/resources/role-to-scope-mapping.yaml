@@ -103,7 +103,7 @@ roles:
       - dp:view:manage
       - dp:label:manage
       - dp:webhook_subscriber:manage
-      - dp:portal_access_key:manage
+      - dp:access_key:manage
       - dp:event:read
 
   # API consumer — owns their own applications, subscriptions and keys, and browses
@@ -154,7 +154,7 @@ roles:
     scopes: *subscriber_grant
 
   # Service identity for Platform API publish calls and its own webhook-subscriber
-  # registration; also the role of every Portal Access Key (docs/administer/portal-access-keys.md).
+  # registration; also the role of every Access Key (docs/administer/access-keys.md).
   # Narrower than dp_admin: only the artifacts Platform API produces (including plan
   # pricing, and the meters the plans' prices use, which it creates here when it
   # publishes), no org / applications / subscriptions / key managers. Not aliased - a

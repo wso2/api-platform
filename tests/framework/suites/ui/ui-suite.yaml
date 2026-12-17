@@ -71,7 +71,7 @@ blocks:
         features:
           - features/apiportal/api_wizard.feature
 
-  # Key managers, the organization's details, webhooks and Portal Access Keys are portal-wide, so the
+  # Key managers, the organization's details, webhooks and Access Keys are portal-wide, so the
   # journeys that change them (apiportal/key_managers.feature) keep a dedicated
   # stack and run serialized. apiportal/applications.feature shares it because its
   # developer journeys expect that developer to start without applications or

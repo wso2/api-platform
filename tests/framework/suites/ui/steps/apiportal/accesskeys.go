@@ -35,17 +35,17 @@ import (
 	"github.com/wso2/api-platform/tests/framework/core/util/unique"
 )
 
-// KindAPIPortalAccessKey identifies a Portal Access Key an administrator created.
+// KindAPIPortalAccessKey identifies an Access Key an administrator created.
 var KindAPIPortalAccessKey = cleanup.Kind{Name: "api-portal-access-key", Order: 32}
 
-// KindAPIPortalAccessKeyByName identifies a Portal Access Key by its display name, for the moment
+// KindAPIPortalAccessKeyByName identifies an Access Key by its display name, for the moment
 // between the click that creates it and the portal's answer with its id.
 var KindAPIPortalAccessKeyByName = cleanup.Kind{Name: "api-portal-access-key-by-name", Order: 32}
 
 const (
 	accessKeysPanel = "cfg-access-keys"
-	accessKeysPath  = "/portal-access-keys"
-	// accessKeysPerOrganization is the most Portal Access Keys an organization can have.
+	accessKeysPath  = "/access-keys"
+	// accessKeysPerOrganization is the most Access Keys an organization can have.
 	accessKeysPerOrganization = 10
 
 	keyAccessKey       = "uiAPIPortalAccessKey"
@@ -60,19 +60,19 @@ const (
 // rawAccessKey is the form of a key the portal shows once.
 var rawAccessKey = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// registerAccessKeySteps wires the Portal Access Key journey steps.
+// registerAccessKeySteps wires the Access Key journey steps.
 func (u *Steps) registerAccessKeySteps(sc *godog.ScenarioContext) {
-	sc.Step(`^the administrator creates a Portal Access Key, whose key is shown once and can be copied$`, u.createAccessKey)
-	sc.Step(`^the only key of the Portal Access Key cannot be removed$`, u.onlyAccessKeyStays)
-	sc.Step(`^the administrator rotates the Portal Access Key, and the old and the new key both work$`, u.rotateAccessKey)
+	sc.Step(`^the administrator creates an Access Key, whose key is shown once and can be copied$`, u.createAccessKey)
+	sc.Step(`^the only key of the Access Key cannot be removed$`, u.onlyAccessKeyStays)
+	sc.Step(`^the administrator rotates the Access Key, and the old and the new key both work$`, u.rotateAccessKey)
 	sc.Step(`^the administrator removes the old key, and only the new key works$`, u.removeOldAccessKey)
-	sc.Step(`^the administrator deletes the Portal Access Key, and its key stops working$`, u.deleteAccessKey)
-	sc.Step(`^the organization has the most Portal Access Keys it can have$`, u.fillAccessKeys)
+	sc.Step(`^the administrator deletes the Access Key, and its key stops working$`, u.deleteAccessKey)
+	sc.Step(`^the organization has the most Access Keys it can have$`, u.fillAccessKeys)
 	sc.Step(`^Create key is off and says the limit is reached$`, u.createAccessKeyIsOff)
 	sc.Step(`^after the administrator deletes one, Create key is on again$`, u.createAccessKeyIsOnAfterDelete)
 }
 
-// accessKeyRow finds a Portal Access Key's row by its id.
+// accessKeyRow finds an Access Key's row by its id.
 func accessKeyRow(page playwright.Page, id string) playwright.Locator {
 	return page.Locator("#cfg-access-key-row-" + id)
 }
@@ -83,7 +83,7 @@ func accessKeyCell(page playwright.Page, keyID string) playwright.Locator {
 	return page.Locator(fmt.Sprintf(`#cfg-access-key-detail-keys tr[data-key-id=%q]`, keyID))
 }
 
-// issuedKey returns the id of the Portal Access Key and of the key a create or rotate response
+// issuedKey returns the id of the Access Key and of the key a create or rotate response
 // names.
 func issuedKey(response playwright.Response) (string, string, error) {
 	body, err := response.Body()
@@ -107,12 +107,12 @@ func reloads(page playwright.Page, selector string) error {
 	return nil
 }
 
-// registerAccessKeyByName registers a Portal Access Key by its display name before the request that
+// registerAccessKeyByName registers an Access Key by its display name before the request that
 // creates it, so it is cleaned up even if its id never arrives. forgetName drops that record once
 // the key is registered by id, or the portal made no key.
 func (u *Steps) registerAccessKeyByName(ctx context.Context, name string) (forgetName func() error, err error) {
 	if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalAccessKeyByName, ID: name, Actor: u.topo.Admin.Username}); err != nil {
-		return nil, fmt.Errorf("registering Portal Access Key %q for cleanup: %w", name, err)
+		return nil, fmt.Errorf("registering Access Key %q for cleanup: %w", name, err)
 	}
 	return func() error {
 		registry, err := cleanup.Of(ctx)
@@ -124,17 +124,17 @@ func (u *Steps) registerAccessKeyByName(ctx context.Context, name string) (forge
 	}, nil
 }
 
-// registerAccessKey registers a Portal Access Key for deletion at cleanup. If it cannot, it deletes
+// registerAccessKey registers an Access Key for deletion at cleanup. If it cannot, it deletes
 // the key through the administrator's session and returns both errors.
 func (u *Steps) registerAccessKey(ctx context.Context, page playwright.Page, id string) error {
 	err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalAccessKey, ID: id, Actor: u.topo.Admin.Username})
 	if err == nil {
 		return nil
 	}
-	err = fmt.Errorf("registering Portal Access Key %q for cleanup: %w", id, err)
+	err = fmt.Errorf("registering Access Key %q for cleanup: %w", id, err)
 	status, _, deleteErr := u.portalCall(page, http.MethodDelete, accessKeysPath+"/"+url.PathEscape(id), nil)
 	if deleteErr == nil && status >= http.StatusBadRequest {
-		deleteErr = fmt.Errorf("deleting Portal Access Key %q: status %d", id, status)
+		deleteErr = fmt.Errorf("deleting Access Key %q: status %d", id, status)
 	}
 	return errors.Join(err, deleteErr)
 }
@@ -146,10 +146,10 @@ func (u *Steps) expectAccessKeyStatus(page playwright.Page, raw string, want int
         credentials: 'omit', headers: { Authorization: 'SharedKey ' + key },
     })).status`, raw)
 	if err != nil {
-		return fmt.Errorf("calling the portal with a Portal Access Key: %w", err)
+		return fmt.Errorf("calling the portal with an Access Key: %w", err)
 	}
 	if got := fmt.Sprint(result); got != fmt.Sprint(want) {
-		return fmt.Errorf("the portal answered %s to a Portal Access Key, want %d", got, want)
+		return fmt.Errorf("the portal answered %s to an Access Key, want %d", got, want)
 	}
 	return nil
 }
@@ -190,7 +190,7 @@ func (u *Steps) copyKey(page playwright.Page, selector, raw string) error {
 	return nil
 }
 
-// createAccessKey creates a Portal Access Key in the panel, copies its key, and checks that the key
+// createAccessKey creates an Access Key in the panel, copies its key, and checks that the key
 // works and that the reloaded page no longer holds it.
 func (u *Steps) createAccessKey(ctx context.Context) error {
 	page, err := u.openSettingsPanel(ctx, accessKeysPanel)
@@ -273,7 +273,7 @@ func keyIsNotInPage(page playwright.Page, raw string) error {
 	return nil
 }
 
-// openAccessKey opens the dialog of the journey's Portal Access Key.
+// openAccessKey opens the dialog of the journey's Access Key.
 func (u *Steps) openAccessKey(ctx context.Context) (playwright.Page, error) {
 	id, err := contextString(ctx, keyAccessKey)
 	if err != nil {
@@ -288,7 +288,7 @@ func (u *Steps) openAccessKey(ctx context.Context) (playwright.Page, error) {
 		return nil, err
 	}
 	if err := accessKeyRow(page, id).Locator(".cfg-access-key-open-btn").Click(); err != nil {
-		return nil, fmt.Errorf("opening the Portal Access Key: %w", err)
+		return nil, fmt.Errorf("opening the Access Key: %w", err)
 	}
 	return page, u.expect.Locator(page.Locator("#cfg-access-key-detail-title")).ToHaveText(name)
 }
@@ -331,7 +331,7 @@ func (u *Steps) rotateAccessKey(ctx context.Context) error {
 	response, err := awaitCreate(page, http.MethodPost, portalPath(accessKeysPath+"/"+regexp.QuoteMeta(id)+"/rotate"),
 		func() error { return page.Locator("#cfg-access-key-detail-rotate").Click() })
 	if err != nil {
-		return fmt.Errorf("rotating the Portal Access Key: %w", err)
+		return fmt.Errorf("rotating the Access Key: %w", err)
 	}
 	_, secondID, err := issuedKey(response)
 	if err != nil {
@@ -345,7 +345,7 @@ func (u *Steps) rotateAccessKey(ctx context.Context) error {
 		return err
 	}
 	if second == first {
-		return errors.New("rotating the Portal Access Key showed the old key")
+		return errors.New("rotating the Access Key showed the old key")
 	}
 	if err := u.copyKey(page, "#cfg-access-key-rotated-copy", second); err != nil {
 		return err
@@ -430,7 +430,7 @@ func (u *Steps) removeOldAccessKey(ctx context.Context) error {
 	return u.expectAccessKeyStatus(page, second, http.StatusOK)
 }
 
-// deleteAccessKeyRow deletes a Portal Access Key from its row and checks it is gone from the list
+// deleteAccessKeyRow deletes an Access Key from its row and checks it is gone from the list
 // and the store.
 func (u *Steps) deleteAccessKeyRow(ctx context.Context, id, name string) (playwright.Page, error) {
 	page, err := u.openSettingsPanel(ctx, accessKeysPanel)
@@ -438,7 +438,7 @@ func (u *Steps) deleteAccessKeyRow(ctx context.Context, id, name string) (playwr
 		return nil, err
 	}
 	if err := accessKeyRow(page, id).Locator(".cfg-access-key-delete-btn").Click(); err != nil {
-		return nil, fmt.Errorf("deleting the Portal Access Key: %w", err)
+		return nil, fmt.Errorf("deleting the Access Key: %w", err)
 	}
 	if err := u.expect.Locator(page.Locator("#cfg-del-access-key-name-txt")).ToHaveText(name); err != nil {
 		return nil, err
@@ -467,7 +467,7 @@ func (u *Steps) deleteAccessKeyRow(ctx context.Context, id, name string) (playwr
 	return page, nil
 }
 
-// deleteAccessKey deletes the journey's Portal Access Key.
+// deleteAccessKey deletes the journey's Access Key.
 func (u *Steps) deleteAccessKey(ctx context.Context) error {
 	id, err := contextString(ctx, keyAccessKey)
 	if err != nil {
@@ -488,7 +488,7 @@ func (u *Steps) deleteAccessKey(ctx context.Context) error {
 	return u.expectAccessKeyStatus(page, second, http.StatusUnauthorized)
 }
 
-// fillAccessKeys creates Portal Access Keys through the administrator's session until the
+// fillAccessKeys creates Access Keys through the administrator's session until the
 // organization has the most it can have, and keeps the last for the journey.
 func (u *Steps) fillAccessKeys(ctx context.Context) error {
 	page, err := u.openSettingsPanel(ctx, accessKeysPanel)
@@ -500,7 +500,7 @@ func (u *Steps) fillAccessKeys(ctx context.Context) error {
 		return err
 	}
 	if existing >= accessKeysPerOrganization {
-		return fmt.Errorf("the organization already has %d Portal Access Keys; the journey needs room for one", existing)
+		return fmt.Errorf("the organization already has %d Access Keys; the journey needs room for one", existing)
 	}
 	if err := u.expect.Locator(page.Locator("#cfg-add-access-key-btn")).ToBeEnabled(); err != nil {
 		return err
@@ -520,13 +520,13 @@ func (u *Steps) fillAccessKeys(ctx context.Context) error {
 			return err
 		}
 		if status != http.StatusCreated {
-			return fmt.Errorf("creating Portal Access Key %d of %d: status %d", i+1, accessKeysPerOrganization, status)
+			return fmt.Errorf("creating Access Key %d of %d: status %d", i+1, accessKeysPerOrganization, status)
 		}
 		var created struct {
 			ID string `json:"id"`
 		}
 		if err := json.Unmarshal([]byte(body), &created); err != nil {
-			return fmt.Errorf("decoding the created Portal Access Key: %w", err)
+			return fmt.Errorf("decoding the created Access Key: %w", err)
 		}
 		if err := u.registerAccessKey(ctx, page, created.ID); err != nil {
 			return err
@@ -576,24 +576,24 @@ func (u *Steps) createAccessKeyIsOff(ctx context.Context) error {
 	if status == http.StatusCreated {
 		id, idErr := createdID([]byte(body), "id")
 		if idErr != nil {
-			return errors.Join(errors.New("the portal created a Portal Access Key past the limit"), idErr)
+			return errors.Join(errors.New("the portal created an Access Key past the limit"), idErr)
 		}
 		regErr := u.registerAccessKey(ctx, page, id)
 		if regErr == nil {
 			regErr = forgetName()
 		}
-		return errors.Join(errors.New("the portal created a Portal Access Key past the limit"), regErr)
+		return errors.Join(errors.New("the portal created an Access Key past the limit"), regErr)
 	}
 	if err := forgetName(); err != nil {
 		return err
 	}
 	if status != http.StatusConflict {
-		return fmt.Errorf("creating a Portal Access Key past the limit: status %d, want 409", status)
+		return fmt.Errorf("creating an Access Key past the limit: status %d, want 409", status)
 	}
 	return nil
 }
 
-// createAccessKeyIsOnAfterDelete deletes one Portal Access Key and checks that another can be created.
+// createAccessKeyIsOnAfterDelete deletes one Access Key and checks that another can be created.
 func (u *Steps) createAccessKeyIsOnAfterDelete(ctx context.Context) error {
 	id, err := contextString(ctx, keyAccessKey)
 	if err != nil {

@@ -43,7 +43,7 @@
 {{#if showWebhooks}}
 <script src='{{basePath}}/technical-scripts/settings-webhooks.js' defer></script>
 {{/if}}
-{{#if showPortalAccessKeys}}
+{{#if showAccessKeys}}
 <script src='{{basePath}}/technical-scripts/settings-access-keys.js' defer></script>
 {{/if}}
 <script src='{{basePath}}/technical-scripts/settings-keymanagers.js' defer></script>
@@ -56,8 +56,8 @@
 {{#if showWebhooks}}
 <script type="application/json" id="cfg-webhooks-data">{{{ json webhookSubscribers }}}</script>
 {{/if}}
-{{#if showPortalAccessKeys}}
-<script type="application/json" id="cfg-access-keys-data">{{{ json portalAccessKeys }}}</script>
+{{#if showAccessKeys}}
+<script type="application/json" id="cfg-access-keys-data">{{{ json accessKeys }}}</script>
 {{/if}}
 <script type="application/json" id="cfg-keymanagers-data">{{{ json keyManagers }}}</script>
 <script type="application/json" id="cfg-views-data">{{{ json views }}}</script>
@@ -116,7 +116,7 @@
       {{> cfg-webhooks-panel}}
       {{/if}}
 
-      {{#if showPortalAccessKeys}}
+      {{#if showAccessKeys}}
       {{> cfg-access-keys-panel}}
       {{/if}}
 
@@ -134,6 +134,6 @@
 
 {{> cfg-modals}}
 
-{{#if showPortalAccessKeys}}
+{{#if showAccessKeys}}
 {{> cfg-access-keys-modals}}
 {{/if}}

@@ -19,7 +19,7 @@
 'use strict';
 
 /*
- * Portal Access Keys (docs/administer/portal-access-keys.md): a SharedKey call whose key
+ * Access Keys (docs/administer/access-keys.md): a SharedKey call whose key
  * is not the instance key in config.toml is looked up among the keys organization
  * admins created (any key of any group; during a rotation every key of a group works). The
  * key's group is the only thing that decides the organization: no header or body can move
@@ -27,34 +27,34 @@
  *
  * The principal is a shared-key service identity like the instance key (same mode,
  * so the per-operation scope check, CSRF exemption and echo suppression treat both
- * alike) and the same role, platform-api-system: a Portal Access Key may do what the
+ * alike) and the same role, platform-api-system: an Access Key may do what the
  * instance key may, in its own organization.
  */
 
 const sharedKeyAuth = require('./sharedKeyAuth');
-const portalAccessKeyDao = require('../dao/portalAccessKeyDao');
-const portalAccessKeys = require('../utils/portalAccessKeys');
+const accessKeyDao = require('../dao/accessKeyDao');
+const accessKeys = require('../utils/accessKeys');
 const logger = require('../config/logger');
-const { PORTAL_ACCESS_KEY_ACTOR_PREFIX } = require('./auditLogger');
+const { ACCESS_KEY_ACTOR_PREFIX } = require('./auditLogger');
 
 /**
- * Looks the request's SharedKey up among the Portal Access Keys.
- * Returns null when no key matches, or when Portal Access Keys are off: only the instance
+ * Looks the request's SharedKey up among the Access Keys.
+ * Returns null when no key matches, or when Access Keys are off: only the instance
  * key works then. { orgId, auth } when one matches. Throws when the lookup itself fails, so
  * the caller can fail closed.
  */
 async function authenticate(req) {
     const parsed = sharedKeyAuth.parseAuthorizationScheme(req?.headers?.authorization);
     if (!parsed || parsed.scheme !== sharedKeyAuth.SHARED_KEY_SCHEME || !parsed.value) return null;
-    if (!portalAccessKeys.isEnabled()) return null;
+    if (!accessKeys.isEnabled()) return null;
 
-    const key = await portalAccessKeyDao.findByRawKey(parsed.value);
+    const key = await accessKeyDao.findByRawKey(parsed.value);
     if (!key) return null;
 
     const auth = sharedKeyAuth.synthesiseSharedKeyPrincipal();
-    auth.portalAccessKeyId = key.uuid;
-    auth.portalAccessKeyGroupId = key.group_uuid;
-    auth.rawSub = `${PORTAL_ACCESS_KEY_ACTOR_PREFIX}${key.group_uuid}`; // as the audit actor (auditLogger.auditActor)
+    auth.accessKeyId = key.uuid;
+    auth.accessKeyGroupId = key.group_uuid;
+    auth.rawSub = `${ACCESS_KEY_ACTOR_PREFIX}${key.group_uuid}`; // as the audit actor (auditLogger.auditActor)
     return { orgId: key.org_uuid, auth, key };
 }
 
@@ -63,8 +63,8 @@ async function authenticate(req) {
  * let through, so a refused key's Last used doesn't move. Not awaited.
  */
 function recordUse(key) {
-    portalAccessKeyDao.touchLastUsed(key).catch((err) => {
-        logger.warn('Could not record Portal Access Key use', { keyId: key.uuid, error: err.message });
+    accessKeyDao.touchLastUsed(key).catch((err) => {
+        logger.warn('Could not record Access Key use', { keyId: key.uuid, error: err.message });
     });
 }
 

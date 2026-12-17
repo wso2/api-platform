@@ -932,27 +932,27 @@ function validateMultiOrganizationConfig(cfg) {
 validateMultiOrganizationConfig(config);
 
 /**
- * portal_access_keys.enabled must be true or false: a misspelt value silently reading as
+ * access_keys.enabled must be true or false: a misspelt value silently reading as
  * "off" (or "on") would change which keys this portal accepts. max_keys_per_group must be
  * a whole number, at least 2: with 1 a key could never be rotated without downtime.
  */
-function validatePortalAccessKeysConfig(cfg) {
-    const raw = cfg.portalAccessKeys?.enabled;
+function validateAccessKeysConfig(cfg) {
+    const raw = cfg.accessKeys?.enabled;
     if (typeof raw !== 'boolean') {
-        process.stderr.write(`[FATAL] portal_access_keys.enabled must be true or false, got ${JSON.stringify(raw)}.\n`);
+        process.stderr.write(`[FATAL] access_keys.enabled must be true or false, got ${JSON.stringify(raw)}.\n`);
         process.exit(1);
     }
-    const maxKeys = cfg.portalAccessKeys.maxKeysPerGroup;
+    const maxKeys = cfg.accessKeys.maxKeysPerGroup;
     if (!Number.isInteger(maxKeys) || maxKeys < 2) {
-        process.stderr.write(`[FATAL] portal_access_keys.max_keys_per_group must be a whole number, at least 2, got ${JSON.stringify(maxKeys)}.\n`);
+        process.stderr.write(`[FATAL] access_keys.max_keys_per_group must be a whole number, at least 2, got ${JSON.stringify(maxKeys)}.\n`);
         process.exit(1);
     }
 }
 
-validatePortalAccessKeysConfig(config);
+validateAccessKeysConfig(config);
 
 // The Settings sections that settings.hidden_sections can hide.
-const SETTINGS_SECTIONS = ['webhooks', 'portal-access-keys'];
+const SETTINGS_SECTIONS = ['webhooks', 'access-keys'];
 
 /**
  * settings.hidden_sections: a TOML array, or a comma-separated string (from an environment

@@ -21,13 +21,13 @@
 const { config } = require('../config/configLoader');
 
 /**
- * Whether Portal Access Keys (docs/administer/portal-access-keys.md) are on: the one place
+ * Whether Access Keys (docs/administer/access-keys.md) are on: the one place
  * every caller asks (the SharedKey lookup, the key routes, the Settings panel). Always off in
  * design mode: it has no database to keep keys in, and a wrong SharedKey then gets 401, not a
  * failed lookup's 500.
  */
 function isEnabled() {
-    return config.portalAccessKeys?.enabled === true && !config.designMode?.enabled;
+    return config.accessKeys?.enabled === true && !config.designMode?.enabled;
 }
 
 module.exports = { isEnabled };

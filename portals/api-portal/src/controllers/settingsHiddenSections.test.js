@@ -62,7 +62,7 @@ require.main.filename = ${MOD('server.js')};
 const express = require(${JSON.stringify(require.resolve('express'))});
 const { config } = require(${MOD('config/configLoader.js')});
 const db = require(${MOD('db/driver.js')});
-const keyDao = require(${MOD('dao/portalAccessKeyDao.js')});
+const keyDao = require(${MOD('dao/accessKeyDao.js')});
 const whDao = require(${MOD('dao/webhookSubscriberDao.js')});
 
 (async () => {
@@ -93,7 +93,7 @@ const whDao = require(${MOD('dao/webhookSubscriberDao.js')});
         return { status: res.status, html: await res.text() };
     };
     const out = {};
-    for (const hidden of [[], ['webhooks'], ['portal-access-keys'], ['webhooks', 'portal-access-keys']]) {
+    for (const hidden of [[], ['webhooks'], ['access-keys'], ['webhooks', 'access-keys']]) {
         config.settings.hiddenSections = hidden;
         Object.assign(reads, { webhooks: 0, keys: 0 });
         out[hidden.join()] = { ...await load(), reads: { ...reads } };
@@ -139,11 +139,11 @@ test.after(() => {
 const WEBHOOKS = ['data-panel="cfg-webhooks"', 'id="cfg-webhooks"', 'id="cfg-webhooks-data"', 'settings-webhooks.js'];
 const KEYS = ['data-panel="cfg-access-keys"', 'id="cfg-access-keys"', 'id="cfg-access-keys-data"', 'settings-access-keys.js', 'Named control plane'];
 
-for (const hidden of [[], ['webhooks'], ['portal-access-keys'], ['webhooks', 'portal-access-keys']]) {
+for (const hidden of [[], ['webhooks'], ['access-keys'], ['webhooks', 'access-keys']]) {
     test(`Settings with hidden_sections = ${JSON.stringify(hidden)}`, () => {
         const { status, html, reads } = pages[hidden.join()];
         const webhooks = !hidden.includes('webhooks');
-        const keys = !hidden.includes('portal-access-keys');
+        const keys = !hidden.includes('access-keys');
         assert.equal(status, 200);
         for (const part of WEBHOOKS) assert.equal(html.includes(part), webhooks, part);
         for (const part of KEYS) assert.equal(html.includes(part), keys, part);

@@ -39,29 +39,29 @@ import (
 	stepscommon "github.com/wso2/api-platform/tests/framework/suites/it/steps/common"
 )
 
-// accessKeyPath is the collection of Portal Access Keys.
-const accessKeyPath = "/portal-access-keys"
+// accessKeyPath is the collection of Access Keys.
+const accessKeyPath = "/access-keys"
 
 // singleOrganizationPortalID is the portal_id the single-organization API Portal serves.
 const singleOrganizationPortalID = "portal_id"
 
-// idpAccessKeyOrder removes a Portal Access Key after the resources published with it.
+// idpAccessKeyOrder removes an Access Key after the resources published with it.
 const idpAccessKeyOrder = 70
 
-// registerAccessKeySteps binds the steps that create Portal Access Keys and call the portal
+// registerAccessKeySteps binds the steps that create Access Keys and call the portal
 // with one.
 func (s *Steps) registerAccessKeySteps(sc *godog.ScenarioContext) {
-	sc.Step(`^a Portal Access Key is created in portal "([^"]*)" with token "([^"]*)", its id stored as "([^"]*)" and its key as "([^"]*)"$`,
+	sc.Step(`^an Access Key is created in portal "([^"]*)" with token "([^"]*)", its id stored as "([^"]*)" and its key as "([^"]*)"$`,
 		s.createAccessKey)
-	sc.Step(`^I publish a unique REST API to API Portal "([^"]*)" with Portal Access Key "([^"]*)"(?: and header "([^"]*)" set to "([^"]*)")?, removed with token "([^"]*)", and store its id as "([^"]*)"$`,
+	sc.Step(`^I publish a unique REST API to API Portal "([^"]*)" with Access Key "([^"]*)"(?: and header "([^"]*)" set to "([^"]*)")?, removed with token "([^"]*)", and store its id as "([^"]*)"$`,
 		s.publishWithAccessKey)
 	sc.Step(`^I send an API Portal "([^"]*)" request to "([^"]*)" using portal "([^"]*)" with shared key "([^"]*)"$`,
 		s.sendWithSharedKey)
-	sc.Step(`^a Portal Access Key of an organization portal "([^"]*)" does not serve is seeded and stored as "([^"]*)"$`,
+	sc.Step(`^an Access Key of an organization portal "([^"]*)" does not serve is seeded and stored as "([^"]*)"$`,
 		s.seedForeignAccessKey)
 }
 
-// createAccessKey creates a Portal Access Key as the token's administrator, publishes the
+// createAccessKey creates an Access Key as the token's administrator, publishes the
 // response and registers the key's removal with the same token.
 func (s *Steps) createAccessKey(ctx context.Context, portal, tokenKey, storeIDAs, storeKeyAs string) error {
 	headers, err := s.bearerHeaders(ctx, tokenKey)
@@ -79,21 +79,21 @@ func (s *Steps) createAccessKey(ctx context.Context, portal, tokenKey, storeIDAs
 	value, _ := tcontext.Get(ctx, httpx.ResponseKey)
 	response, ok := value.(*httpx.Response)
 	if !ok {
-		return errors.New("creating a Portal Access Key published no response")
+		return errors.New("creating an Access Key published no response")
 	}
 	// The body carries the raw key, so a failure reports the status alone.
 	if response.StatusCode != http.StatusCreated {
-		return fmt.Errorf("creating a Portal Access Key: want status %d, got %d", http.StatusCreated, response.StatusCode)
+		return fmt.Errorf("creating an Access Key: want status %d, got %d", http.StatusCreated, response.StatusCode)
 	}
 	var created struct {
 		ID  string `json:"id"`
 		Key string `json:"key"`
 	}
 	if err := json.Unmarshal(response.Body, &created); err != nil {
-		return fmt.Errorf("decoding the created Portal Access Key: %w", err)
+		return fmt.Errorf("decoding the created Access Key: %w", err)
 	}
 	if created.ID == "" || created.Key == "" {
-		return errors.New("the created Portal Access Key has no id or no key")
+		return errors.New("the created Access Key has no id or no key")
 	}
 	registry, resource, deleteNow, err := s.idpCleanup(ctx, "api-portal-access-key", idpAccessKeyOrder, created.ID, portal,
 		deletion(accessKeyPath+"/"+url.PathEscape(created.ID)), headers, "token:"+tokenKey)
@@ -109,7 +109,7 @@ func (s *Steps) createAccessKey(ctx context.Context, portal, tokenKey, storeIDAs
 	return tcontext.Set(ctx, storeKeyAs, created.Key)
 }
 
-// publishWithAccessKey publishes a REST API with a Portal Access Key and publishes the
+// publishWithAccessKey publishes a REST API with an Access Key and publishes the
 // response. The API is removed with the token, because the scenario may revoke the key.
 func (s *Steps) publishWithAccessKey(ctx context.Context, portal, key, header, value, tokenKey, storeAs string) error {
 	key, err := stepscommon.Expand(ctx, key)
@@ -160,13 +160,13 @@ func (s *Steps) sendWithSharedKey(ctx context.Context, method, path, portal, key
 	return nil
 }
 
-// hashAccessKey is the form the portal stores a Portal Access Key in.
+// hashAccessKey is the form the portal stores an Access Key in.
 func hashAccessKey(key string) string {
 	sum := sha3.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])
 }
 
-// seedForeignAccessKey writes an organization and a Portal Access Key of it into the database
+// seedForeignAccessKey writes an organization and an Access Key of it into the database
 // of a single-organization portal, as multi-organization mode leaves them once it is turned
 // off. The portal's own API cannot create either.
 func (s *Steps) seedForeignAccessKey(ctx context.Context, portal, storeAs string) error {
@@ -181,7 +181,7 @@ func (s *Steps) seedForeignAccessKey(ctx context.Context, portal, storeAs string
 	org, group, keyID := ids[0], ids[1], ids[2]
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return fmt.Errorf("generating a Portal Access Key: %w", err)
+		return fmt.Errorf("generating an Access Key: %w", err)
 	}
 	key := hex.EncodeToString(raw)
 
@@ -197,12 +197,12 @@ func (s *Steps) seedForeignAccessKey(ctx context.Context, portal, storeAs string
 		}
 		defer func() { _ = database.close() }()
 		for _, row := range []struct{ query, id string }{
-			{"DELETE FROM portal_access_keys WHERE uuid = ?", keyID},
-			{"DELETE FROM portal_access_key_groups WHERE uuid = ?", group},
+			{"DELETE FROM access_keys WHERE uuid = ?", keyID},
+			{"DELETE FROM access_key_groups WHERE uuid = ?", group},
 			{"DELETE FROM organizations WHERE uuid = ?", org},
 		} {
 			if _, err := database.db.ExecContext(ctx, database.bind(row.query), row.id); err != nil {
-				return fmt.Errorf("deleting a seeded Portal Access Key: %w", err)
+				return fmt.Errorf("deleting a seeded Access Key: %w", err)
 			}
 		}
 		return nil
@@ -211,7 +211,7 @@ func (s *Steps) seedForeignAccessKey(ctx context.Context, portal, storeAs string
 		return err
 	}
 	if err := registry.RegisterScoped(cleanup.ScenarioScope, cleanup.Resource{
-		Kind: kind, ID: org, Actor: "database", Description: "a Portal Access Key of an organization the portal does not serve",
+		Kind: kind, ID: org, Actor: "database", Description: "an Access Key of an organization the portal does not serve",
 	}); err != nil {
 		return err
 	}
@@ -227,13 +227,13 @@ func (s *Steps) seedForeignAccessKey(ctx context.Context, portal, storeAs string
 	}{
 		{"INSERT INTO organizations (uuid, portal_id, display_name, handle, idp_ref_id, configuration, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
 			[]any{org, singleOrganizationPortalID, org, org, org, "{}", "it", "it"}},
-		{"INSERT INTO portal_access_key_groups (uuid, org_uuid, portal_id, display_name, created_by) VALUES (?, ?, ?, ?, ?)",
+		{"INSERT INTO access_key_groups (uuid, org_uuid, portal_id, display_name, created_by) VALUES (?, ?, ?, ?, ?)",
 			[]any{group, org, singleOrganizationPortalID, group, "it"}},
-		{"INSERT INTO portal_access_keys (uuid, group_uuid, portal_id, key_hash, key_hint, created_by) VALUES (?, ?, ?, ?, ?, ?)",
+		{"INSERT INTO access_keys (uuid, group_uuid, portal_id, key_hash, key_hint, created_by) VALUES (?, ?, ?, ?, ?, ?)",
 			[]any{keyID, group, singleOrganizationPortalID, hashAccessKey(key), key[len(key)-4:], "it"}},
 	} {
 		if _, err := database.db.ExecContext(ctx, database.bind(statement.query), statement.args...); err != nil {
-			return fmt.Errorf("seeding a Portal Access Key: %w", err)
+			return fmt.Errorf("seeding an Access Key: %w", err)
 		}
 	}
 	return tcontext.Set(ctx, storeAs, key)

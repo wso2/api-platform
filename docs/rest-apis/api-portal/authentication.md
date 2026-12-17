@@ -124,7 +124,7 @@ request them at login.
 |`dp:webhook_subscriber:update`|Update webhook subscriber configurations.|
 |`dp:webhook_subscriber:delete`|Delete webhook subscriber configurations.|
 |`dp:webhook_subscriber:manage`|Manage webhook subscriber configurations (including creating, updating, and deleting).|
-|`dp:portal_access_key:read`|List Portal Access Keys.|
-|`dp:portal_access_key:create`|Create Portal Access Keys.|
-|`dp:portal_access_key:delete`|Delete Portal Access Keys.|
-|`dp:portal_access_key:manage`|Manage Portal Access Keys (including creating and deleting).|
+|`dp:access_key:read`|List Access Keys.|
+|`dp:access_key:create`|Create Access Keys.|
+|`dp:access_key:delete`|Delete Access Keys.|
+|`dp:access_key:manage`|Manage Access Keys (including creating and deleting).|

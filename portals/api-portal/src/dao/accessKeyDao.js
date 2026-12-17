@@ -18,7 +18,7 @@
 'use strict';
 
 /*
- * Portal Access Keys: shared keys an organization's admin creates for the control
+ * Access Keys: shared keys an organization's admin creates for the control
  * planes that publish into that organization. Keys live in groups: a group is the
  * named credential given to one control plane, and holds one key, or more while it is
  * being rotated (the admin adds a key, switches the control plane to it, then removes
@@ -32,8 +32,8 @@ const { NotFoundError } = require('../utils/errors/customErrors');
 const { getPortalId } = require('../utils/orgContext');
 const { ERROR_MESSAGE } = require('../utils/constants');
 
-const GROUPS = 'portal_access_key_groups';
-const KEYS = 'portal_access_keys';
+const GROUPS = 'access_key_groups';
+const KEYS = 'access_keys';
 
 // How often a key's last_used_at is refreshed. Every control-plane call is
 // authenticated, so writing on each one would turn reads into writes.
@@ -50,7 +50,7 @@ function hashKey(rawKey) {
     return crypto.createHash('sha3-256').update(String(rawKey), 'utf8').digest('hex');
 }
 
-// What every key looks like (portalAccessKeyService.generateKey: 32 random bytes as hex).
+// What every key looks like (accessKeyService.generateKey: 32 random bytes as hex).
 // Anything else can't be a key, so it is refused without a database lookup.
 const KEY_SHAPE = /^[0-9a-f]{64}$/;
 
@@ -123,7 +123,7 @@ const createGroup = async (orgId, { displayName, rawKey }, createdBy, maxGroups)
     const groupId = crypto.randomUUID();
     let keyId;
     const created = await db.withTransaction(async (tx) => {
-        if (!(await lockOrg(tx, orgId))) throw new NotFoundError(ERROR_MESSAGE.PORTAL_ACCESS_KEY_ORG_NOT_FOUND);
+        if (!(await lockOrg(tx, orgId))) throw new NotFoundError(ERROR_MESSAGE.ACCESS_KEY_ORG_NOT_FOUND);
         if (maxGroups !== undefined) {
             const row = await tx.queryOne(
                 `SELECT COUNT(*) AS n FROM ${GROUPS} WHERE org_uuid = ? AND portal_id = ?`,
@@ -173,10 +173,10 @@ const getGroup = async (orgId, groupId) => {
            FROM ${GROUPS} WHERE uuid = ? AND org_uuid = ? AND portal_id = ?`,
         [groupId, orgId, getPortalId()]
     );
-    if (!row) throw new NotFoundError(ERROR_MESSAGE.PORTAL_ACCESS_KEY_GROUP_NOT_FOUND);
+    if (!row) throw new NotFoundError(ERROR_MESSAGE.ACCESS_KEY_GROUP_NOT_FOUND);
     const keys = await keysByGroup([groupId]);
     // No keys: deleted between the two reads (see listGroups).
-    if (!keys[groupId]) throw new NotFoundError(ERROR_MESSAGE.PORTAL_ACCESS_KEY_GROUP_NOT_FOUND);
+    if (!keys[groupId]) throw new NotFoundError(ERROR_MESSAGE.ACCESS_KEY_GROUP_NOT_FOUND);
     return toGroup(row, keys[groupId]);
 };
 
@@ -198,7 +198,7 @@ const deleteGroup = async (orgId, groupId) => {
             [groupId, orgId, getPortalId()]
         ));
     });
-    if (rowCount < 1) throw new NotFoundError(ERROR_MESSAGE.PORTAL_ACCESS_KEY_GROUP_NOT_FOUND);
+    if (rowCount < 1) throw new NotFoundError(ERROR_MESSAGE.ACCESS_KEY_GROUP_NOT_FOUND);
     return rowCount;
 };
 
@@ -229,7 +229,7 @@ async function countKeys(tx, groupId) {
  * key's id, or null when the group is full. Throws NotFoundError for an unknown group.
  */
 const addKey = async (orgId, groupId, rawKey, createdBy, maxKeys) => db.withTransaction(async (tx) => {
-    if (!(await lockGroup(tx, orgId, groupId))) throw new NotFoundError(ERROR_MESSAGE.PORTAL_ACCESS_KEY_GROUP_NOT_FOUND);
+    if (!(await lockGroup(tx, orgId, groupId))) throw new NotFoundError(ERROR_MESSAGE.ACCESS_KEY_GROUP_NOT_FOUND);
     if (await countKeys(tx, groupId) >= maxKeys) return null;
     return insertKey(tx, groupId, rawKey, createdBy);
 });
@@ -240,12 +240,12 @@ const addKey = async (orgId, groupId, rawKey, createdBy, maxKeys) => db.withTran
  * group or key.
  */
 const deleteKey = async (orgId, groupId, keyId) => db.withTransaction(async (tx) => {
-    if (!(await lockGroup(tx, orgId, groupId))) throw new NotFoundError(ERROR_MESSAGE.PORTAL_ACCESS_KEY_GROUP_NOT_FOUND);
+    if (!(await lockGroup(tx, orgId, groupId))) throw new NotFoundError(ERROR_MESSAGE.ACCESS_KEY_GROUP_NOT_FOUND);
     const key = await tx.queryOne(
         `SELECT uuid FROM ${KEYS} WHERE uuid = ? AND group_uuid = ? AND portal_id = ?`,
         [keyId, groupId, getPortalId()]
     );
-    if (!key) throw new NotFoundError(ERROR_MESSAGE.PORTAL_ACCESS_KEY_NOT_FOUND);
+    if (!key) throw new NotFoundError(ERROR_MESSAGE.ACCESS_KEY_NOT_FOUND);
     if (await countKeys(tx, groupId) <= 1) return false;
     await tx.execute(
         `DELETE FROM ${KEYS} WHERE uuid = ? AND group_uuid = ? AND portal_id = ?`,
@@ -273,7 +273,7 @@ const getKey = async (orgId, keyId) => {
         `${SELECT_KEY_WITH_ORG} WHERE k.uuid = ? AND g.org_uuid = ? AND k.portal_id = ?`,
         [keyId, orgId, getPortalId()]
     );
-    if (!row) throw new NotFoundError(ERROR_MESSAGE.PORTAL_ACCESS_KEY_NOT_FOUND);
+    if (!row) throw new NotFoundError(ERROR_MESSAGE.ACCESS_KEY_NOT_FOUND);
     return toKey(row);
 };
 

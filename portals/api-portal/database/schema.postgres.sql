@@ -791,9 +791,9 @@ CREATE TABLE IF NOT EXISTS webhook_subscribers (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_webhook_subscriber_org_handle ON webhook_subscribers(org_uuid, handle, portal_id);
 
--- A key group is one control plane's named Portal Access Key; it holds several keys while rotating.
+-- A key group is one control plane's named Access Key; it holds several keys while rotating.
 -- Only a key's SHA3-256 hash is stored; key_hint is its last 4 characters.
-CREATE TABLE IF NOT EXISTS portal_access_key_groups (
+CREATE TABLE IF NOT EXISTS access_key_groups (
     uuid VARCHAR(40) NOT NULL,
     org_uuid VARCHAR(40) NOT NULL,
     portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
@@ -803,7 +803,7 @@ CREATE TABLE IF NOT EXISTS portal_access_key_groups (
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
-CREATE TABLE IF NOT EXISTS portal_access_keys (
+CREATE TABLE IF NOT EXISTS access_keys (
     uuid VARCHAR(40) NOT NULL,
     group_uuid VARCHAR(40) NOT NULL,
     portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
@@ -813,11 +813,11 @@ CREATE TABLE IF NOT EXISTS portal_access_keys (
     created_by VARCHAR(255) NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (portal_id, uuid),
-    FOREIGN KEY (portal_id, group_uuid) REFERENCES portal_access_key_groups(portal_id, uuid) ON DELETE CASCADE
+    FOREIGN KEY (portal_id, group_uuid) REFERENCES access_key_groups(portal_id, uuid) ON DELETE CASCADE
 );
-CREATE INDEX IF NOT EXISTS idx_portal_access_key_group_org ON portal_access_key_groups(portal_id, org_uuid);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_portal_access_key_hash ON portal_access_keys(portal_id, key_hash);
-CREATE INDEX IF NOT EXISTS idx_portal_access_key_group ON portal_access_keys(portal_id, group_uuid);
+CREATE INDEX IF NOT EXISTS idx_access_key_group_org ON access_key_groups(portal_id, org_uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_access_key_hash ON access_keys(portal_id, key_hash);
+CREATE INDEX IF NOT EXISTS idx_access_key_group ON access_keys(portal_id, group_uuid);
 
 -- Meters (monetization): what a paid plan charges for.
 --   - type REQUEST_COUNT counts requests; type TOKENS adds up a number from each request's event,

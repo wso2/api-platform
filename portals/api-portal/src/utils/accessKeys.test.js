@@ -19,7 +19,7 @@
 'use strict';
 
 /*
- * When Portal Access Keys are on: [api_portal.portal_access_keys] enabled, and not design mode.
+ * When Access Keys are on: [api_portal.access_keys] enabled, and not design mode.
  * Each case runs against its own throwaway SQLite database in a child process (the config
  * loader reads its files at module load):
  *
@@ -44,7 +44,7 @@ const MOD = (rel) => JSON.stringify(path.join(PROJECT_ROOT, 'src', rel));
 
 const ORG_A = 'org-uuid-a';
 const ORG_B = 'org-uuid-b';
-const INSTANCE_RAW = 'instance-key-for-portal-access-key-switch-tests-xxxxxxxxxxxxxx';
+const INSTANCE_RAW = 'instance-key-for-access-key-switch-tests-xxxxxxxxxxxxxx';
 const INSTANCE_HASH = crypto.createHash('sha256').update(INSTANCE_RAW, 'utf8').digest('hex');
 
 const DESIGN_MODE = `
@@ -77,7 +77,7 @@ hash = "${INSTANCE_HASH}"
 mode = "role"
 role_to_scope_mapping = ${JSON.stringify(MAPPING)}
 
-[api_portal.portal_access_keys]
+[api_portal.access_keys]
 enabled = ${enabled}
 ${designMode ? DESIGN_MODE : ''}`;
 
@@ -89,9 +89,9 @@ const realWarn = logger.warn.bind(logger);
 logger.warn = (msg, meta) => { warnings.push(String(msg)); return realWarn(msg, meta); };
 
 const db = require(${MOD('db/driver.js')});
-const pak = require(${MOD('utils/portalAccessKeys.js')});
-const svc = require(${MOD('services/portalAccessKeyService.js')});
-const handler = require(${MOD('routes/api/handlers/portalAccessKeysHandler.js')});
+const pak = require(${MOD('utils/accessKeys.js')});
+const svc = require(${MOD('services/accessKeyService.js')});
+const handler = require(${MOD('routes/api/handlers/accessKeysHandler.js')});
 const orgDao = require(${MOD('dao/organizationDao.js')});
 const { authResolver } = require(${MOD('middlewares/authMiddleware.js')});
 const { config } = require(${MOD('config/configLoader.js')});
@@ -112,15 +112,15 @@ function call(fn, req) {
     });
 }
 const admin = (orgId, extra) => Object.assign({ orgId, auth: { userId: 'admin-1' }, user: { sub: 'admin-1' },
-    query: {}, params: {}, body: {}, headers: {}, baseUrl: '/api-portal/api/v0.9', path: '/portal-access-keys' }, extra || {});
+    query: {}, params: {}, body: {}, headers: {}, baseUrl: '/api-portal/api/v0.9', path: '/access-keys' }, extra || {});
 function resolve(authorization) {
     const req = { headers: { authorization } };
     return new Promise((done) => authResolver(req, {}, (err) => done({ status: err ? err.status : 200, req })));
 }
 const count = async (table, orgId) => (await db.query('SELECT COUNT(*) AS n FROM ' + table + ' WHERE org_uuid = ?', [orgId]))[0].n;
 // Keys by the ids their groups had, so a key left behind without its group is counted too.
-const groupIds = async (orgId) => (await db.query('SELECT uuid FROM portal_access_key_groups WHERE org_uuid = ?', [orgId])).map((g) => g.uuid);
-const countKeys = async (ids) => (await db.query('SELECT COUNT(*) AS n FROM portal_access_keys WHERE group_uuid IN ('
+const groupIds = async (orgId) => (await db.query('SELECT uuid FROM access_key_groups WHERE org_uuid = ?', [orgId])).map((g) => g.uuid);
+const countKeys = async (ids) => (await db.query('SELECT COUNT(*) AS n FROM access_keys WHERE group_uuid IN ('
     + ids.map(() => '?').join(', ') + ')', ids))[0].n;
 const finish = () => { process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n'); process.exit(0); };
 `;
@@ -129,9 +129,9 @@ const CASES = {
     // The database fails under each key operation: every handler answers 500 with its own
     // message (no key, no stack), and a failed "last used" write is only logged.
     dbFails: { enabled: true, body: `
-    const dao = require(${MOD('dao/portalAccessKeyDao.js')});
-    const cpAuth = require(${MOD('middlewares/portalAccessKeyAuth.js')});
-    const created = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
+    const dao = require(${MOD('dao/accessKeyDao.js')});
+    const cpAuth = require(${MOD('middlewares/accessKeyAuth.js')});
+    const created = await call(svc.createAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
     const gid = created.body.id;
     const boom = async () => { throw new Error('database down'); };
     // The key's organization can't be checked (multi-organization off): fail closed with 500.
@@ -147,17 +147,17 @@ const CASES = {
         saved[name] = dao[name]; dao[name] = boom;
     }
     try {
-        const p = { params: { portalAccessKeyId: gid, keyId: 'k' } };
-        out.create = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP B' } }));
-        out.list = await call(svc.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}));
-        out.get = await call(svc.getPortalAccessKey, admin(${JSON.stringify(ORG_A)}, p));
-        out.del = await call(svc.deletePortalAccessKey, admin(${JSON.stringify(ORG_A)}, p));
-        out.rotate = await call(svc.rotatePortalAccessKey, admin(${JSON.stringify(ORG_A)}, p));
-        out.remove = await call(svc.removeKeyFromPortalAccessKey, admin(${JSON.stringify(ORG_A)}, p));
+        const p = { params: { accessKeyId: gid, keyId: 'k' } };
+        out.create = await call(svc.createAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP B' } }));
+        out.list = await call(svc.getAccessKeys, admin(${JSON.stringify(ORG_A)}));
+        out.get = await call(svc.getAccessKey, admin(${JSON.stringify(ORG_A)}, p));
+        out.del = await call(svc.deleteAccessKey, admin(${JSON.stringify(ORG_A)}, p));
+        out.rotate = await call(svc.rotateAccessKey, admin(${JSON.stringify(ORG_A)}, p));
+        out.remove = await call(svc.removeKeyFromAccessKey, admin(${JSON.stringify(ORG_A)}, p));
         warnings.length = 0;
         cpAuth.recordUse({ uuid: 'k1' });
         await new Promise((r) => setTimeout(r, 50));
-        out.recordUseWarned = warnings.some((w) => w.includes('Could not record Portal Access Key use'));
+        out.recordUseWarned = warnings.some((w) => w.includes('Could not record Access Key use'));
     } finally {
         Object.assign(dao, saved);
     }
@@ -166,16 +166,16 @@ const CASES = {
     // The key is committed before its group is read back: if that read fails, the 201 still
     // carries the key (the admin can't get it any other way).
     readBackFails: { enabled: true, body: `
-    const dao = require(${MOD('dao/portalAccessKeyDao.js')});
+    const dao = require(${MOD('dao/accessKeyDao.js')});
     const realGetGroup = dao.getGroup;
     dao.getGroup = async () => { throw new Error('read failed'); };
     try {
-        const created = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
+        const created = await call(svc.createAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
         out.createStatus = created.status;
         out.createHasKey = typeof created.body.key === 'string' && created.body.key.length === 64;
         out.createId = !!created.body.id && !!created.body.keyId;
         out.createName = created.body.displayName;
-        const rotated = await call(svc.rotatePortalAccessKey, admin(${JSON.stringify(ORG_A)}, { params: { portalAccessKeyId: created.body.id } }));
+        const rotated = await call(svc.rotateAccessKey, admin(${JSON.stringify(ORG_A)}, { params: { accessKeyId: created.body.id } }));
         out.rotateStatus = rotated.status;
         out.rotateHasKey = typeof rotated.body.key === 'string' && rotated.body.key.length === 64;
         out.keysStored = await countKeys(await groupIds(${JSON.stringify(ORG_A)}));
@@ -188,29 +188,29 @@ const CASES = {
     designMode: { enabled: true, designMode: true, body: `
     out.enabled = pak.isEnabled();
     out.unknownKey = (await resolve('SharedKey ' + 'e'.repeat(64))).status;
-    out.listGroups = (await call(handler.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
+    out.listGroups = (await call(handler.getAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
     finish();` },
 
     // Switch off, with keys made while it was on.
     switchedOff: { enabled: false, body: `
-    const keyA = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
-    const keyB = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_B)}, { body: { displayName: 'CP B' } }));
+    const keyA = await call(svc.createAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
+    const keyB = await call(svc.createAccessKey, admin(${JSON.stringify(ORG_B)}, { body: { displayName: 'CP B' } }));
     out.enabled = pak.isEnabled();
     out.keyA = (await resolve('SharedKey ' + keyA.body.key)).status;
     out.unknownKey = (await resolve('SharedKey ' + 'e'.repeat(64))).status;
     const inst = await resolve('SharedKey ${INSTANCE_RAW}');
     out.instanceKey = inst.status;
-    out.listGroups = (await call(handler.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
+    out.listGroups = (await call(handler.getAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
     out.keysOfAKept = await countKeys(await groupIds(${JSON.stringify(ORG_A)}));
     const groupsOfB = await groupIds(${JSON.stringify(ORG_B)});
     out.keysOfBBefore = await countKeys(groupsOfB);
     out.deleteOrg = await db.withTransaction((t) => orgDao.delete('acme', t)).then(() => 'ok', (e) => String(e && e.message));
     out.keysOfBAfter = await countKeys(groupsOfB);
-    out.groupsOfBAfter = await count('portal_access_key_groups', ${JSON.stringify(ORG_B)});
+    out.groupsOfBAfter = await count('access_key_groups', ${JSON.stringify(ORG_B)});
     // Switched back on (a restart with enabled = true): the kept key works again.
-    config.portalAccessKeys.enabled = true;
+    config.accessKeys.enabled = true;
     out.keyAAfterOn = (await resolve('SharedKey ' + keyA.body.key)).status;
-    out.listGroupsAfterOn = (await call(handler.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
+    out.listGroupsAfterOn = (await call(handler.getAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
     finish();` },
 };
 

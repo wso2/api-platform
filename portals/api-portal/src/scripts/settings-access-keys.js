@@ -16,14 +16,14 @@
  * under the License.
  */
 
-/* Settings → Portal Access Keys (Portal Access Key groups): create (key shown once),
+/* Settings → Access Keys (Access Key groups): create (key shown once),
    rotate (add a new key, shown once in the key's dialog), remove one key, delete a group. */
 (function () {
   var bindFormValidity = window.bindFormValidity || function () { return function () {}; };
   function el(id) { return document.getElementById(id); }
   if (!el('cfg-access-keys')) return;
 
-  var BASE = '/portal-access-keys';
+  var BASE = '/access-keys';
 
   /* Times: relative ("3 days ago"), as on the OAuth2 Keys page. The
      server writes the full date as the text and the tooltip; this rewrites the text from
@@ -113,7 +113,7 @@
     var count = document.querySelectorAll('#cfg-access-keys-tbody .cfg-access-key-row').length;
     if (limit > 0 && count >= limit) {
       btn.disabled = true;
-      btn.title = 'This organization has ' + limit + ' Portal Access Keys. Delete one you no longer use first.';
+      btn.title = 'This organization has ' + limit + ' Access Keys. Delete one you no longer use first.';
       /* Also as visible text: a disabled button can't be focused, and its tooltip isn't always shown. */
       var desc = document.querySelector('#cfg-access-keys .cfg-panel-desc');
       if (desc) desc.textContent += ' This organization has reached the limit: delete a key you no longer use to create another.';
@@ -319,7 +319,7 @@
       } else {
         /* The only key can't be removed: deleting the whole key does that. */
         b.disabled = true;
-        b.title = 'The only key. Delete the Portal Access Key instead';
+        b.title = 'The only key. Delete the Access Key instead';
       }
       wrap.appendChild(b);
       actions.appendChild(wrap);
@@ -348,8 +348,8 @@
      webhook secret with all its versions. */
   async function rotateFailMessage(res) {
     var body = await res.clone().json().catch(function () { return null; });
-    if (body && body.code === 'PORTAL_ACCESS_KEY_ROTATION_LIMIT') {
-      return 'This Portal Access Key has the most keys it can hold. Remove an old key, then rotate.';
+    if (body && body.code === 'ACCESS_KEY_ROTATION_LIMIT') {
+      return 'This Access Key has the most keys it can hold. Remove an old key, then rotate.';
     }
     return 'Rotate failed: ' + await failMessage(res);
   }

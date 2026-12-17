@@ -18,18 +18,18 @@
 'use strict';
 
 /*
- * Portal Access Keys (docs/administer/portal-access-keys.md). An organization admin
+ * Access Keys (docs/administer/access-keys.md). An organization admin
  * creates a key group here and gives its key to a control plane (an AI Control Plane,
  * a Platform API), which sends it as `Authorization: SharedKey <key>`. The key decides
  * the organization those calls act in. A group holds one key, or more while it is being
- * rotated (up to portal_access_keys.max_keys_per_group): rotating adds a key, all of them
+ * rotated (up to access_keys.max_keys_per_group): rotating adds a key, all of them
  * work, and once the control plane uses the new one the admin removes the old one. A raw key
  * is returned once, by the call that made it; the portal keeps only its hash.
  */
 
 const crypto = require('crypto');
-const portalAccessKeyDao = require('../dao/portalAccessKeyDao');
-const { PortalAccessKeyGroupDTO } = require('../dto/portalAccessKeyDto');
+const accessKeyDao = require('../dao/accessKeyDao');
+const { AccessKeyGroupDTO } = require('../dto/accessKeyDto');
 const userIdpReferenceDao = require('../dao/userIdpReferenceDao');
 const { NotFoundError } = require('../utils/errors/customErrors');
 const { config } = require('../config/configLoader');
@@ -43,8 +43,8 @@ const MAX_DISPLAY_NAME_LENGTH = 255;
 // One group per control plane is the intended use.
 const MAX_GROUPS_PER_ORG = 10;
 
-/** How many keys a group may hold at once ([api_portal.portal_access_keys] max_keys_per_group). */
-const maxKeysPerGroup = () => config.portalAccessKeys.maxKeysPerGroup;
+/** How many keys a group may hold at once ([api_portal.access_keys] max_keys_per_group). */
+const maxKeysPerGroup = () => config.accessKeys.maxKeysPerGroup;
 
 /**
  * A new raw key: 32 random bytes as 64 lowercase hex characters, the same shape as the
@@ -62,7 +62,7 @@ async function toDtos(rows) {
     const audits = await userIdpReferenceDao.buildListAuditFields(rows);
     const names = await userIdpReferenceDao.resolveDisplayNames(
         rows.flatMap((r) => (r.keys || []).map((k) => k.created_by)));
-    return rows.map((row, i) => new PortalAccessKeyGroupDTO(row, audits[i], names));
+    return rows.map((row, i) => new AccessKeyGroupDTO(row, audits[i], names));
 }
 
 async function toDto(row) {
@@ -77,14 +77,14 @@ async function toDto(row) {
  */
 async function issuedGroupDto(orgId, groupId, fallback) {
     try {
-        return await toDto(await portalAccessKeyDao.getGroup(orgId, groupId));
+        return await toDto(await accessKeyDao.getGroup(orgId, groupId));
     } catch (error) {
-        logger.warn('Issued a Portal Access Key but could not read its group back', { groupId, error: error.message });
+        logger.warn('Issued an Access Key but could not read its group back', { groupId, error: error.message });
         return { id: groupId, ...fallback };
     }
 }
 
-const createPortalAccessKey = async (req, res) => {
+const createAccessKey = async (req, res) => {
     try {
         const orgId = req.orgId;
         const body = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body : {};
@@ -98,15 +98,15 @@ const createPortalAccessKey = async (req, res) => {
         const rawKey = generateKey();
         // The limit is checked inside the creating transaction (dao.createGroup), so
         // creations racing in one organization can't pass it together.
-        const created = await portalAccessKeyDao.createGroup(
+        const created = await accessKeyDao.createGroup(
             orgId, { displayName, rawKey }, util.resolveActor(req), MAX_GROUPS_PER_ORG);
         if (!created) {
             return util.sendError(res, 409,
-                `This organization already has ${MAX_GROUPS_PER_ORG} Portal Access Keys. Delete one you no longer use first.`);
+                `This organization already has ${MAX_GROUPS_PER_ORG} Access Keys. Delete one you no longer use first.`);
         }
         const { groupId, keyId } = created;
-        logUserAction('PORTAL_ACCESS_KEY_GROUP_CREATED', req, {
-            orgId, keyId, resourceUuid: groupId, resourceType: 'portal_access_key_group',
+        logUserAction('ACCESS_KEY_GROUP_CREATED', req, {
+            orgId, keyId, resourceUuid: groupId, resourceType: 'access_key_group',
         });
         const dto = await issuedGroupDto(orgId, groupId, { displayName });
         res.setHeader('Location', `${req.baseUrl}${req.path.replace(/\/$/, '')}/${encodeURIComponent(groupId)}`);
@@ -114,85 +114,85 @@ const createPortalAccessKey = async (req, res) => {
         return res.status(201).json({ ...dto, key: rawKey, keyId });
     } catch (error) {
         if (error instanceof NotFoundError) {
-            return util.sendError(res, 404, constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_ORG_NOT_FOUND);
+            return util.sendError(res, 404, constants.ERROR_MESSAGE.ACCESS_KEY_ORG_NOT_FOUND);
         }
-        logger.error(constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_CREATE_ERROR, { error: error.message });
-        return util.sendError(res, 500, constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_CREATE_ERROR);
+        logger.error(constants.ERROR_MESSAGE.ACCESS_KEY_CREATE_ERROR, { error: error.message });
+        return util.sendError(res, 500, constants.ERROR_MESSAGE.ACCESS_KEY_CREATE_ERROR);
     }
 };
 
-const getPortalAccessKeys = async (req, res) => {
+const getAccessKeys = async (req, res) => {
     try {
-        const dtos = await toDtos(await portalAccessKeyDao.listGroups(req.orgId));
+        const dtos = await toDtos(await accessKeyDao.listGroups(req.orgId));
         return res.status(200).json(util.toPaginatedList(dtos, req));
     } catch (error) {
-        logger.error(constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_RETRIEVE_ERROR, { error: error.message });
-        return util.sendError(res, 500, constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_RETRIEVE_ERROR);
+        logger.error(constants.ERROR_MESSAGE.ACCESS_KEY_RETRIEVE_ERROR, { error: error.message });
+        return util.sendError(res, 500, constants.ERROR_MESSAGE.ACCESS_KEY_RETRIEVE_ERROR);
     }
 };
 
-const getPortalAccessKey = async (req, res) => {
+const getAccessKey = async (req, res) => {
     try {
-        const row = await portalAccessKeyDao.getGroup(req.orgId, req.params.portalAccessKeyId);
+        const row = await accessKeyDao.getGroup(req.orgId, req.params.accessKeyId);
         return res.status(200).json(await toDto(row));
     } catch (error) {
         if (error instanceof NotFoundError) {
-            return util.sendError(res, 404, constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_GROUP_NOT_FOUND);
+            return util.sendError(res, 404, constants.ERROR_MESSAGE.ACCESS_KEY_GROUP_NOT_FOUND);
         }
-        logger.error(constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_RETRIEVE_ERROR, { error: error.message });
-        return util.sendError(res, 500, constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_RETRIEVE_ERROR);
+        logger.error(constants.ERROR_MESSAGE.ACCESS_KEY_RETRIEVE_ERROR, { error: error.message });
+        return util.sendError(res, 500, constants.ERROR_MESSAGE.ACCESS_KEY_RETRIEVE_ERROR);
     }
 };
 
-const deletePortalAccessKey = async (req, res) => {
+const deleteAccessKey = async (req, res) => {
     try {
         const orgId = req.orgId;
-        const groupId = req.params.portalAccessKeyId;
-        await portalAccessKeyDao.deleteGroup(orgId, groupId);
-        logUserAction('PORTAL_ACCESS_KEY_GROUP_DELETED', req, {
-            orgId, resourceUuid: groupId, resourceType: 'portal_access_key_group',
+        const groupId = req.params.accessKeyId;
+        await accessKeyDao.deleteGroup(orgId, groupId);
+        logUserAction('ACCESS_KEY_GROUP_DELETED', req, {
+            orgId, resourceUuid: groupId, resourceType: 'access_key_group',
         });
         return res.status(204).send();
     } catch (error) {
         if (error instanceof NotFoundError) {
-            return util.sendError(res, 404, constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_GROUP_NOT_FOUND);
+            return util.sendError(res, 404, constants.ERROR_MESSAGE.ACCESS_KEY_GROUP_NOT_FOUND);
         }
-        logger.error(constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_DELETE_ERROR, { error: error.message });
-        return util.sendError(res, 500, constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_DELETE_ERROR);
+        logger.error(constants.ERROR_MESSAGE.ACCESS_KEY_DELETE_ERROR, { error: error.message });
+        return util.sendError(res, 500, constants.ERROR_MESSAGE.ACCESS_KEY_DELETE_ERROR);
     }
 };
 
 /** Rotation, step 1: add a new key to a group. Every key of the group works until it is removed. */
-const rotatePortalAccessKey = async (req, res) => {
+const rotateAccessKey = async (req, res) => {
     try {
         const orgId = req.orgId;
-        const groupId = req.params.portalAccessKeyId;
+        const groupId = req.params.accessKeyId;
         const rawKey = generateKey();
         // Counted and written under a lock on the group, so Rotates racing on one
         // group can't pass the limit together.
         const maxKeys = maxKeysPerGroup();
-        const keyId = await portalAccessKeyDao.addKey(
+        const keyId = await accessKeyDao.addKey(
             orgId, groupId, rawKey, util.resolveActor(req), maxKeys);
         if (!keyId) {
-            const group = await portalAccessKeyDao.getGroup(orgId, groupId);
+            const group = await accessKeyDao.getGroup(orgId, groupId);
             return util.sendError(res, 409,
                 `"${group.display_name}" already has ${maxKeys} keys, the most it can hold. Remove one the control plane no longer uses first.`,
-                { code: 'PORTAL_ACCESS_KEY_ROTATION_LIMIT' });
+                { code: 'ACCESS_KEY_ROTATION_LIMIT' });
         }
-        logUserAction('PORTAL_ACCESS_KEY_CREATED', req, {
-            orgId, keyId, resourceUuid: groupId, resourceType: 'portal_access_key_group',
+        logUserAction('ACCESS_KEY_CREATED', req, {
+            orgId, keyId, resourceUuid: groupId, resourceType: 'access_key_group',
         });
         const dto = await issuedGroupDto(orgId, groupId, {});
-        // A single key has no URL of its own: this is the Portal Access Key it was added to.
+        // A single key has no URL of its own: this is the Access Key it was added to.
         res.setHeader('Location', `${req.baseUrl}${req.path.replace(/\/rotate\/?$/, '')}`);
         // The only time the raw key leaves the portal.
         return res.status(201).json({ ...dto, key: rawKey, keyId });
     } catch (error) {
         if (error instanceof NotFoundError) {
-            return util.sendError(res, 404, constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_GROUP_NOT_FOUND);
+            return util.sendError(res, 404, constants.ERROR_MESSAGE.ACCESS_KEY_GROUP_NOT_FOUND);
         }
-        logger.error(constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_CREATE_ERROR, { error: error.message });
-        return util.sendError(res, 500, constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_CREATE_ERROR);
+        logger.error(constants.ERROR_MESSAGE.ACCESS_KEY_CREATE_ERROR, { error: error.message });
+        return util.sendError(res, 500, constants.ERROR_MESSAGE.ACCESS_KEY_CREATE_ERROR);
     }
 };
 
@@ -200,42 +200,42 @@ const rotatePortalAccessKey = async (req, res) => {
  * Rotation, step 2: remove (revoke) one key of a group. The last key can't be removed:
  * a group without keys would be a name nothing can use; delete the group instead.
  */
-const removeKeyFromPortalAccessKey = async (req, res) => {
+const removeKeyFromAccessKey = async (req, res) => {
     try {
         const orgId = req.orgId;
-        const groupId = req.params.portalAccessKeyId;
+        const groupId = req.params.accessKeyId;
         const keyId = req.params.keyId;
         // Checked and removed under a lock on the group, so two removals at once can't
         // leave a group with no key.
-        const removed = await portalAccessKeyDao.deleteKey(orgId, groupId, keyId);
+        const removed = await accessKeyDao.deleteKey(orgId, groupId, keyId);
         if (!removed) {
-            const group = await portalAccessKeyDao.getGroup(orgId, groupId);
+            const group = await accessKeyDao.getGroup(orgId, groupId);
             return util.sendError(res, 409,
-                `This is the only key of "${group.display_name}". Delete the Portal Access Key instead, or rotate it first.`);
+                `This is the only key of "${group.display_name}". Delete the Access Key instead, or rotate it first.`);
         }
-        logUserAction('PORTAL_ACCESS_KEY_DELETED', req, {
-            orgId, keyId, resourceUuid: groupId, resourceType: 'portal_access_key_group',
+        logUserAction('ACCESS_KEY_DELETED', req, {
+            orgId, keyId, resourceUuid: groupId, resourceType: 'access_key_group',
         });
         return res.status(204).send();
     } catch (error) {
         if (error instanceof NotFoundError) {
-            const message = error.message === constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_NOT_FOUND
-                ? constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_NOT_FOUND
-                : constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_GROUP_NOT_FOUND;
+            const message = error.message === constants.ERROR_MESSAGE.ACCESS_KEY_NOT_FOUND
+                ? constants.ERROR_MESSAGE.ACCESS_KEY_NOT_FOUND
+                : constants.ERROR_MESSAGE.ACCESS_KEY_GROUP_NOT_FOUND;
             return util.sendError(res, 404, message);
         }
-        logger.error(constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_DELETE_ERROR, { error: error.message });
-        return util.sendError(res, 500, constants.ERROR_MESSAGE.PORTAL_ACCESS_KEY_DELETE_ERROR);
+        logger.error(constants.ERROR_MESSAGE.ACCESS_KEY_DELETE_ERROR, { error: error.message });
+        return util.sendError(res, 500, constants.ERROR_MESSAGE.ACCESS_KEY_DELETE_ERROR);
     }
 };
 
 module.exports = {
-    createPortalAccessKey,
-    getPortalAccessKeys,
-    getPortalAccessKey,
-    deletePortalAccessKey,
-    rotatePortalAccessKey,
-    removeKeyFromPortalAccessKey,
+    createAccessKey,
+    getAccessKeys,
+    getAccessKey,
+    deleteAccessKey,
+    rotateAccessKey,
+    removeKeyFromAccessKey,
     generateKey,
     toDtos,
     MAX_GROUPS_PER_ORG,
