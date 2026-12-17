@@ -173,6 +173,53 @@ func TestHandleSubscriptionEvents_SeveralSubscriptionsOnOnePlan(t *testing.T) {
 	}
 }
 
+// statusStore holds one subscription with a status, and records the status updates applied to it.
+type statusStore struct {
+	fakeSubscriptions
+	status  model.SubscriptionStatus
+	updates []string
+}
+
+func (f *statusStore) FindSyncedSubscription(_, subscriptionID, _, _, _ string, _ *string) (*model.Subscription, error) {
+	if subscriptionID != "portal-sub-1" {
+		return nil, nil
+	}
+	return &model.Subscription{UUID: subscriptionID, Status: f.status}, nil
+}
+
+func (f *statusStore) UpdateSubscription(subscriptionID, _, _, status, _ string) (*model.Subscription, error) {
+	f.updates = append(f.updates, subscriptionID+":"+status)
+	return &model.Subscription{UUID: subscriptionID, Status: model.SubscriptionStatus(status)}, nil
+}
+
+// A subscription.updated event with the stored status (the API Portal sends one when a subscription
+// is renamed) changes nothing; one with another status is applied.
+func TestHandleSubscriptionUpdated_SkipsAnUnchangedStatus(t *testing.T) {
+	subs := &statusStore{status: model.SubscriptionStatusActive}
+	r := &Receiver{subs: subs}
+	event := func(status string) *Envelope {
+		env := subscriptionCreatedEnvelope(t, map[string]any{
+			"subscription_id": "portal-sub-1", "subscriber_id": "alice", "name": "Web app", "status": status,
+			"api": map[string]any{"ref_id": "orders", "type": "RestApi"},
+		})
+		env.EventType = EventSubscriptionUpdated
+		return env
+	}
+
+	if err := r.handleSubscriptionUpdated(context.Background(), event("ACTIVE")); err != nil {
+		t.Fatalf("unchanged status: %v", err)
+	}
+	if len(subs.updates) != 0 {
+		t.Fatalf("updates %v after an unchanged status, want none", subs.updates)
+	}
+	if err := r.handleSubscriptionUpdated(context.Background(), event("INACTIVE")); err != nil {
+		t.Fatalf("changed status: %v", err)
+	}
+	if len(subs.updates) != 1 || subs.updates[0] != "portal-sub-1:INACTIVE" {
+		t.Fatalf("updates %v, want [portal-sub-1:INACTIVE]", subs.updates)
+	}
+}
+
 // failingLookup fails every subscription lookup.
 type failingLookup struct {
 	fakeSubscriptions

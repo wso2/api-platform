@@ -391,7 +391,7 @@ curl -X PUT https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId} \
 
 ```
 
-Updates the subscription's status, its name, or both. `status` accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped by deleting it, but it can be renamed. `name` null removes the name. A status change publishes a `subscription.updated` webhook event; a name change alone publishes none, since the Platform API and the gateways do not use the name. An administrator (see `dp:organization_subscription:manage`) can change the status of any subscription in the organization; only its owner can rename it.
+Updates the subscription's status, its name, or both. `status` accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped by deleting it, but it can be renamed. `name` null removes the name. A status change, a name change, or both publish one `subscription.updated` webhook event with the current status and name. An administrator (see `dp:organization_subscription:manage`) can change the status of any subscription in the organization; only its owner can rename it.
 
 > Payload
 

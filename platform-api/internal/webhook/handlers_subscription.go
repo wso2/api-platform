@@ -162,7 +162,8 @@ func (r *Receiver) handleSubscriptionCreated(ctx context.Context, env *Envelope)
 }
 
 // handleSubscriptionUpdated applies a subscription status change (subscription.updated). The event
-// carries the new status; the plan and token are unchanged, and no encrypted fields are present.
+// carries the current status; the plan and token are unchanged, and no encrypted fields are present.
+// An event whose status is the stored one (a rename in the API Portal) changes nothing.
 func (r *Receiver) handleSubscriptionUpdated(ctx context.Context, env *Envelope) error {
 	var d subscriptionData
 	if err := env.decodeData(&d); err != nil {
@@ -181,6 +182,11 @@ func (r *Receiver) handleSubscriptionUpdated(ctx context.Context, env *Envelope)
 	}
 	if sub == nil {
 		return apperror.SubscriptionNotFound.New()
+	}
+	// The API Portal also sends this event when a subscription is renamed, with the status
+	// unchanged. The name plays no part here, so such an event changes nothing and reaches no gateway.
+	if strings.EqualFold(string(sub.Status), strings.TrimSpace(d.Status)) {
+		return nil
 	}
 
 	_, err = r.subs.UpdateSubscription(sub.UUID, env.OrgID, d.SubscriberID, d.Status, "")

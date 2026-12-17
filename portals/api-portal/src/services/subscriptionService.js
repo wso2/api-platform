@@ -388,8 +388,9 @@ const getSubscription = async (req, res) => {
     }
 };
 
-// Updates a subscription's status, its name, or both. A name-only change publishes no webhook
-// event: the Platform API and the gateways do not use the name.
+// Updates a subscription's status, its name, or both. Either change publishes subscription.updated
+// with the subscription's current status and name, so webhook subscribers that keep the name stay
+// in step. The Platform API ignores an event whose status is unchanged.
 const updateSubscription = async (req, res) => {
     const orgId = req.orgId;
     const subscriptionId = req.params.subId;
@@ -428,10 +429,12 @@ const updateSubscription = async (req, res) => {
         await db.withTransaction(async (t) => {
             const notFound = () => Object.assign(new Error('Subscription not found'), { status: 404 });
             if (hasName && !(await subDao.updateName(orgId, subscriptionId, name, actorId, t))) throw notFound();
-            if (!hasStatus) return;
-            const updated = await subDao.updateStatus(orgId, subscriptionId, status, ownerId, t, actorId);
-            if (!updated) throw notFound();
-            const current = { ...existing, status, ...(hasName ? { display_name: name } : {}) };
+            if (hasStatus && !(await subDao.updateStatus(orgId, subscriptionId, status, ownerId, t, actorId))) throw notFound();
+            const current = {
+                ...existing,
+                ...(hasStatus ? { status } : {}),
+                ...(hasName ? { display_name: name } : {}),
+            };
             await publishWebhookEvent('subscription.updated',
                 await buildWebhookPayload(current, existing.api_metadata, existing.subscription_plan),
                 { transaction: t, orgId: orgId, aggregateType: 'subscription', aggregateId: subscriptionId });

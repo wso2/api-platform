@@ -19,8 +19,8 @@
 
 /*
  * A user may hold several subscriptions to the same API and plan, each with an optional `name`.
- * The name is stored, returned, and sent to webhook subscribers as `name`; renaming publishes no
- * event. These tests load the service against fakes of its data access, database and webhook
+ * The name is stored, returned, and sent to webhook subscribers as `name`; renaming publishes
+ * subscription.updated with the unchanged status. These tests load the service against fakes of its data access, database and webhook
  * publisher.
  */
 
@@ -212,7 +212,7 @@ test('createSubscription rejects an invalid name before creating anything', asyn
     assert.strictEqual(calls.published.length, 0);
 });
 
-test('renaming changes only the name, publishes no event, and is audited', async () => {
+test('renaming changes only the name, publishes subscription.updated with the status unchanged, and is audited', async () => {
     const { service, calls } = loadService();
     await create(service, { name: 'Gold' });
     calls.published.length = 0;
@@ -225,7 +225,8 @@ test('renaming changes only the name, publishes no event, and is audited', async
     assert.strictEqual(res.body.status, 'ACTIVE');
     assert.deepStrictEqual(calls.updateName, [{ subId: 'sub-1', name: 'Team A' }]);
     assert.strictEqual(calls.updateStatus.length, 0);
-    assert.strictEqual(calls.published.length, 0);
+    assert.deepStrictEqual(calls.published.map((p) => [p.eventType, p.payload.subscription_id, p.payload.status, p.payload.name]),
+        [['subscription.updated', 'sub-1', 'ACTIVE', 'Team A']]);
     assert.deepStrictEqual(calls.audit.map((a) => a.action), ['SUBSCRIPTION_RENAMED']);
 });
 
