@@ -1,8 +1,0 @@
-1797321095 wso2-gw-gateway-controller-796dcb44cf-rns4j       gateway-controller   1m       22Mi   
-1797321095 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g   gateway-runtime      12321m   90Mi   
-1797321100 wso2-gw-gateway-controller-796dcb44cf-rns4j       gateway-controller   1m       22Mi   
-1797321100 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g   gateway-runtime      12321m   90Mi   
-1797321105 wso2-gw-gateway-controller-796dcb44cf-rns4j       gateway-controller   1m       22Mi   
-1797321105 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g   gateway-runtime      12321m   90Mi   
-1797321110 wso2-gw-gateway-controller-796dcb44cf-rns4j       gateway-controller   1m       22Mi   
-1797321110 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g   gateway-runtime      14943m   89Mi   

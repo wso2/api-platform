@@ -1,9 +1,0 @@
-label,gateway,path,connections,runs,rps_median,rps_min,rps_max,p50_ms,p90_ms,p99_ms,non200_pct,cpu_m,pod_cores,proc_cores
-wso2,wso2,/,16,3,22541,22540,23772,0.64,1.37,1.92,0.0,gateway-controller=2; gateway-runtime=2129,wso2-gw-gateway-controller=0.00; wso2-gw-gateway-gateway-runtime=2.68,envoy=2.74; policy-engine=0.00
-wso2,wso2,/,64,3,72262,71877,73601,0.78,1.7,1.97,0.0,gateway-controller=1; gateway-runtime=4522,wso2-gw-gateway-controller=0.00; wso2-gw-gateway-gateway-runtime=5.54,envoy=5.67; policy-engine=0.00
-wso2,wso2,/,256,3,107574,107569,108642,2.4,3.04,3.93,0.0,gateway-controller=1; gateway-runtime=6722,wso2-gw-gateway-controller=0.00; wso2-gw-gateway-gateway-runtime=7.60,envoy=7.78; policy-engine=0.00
-wso2,wso2,/,512,3,109245,109064,109418,4.63,5.92,6.95,0.0,gateway-controller=1; gateway-runtime=7581,wso2-gw-gateway-controller=0.00; wso2-gw-gateway-gateway-runtime=7.58,envoy=7.76; policy-engine=0.00
-wso2,wso2,/headers,16,3,10077,10051,10086,1.55,2.15,2.95,0.0,gateway-controller=1; gateway-runtime=6288,wso2-gw-gateway-controller=0.00; wso2-gw-gateway-gateway-runtime=5.91,envoy=3.81; policy-engine=2.24
-wso2,wso2,/headers,64,3,15912,15900,15923,3.87,5.68,7.49,0.0,gateway-controller=1; gateway-runtime=6383,wso2-gw-gateway-controller=0.00; wso2-gw-gateway-gateway-runtime=6.67,envoy=4.28; policy-engine=2.55
-wso2,wso2,/headers,256,3,19656,19653,19665,12.78,18.17,24.87,0.0,gateway-controller=1; gateway-runtime=6695,wso2-gw-gateway-controller=0.00; wso2-gw-gateway-gateway-runtime=6.80,envoy=4.23; policy-engine=2.73
-wso2,wso2,/headers,512,3,20405,20340,20432,24.32,34.97,45.78,0.0,gateway-controller=1; gateway-runtime=6622,wso2-gw-gateway-controller=0.00; wso2-gw-gateway-gateway-runtime=6.79,envoy=4.21; policy-engine=2.74

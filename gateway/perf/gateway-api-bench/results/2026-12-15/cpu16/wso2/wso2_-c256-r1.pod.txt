@@ -1,4 +1,0 @@
-start 1797321073428 wso2-gw-gateway-controller-796dcb44cf-rns4j 254365
-start 1797321073428 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g 856030395
-end 1797321094378 wso2-gw-gateway-controller-796dcb44cf-rns4j 261886
-end 1797321094378 wso2-gw-gateway-gateway-runtime-b6988d655-4h28g 1155063576

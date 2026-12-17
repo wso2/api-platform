@@ -1,0 +1,4 @@
+start 1797484566390 wso2-gw-gateway-controller-7dd666cc9-x2nmv 212069
+start 1797484566390 wso2-gw-gateway-gateway-runtime-6d5658fc75-ngjhx 67544555
+end 1797484587191 wso2-gw-gateway-controller-7dd666cc9-x2nmv 218837
+end 1797484587191 wso2-gw-gateway-gateway-runtime-6d5658fc75-ngjhx 123489473

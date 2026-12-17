@@ -142,8 +142,8 @@ At 64 vCPU, with four kept for the system: the gateway is tested at 4, 8 and 16 
 gets 24 and the backend 12.
 
 **Images.** Two builds of the WSO2 gateway from `main` are public on Docker Hub for
-linux/amd64 and linux/arm64: tag `main-363d301` (commit `363d30113`, the latest) and tag
-`main-27d1192` (commit `27d1192b7`, which the published results below use). The images are
+linux/amd64 and linux/arm64: tag `main-363d301` (commit `363d30113`, the latest, which the
+published results below use) and tag `main-27d1192` (commit `27d1192b7`). The images are
 `docker.io/sampathrajapakse/apip-perf-gateway-runtime`, `apip-perf-gateway-controller` and
 `apip-perf-gateway-operator`, with the charts at
 `oci://registry-1.docker.io/sampathrajapakse/gateway` and `.../gateway-operator`, version
@@ -200,35 +200,35 @@ commands above with smaller sizes (for example `LOADGEN_CPUS=4`, `BACKEND_CPUS=2
 
 ## Results
 
-Measured on 15 Dec 2026 on one AWS `c7i.16xlarge` (64 vCPU Intel Xeon Platinum 8488C,
+Measured on 17 Dec 2026 on one AWS `c7i.16xlarge` (64 vCPU Intel Xeon Platinum 8488C,
 Ubuntu 24.04, k3s v1.37.3), with the gateway runtime pinned to 4, 8 and 16 vCPU, fortio to 24
-and the backend to 12. The WSO2 API Platform Gateway was built from `main` at `27d1192b7`,
+and the backend to 12. The WSO2 API Platform Gateway was built from `main` at `363d30113`,
 with access logs off. 3 runs of 20 s at each point; every request returned 200.
 
-![WSO2 API Platform Gateway throughput by connection count](results/2026-12-15/throughput.svg)
+![WSO2 API Platform Gateway throughput by connection count](results/2026-12-17/throughput.svg)
 
 Highest median requests per second across the connection counts, with p99 latency at that
 point:
 
 | vCPU | `/`, without the policy engine | `/headers`, with the policy engine |
 |---|---|---|
-| 4 | 56,458 (p99 6.8 ms) | 10,772 (p99 40.2 ms) |
-| 8 | 109,245 (p99 7.0 ms) | 20,405 (p99 45.8 ms) |
-| 16 | 203,274 (p99 4.0 ms) | 35,498 (p99 33.0 ms) |
+| 4 | 63,195 (p99 6.0 ms) | 10,824 (p99 40.0 ms) |
+| 8 | 119,950 (p99 6.7 ms) | 20,321 (p99 45.6 ms) |
+| 16 | 221,282 (p99 3.9 ms) | 35,014 (p99 33.5 ms) |
 
-- **Throughput scales with vCPUs.** From 4 to 16 vCPU the highest rate grew 3.6x on `/` and
-  3.3x on `/headers`. Past 256 connections, more connections add little.
+- **Throughput scales with vCPUs.** From 4 to 16 vCPU the highest rate grew 3.5x on `/` and
+  3.2x on `/headers`. Past 256 connections, more connections add little.
 - **`/`: Envoy alone.** The route skips the policy engine, which used no CPU; at 16 vCPU and
   512 connections Envoy used 15.5 cores.
 - **`/headers`: a round trip to the policy engine per request.** At 16 vCPU and 512
   connections the policy engine used 5.5 cores and Envoy 8.1.
 - **Access logs:** in a separate run on the same machine the same day, with the gateway's
-  default access log on, the highest rates at 16 vCPU were 180,110 on `/` and 33,487 on
+  default access log on, the highest rates at 16 vCPU were 198,673 on `/` and 34,150 on
   `/headers`.
 
-`results/2026-12-15/cpu<N>/summary.csv` has every point, with min-max across runs, p50, p90
+`results/2026-12-17/cpu<N>/summary.csv` has every point, with min-max across runs, p50, p90
 and p99, and CPU by pod and by process; `env.txt` records the image digests and settings. To
-redraw the chart: `python3 -I tests/plot.py results/2026-12-15`.
+redraw the chart: `python3 -I tests/plot.py results/2026-12-17`.
 
 ## Coverage compared with gateway-api-bench
 
