@@ -1,0 +1,16 @@
+# The route without policies: GET / goes straight to the backend. It matches the `/`
+# HTTPRoute of the Kubernetes approach (tests/setup-routes.sh).
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: RestApi
+metadata:
+  name: gwbench-root
+spec:
+  displayName: gwbench root
+  version: v1
+  context: /
+  upstream:
+    main:
+      url: http://backend:8080
+  operations:
+    - method: GET
+      path: /

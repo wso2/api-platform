@@ -40,7 +40,8 @@ In [multi-organization mode](multi-organization.md#webhooks) one portal delivers
 | `application.deleted` | An application was deleted | — |
 | `subscription_plan.created` | An administrator created a subscription plan | — |
 | `subscription_plan.updated` | A subscription plan's name, description or limits changed | — |
-| `subscription_plan.deleted` | A subscription plan was deleted | — |
+| `subscription_plan.deprecated` | A subscription plan was deprecated | — |
+| `subscription_plan.deleted` | A subscription plan nothing used was deleted | — |
 | `meter.created` | An administrator created a meter | — |
 | `meter.updated` | A meter's name, description, type, event key or filter fields changed | — |
 | `meter.deleted` | A meter was deleted | — |
@@ -547,12 +548,19 @@ Both events carry the plan's [`pricing`](#pricing), or `null` for a free plan. P
     "limits": [
       { "limit_type": "REQUEST_COUNT", "limit_count": 5000, "time_unit": "MINUTE", "time_amount": 1 }
     ],
+    "conditions": [
+      {
+        "id": "requests",
+        "type": "request-count",
+        "params": { "limits": [{ "count": 5000, "timeAmount": 1, "timeUnit": "MINUTE" }], "onExceed": "reject" }
+      }
+    ],
     "pricing": null
   }
 }
 ```
 
-`handle` is the plan's Platform API handle: the plan's `refId` when it has one, otherwise its portal handle, which then becomes its `refId`. `limit_count` is `-1` for an unlimited limit.
+`handle` is the plan's Platform API handle: the plan's `refId` when it has one, otherwise its portal handle, which then becomes its `refId`. `conditions` are the plan's [conditions](subscription-plans.md#conditions); a plan saved before conditions sends its request and total token limits as request-count and token-count conditions. `limits` are the windows of the request-count condition as `REQUEST_COUNT` limits, kept for subscribers that predate conditions. An unlimited plan has no conditions and no `limits`.
 
 #### Pricing
 
@@ -620,9 +628,15 @@ A paid plan is either a flat rate or usage based. Amounts are decimal strings in
 - Values are not checked against what the property holds. A filter that can't match the event field, such as text on a number field, counts nothing. Our gateway's API types are `RestApi`, `WebSubApi`, `LlmProvider`, `LlmProxy`, `Mcp` and `Agent`, and an MCP method is a JSON-RPC method such as `tools/call`.
 - `pricing_model` is `PER_UNIT`, `VOLUME` or `GRADUATED`. `PER_UNIT` charges `unit_amount` per `unit_quantity` units. The tiered models carry `tiers` as `[{ "up_to", "unit_amount", "flat_amount" }]`, with `up_to` null on the last tier; `VOLUME` prices all the units at the tier their total falls in, and `GRADUATED` prices the units in each tier at that tier's price.
 
+### `subscription_plan.deprecated`
+
+Fired when a subscription plan is deprecated (`POST /subscription-plans/deprecate` with `{"id": "<planId>"}`): the plan is kept for its subscriptions and no longer offered for new ones. The Platform API deprecates the plan too. `data` carries only `handle`.
+
 ### `subscription_plan.deleted`
 
-Fired when a subscription plan is deleted. `data` carries only `handle`.
+Fired when a subscription plan is deleted (`DELETE /subscription-plans/{planId}`), which the portal allows only while no API offers the plan and it has no subscriptions. The Platform API deletes the plan too. `data` carries only `handle`.
+
+The two are separate events: a subscriber gets each only if it selected it, `subscription_plan.*`, or all events.
 
 ### `meter.created` / `meter.updated`
 

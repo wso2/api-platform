@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package repository
@@ -230,7 +231,7 @@ type SubscriptionPlanRepository interface {
 	// GetHandlesByIDs maps subscription_plan_uuid to handle, for reconstructing
 	// a subscriptionPlanIds response from stored mapping rows.
 	GetHandlesByIDs(planUUIDs []string, orgUUID string) (map[string]string, error)
-	// CreateWithPricing inserts the plan, its limit and, for a paid plan (pricing not nil), its
+	// CreateWithPricing inserts the plan, its conditions and, for a paid plan (pricing not nil), its
 	// pricing, in one transaction. The plan is dated with the CreatedAt the caller sets, or now.
 	CreateWithPricing(plan *model.SubscriptionPlan, pricing *model.SubscriptionPlanPricing) error
 	// GetUsage returns what offers or uses the plan: the REST APIs listing its handle, the
@@ -241,6 +242,18 @@ type SubscriptionPlanRepository interface {
 	// kept. The publication rows that offer it are kept too, with their own copy of the plan. Its
 	// limits and pricing go with it. It returns false when the plan does not exist.
 	DeleteWithReferences(planUUID, handle, orgUUID string) (bool, error)
+	// Deprecate marks the plan deprecated: kept for its subscriptions, closed to changes, new
+	// attachments, publications and subscriptions. It returns false when the plan doesn't exist or is
+	// already deprecated. sourceChangedAt is set for a deprecation an API Portal sent.
+	Deprecate(planUUID, orgUUID, actor string, at time.Time, sourceChangedAt *time.Time) (bool, error)
+	// ExistsByNameAndOrg reports whether another plan of the organization (deprecated included) has the name.
+	ExistsByNameAndOrg(name, orgUUID, exceptUUID string) (bool, error)
+	// SubscribedPlanUUIDsForGateway returns the plans that subscriptions (any status) to the gateway's
+	// artifacts are on.
+	SubscribedPlanUUIDsForGateway(gatewayUUID, orgUUID string) (map[string]bool, error)
+	// GatewaysWithSubscriptionsOnPlan returns the gateways associated with an artifact that has
+	// subscriptions (any status) on the plan: the gateways that hold it.
+	GatewaysWithSubscriptionsOnPlan(planUUID, orgUUID string) ([]string, error)
 }
 
 // PublicationRepository defines the interface for api_publications and its
@@ -264,6 +277,16 @@ type PublicationRepository interface {
 	// filled). Returns the saved row with its resolved UUID and audit
 	// timestamps.
 	SaveDraftDetails(pub *model.Publication, plans []model.PublicationSelection, docs []model.PublicationSelection, actor string) (*model.Publication, error)
+	// RemovePlansFromDrafts takes the plans (by handle) out of every publication draft of the
+	// artifact, on every API Portal, when they are detached from it: a draft offers only the plans
+	// attached to its API. The live listings keep them until their next publish.
+	RemovePlansFromDrafts(artifactUUID, orgUUID string, planHandles []string) (int64, error)
+	// RemovePlansFromDraftsExcept takes every plan but those named by keepHandles out of every publication
+	// draft of the artifact, when an API that had no plan list gets one: its drafts could select any plan.
+	RemovePlansFromDraftsExcept(artifactUUID, orgUUID string, keepHandles []string) (int64, error)
+	// AddPlansToDrafts selects the plans (by handle) in every publication draft of the artifact that
+	// doesn't select them yet, when they are newly attached to it. The live listings are left as they are.
+	AddPlansToDrafts(artifactUUID, orgUUID, actor string, planHandles []string) (int64, error)
 	// PromoteDraftToPublication makes the draft row for (artifactUUID,
 	// apiPortalUUID, orgUUID) live. The uuid of whichever row was first
 	// published for this pairing is the durable "anchor" identity and never
@@ -572,6 +595,10 @@ type WebhookSecretRepository interface {
 	// GetVersionByHash returns the version of an organization's secret of the given type whose
 	// secret_hash equals hash, or nil when there is none.
 	GetVersionByHash(orgID, secretType, hash string) (*model.WebhookSecret, error)
+	// GetVersionOwnerByHash returns the version of a secret of the given type whose secret_hash equals
+	// hash, in any organization, with the UUID of the organization that owns it. It returns nil and ""
+	// when there is none, and model.ErrWebhookSecretHashAmbiguous when more than one secret has it.
+	GetVersionOwnerByHash(secretType, hash string) (*model.WebhookSecret, string, error)
 	// DeleteVersion removes one version; the last remaining version is refused.
 	DeleteVersion(secretUUID string, version int, actor string) error
 	Delete(orgID, handle string) error

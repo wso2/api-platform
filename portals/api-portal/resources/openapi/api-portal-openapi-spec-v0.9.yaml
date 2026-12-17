@@ -1,7 +1,6 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
-#
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -11,9 +10,10 @@
 # Unless required by applicable law or agreed to in writing,
 # software distributed under the License is distributed on an
 # "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-# KIND, either express or implied. See the License for the
+# KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+
 #
 
 openapi: 3.0.3
@@ -58,6 +58,12 @@ tags:
   - name: Webhook Events
   - name: Webhook Subscribers
   - name: Billing
+  - name: Access Keys
+    description: >-
+      Access Keys: keys an organization admin creates for the control planes that publish into
+      the organization. In this API an Access Key is a key group (`/access-keys`):
+      it holds one key, or more while the key is being rotated. These operations answer 404 when
+      Access Keys are turned off ([api_portal.access_keys] enabled = false).
 paths:
   /organizations:
     post:
@@ -495,7 +501,10 @@ paths:
         update returns `200` when every plan already existed and `201` when at least one plan was created. A plan
         created here may carry its `pricing`, saved with it in the same transaction. Pricing is given only when a plan
         is created: a plan that already exists keeps its pricing when it is updated without `pricing`, and the request
-        is refused with `409` and code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan that already exists.
+        is refused with `409` and code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan that already exists,
+        with `409` and code `PLAN_DEPRECATED` when the plan is deprecated, and with `409` and code `PLAN_SUBSCRIBED`
+        when the plan has subscriptions and the request changes anything but its description (its display name,
+        `refId` or conditions).
       operationId: putSubscriptionPlans
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionPlanBody"
@@ -544,20 +553,74 @@ paths:
       summary: Delete a subscription plan
       operationId: deleteSubscriptionPlan
       description: >-
-        Deletes a subscription plan by `planId`. A plan that an API offers, or that has subscriptions, is kept and
-        the request is refused with `409` and code `PLAN_IN_USE`, naming the plan, such as "The plan Gold is in use
-        and can't be deleted."
+        Deletes a subscription plan by `planId`, only while nothing uses it: no API offers it and it has no
+        subscriptions. Otherwise the plan is kept and the answer is `409` with code `PLAN_IN_USE`; deprecate such a
+        plan instead (`POST /subscription-plans/deprecate`). A deletion is reported with a
+        `subscription_plan.deleted` webhook event. A request from the Platform API (shared key) is the undo of a
+        failed publish and publishes nothing.
       responses:
         "204":
-          description: Subscription plan deleted successfully.
+          description: Subscription plan deleted.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: The plan is offered by an API or has subscriptions, so it is kept (`PLAN_IN_USE`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:subscription_plan:delete
+            - dp:subscription_plan:manage
+  /subscription-plans/deprecate:
+    post:
+      tags:
+        - Subscription Plans
+      summary: Deprecate a subscription plan
+      operationId: deprecateSubscriptionPlan
+      description: >-
+        Deprecates the subscription plan named by `id` in the body: the `planId` that GET and DELETE
+        `/subscription-plans/{planId}` take. A deprecated plan is kept with its conditions, pricing, API
+        offers and subscriptions, which keep working. It can't be edited (`409` with code `PLAN_DEPRECATED`),
+        subscribed to, or added to an API that doesn't offer it yet, and it is listed after the current plans with
+        `deprecated: true`. Deprecating a deprecated plan changes nothing. A deprecation is reported with a
+        `subscription_plan.deprecated` webhook event. Returns `503` when the database has not been upgraded for
+        deprecation yet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - id
+              properties:
+                id:
+                  type: string
+                  description: The plan's id, as in GET and DELETE `/subscription-plans/{planId}`.
+                  example: gold
+      responses:
+        "204":
+          description: Subscription plan deprecated, or already deprecated.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          description: >-
+            The database has no `subscription_plans.deprecated_at` column yet: run this release's database schema
+            script.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
       security:
         - OAuth2Security:
             - dp:subscription_plan:delete
@@ -1645,15 +1708,39 @@ paths:
       operationId: listSubscriptions
       summary: List subscriptions
       description: >-
-        Lists subscriptions owned by the authenticated user. When `artifactId` is provided, results are additionally filtered
-        by the API ID.
+        Lists subscriptions owned by the authenticated user; for an administrator (a portal admin session, or a token
+        with `dp:organization_subscription:read` or `dp:organization_subscription:manage`), every subscription in the organization, with `subscriptionToken` null on those
+        the caller does not own. Use `query` to list one user's subscriptions. When `artifactId` is provided,
+        results are additionally filtered by the API ID.
       parameters:
         - $ref: "#/components/parameters/artifactIdQueryOptional"
+        - name: query
+          in: query
+          required: false
+          schema:
+            type: string
+            example: "user:@me"
+          description: >-
+            Lists only one user's subscriptions, in the form `user:<user>`. Use `user:@me` for the caller's own
+            subscriptions. Any other `<user>` matches a user's ID or display name. Only an administrator can list
+            another user's subscriptions.
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
       responses:
         "200":
           $ref: "#/components/responses/SubscriptionListResponse"
+        "400":
+          description: Returned when `query` is not of the form `user:<user>`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Returned when someone other than an administrator asks for another user's subscriptions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Returned when `artifactId` is provided but does not match an existing API.
           content:
@@ -1670,6 +1757,8 @@ paths:
         - OAuth2Security:
             - dp:subscription:read
             - dp:subscription:manage
+            - dp:organization_subscription:read
+            - dp:organization_subscription:manage
   /subscriptions/{subId}:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -1678,7 +1767,9 @@ paths:
         - Subscriptions
       operationId: getSubscription
       summary: Get a subscription
-      description: Retrieves a single subscription by subscription ID.
+      description: >-
+        Retrieves a single subscription by subscription ID: one the caller owns, or, for an administrator (see
+        `dp:organization_subscription:read`), any in the organization, without another user's token.
       responses:
         "200":
           $ref: "#/components/responses/SubscriptionResponse"
@@ -1690,14 +1781,18 @@ paths:
         - OAuth2Security:
             - dp:subscription:read
             - dp:subscription:manage
+            - dp:organization_subscription:read
+            - dp:organization_subscription:manage
     put:
       tags:
         - Subscriptions
       operationId: updateSubscription
       summary: Update a subscription
       description: >-
-        Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE`. The status of a paid subscription cannot
-        be changed (409); it is stopped by deleting it.
+        Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways
+        until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped
+        by deleting it. An administrator (see `dp:organization_subscription:manage`) can update any subscription in the
+        organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionUpdateBody"
       responses:
@@ -1715,6 +1810,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:update
             - dp:subscription:manage
+            - dp:organization_subscription:manage
     delete:
       tags:
         - Subscriptions
@@ -1726,7 +1822,8 @@ paths:
         now and is deleted, and the provider issues a final invoice for the usage reported so far. A flat rate plan
         runs to the end of the period already paid for: the answer carries `endsAt`, and the subscription stays
         active until then and is removed when the provider ends it. Unsubscribing again before then gives the same
-        answer, unless `immediate` is true.
+        answer, unless `immediate` is true. An administrator (see `dp:organization_subscription:manage`) can delete any
+        subscription in the organization.
       parameters:
         - name: immediate
           in: query
@@ -1764,6 +1861,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:delete
             - dp:subscription:manage
+            - dp:organization_subscription:manage
   /subscriptions/{subId}/change-plan:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -1777,7 +1875,8 @@ paths:
         only the plan is updated. A `subscription.plan_changed` webhook event is published to
         the organization's configured webhook subscribers. A subscription cannot move to or from a
         paid plan here: `409` ("Paid plans cannot be changed here. Unsubscribe, then subscribe to
-        the new plan.").
+        the new plan."). An administrator (see `dp:organization_subscription:manage`) can change the plan of any
+        subscription in the organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionChangePlanBody"
       responses:
@@ -1795,6 +1894,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:update
             - dp:subscription:manage
+            - dp:organization_subscription:manage
   /subscriptions/{subId}/regenerate-token:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -1804,7 +1904,8 @@ paths:
       operationId: regenerateSubscriptionToken
       summary: Regenerate subscription token
       description: >-
-        Regenerates the subscription token, immediately invalidating the old one. A
+        Regenerates the subscription token, immediately invalidating the old one. Only the subscription's
+        owner can regenerate its token, administrators included. A
         `subscription.token_regenerated` webhook event is published to the organization's
         configured webhook subscribers so they can update the token at the gateway.
         The new plaintext token is returned in the response.
@@ -3409,6 +3510,192 @@ paths:
         - OAuth2Security:
             - dp:oauth2_key:read
             - dp:oauth2_key:manage
+  /access-keys:
+    post:
+      tags:
+        - Access Keys
+      summary: Create an Access Key
+      description: >-
+        Creates an Access Key (a key group) with its first key, for a control plane (an AI Control Plane
+        or a Platform API) that publishes into this organization. The control plane sends the key as
+        `Authorization: SharedKey <key>`, and every such call acts in this organization: the key decides
+        it, not a header or the body. The raw key is in this response only; the portal keeps just its
+        SHA3-256 hash. To replace a key, rotate it (both the old and the new key work), switch the control plane to it, then
+        remove the old one. An Access Key can only use the operations the `platform-api-system`
+        role grants (publishing APIs and MCP servers, their content, subscription plans, meters
+        and webhook subscribers, across the whole organization); it cannot manage Access Keys.
+        An organization can have up to 10 Access Keys; creating one more answers 409.
+      operationId: createAccessKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessKeyRequest"
+            example:
+              displayName: AI Control Plane (production)
+      responses:
+        "201":
+          description: The Access Key and its first key were created. `key` is the raw key, returned only here.
+          headers:
+            Location:
+              description: URL of the created Access Key.
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyCreatedResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:create
+            - dp:access_key:manage
+    get:
+      tags:
+        - Access Keys
+      summary: List Access Keys
+      description: Returns the organization's Access Keys (key groups) with their keys. Raw keys are never included.
+      operationId: getAccessKeys
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          $ref: "#/components/responses/AccessKeyListResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:read
+            - dp:access_key:manage
+  /access-keys/{accessKeyId}:
+    parameters:
+      - $ref: "#/components/parameters/accessKeyId"
+    get:
+      tags:
+        - Access Keys
+      summary: Get an Access Key
+      description: Returns one Access Key (key group) with its keys. Raw keys are never included.
+      operationId: getAccessKey
+      responses:
+        "200":
+          description: The Access Key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:read
+            - dp:access_key:manage
+    delete:
+      tags:
+        - Access Keys
+      summary: Delete an Access Key
+      description: >-
+        Deletes an Access Key and every key in it. Calls made with those keys are refused
+        from then on. What the control plane already published stays.
+      operationId: deleteAccessKey
+      responses:
+        "204":
+          description: The Access Key and its keys were deleted.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:delete
+            - dp:access_key:manage
+  /access-keys/{accessKeyId}/rotate:
+    parameters:
+      - $ref: "#/components/parameters/accessKeyId"
+    post:
+      tags:
+        - Access Keys
+      summary: Rotate an Access Key
+      description: >-
+        Adds a new key to an Access Key, so the control plane can switch to it without
+        downtime: every key works until it is removed. An Access Key holds at most three keys by default
+        ([api_portal.access_keys] max_keys_per_group); rotating a full one answers 409. The raw key is
+        in this response only.
+      operationId: rotateAccessKey
+      responses:
+        "201":
+          description: The key was added. `key` is the raw key, returned only here.
+          headers:
+            Location:
+              description: URL of the Access Key the key was added to.
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyCreatedResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/AccessKeyRotationLimit"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:create
+            - dp:access_key:manage
+  /access-keys/{accessKeyId}/keys/{keyId}:
+    parameters:
+      - $ref: "#/components/parameters/accessKeyId"
+      - $ref: "#/components/parameters/accessKeyKeyId"
+    delete:
+      tags:
+        - Access Keys
+      summary: Remove a key from an Access Key
+      description: >-
+        Removes (revokes) one key of an Access Key, typically the old key after a rotation.
+        Calls made with it are refused from then on. The last key can't be removed (409): delete the
+        Access Key instead.
+      operationId: removeKeyFromAccessKey
+      responses:
+        "204":
+          description: The key was removed.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:delete
+            - dp:access_key:manage
   /webhook-subscribers:
     post:
       tags:
@@ -3708,6 +3995,13 @@ components:
             dp:subscription:update: Update subscriptions.
             dp:subscription:delete: Delete subscriptions.
             dp:subscription:manage: Manage subscriptions.
+            dp:organization_subscription:read: >-
+              Read every subscription in the organization, not only the caller's own. Another user's subscription
+              token is never returned.
+            dp:organization_subscription:manage: >-
+              Read, suspend, resume, move to another plan and delete every subscription in the organization, not
+              only the caller's own. Another user's subscription token is never returned, and only its owner can
+              regenerate it.
             dp:api_key:read: Read API keys.
             dp:api_key:create: Generate API keys.
             dp:api_key:update: Regenerate API keys.
@@ -3747,6 +4041,10 @@ components:
             dp:webhook_subscriber:update: Update webhook subscriber configurations.
             dp:webhook_subscriber:delete: Delete webhook subscriber configurations.
             dp:webhook_subscriber:manage: Manage webhook subscriber configurations (including creating, updating, and deleting).
+            dp:access_key:read: List Access Keys.
+            dp:access_key:create: Create Access Keys.
+            dp:access_key:delete: Delete Access Keys.
+            dp:access_key:manage: Manage Access Keys (including creating and deleting).
             dp:billing_configuration:read: Read the billing configuration.
             dp:billing_configuration:create: Set up the billing configuration.
             dp:billing_configuration:delete: Remove the billing configuration.
@@ -3842,6 +4140,22 @@ components:
         type: string
         example: Asgardeo
       description: The key manager's handle (its `id` in request/response payloads), not the internal database uuid.
+    accessKeyId:
+      name: accessKeyId
+      in: path
+      required: true
+      schema:
+        type: string
+        example: 5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43
+      description: The Access Key's `id` (its key group).
+    accessKeyKeyId:
+      name: keyId
+      in: path
+      required: true
+      schema:
+        type: string
+        example: 0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33
+      description: The `id` of one key in the Access Key (from its `keys`).
     subscriberId:
       name: subscriberId
       in: path
@@ -4093,7 +4407,8 @@ components:
         create/upsert; each object carries its rate/quota rules in `limits`. Alternatively, upload a YAML file in
         the `subscriptionPlan` multipart field; use `kind: SubscriptionPlan` for a single plan or
         `kind: SubscriptionPlanList` with an `items` array for bulk operations. YAML uploads may use the legacy
-        `type: requestcount` or `type: eventcount` shorthand, which is converted into `limits` before storage. A
+        `type: requestcount` shorthand, which is converted into `limits` before storage (a per-minute
+        request-count condition); `type: eventcount` has no condition and is not read. A
         paid plan's `spec.pricing` takes the same fields as `pricing` in JSON and follows the same rules. A plan
         without a `displayName` (`spec.displayName` in YAML), or a multipart request without the `subscriptionPlan`
         field, is refused with `400`.
@@ -4978,10 +5293,25 @@ components:
             errors:
               - message: "Content already exists: A.md (DOC_HowTo)"
               - message: "Content already exists: image slot api-icon"
+    AccessKeyRotationLimit:
+      description: >-
+        The Access Key already holds the most keys it can. Code `ACCESS_KEY_ROTATION_LIMIT`.
+        Remove a key first.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            status: error
+            code: ACCESS_KEY_ROTATION_LIMIT
+            message: >-
+              "AI Control Plane (production)" already has 3 keys, the most it can hold. Remove one the control
+              plane no longer uses first.
     SubscriptionPlanPutConflict:
       description: >-
         The request conflicts with an existing plan. Code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan
-        that already exists.
+        that already exists, `PLAN_DEPRECATED` when the plan is deprecated and so can't be edited, and
+        `PLAN_SUBSCRIBED` when the plan has subscriptions and the request changes anything but its description.
       content:
         application/json:
           schema:
@@ -4993,6 +5323,18 @@ components:
                 status: error
                 code: PLAN_PRICING_LOCKED
                 message: The plan gold already exists; its pricing can't be updated once a plan is created.
+            planDeprecated:
+              summary: The plan is deprecated
+              value:
+                status: error
+                code: PLAN_DEPRECATED
+                message: The plan Gold is deprecated and can't be edited.
+            planSubscribed:
+              summary: The plan has subscriptions and the request changes more than its description
+              value:
+                status: error
+                code: PLAN_SUBSCRIBED
+                message: The plan Gold has subscriptions, so only its description can be changed.
     UnsupportedMediaType:
       description: Unsupported request media type.
       content:
@@ -5567,6 +5909,23 @@ components:
                 type: array
                 items:
                   $ref: "#/components/schemas/WebhookSubscriberResponseSchema"
+              count:
+                type: integer
+                description: Number of items returned in this page.
+                example: 1
+              pagination:
+                $ref: "#/components/schemas/Pagination"
+    AccessKeyListResponse:
+      description: The organization's Access Keys.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              list:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AccessKeyResponse"
               count:
                 type: integer
                 description: Number of items returned in this page.
@@ -6213,9 +6572,18 @@ components:
           type: string
         description:
           type: string
+        conditions:
+          type: array
+          description: >-
+            The plan's conditions. A plan saved before conditions shows its REQUEST_COUNT limits as its
+            request-count condition and its TOTAL_TOKEN_COUNT limits as a token-count condition.
+          items:
+            $ref: "#/components/schemas/SubscriptionPlanCondition"
         limits:
           type: array
-          description: Rate/quota limits enforced for this plan. Empty when the plan is unlimited.
+          description: >-
+            The windows of the plan's request-count condition as REQUEST_COUNT limits, kept for older clients.
+            Empty when the plan has no request-count condition.
           items:
             type: object
             properties:
@@ -6260,6 +6628,15 @@ components:
             - $ref: "#/components/schemas/PlanPricing"
           description: >-
             What the plan costs; absent for a free plan. Given when the plan is created and can't be updated after that.
+        deprecated:
+          type: boolean
+          description: >-
+            Whether the plan is deprecated (`POST /subscription-plans/deprecate`). A deprecated plan is kept, read-only,
+            for its subscriptions and the APIs that offer it; it is not offered for new subscriptions.
+        deprecatedAt:
+          type: string
+          format: date-time
+          description: When the plan was deprecated; absent for a current plan.
         createdBy:
           type: string
           description: >-
@@ -6459,6 +6836,41 @@ components:
           type: object
           description: Free-form organization configuration.
           additionalProperties: true
+    SubscriptionPlanCondition:
+      type: object
+      required:
+        - type
+        - params
+      description: >-
+        One condition of a subscription plan. A built-in condition (request-count, tool-call-count,
+        token-count) has the id its type fixes (requests, tool-calls, tokens) and its windows as params: `{"limits": [{"count", "timeAmount",
+        "timeUnit"}], "onExceed", "tokenType"}`, with timeUnit one of MINUTE, HOUR, DAY or MONTH, onExceed reject
+        (default) or allow, and tokenType total (default), prompt or completion for a token-count condition only. A
+        custom condition has an id of its own (lowercase letters, digits and hyphens) and key-value pairs as params,
+        at most 4 KB.
+      properties:
+        id:
+          type: string
+          example: requests
+        type:
+          type: string
+          enum:
+            - request-count
+            - tool-call-count
+            - token-count
+            - custom
+        params:
+          type: object
+          additionalProperties: true
+      example:
+        id: requests
+        type: request-count
+        params:
+          limits:
+            - count: 100
+              timeAmount: 1
+              timeUnit: MINUTE
+          onExceed: reject
     SubscriptionPlanRequest:
       type: object
       example:
@@ -6466,11 +6878,15 @@ components:
         refId: string
         displayName: string
         description: string
-        limits:
-          - limitType: REQUEST_COUNT
-            limitCount: 10000
-            timeUnit: MINUTE
-            timeAmount: 1
+        conditions:
+          - id: requests
+            type: request-count
+            params:
+              limits:
+                - count: 10000
+                  timeAmount: 1
+                  timeUnit: MINUTE
+              onExceed: reject
       required:
         - displayName
       properties:
@@ -6500,11 +6916,23 @@ components:
           type: string
         description:
           type: string
+        conditions:
+          type: array
+          maxItems: 20
+          description: >-
+            The plan's conditions: at most one of each built-in type (request-count, tool-call-count,
+            token-count) and any number of custom conditions, up to 20. Replaces all of them on update, and [] removes them all;
+            omit it to keep them.
+          items:
+            $ref: "#/components/schemas/SubscriptionPlanCondition"
         limits:
           type: array
           description: >-
-            Rate/quota limits enforced for this plan. Omit or leave empty for an unlimited plan. Replaces the
-            whole limit set on update.
+            Kept for older clients: use `conditions` instead. Sent without `conditions`, the REQUEST_COUNT limits
+            that have a timeUnit set the plan's request-count condition, and its other conditions are kept; with
+            no such limits the request-count condition is removed. Unlimited (-1) limits and other limit types are
+            not kept. Ignored when
+            `conditions` is sent.
           items:
             type: object
             required:
@@ -6554,7 +6982,7 @@ components:
           oneOf:
             - type: integer
             - type: string
-          description: "Legacy YAML shorthand paired with `type: eventcount`. Use -1 for unlimited."
+          description: "Legacy YAML shorthand paired with `type: eventcount`. Not read: there is no event-count condition."
     LabelRequest:
       type: object
       required:
@@ -6653,6 +7081,25 @@ components:
         subscriptionPlanName:
           type: string
           example: Gold
+        subscriptionPlanId:
+          type: string
+          nullable: true
+          description: Handle of the subscription's plan.
+          example: gold
+        artifactName:
+          type: string
+          nullable: true
+          description: Name of the subscribed API or MCP server.
+          example: Weather API
+        artifactType:
+          type: string
+          nullable: true
+          description: Type of the subscribed artifact, such as `RestApi` or `Mcp`.
+          example: RestApi
+        subscriptionPlanDeprecated:
+          type: boolean
+          description: Whether the plan is deprecated; the subscription keeps working on it.
+          example: false
         status:
           type: string
           enum:
@@ -7823,6 +8270,80 @@ components:
           type: string
           format: date-time
           readOnly: true
+    AccessKeyRequest:
+      type: object
+      required:
+        - displayName
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: A name that says which control plane uses the key.
+          example: AI Control Plane (production)
+    AccessKeyKeyResponse:
+      type: object
+      description: One key of an Access Key. The raw key is never included.
+      properties:
+        id:
+          type: string
+          example: 0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33
+        keyHint:
+          type: string
+          description: The key's last four characters, to tell keys apart.
+          example: 9f3a
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When a control plane last called the portal with the key (refreshed at most every five minutes); null if never.
+        createdBy:
+          type: string
+          description: Display name of the user who created this key (with the Access Key, or in a rotation).
+        createdAt:
+          type: string
+          format: date-time
+    AccessKeyResponse:
+      type: object
+      description: >-
+        An Access Key (a key group): the named credential given to one control plane, with its
+        keys (one, or more during a rotation, newest first).
+      properties:
+        id:
+          type: string
+          example: 5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43
+        orgId:
+          type: string
+          example: org-12345
+        displayName:
+          type: string
+          example: AI Control Plane (production)
+        keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccessKeyKeyResponse"
+        createdBy:
+          type: string
+          description: Who created the Access Key, or `deleted_user` if that user no longer exists.
+        createdAt:
+          type: string
+          format: date-time
+    AccessKeyCreatedResponse:
+      allOf:
+        - $ref: "#/components/schemas/AccessKeyResponse"
+        - type: object
+          required:
+            - key
+            - keyId
+          properties:
+            key:
+              type: string
+              description: The new raw key (64 hexadecimal characters). Shown once; the portal cannot show it again.
+              example: ae99168811f41b62a3c6c64f08523f40ab7094155f06c2854839be483bca9f3a
+            keyId:
+              type: string
+              description: The `id` of the new key in `keys`.
+              example: 0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33
     WebhookSubscriberResponseSchema:
       type: object
       description: Webhook subscriber configuration. The secret is never included.

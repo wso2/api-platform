@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -15,6 +15,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+
 'use strict';
 
 const orgDao = require('../dao/organizationDao');
@@ -184,7 +185,9 @@ async function seedOrgDefaults(orgId, operation) {
     if (config.organization.autoCreateSubscriptionPlans) {
         for (const plan of constants.DEFAULT_SUBSCRIPTION_PLANS) {
             try {
-                await subscriptionPlanDao.createMany(orgId, [plan], constants.SYSTEM_ACTOR);
+                // One transaction per plan: its row and its conditions are written together, so a failure
+                // can't leave a default plan with only some of its conditions.
+                await db.withTransaction((t) => subscriptionPlanDao.createMany(orgId, [plan], constants.SYSTEM_ACTOR, t));
             } catch (error) {
                 if (!db.isDuplicateKeyError(error)) {
                     logger.error('Failed to seed subscription plan', {

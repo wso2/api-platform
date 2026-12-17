@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -169,7 +169,9 @@ const DEFAULTS = {
     // Shared-key S2S auth for platform-api publishing + self-registration calls.
     // Portal compares sha256(raw) against `hash`; a match grants only the
     // platform-api-system role's dp:*:manage scopes (see role-to-scope-mapping.yaml).
-    // Empty disables shared-key auth entirely; OAuth / session paths keep working.
+    // Empty disables the instance key; OAuth / session paths keep working. Portal Access
+    // Keys (accessKeys below) are SharedKeys too: turning off all shared-key auth
+    // also needs accessKeys.enabled = false.
     internalAuth: {
         hash: '',
     },
@@ -385,6 +387,21 @@ const DEFAULTS = {
     // different portal_id. See src/utils/orgContext.js.
     multiOrganization: {
         enabled: false,
+    },
+    // Access Keys (docs/administer/access-keys.md): keys organization admins
+    // make in Settings for their control planes.
+    accessKeys: {
+        enabled: true,
+        // How many keys one Access Key may hold at once: the one in use, plus new ones
+        // added by rotating it. At least 2, or a key could never be rotated.
+        maxKeysPerGroup: 3,
+    },
+    // Sections the Settings page leaves out: 'webhooks', 'access-keys'
+    // (SETTINGS_SECTIONS in configLoader.js). Display only: webhook deliveries, keys already
+    // made and the REST API keep working. To turn the keys themselves off, see
+    // accessKeys above.
+    settings: {
+        hiddenSections: [],
     },
     // Which artifact types this portal serves. An allowlist: a type not listed here
     // gets no nav entry, no landing-page section, and 404s on its routes. Any

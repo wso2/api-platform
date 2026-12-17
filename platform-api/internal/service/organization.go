@@ -44,6 +44,9 @@ type OrganizationService struct {
 	identity           *IdentityService
 	config             *config.Server
 	slogger            *slog.Logger
+
+	// planSeeder creates the default subscription plans in a new organization; nil creates none.
+	planSeeder func(orgUUID, actor string) error
 }
 
 func NewOrganizationService(orgRepo repository.OrganizationRepository,
@@ -77,6 +80,12 @@ func NewOrganizationService(orgRepo repository.OrganizationRepository,
 		config:             cfg,
 		slogger:            slogger,
 	}
+}
+
+// SetDefaultPlanSeeder sets what creates the default subscription plans in a new organization. The
+// plan service is made after this one, so it is set afterwards.
+func (s *OrganizationService) SetDefaultPlanSeeder(seed func(orgUUID, actor string) error) {
+	s.planSeeder = seed
 }
 
 func (s *OrganizationService) RegisterOrganization(id string, handle string, name string, region string, idpOrgRefUUID string, performedBy string) (*api.Organization, error) {
@@ -159,6 +168,14 @@ func (s *OrganizationService) RegisterOrganization(id string, handle string, nam
 		}
 	}
 
+	// Create the default subscription plans (best-effort: the organization is usable without them,
+	// and they can be made by hand).
+	if s.planSeeder != nil && createsDefaultPlans(s.config) {
+		if seedErr := s.planSeeder(id, performedBy); seedErr != nil {
+			s.slogger.Warn("Failed to create default subscription plans for organization", "organization", name, "error", seedErr)
+		}
+	}
+
 	// Create the default project before converting the response, so a failed conversion
 	// cannot leave the organization without it.
 	var projectErr error
@@ -192,6 +209,18 @@ func (s *OrganizationService) RegisterOrganization(id string, handle string, nam
 // unless the configuration turns it off.
 func createsDefaultProject(cfg *config.Server) bool {
 	return cfg == nil || cfg.Organizations.CreateDefaultProject
+}
+
+// createsDefaultPlans reports whether new organizations get the default subscription plans, which they
+// do unless the configuration turns it off.
+func createsDefaultPlans(cfg *config.Server) bool {
+	return CreatesDefaultPlans(cfg)
+}
+
+// CreatesDefaultPlans reports whether new organizations get the default subscription plans, which they
+// do unless the configuration turns it off.
+func CreatesDefaultPlans(cfg *config.Server) bool {
+	return cfg == nil || cfg.Organizations.CreateDefaultSubscriptionPlans
 }
 
 func containsStr(slice []string, val string) bool {
