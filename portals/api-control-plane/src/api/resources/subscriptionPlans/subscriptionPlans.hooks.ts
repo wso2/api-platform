@@ -186,7 +186,7 @@ export const useUpdateSubscriptionPlan = (overrides: { orgId?: string } = {}) =>
 };
 
 /**
- * Deprecates a plan (`DELETE /subscription-plans/{id}`). The plan stays, so its detail is read
+ * Deprecates a plan (`POST /subscription-plans/deprecate`). The plan stays, so its detail is read
  * again rather than dropped from the cache.
  */
 export const useDeprecateSubscriptionPlan = (overrides: { orgId?: string } = {}) => {
