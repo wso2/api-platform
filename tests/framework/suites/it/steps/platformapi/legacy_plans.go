@@ -43,8 +43,8 @@ func RegisterLegacyPlans(sc *godog.ScenarioContext, s *Steps) {
 }
 
 // legacyLimitsDDL creates subscription_plan_limits as the releases before plan conditions did. This
-// release no longer creates it, so a database upgraded from one of those releases is the only kind
-// that has it.
+// release's schema still creates the table, so a release before it keeps working against the same
+// database; the statement only makes sure it exists before a plan is written to it.
 var legacyLimitsDDL = map[components.DBType]string{
 	components.Postgres: `CREATE TABLE IF NOT EXISTS subscription_plan_limits (
 		uuid VARCHAR(40) PRIMARY KEY,
@@ -128,7 +128,8 @@ func (c *controlPlaneDB) bind(query string) string {
 
 // seedLegacyPlan writes a plan as the releases before plan conditions did: a subscription_plans
 // row and one REQUEST_COUNT row in subscription_plan_limits, with the window's amount of 1. The
-// control plane reads the table only after a restart, as after an upgrade.
+// control plane reads the table only after a restart, as after an upgrade. The plan is registered
+// for cleanup as soon as it is committed.
 func (s *Steps) seedLegacyPlan(ctx context.Context, handle, project string, count int, unit, overLimit string) error {
 	handle, err := stepscommon.Expand(ctx, handle)
 	if err != nil {
@@ -181,7 +182,18 @@ func (s *Steps) seedLegacyPlan(ctx context.Context, handle, project string, coun
 		limitUUID, planUUID, unit, count, stop); err != nil {
 		return fmt.Errorf("storing the request limit of plan %q: %w", handle, err)
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Registered as soon as it exists, so a later failing step cannot leak it. If registering
+	// fails, the plan is removed here instead; its limit row goes with it (ON DELETE CASCADE).
+	if err := s.registerPortalMadeResource(ctx, "subscription_plan", handle); err != nil {
+		if _, delErr := conn.db.ExecContext(ctx, conn.bind(`DELETE FROM subscription_plans WHERE uuid = ?`), planUUID); delErr != nil {
+			return fmt.Errorf("registering plan %q for cleanup: %w; removing it: %v", handle, err, delErr)
+		}
+		return fmt.Errorf("registering plan %q for cleanup: %w", handle, err)
+	}
+	return nil
 }
 
 // assertPlanRows counts the plan's rows in subscription_plan_limits (earlier limit) or

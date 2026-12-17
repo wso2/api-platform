@@ -89,9 +89,15 @@ ssl_mode = "disable"
 ```
 
 SQLite databases are created and upgraded on startup. A PostgreSQL or SQL Server database is not:
-on every upgrade, re-run the matching schema script (`internal/database/schema.postgres.sql` or
-`internal/database/schema.sqlserver.sql`) before starting the new release. The scripts are safe to
-re-run. Until then, the release can't store what the old schema has no place for, such as a
+
+- For a new database, run the matching schema script (`internal/database/schema.postgres.sql` or
+  `internal/database/schema.sqlserver.sql`) before the first start.
+- On an upgrade, apply the release's migration step (`migrations/storage/next/postgres.sql` or
+  `migrations/storage/next/sqlserver.sql`) before starting the new release. The schema script alone
+  is not enough: it only creates what is missing, so it never adds a column to an existing table.
+  Every statement in a step is guarded, so it is safe to run again.
+
+Until the step is applied, the release can't store what the old schema has no place for, such as a
 subscription plan's conditions.
 
 ```bash

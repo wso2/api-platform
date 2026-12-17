@@ -35,8 +35,6 @@ Feature: Plans stored before plan conditions keep their limits after an upgrade
     And I generate a unique resource name from "upg-silver" and store it as "silver"
     And the control plane database holds a subscription plan "${CTX:gold}" of project "${CTX:projectHandle}"'s organization as a release before plan conditions stored it, with a request limit of 1000 per "HOUR" that rejects requests over it
     And the control plane database holds a subscription plan "${CTX:silver}" of project "${CTX:projectHandle}"'s organization as a release before plan conditions stored it, with a request limit of 100 per "MINUTE" that allows requests over it
-    And the control plane subscription_plan "${CTX:gold}" is registered for cleanup
-    And the control plane subscription_plan "${CTX:silver}" is registered for cleanup
     When I restart the "platform-api" service
     And I send a "GET" request to the control plane at "/subscription-plans/${CTX:gold}" until the JSON field "id" is "${CTX:gold}"
     Then the response status code should be 200
@@ -62,7 +60,6 @@ Feature: Plans stored before plan conditions keep their limits after an upgrade
   Scenario: Editing a plan stored before plan conditions keeps its limit and moves it to conditions
     Given I generate a unique resource name from "upg-edit" and store it as "plan"
     And the control plane database holds a subscription plan "${CTX:plan}" of project "${CTX:projectHandle}"'s organization as a release before plan conditions stored it, with a request limit of 1000 per "HOUR" that rejects requests over it
-    And the control plane subscription_plan "${CTX:plan}" is registered for cleanup
     When I restart the "platform-api" service
     And I send a "GET" request to the control plane at "/subscription-plans/${CTX:plan}" until the JSON field "id" is "${CTX:plan}"
     Then the response status code should be 200
@@ -120,7 +117,6 @@ Feature: Plans stored before plan conditions keep their limits after an upgrade
     Given the gateway services are running
     And I generate a unique resource name from "upg-enf-plan" and store it as "planHandle"
     And the control plane database holds a subscription plan "${CTX:planHandle}" of project "${CTX:projectHandle}"'s organization as a release before plan conditions stored it, with a request limit of 3 per "MINUTE" that rejects requests over it
-    And the control plane subscription_plan "${CTX:planHandle}" is registered for cleanup
     When I restart the "platform-api" service
     And I send a "GET" request to the control plane at "/subscription-plans/${CTX:planHandle}" until the JSON field "id" is "${CTX:planHandle}"
     Then the response status code should be 200
