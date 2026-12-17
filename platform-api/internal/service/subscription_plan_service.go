@@ -438,17 +438,88 @@ func planStorageError(err error) error {
 	return err
 }
 
-// DeletePlan deprecates a subscription plan through the REST API: plans are never deleted, so the
-// subscriptions on a plan keep working. A deprecated plan stays, read only; it can't be changed,
-// attached, offered or subscribed to again, and the APIs and publications that offer it keep it until
-// it is removed from them. Gateways aren't told: they keep the plan for its subscriptions. Deprecating
-// a deprecated plan changes nothing.
+// DeletePlan deletes a subscription plan through the REST API, only while nothing offers or uses it:
+// no REST API or MCP proxy offers it, no publication draft or publication offers it, and it has no
+// subscriptions (409 SUBSCRIPTION_PLAN_IN_USE otherwise; deprecate such a plan instead). The gateways
+// of the organization are told the plan is deleted.
 func (s *SubscriptionPlanService) DeletePlan(handle, orgUUID, actor string) error {
 	existing, err := s.GetPlan(handle, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.deprecate(existing, orgUUID, actor, nil)
+	usage, err := s.planRepo.GetUsage(existing.UUID, existing.Handle, orgUUID)
+	if err != nil {
+		return err
+	}
+	if usage.InUse() {
+		return apperror.SubscriptionPlanInUse.New(planInUseMessage(existing.Name))
+	}
+	return s.deletePlanWithReferences(existing, orgUUID, actor)
+}
+
+// DeprecatePlan deprecates a subscription plan through the REST API, so the subscriptions on it keep
+// working: a deprecated plan stays, read only; it can't be changed, attached, offered or subscribed to
+// again, and the APIs and publications that offer it keep it until it is removed from them. Gateways
+// aren't told: they keep the plan for its subscriptions. Deprecating a deprecated plan changes nothing.
+// It returns the plan as it is after the change.
+func (s *SubscriptionPlanService) DeprecatePlan(handle, orgUUID, actor string) (*model.SubscriptionPlan, error) {
+	existing, err := s.GetPlan(handle, orgUUID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.deprecate(existing, orgUUID, actor, nil); err != nil {
+		return nil, err
+	}
+	return s.GetPlan(handle, orgUUID)
+}
+
+// deletePlanWithReferences deletes a plan and its references in one transaction
+// (SubscriptionPlanRepo.DeleteWithReferences), then tells the organization's gateways the plan is
+// deleted. DeletePlan calls it only once nothing uses the plan; DeletePlanFromWebhook only for a plan
+// nothing uses here.
+func (s *SubscriptionPlanService) deletePlanWithReferences(plan *model.SubscriptionPlan, orgUUID, actor string) error {
+	deleted, err := s.planRepo.DeleteWithReferences(plan.UUID, plan.Handle, orgUUID)
+	if err != nil {
+		return err
+	}
+	if !deleted {
+		// A concurrent delete removed it first.
+		return nil
+	}
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DELETE", plan.UUID, "subscription_plan", orgUUID, actor)
+	}
+	s.slogger.Info("Subscription plan deleted", "orgId", orgUUID, "plan", plan.Handle, "actor", actor)
+	s.broadcastPlanDeleted(orgUUID, plan)
+	return nil
+}
+
+// broadcastPlanDeleted sends subscriptionPlan.deleted to every gateway of the organization, so one that
+// still holds the plan drops it.
+func (s *SubscriptionPlanService) broadcastPlanDeleted(orgUUID string, plan *model.SubscriptionPlan) {
+	if s.gatewayEvents == nil || s.gatewayRepo == nil {
+		return
+	}
+	gateways, err := s.gatewayRepo.GetByOrganizationID(orgUUID)
+	if err != nil {
+		s.slogger.Warn("Failed to load gateways to send a subscription plan deletion", "orgId", orgUUID, "error", err)
+		return
+	}
+	event := &model.SubscriptionPlanDeletedEvent{PlanId: plan.UUID, Handle: plan.Handle, PlanName: plan.Name}
+	for _, gw := range gateways {
+		if gw == nil || gw.ID == "" {
+			continue
+		}
+		if err := s.gatewayEvents.BroadcastSubscriptionPlanDeletedEvent(gw.ID, event); err != nil {
+			s.slogger.Warn("Failed to send a subscription plan deletion", "gatewayId", gw.ID, "error", err)
+		}
+	}
+}
+
+// planInUseMessage refuses deleting a plan in use, for example "The plan Gold is in use and can't be
+// deleted. Deprecate it instead."
+func planInUseMessage(name string) string {
+	return fmt.Sprintf("The plan %s is in use and can't be deleted. Deprecate it instead.", name)
 }
 
 // deprecate marks the plan deprecated now. sourceChangedAt is when an API Portal deprecated it, by the
@@ -643,15 +714,13 @@ func (s *SubscriptionPlanService) reconcilePricing(plan *model.SubscriptionPlan,
 		WithLogMessage(fmt.Sprintf("plan event for %q carries other pricing than the plan has", plan.Handle))
 }
 
-// DeletePlanFromWebhook follows a plan deletion the API Portal reported by deprecating the plan: plans
-// are never deleted here, so the subscriptions on it keep working (deprecate).
-//   - A plan that is gone or already deprecated counts as deprecated, so a repeated delivery succeeds.
+// DeletePlanFromWebhook follows a plan deletion the API Portal reported (subscription_plan.deleted).
+// The portal deletes only a plan nothing uses there; here the plan is deleted too when nothing offers or
+// uses it, and deprecated otherwise, so the subscriptions on it keep working.
+//   - A plan that is gone counts as deleted, so a repeated delivery succeeds.
 //   - A plan created after occurredAt is a newer plan with the same handle (made again through the
 //     REST API); the deletion was of the older one, so the newer plan is kept.
 //   - A deletion older than the plan's last change at the portal is out of date and changes nothing.
-//
-// A plan copied from a portal is dated when it was made in the portal (UpsertPlanFromWebhook), so
-// the portal's deletion of it is always later than that date.
 func (s *SubscriptionPlanService) DeletePlanFromWebhook(orgUUID, handle string, occurredAt time.Time) error {
 	existing, err := s.planRepo.GetByHandleAndOrg(handle, orgUUID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && existing == nil) {
@@ -666,6 +735,38 @@ func (s *SubscriptionPlanService) DeletePlanFromWebhook(orgUUID, handle string, 
 	}
 	if existing.SourceChangedAt != nil && occurredAt.Before(*existing.SourceChangedAt) {
 		s.slogger.Info("Ignoring an out-of-date API Portal deletion of a subscription plan", "orgId", orgUUID, "plan", handle)
+		return nil
+	}
+	usage, err := s.planRepo.GetUsage(existing.UUID, existing.Handle, orgUUID)
+	if err != nil {
+		return err
+	}
+	if !usage.InUse() {
+		return s.deletePlanWithReferences(existing, orgUUID, "")
+	}
+	changedAt := occurredAt.UTC()
+	return s.deprecate(existing, orgUUID, "", &changedAt)
+}
+
+// DeprecatePlanFromWebhook follows a plan deprecated in the API Portal (subscription_plan.deprecated)
+// by deprecating it here; it keeps its API offers and subscriptions.
+//   - A plan that is gone or already deprecated counts as deprecated, so a repeated delivery succeeds.
+//   - A plan created after occurredAt is a newer plan with the same handle; it is kept.
+//   - A deprecation older than the plan's last change at the portal is out of date and changes nothing.
+func (s *SubscriptionPlanService) DeprecatePlanFromWebhook(orgUUID, handle string, occurredAt time.Time) error {
+	existing, err := s.planRepo.GetByHandleAndOrg(handle, orgUUID)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && existing == nil) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if existing.CreatedAt.After(occurredAt) {
+		s.slogger.Info("Ignoring the deprecation of an older subscription plan with the same handle", "orgId", orgUUID, "plan", handle)
+		return nil
+	}
+	if existing.SourceChangedAt != nil && occurredAt.Before(*existing.SourceChangedAt) {
+		s.slogger.Info("Ignoring an out-of-date API Portal deprecation of a subscription plan", "orgId", orgUUID, "plan", handle)
 		return nil
 	}
 	changedAt := occurredAt.UTC()

@@ -34,8 +34,8 @@ const (
 	EventSubscriptionPlanUpdated = "subscription_plan.updated"
 	// EventSubscriptionPlanDeprecated is what the API Portal sends when it deprecates a plan.
 	EventSubscriptionPlanDeprecated = "subscription_plan.deprecated"
-	// EventSubscriptionPlanDeleted is sent by API Portals that predate deprecation; it is handled as
-	// a deprecation too, because plans are never deleted here.
+	// EventSubscriptionPlanDeleted is what the API Portal sends when it deletes a plan, which it does only
+	// while nothing uses the plan there. The plan is deleted here too unless something uses it here.
 	EventSubscriptionPlanDeleted = "subscription_plan.deleted"
 )
 
@@ -122,10 +122,24 @@ func (r *Receiver) handleSubscriptionPlanUpserted(ctx context.Context, env *Enve
 }
 
 // handleSubscriptionPlanDeprecated follows a plan deprecated in the API Portal
-// (subscription_plan.deprecated, or subscription_plan.deleted from an older portal): the plan is
-// deprecated here too, and keeps its API offers and subscriptions. A plan that is not here, or an
-// event older than the plan's last change, answers 200 and changes nothing.
+// (subscription_plan.deprecated): the plan is deprecated here too, and keeps its API offers and
+// subscriptions. A plan that is not here, or an event older than the plan's last change, answers 200
+// and changes nothing.
 func (r *Receiver) handleSubscriptionPlanDeprecated(ctx context.Context, env *Envelope) error {
+	var d subscriptionPlanData
+	if err := env.decodeData(&d); err != nil {
+		return err
+	}
+	if err := d.validateHandle(); err != nil {
+		return err
+	}
+	return r.plans.DeprecatePlanFromWebhook(env.OrgID, d.Handle, occurredAt(env))
+}
+
+// handleSubscriptionPlanDeleted follows a plan deleted in the API Portal (subscription_plan.deleted):
+// the plan is deleted here when nothing offers or uses it here, and deprecated otherwise. A plan that is
+// not here, or an event older than the plan's last change, answers 200 and changes nothing.
+func (r *Receiver) handleSubscriptionPlanDeleted(ctx context.Context, env *Envelope) error {
 	var d subscriptionPlanData
 	if err := env.decodeData(&d); err != nil {
 		return err

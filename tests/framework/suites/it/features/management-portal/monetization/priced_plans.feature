@@ -153,7 +153,7 @@ Feature: Priced subscription plans
     Then the response status code should be 200
     And the JSON response field "pricing.flatAmount" should be "49"
 
-    # Retiring the plan is allowed while it is offered; deleting it deprecates it and keeps its price.
+    # Retiring the plan is allowed while it is offered; deprecating it keeps its price.
     When I send a "PUT" request to the control plane at "/subscription-plans/${CTX:planId}" with body:
       """
       {"id":"${CTX:planId}","displayName":"Pro ${CTX:planId}","status":"INACTIVE","limits":[{"limitType":"REQUEST_COUNT","timeUnit":"MINUTE","limitCount":600}]}
@@ -161,8 +161,8 @@ Feature: Priced subscription plans
     Then the response status code should be 200
     And the JSON response field "status" should be "INACTIVE"
     And the JSON response field "pricing.flatAmount" should be "49"
-    When I send a "DELETE" request to the control plane at "/subscription-plans/${CTX:planId}"
-    Then the response status code should be 204
+    When I send a "POST" request to the control plane at "/subscription-plans/${CTX:planId}/deprecate"
+    Then the response status code should be 200
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}"
     Then the response status code should be 200
     And the JSON response field "deprecated" should be true
