@@ -328,9 +328,8 @@ func TestSubscriptionPlanCreated_RejectsMalformedPricing(t *testing.T) {
 	}
 }
 
-// subscription_plan.deprecated deprecates the plan by handle, and subscription_plan.deleted asks for it
-// to be deleted (the service deletes it when nothing uses it here, and deprecates it otherwise). Each
-// carries the time the API Portal made the change.
+// subscription_plan.deprecated deprecates the plan by handle, and subscription_plan.deleted deletes it.
+// Each carries the time the API Portal made the change.
 func TestSubscriptionPlanDeprecatedAndDeleted_ByHandle(t *testing.T) {
 	for _, eventType := range []string{EventSubscriptionPlanDeprecated, EventSubscriptionPlanDeleted} {
 		t.Run(eventType, func(t *testing.T) {

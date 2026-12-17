@@ -139,7 +139,7 @@ Feature: Meters and priced plans made in the API Portal reach the control plane
       """
     Then the response status code should be 200
 
-    # The API Portal deletes only a plan nothing uses there; nothing uses it here either, so it is deleted here too.
+    # A deletion at the API Portal deletes the plan here too.
     When the API Portal sends the "subscription_plan.deleted" event to the control plane with data:
       """
       {"handle":"${CTX:planId}"}
@@ -155,7 +155,7 @@ Feature: Meters and priced plans made in the API Portal reach the control plane
     When I send a "GET" request to the control plane at "/meters/${CTX:meterId}"
     Then the response status code should be 404
 
-  Scenario: Deprecating or deleting in the API Portal a plan a control-plane API offers deprecates it, and the API keeps it
+  Scenario: Deprecating in the API Portal a plan a control-plane API offers deprecates it, and the API keeps it
     Given I generate a unique resource name from "portal-delete-project" and store it as "projectHandle"
     And I create a project "${CTX:projectHandle}" on the control plane
     And I generate a unique resource name from "portal-delete-api" and store it as "apiHandle"
@@ -171,18 +171,8 @@ Feature: Meters and priced plans made in the API Portal reach the control plane
 
     And the JSON response field "origin" should be "api-portal"
 
-    # A deletion at the portal of a plan an API offers here deprecates it here instead: it is in use.
-    When the API Portal sends the "subscription_plan.deleted" event to the control plane with data:
-      """
-      {"handle":"${CTX:planId}"}
-      """
-    Then the response status code should be 200
-    When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}"
-    Then the response status code should be 200
-    And the JSON response field "deprecated" should be true
-
     # Deprecating a plan at the portal deprecates it here, in use or not: its subscribers keep working,
-    # and the API keeps offering it until it is removed. Deprecating it again changes nothing.
+    # and the API keeps offering it until it is removed.
     When the API Portal sends the "subscription_plan.deprecated" event to the control plane with data:
       """
       {"handle":"${CTX:planId}"}
