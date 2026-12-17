@@ -619,7 +619,7 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And the cloud API error code should be "PUBLICATION_VALIDATION_FAILED"
 
   @TC_APIP_PUBV_006 @ID_APIP_PORTAL_033 @layer:inherited
-  Scenario: Deleting a subscription plan a draft offers deprecates it, and the draft keeps it
+  Scenario: A subscription plan offered by a draft cannot be deleted, and deprecating it keeps it in the draft
     Given I obtain an APIP cloud console token
     And I find the APIP test project
     And I find an active managed API Portal
@@ -627,7 +627,10 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     And I create a synthetic REST API in the APIP test project
     And I save a publication draft of the synthetic REST API
     When I try to delete the synthetic subscription plan
-    Then the cloud API response status code should be 204
+    Then the cloud API response status code should be 409
+    And the cloud API error code should be "SUBSCRIPTION_PLAN_IN_USE"
+    When I send an authenticated "POST" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}/deprecate"
+    Then the cloud API response status code should be 200
     When I read the synthetic subscription plan
     Then the cloud API response should report:
       | deprecated | true |
@@ -3275,13 +3278,11 @@ Feature: APIP cloud managed API Portal and consumer sign-in
     # it is removed. A TOTAL_TOKEN_COUNT limit sent this way makes no condition.
     And the cloud API response's "limits" should hold 0 items
     And the cloud API response's "conditions" should hold 0 items
-    # Plans are never deleted: DELETE deprecates the plan, which is kept read-only
+    # A plan nothing uses is deleted
     When the portal administrator sends a "DELETE" request to "/subscription-plans/${CTX:planId}" on the managed API Portal
     Then the cloud API response status code should be 204
     When the portal administrator sends a "GET" request to "/subscription-plans/${CTX:planId}" on the managed API Portal
-    Then the cloud API response status code should be 200
-    And the cloud API response should report:
-      | deprecated | true |
+    Then the cloud API response status code should be 404
     # A plan created without an id gets a generated one
     Given I generate a portal handle stored as "generatedName"
     And the portal resources at "/subscription-plans" named "Generated ${CTX:generatedName}" are registered for cleanup
