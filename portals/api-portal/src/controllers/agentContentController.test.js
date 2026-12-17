@@ -38,6 +38,11 @@ let metadata;      // the agent getMetadataFromDB returns
 let definitions;   // its stored definition rows
 let rendered;      // the model handed to the template
 let audits;        // logUserAction calls
+let docTypes;      // the agent's documents, by type
+let storedDoc;     // the row getDocByName returns
+let subs;          // the signed-in user's subscriptions
+let samples;       // design mode's sample agents
+let page;          // design mode: [page, layout] and the model handed to it
 
 stub(local('../config/logger.js'), { warn: () => {}, error: () => {}, info: () => {}, debug: () => {} });
 let aiOff;         // views whose AI access is off
@@ -51,6 +56,8 @@ stub(local('../utils/util.js'), {
     docNameParam: (request) => request.params.docName,
     resolveActor: () => 'alice',
     pageErrorStatus: () => 500,
+    appendSubscriptionPlanDetails: async (_org, plans) => (plans || []).map((plan) => ({ id: plan.id || plan, displayName: 'Gold' })),
+    renderTemplate: (pagePath, layoutPath, content) => { page = { pagePath, layoutPath, content }; return '<html></html>'; },
 });
 stub(local('../dao/viewDao.js'), { list: async () => [{ handle: 'partners' }, { handle: 'default' }] });
 stub(local('../utils/orgContext.js'), {
@@ -67,18 +74,24 @@ stub(local('../dao/apiFileDao.js'), {
     listAgentDefinitions: async () => definitions,
     listDocs: async () => [],
     get: async () => null,
+    getDocByName: async (type, name) => (storedDoc && `${type}/${name}` === storedDoc.key ? storedDoc.row : null),
 });
-stub(local('../dao/subscriptionDao.js'), { list: async () => [] });
+stub(local('../dao/subscriptionDao.js'), {
+    list: async () => { if (subs instanceof Error) throw subs; return subs; },
+});
 stub(local('../services/billing/planPresentation.js'), { decoratePlans: async () => {} });
 stub(local('../services/apiMetadataService.js'), {
     getMetadataFromDB: async () => metadata,
     getMetadataListFromDB: async () => listed,
-    getAPIDocTypes: async () => [],
+    getAPIDocTypes: async () => docTypes,
 });
 stub(local('./apiContentController.js'), {
     replaceEndpointParams: (doc, prod) => ({ ...doc, servers: prod ? [{ url: prod }] : [] }),
 });
-stub(local('../utils/sampleAgentLoader.js'), {});
+stub(local('../utils/sampleAgentLoader.js'), {
+    loadAll: () => samples,
+    loadOne: (handle) => samples.find((sample) => sample.metadata.handle === handle) || null,
+});
 
 const controller = require('./agentContentController');
 
@@ -118,6 +131,12 @@ test.beforeEach(() => {
     definitions = [];
     rendered = null;
     audits = [];
+    docTypes = [];
+    storedDoc = null;
+    subs = [];
+    samples = [];
+    page = null;
+    delete portalConfig.designMode;
     aiOff = new Set();
     multiOrg = false;
     portalConfig.server.baseUrl = 'https://portal.example.com';
@@ -324,4 +343,197 @@ test('ARD: the root manifest exists only when the portal serves one organization
     multiOrg = true;
     ({ response } = await ardOf(controller.loadRootArdManifest));
     assert.equal(response.statusCode, 404);
+});
+
+// ── Signed-in pages, documents and design mode ──────────────────────────────
+
+const signedIn = (params, user = { firstName: 'Alice', isAdmin: true }) => ({
+    ...req(params), isAuthenticated: () => true, user,
+});
+const withPlans = () => ({ ...restAgent(), subscriptionPlans: [{ id: 'gold' }] });
+
+test('a signed-in developer sees their subscription to the agent, with its token masked', async () => {
+    metadata = withPlans();
+    subs = [{ uuid: 'sub-1', status: 'ACTIVE', token: 'abcd1234wxyz', subscription_plan: { handle: 'gold', display_name: 'Gold' } }];
+    const { error } = await run(controller.loadAgent, signedIn({}));
+    assert.equal(error, undefined);
+    assert.deepEqual(rendered.subscriptions, [{ subscriptionId: 'sub-1', policyName: 'gold', subscriptionPlanName: 'Gold',
+        status: 'ACTIVE', subscriptionToken: 'abcd1234wxyz', maskedToken: 'abcd****wxyz', customerName: null }]);
+    assert.equal(rendered.showSubscriptionsNav, true);
+    assert.equal(rendered.profile.firstName, 'Alice');
+    assert.equal(rendered.profile.isAdmin, true);
+});
+
+test('an agent page still opens when the subscriptions cannot be read; an administrator of another organization is no admin here', async () => {
+    metadata = withPlans();
+    subs = new Error('database down');
+    const request = signedIn({});
+    request.foreignOrgSession = true;
+    const { error } = await run(controller.loadAgent, request);
+    assert.equal(error, undefined);
+    assert.deepEqual(rendered.subscriptions, []);
+    assert.equal(rendered.profile.isAdmin, false);
+});
+
+test('the agent listing marks the agents the signed-in user subscribes to', async () => {
+    listed = [listedAgent('mine', {}, { subscriptionPlans: [{ id: 'gold' }] }), listedAgent('other', {}, { subscriptionPlans: [{ id: 'gold' }] })];
+    subs = [{ api_metadata: { handle: 'mine' } }];
+    await run(controller.loadAgents, signedIn({}));
+    assert.deepEqual(rendered.apiMetadata.map((agent) => [agent.id, agent.hasSubscription]), [['mine', true], ['other', false]]);
+    subs = new Error('database down');
+    await run(controller.loadAgents, signedIn({}));
+    assert.ok(rendered.apiMetadata.every((agent) => !agent.hasSubscription));
+});
+
+test('the docs home opens the first definition, else the first document, else says there is nothing', async () => {
+    definitions = [{ type: 'API_DEFINITION', file_content: Buffer.from('openapi: 3.0.0\ninfo: {title: t, version: "1"}\npaths: {}\n') }];
+    let { response } = await run(controller.loadAgentDocsHome, req({}));
+    assert.match(response.redirectedTo, /\/agent\/known\/docs\/specification\/openapi$/);
+
+    definitions = [];
+    metadata = { ...restAgent(), agent: { types: ['LOCAL'], interfaces: [] } };
+    docTypes = [{ type: 'Other', names: ['Guide.md'] }];
+    ({ response } = await run(controller.loadAgentDocsHome, req({})));
+    assert.match(response.redirectedTo, /\/docs\/Other\/Guide$/);
+
+    docTypes = [];
+    ({ response } = await run(controller.loadAgentDocsHome, signedIn({})));
+    assert.equal(response.redirectedTo, undefined);
+    assert.equal(rendered.isEmpty, true);
+    assert.equal(rendered.profile.firstName, 'Alice');
+});
+
+test('an agent document opens as Markdown or as text; a definition type or unknown document is a 404', async () => {
+    docTypes = [{ type: 'Other', names: ['Guide.md', 'notes.txt'] }];
+    storedDoc = { key: 'DOC_Other/Guide.md', row: { file_content: Buffer.from('# Guide') } };
+    let { error } = await run(controller.loadAgentDocument, req({ docType: 'Other', docName: 'Guide' }));
+    assert.equal(error, undefined);
+    assert.match(rendered.docHtml, /<h1[^>]*>Guide<\/h1>/);
+
+    storedDoc = { key: 'DOC_Other/notes.txt', row: { file_content: Buffer.from('plain <b>text</b>') } };
+    ({ error } = await run(controller.loadAgentDocument, req({ docType: 'Other', docName: 'notes.txt' })));
+    assert.equal(error, undefined);
+    assert.equal(rendered.docText, 'plain <b>text</b>');
+    assert.equal(rendered.docHtml, '');
+
+    ({ error } = await run(controller.loadAgentDocument, req({ docType: 'Other', docName: 'missing' })));
+    assert.equal(error.status, 404);
+    ({ error } = await run(controller.loadAgentDocument, req({ docType: 'AGENT_CARD', docName: 'x' })));
+    assert.equal(error.status, 404);
+});
+
+test('a definition opens on the docs page; one the agent does not have is a 404', async () => {
+    definitions = [{ type: 'API_DEFINITION', file_content: Buffer.from('openapi: 3.0.0\ninfo: {title: t, version: "1"}\npaths: {}\n') }];
+    let { error } = await run(controller.loadAgentDocument, req({ docType: 'specification', docName: 'openapi' }));
+    assert.equal(error, undefined);
+    assert.equal(rendered.isSpec, true);
+    assert.equal(rendered.spec.key, 'openapi');
+    ({ error } = await run(controller.loadAgentDocument, req({ docType: 'specification', docName: 'agent-card' })));
+    assert.equal(error.status, 404);
+});
+
+test('an agent Markdown document is served as written; one that is not Markdown, or a definition, is a 404', async () => {
+    docTypes = [{ type: 'Other', names: ['Guide.md', 'notes.txt'] }];
+    storedDoc = { key: 'DOC_Other/Guide.md', row: { file_content: Buffer.from('# Guide\n\n<b>as written</b>') } };
+    let { response } = await run(controller.loadAgentDocumentMd, req({ docType: 'Other', docName: 'Guide' }));
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.body, '# Guide\n\n<b>as written</b>');
+    assert.equal(response.headers['Content-Type'], 'text/markdown; charset=utf-8');
+
+    storedDoc = { key: 'DOC_Other/notes.txt', row: { file_content: Buffer.from('x') } };
+    ({ response } = await run(controller.loadAgentDocumentMd, req({ docType: 'Other', docName: 'notes.txt' })));
+    assert.equal(response.statusCode, 404);
+    ({ response } = await run(controller.loadAgentDocumentMd, req({ docType: 'AGENT_CARD', docName: 'x' })));
+    assert.equal(response.statusCode, 404);
+    metadata = { ...restAgent(), agentVisibility: 'HIDDEN' };
+    ({ response } = await run(controller.loadAgentDocumentMd, req({ docType: 'Other', docName: 'Guide' })));
+    assert.equal(response.statusCode, 404);
+});
+
+// Design mode reads sample agents from disk instead of the database.
+const fs = require('node:fs');
+const os = require('node:os');
+const sampleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ap-agent-design-'));
+test.after(() => fs.rmSync(sampleDir, { recursive: true, force: true }));
+const sample = (handle, fields, docs = []) => ({
+    metadata: { id: handle, handle, name: handle, version: 'v1', description: `About ${handle}`, tags: [], agent: fields,
+        subscriptionPlans: [{ id: 'gold' }] },
+    definitions: {},
+    docs: docs.map(([type, name, text]) => {
+        const file = path.join(sampleDir, `${handle}-${name}`);
+        fs.writeFileSync(file, text);
+        return { type, name, file };
+    }),
+});
+const designMode = () => {
+    portalConfig.designMode = { enabled: true, pathToLayout: './layout/' };
+    samples = [
+        sample('local-one', { types: ['LOCAL'], interfaces: [] }, [['Other', 'Guide.md', '# Guide'], ['Other', 'notes.txt', 'plain']]),
+        sample('rest-one', { types: ['API'], interfaces: [{ type: 'REST', endpoints: { productionUrl: PROD } }] }),
+        sample('bare', { types: ['LOCAL'], interfaces: [] }),
+    ];
+    samples[1].definitions = { API_DEFINITION: { type: 'API_DEFINITION', content: Buffer.from('openapi: 3.0.0\ninfo: {title: t, version: "1"}\npaths: {}\n') } };
+};
+const design = (params, query) => ({ ...req({ viewName: 'default', ...params }, query) });
+
+test('design mode lists the sample agents and filters them by way of use', async () => {
+    designMode();
+    let { error } = await run(controller.loadAgents, design({}));
+    assert.equal(error, undefined);
+    assert.equal(page.pagePath, './layout/pages/agents/page.hbs');
+    assert.equal(page.content.devMode, true);
+    assert.deepEqual(page.content.apiMetadata.map((agent) => agent.id).sort(), ['bare', 'local-one', 'rest-one']);
+    ({ error } = await run(controller.loadAgents, design({}, { type: 'REST' })));
+    assert.equal(error, undefined);
+    assert.deepEqual(page.content.apiMetadata.map((agent) => agent.id), ['rest-one']);
+});
+
+test('design mode shows a sample agent with its plans and documents; an unknown one is a 404', async () => {
+    designMode();
+    let { error } = await run(controller.loadAgentDesign, design({ apiHandle: 'local-one' }));
+    assert.equal(error, undefined);
+    assert.equal(page.pagePath, './layout/pages/agent-landing/page.hbs');
+    assert.equal(page.content.apiMetadata.handle, 'local-one');
+    assert.deepEqual(page.content.docs.map((doc) => doc.name), ['Guide.md', 'notes.txt']);
+    ({ error } = await run(controller.loadAgentDesign, design({ apiHandle: 'rest-one' })));
+    assert.equal(error, undefined);
+    assert.equal(page.content.subscriptionPlans.length, 1);
+    ({ error } = await run(controller.loadAgentDesign, design({ apiHandle: 'nope' })));
+    assert.equal(error.status, 404);
+});
+
+test('design mode docs home opens the first definition or document, or the empty page', async () => {
+    designMode();
+    let { response } = await run(controller.loadAgentDocsHomeDesign, design({ apiHandle: 'rest-one' }));
+    assert.match(response.redirectedTo, /\/agent\/rest-one\/docs\/specification\/openapi$/);
+    ({ response } = await run(controller.loadAgentDocsHomeDesign, design({ apiHandle: 'local-one' })));
+    assert.match(response.redirectedTo, /\/agent\/local-one\/docs\/Other\/Guide$/);
+    ({ response } = await run(controller.loadAgentDocsHomeDesign, design({ apiHandle: 'bare' })));
+    assert.equal(response.redirectedTo, undefined);
+    assert.equal(page.content.isEmpty, true);
+    const { error } = await run(controller.loadAgentDocsHomeDesign, design({ apiHandle: 'nope' }));
+    assert.equal(error.status, 404);
+});
+
+test('design mode opens a sample definition and its documents, Markdown or text; anything else is a 404', async () => {
+    designMode();
+    let { error } = await run(controller.loadAgentDocumentDesign, design({ apiHandle: 'rest-one', docType: 'specification', docName: 'openapi' }));
+    assert.equal(error, undefined);
+    assert.equal(page.content.isSpec, true);
+    ({ error } = await run(controller.loadAgentDocumentDesign, design({ apiHandle: 'rest-one', docType: 'specification', docName: 'agent-card' })));
+    assert.equal(error.status, 404);
+
+    ({ error } = await run(controller.loadAgentDocumentDesign, design({ apiHandle: 'local-one', docType: 'Other', docName: 'Guide' })));
+    assert.equal(error, undefined);
+    assert.match(page.content.docHtml, /<h1[^>]*>Guide<\/h1>/);
+    assert.equal(page.content.currentDocName, 'Guide');
+    ({ error } = await run(controller.loadAgentDocumentDesign, design({ apiHandle: 'local-one', docType: 'Other', docName: 'notes.txt' })));
+    assert.equal(error, undefined);
+    assert.equal(page.content.docText, 'plain');
+    assert.equal(page.content.docHtml, '');
+
+    ({ error } = await run(controller.loadAgentDocumentDesign, design({ apiHandle: 'local-one', docType: 'Other', docName: 'missing' })));
+    assert.equal(error.status, 404);
+    ({ error } = await run(controller.loadAgentDocumentDesign, design({ apiHandle: 'nope', docType: 'Other', docName: 'Guide' })));
+    assert.equal(error.status, 404);
 });

@@ -98,7 +98,8 @@ function addRipple(btn, e) {
     ripple.addEventListener('animationend', () => ripple.remove());
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+// Unit tests load this file without a page.
+if (typeof document !== 'undefined') document.addEventListener('DOMContentLoaded', () => {
     let apiName = '';
 
     const aiBtn = document.querySelector('.btn-icon-ai');
@@ -146,3 +147,5 @@ document.addEventListener('DOMContentLoaded', () => {
         if (menu) menu.classList.remove('show');
     });
 });
+
+if (typeof module !== 'undefined' && module.exports) module.exports = { buildAgentPrompt };
