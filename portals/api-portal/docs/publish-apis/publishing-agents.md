@@ -27,7 +27,10 @@ While `agents` is not enabled, `/agents` operations answer `404`. A request that
 missing scope, malformed request) gets that error instead (`401`, `403` or `400`), as for any other operation.
 
 Each definition file may be at most `[api_portal.uploads] max_agent_definition_bytes` (default 1 MiB). A larger one is
-refused with `413`.
+refused with `413`. An Agent Card, OpenAPI or AsyncAPI document may be nested at most 64 levels deep; a deeper one is
+refused with `400`, naming the field. Each Markdown file (the landing page, a `.md` document or the run-it-yourself
+instructions) may be at most `[api_portal.uploads] max_agent_markdown_bytes` (default 100 KiB); a larger one is refused
+with `413`.
 
 ## The Agent Document
 
@@ -174,6 +177,11 @@ Other operations:
 
 `spec.referenceId` is stored as the reference ID that subscription and key events carry (`api.ref_id`), as for APIs. An
 agent added in the portal without one has none.
+
+## What Developers See
+
+Developers find agents on each view's **Agents** page and read how to use each one on its page. See
+[Find and Use Agents](../discover-apis/find-agents.md) for what they see.
 
 ## Samples
 

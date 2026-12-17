@@ -1,0 +1,182 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied. See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+'use strict';
+
+/*
+ * The agent pages' handlers: the listing's search and filters, the definition download
+ * with public addresses, and the audit entry an agent page records.
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const stub = (file, exports) => {
+    require.cache[file] = { id: file, filename: file, loaded: true, exports };
+};
+const local = (relative) => path.resolve(__dirname, relative);
+
+const PROD = 'https://gw.example.com/agents/a';
+let listed;        // what the view lists
+let metadata;      // the agent getMetadataFromDB returns
+let definitions;   // its stored definition rows
+let rendered;      // the model handed to the template
+let audits;        // logUserAction calls
+
+stub(local('../config/logger.js'), { warn: () => {}, error: () => {}, info: () => {}, debug: () => {} });
+stub(local('../config/configLoader.js'), { config: {} });
+stub(local('../utils/util.js'), {
+    renderTemplateFromAPI: async (content) => { rendered = content; return '<html></html>'; },
+    resolveActor: () => 'alice',
+    pageErrorStatus: () => 500,
+});
+stub(local('../middlewares/auditLogger.js'), { logUserAction: (action, _req, data) => audits.push({ action, ...data }) });
+stub(local('../dao/organizationDao.js'), { get: async () => ({ uuid: 'org-1' }) });
+stub(local('../dao/apiDao.js'), { getIdInView: async (_org, handle) => (handle === 'known' ? 'api-1' : null) });
+stub(local('../dao/apiFileDao.js'), {
+    listAgentDefinitions: async () => definitions,
+    listDocs: async () => [],
+    get: async () => null,
+});
+stub(local('../dao/subscriptionDao.js'), { list: async () => [] });
+stub(local('../services/billing/planPresentation.js'), { decoratePlans: async () => {} });
+stub(local('../services/apiMetadataService.js'), {
+    getMetadataFromDB: async () => metadata,
+    getMetadataListFromDB: async () => listed,
+});
+stub(local('./apiContentController.js'), {
+    replaceEndpointParams: (doc, prod) => ({ ...doc, servers: prod ? [{ url: prod }] : [] }),
+});
+stub(local('../utils/sampleAgentLoader.js'), {});
+
+const controller = require('./agentContentController');
+
+const req = (params, query = {}) => ({
+    params: { orgName: 'acme', viewName: 'default', apiHandle: 'known', ...params },
+    query,
+    isAuthenticated: () => false,
+});
+const res = () => {
+    const out = { headers: {}, statusCode: 200, body: undefined };
+    out.setHeader = (name, value) => { out.headers[name] = value; };
+    out.status = (code) => { out.statusCode = code; return out; };
+    out.send = (body) => { out.body = body; return out; };
+    out.redirect = (url) => { out.redirectedTo = url; };
+    return out;
+};
+const run = async (handler, request) => {
+    const response = res();
+    let error;
+    await handler(request, response, (err) => { error = err; });
+    return { response, error };
+};
+
+const restAgent = () => ({
+    id: 'known', name: 'Agent',
+    agent: { types: ['API'], interfaces: [{ type: 'REST', endpoints: { productionUrl: PROD } }] },
+});
+const listedAgent = (id, fields, extra = {}) => ({ id, name: id, description: '', tags: [], agent: fields, ...extra });
+
+test.beforeEach(() => {
+    listed = [];
+    metadata = restAgent();
+    definitions = [];
+    rendered = null;
+    audits = [];
+});
+
+test('an OpenAPI download shows the public address, also for JSON a YAML parser refuses', async () => {
+    // A repeated key: valid for JSON.parse (which uploads use), refused by a YAML parser.
+    definitions = [{ type: 'API_DEFINITION', file_content: Buffer.from('{"openapi":"3.0.0","info":{"title":"t","version":"1"},'
+        + '"servers":[{"url":"http://10.0.0.7:8080/internal"}],"paths":{},"x-note":1,"x-note":2}') }];
+    const { response, error } = await run(controller.loadAgentSpecificationFile, req({ specKey: 'openapi' }));
+    assert.equal(error, undefined);
+    assert.match(response.headers['Content-Disposition'], /filename="openapi\.json"/);
+    assert.equal(response.headers['Content-Type'], 'application/json');
+    assert.ok(!response.body.includes('10.0.0.7'), 'the backend address must not be served');
+    assert.deepEqual(JSON.parse(response.body).servers, [{ url: PROD }]);
+});
+
+test('a YAML OpenAPI download stays YAML, with the public address', async () => {
+    definitions = [{ type: 'API_DEFINITION', file_content: 'openapi: 3.0.0\ninfo: {title: t, version: "1"}\n'
+        + 'servers: [{url: "http://10.0.0.7:8080/internal"}]\npaths: {}\n' }];
+    const { response } = await run(controller.loadAgentSpecificationFile, req({ specKey: 'openapi' }));
+    assert.match(response.headers['Content-Disposition'], /filename="openapi\.yaml"/);
+    assert.ok(!response.body.includes('10.0.0.7'));
+    assert.ok(response.body.includes(PROD));
+});
+
+test('a definition the agent does not have, or an unknown agent, is a 404', async () => {
+    const missing = await run(controller.loadAgentSpecificationFile, req({ specKey: 'agent-card' }));
+    assert.equal(missing.error?.status, 404);
+    const unknownKey = await run(controller.loadAgentSpecificationFile, req({ specKey: '../etc' }));
+    assert.equal(unknownKey.error?.status, 404);
+    const unknownAgent = await run(controller.loadAgentSpecificationFile, req({ apiHandle: 'other', specKey: 'openapi' }));
+    assert.equal(unknownAgent.error?.status, 404);
+});
+
+test('an agent page records an audit entry, as an API page does', async () => {
+    await run(controller.loadAgent, req({}));
+    assert.deepEqual(audits, [{ action: 'API_ACCESS', orgName: 'acme', apiHandle: 'known', apiId: 'api-1' }]);
+});
+
+test('the listing is newest first, and the way-of-use filter shows agents offering any ticked way', async () => {
+    listed = [
+        listedAgent('old-rest', { types: ['API'], interfaces: [{ type: 'REST' }] }, { createdAt: '2026-01-01T00:00:00Z' }),
+        listedAgent('new-local', { types: ['LOCAL'] }, { createdAt: '2026-03-01T00:00:00Z' }),
+        listedAgent('mid-event', { types: ['EVENT'], interfaces: [{ type: 'EVENT' }] }, { createdAt: '2026-02-01T00:00:00Z' }),
+    ];
+    await run(controller.loadAgents, req({}));
+    assert.deepEqual(rendered.apiMetadata.map((a) => a.id), ['new-local', 'mid-event', 'old-rest']);
+    assert.equal(rendered.filters.active, false);
+
+    await run(controller.loadAgents, req({}, { type: ['REST', 'LOCAL', 'NOT_A_WAY'] }));
+    assert.deepEqual(rendered.apiMetadata.map((a) => a.id), ['new-local', 'old-rest']);
+    assert.equal(rendered.filters.active, true);
+    assert.equal(rendered.typeSummary, 'REST, Run it yourself');
+});
+
+test('search finds skills and says which skill matched; tags filter; nothing found is not "no agents"', async () => {
+    listed = [
+        listedAgent('triage', { types: ['API'], interfaces: [{ type: 'REST' }],
+            skills: [{ id: 's', name: 'Sort invoices', description: 'Routes them' }] }, { tags: ['finance'] }),
+        listedAgent('writer', { types: ['LOCAL'] }, { description: 'Writes invoices', tags: ['docs'] }),
+    ];
+    await run(controller.loadAgents, req({}, { query: 'sort' }));
+    assert.deepEqual(rendered.apiMetadata.map((a) => [a.id, a.matchedSkill]), [['triage', 'Sort invoices']]);
+
+    await run(controller.loadAgents, req({}, { query: 'invoices' }));
+    const byId = Object.fromEntries(rendered.apiMetadata.map((a) => [a.id, a.matchedSkill]));
+    assert.equal(byId.writer, undefined, 'a hit in the description names no skill');
+
+    await run(controller.loadAgents, req({}, { tags: 'docs' }));
+    assert.deepEqual(rendered.apiMetadata.map((a) => a.id), ['writer']);
+
+    await run(controller.loadAgents, req({}, { query: 'nothing-matches' }));
+    assert.deepEqual(rendered.apiMetadata, []);
+    assert.equal(rendered.noAgents, false);
+    assert.equal(rendered.filters.active, true);
+});
+
+test('a repeated search parameter is ignored rather than failing the page', async () => {
+    listed = [listedAgent('a', { types: ['LOCAL'] })];
+    const { error } = await run(controller.loadAgents, req({}, { query: ['x', 'y'] }));
+    assert.equal(error, undefined);
+    assert.deepEqual(rendered.apiMetadata.map((a) => a.id), ['a']);
+});

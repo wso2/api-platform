@@ -211,6 +211,36 @@ test('a definition file needs its interface', () => {
         "Field 'restDefinition' was uploaded, but spec.interfaces has no REST interface. Add one, or don't upload the file.");
 });
 
+test('a definition file may be nested at most 64 levels deep, and the field is named', () => {
+    // `levels` objects inside one another under `x-deep`; the document itself is level 1.
+    const nested = (levels) => {
+        let value = 'leaf';
+        for (let i = 0; i < levels; i += 1) value = { v: value };
+        return value;
+    };
+    const deepCard = (levels) => file('agent-card.json', { ...CARD_JSON, 'x-deep': nested(levels) });
+    ok(api(a2a()), { a2aDefinition: deepCard(63) });
+    rejects(api(a2a()), { a2aDefinition: deepCard(64) },
+        "Field 'a2aDefinition' is nested too deeply (at most 64 levels).");
+    // Thousands of levels: refused, not a crash.
+    const veryDeep = `${JSON.stringify(CARD_JSON).slice(0, -1)},"x-deep":${'{"v":'.repeat(45000)}1${'}'.repeat(45000)}}`;
+    rejects(api(a2a()), { a2aDefinition: file('agent-card.json', veryDeep) },
+        "Field 'a2aDefinition' is nested too deeply (at most 64 levels).", { maxDefinitionBytes: 1024 * 1024 });
+    const deepOpenApi = file('openapi.json', { openapi: '3.1.0', info: { title: 't', version: '1' }, paths: {},
+        'x-deep': nested(70) });
+    rejects(api(rest()), { restDefinition: deepOpenApi }, "Field 'restDefinition' is nested too deeply (at most 64 levels).");
+    const deepAsyncApi = file('asyncapi.json', { asyncapi: '3.0.0', info: { title: 't', version: '1' }, 'x-deep': nested(70) });
+    rejects(local({ types: ['EVENT'], interfaces: [event()] }), { eventDefinition: deepAsyncApi },
+        "Field 'eventDefinition' is nested too deeply (at most 64 levels).");
+});
+
+test('the run-it-yourself Markdown may be at most the Markdown limit', () => {
+    const md = (bytes) => file('run-locally.md', `# Run\n${'a'.repeat(bytes - 6)}`);
+    ok(local(), { localDefinition: md(100) }, { maxMarkdownBytes: 100 });
+    assert.throws(() => ok(local(), { localDefinition: md(101) }, { maxMarkdownBytes: 100 }),
+        (err) => err.statusCode === 413 && err.description === "The Markdown file 'run-locally.md' is too large.");
+});
+
 test('the file content must fit its kind', () => {
     rejects(api(a2a()), { a2aDefinition: file('agent-card.json', 'not json') },
         "Field 'a2aDefinition' must be an agent card (a JSON object).");

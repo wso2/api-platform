@@ -554,6 +554,7 @@ enabled_types = ["apis", "mcp-servers", "api-workflows"]
 # path_to_layout = "./src/defaultContent/"
 # api_samples_path = "./samples/apis/"
 # mcp_samples_path = "./samples/mcps/"
+# agent_samples_path = "./samples/agents/"
 # subscription_plans_path = "./samples/subscription-plans.yaml"
 # applications_path = "./samples/applications.yaml"
 
@@ -634,6 +635,10 @@ max_depth = 10
 # Largest accepted agent definition file (Agent Card, OpenAPI or AsyncAPI), in raw
 # bytes before parsing. Larger files get a 413.
 max_agent_definition_bytes = 1048576  # 1 MiB
+
+# Largest accepted agent Markdown file (landing page, .md document or run-it-yourself
+# instructions), in bytes. Larger files get a 413.
+max_agent_markdown_bytes = 102400  # 100 KiB
 
 # =============================================================================
 # API TRY-IT PROXY

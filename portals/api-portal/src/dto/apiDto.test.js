@@ -62,3 +62,12 @@ test('owners are unchanged for an API with owner names, and absent without any o
     { technicalOwner: 'Tech', businessOwner: 'Biz', businessOwnerEmail: 'biz@example.com' });
     assert.equal(new APIDTO(row()).owners, undefined);
 });
+
+test("an agent's card skills reach the listing but never the REST body", () => {
+    const dto = new APIDTO(row({ type: 'Agent', metadata_search: { agent: {
+        skills: [{ name: 'Triage' }], cardSkills: [{ name: 'Extract invoice fields' }] } } }));
+    assert.deepEqual(dto.agentCardSkills, [{ name: 'Extract invoice fields' }]);
+    const body = JSON.parse(JSON.stringify(dto));
+    assert.equal('agentCardSkills' in body, false);
+    assert.equal(JSON.stringify(body).includes('Extract invoice fields'), false);
+});

@@ -721,3 +721,33 @@ scenarios:
       refs:
         - feature: suites/it/features/apiportal/core/routing.feature
           scenario: "While agents are not enabled, the /agents API answers not found and MCP servers are still served"
+  - id: APIP-064
+    title: "The agent listing shows each agent with its ways of use, filters by way of use, and searches names, skills and protocol labels"
+    priority: P0
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agent_pages.feature
+          scenario: "The agent listing shows each agent with its ways of use, and filters and searches them"
+  - id: APIP-065
+    title: "An agent page shows one tab per way of use, with its endpoints, skills, access and definition files, and publisher content stays inert"
+    priority: P0
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agent_pages.feature
+          scenario: "An agent page shows how to use the agent, one tab per way of use, with its publisher content inert"
+  - id: APIP-066
+    title: "An agent's landing page, icon and documents follow what its publisher uploads, and an agent is shown only in the views its labels put it in"
+    priority: P1
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agent_pages.feature
+          scenario: "An agent's landing page, icon, documents and views follow what its publisher uploads"

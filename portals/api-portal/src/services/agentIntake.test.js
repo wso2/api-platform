@@ -46,7 +46,7 @@ path = ${JSON.stringify(path.join(tmpDir, 'portal.db'))}
 process.argv.push('--config', cfgFile);
 
 const constants = require('../utils/constants');
-const { prepareAgentArtifact } = require('./agentIntake');
+const { prepareAgentArtifact, assertAgentMarkdownSize } = require('./agentIntake');
 
 const URL = 'https://agents.example.com/a';
 const CARD = {
@@ -272,4 +272,22 @@ test('values from the card are kept when the agent drops its A2A interface or pl
 
     const mapped = mapAgentJsonMetadata(restOnly, mapDocument, { id: 'a', stored });
     assert.equal(mapped.subscriptionPlans, undefined);
+});
+
+test('agent Markdown (landing page and .md documents) may be at most 100 KiB; other files are not limited here', () => {
+    const LIMIT = 102400;
+    const big = 'a'.repeat(LIMIT + 1);
+    assertAgentMarkdownSize([
+        { fileName: 'guide.md', content: Buffer.from('a'.repeat(LIMIT)) },
+        { fileName: 'diagram.png', content: Buffer.from(big) },
+        { fileName: 'notes.pdf', buffer: Buffer.from(big) },
+    ]);
+    const tooLarge = (files, name) => assert.throws(() => assertAgentMarkdownSize(files), (err) => {
+        assert.equal(err.statusCode ?? err.code, 413);
+        assert.match(err.description || err.message, new RegExp(`'${name}' is too large`));
+        return true;
+    });
+    tooLarge([{ fileName: 'guide.md', content: Buffer.from(big) }], 'guide.md');
+    tooLarge([{ fileName: 'landing.hbs', type: constants.DOC_TYPES.API_LANDING, content: big }], 'landing.hbs');
+    tooLarge([{ originalname: 'docs/Setup.MARKDOWN', buffer: Buffer.from(big) }], 'Setup.MARKDOWN');
 });

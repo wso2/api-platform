@@ -28,7 +28,7 @@ const constants = require('../utils/constants');
 const logger = require('../config/logger');
 const { config } = require('../config/configLoader');
 const { parseJsonColumn } = require('../db/rows');
-const { ValidationError } = require('../utils/errors/customErrors');
+const { ValidationError, CustomError } = require('../utils/errors/customErrors');
 const {
     validateAgentArtifact, isPlainObject, shownName, isAllowedHttpUrl, toText, assertDocumentSize,
 } = require('./agentArtifactValidation');
@@ -37,6 +37,26 @@ const { A2A, REST } = constants.AGENT_INTERFACE_TYPES;
 const USE_API = constants.AGENT_USE_TYPES.API;
 const LIMITS = constants.AGENT_FIELD_LIMITS;
 const DEFAULT_MAX_AGENT_DEFINITION_BYTES = 1048576;
+const DEFAULT_MAX_AGENT_MARKDOWN_BYTES = 102400;
+
+const maxMarkdownBytes = () => config.uploads?.maxAgentMarkdownBytes || DEFAULT_MAX_AGENT_MARKDOWN_BYTES;
+
+/**
+ * Refuses an agent's Markdown (its landing page and .md documents) over the size limit, since
+ * the agent pages render it on each visit.
+ * @param {Array<{fileName?: string, type?: string, content?: Buffer|string, buffer?: Buffer|string}>} files
+ */
+function assertAgentMarkdownSize(files) {
+    const limit = maxMarkdownBytes();
+    for (const file of files || []) {
+        const name = String(file?.fileName || file?.originalname || '');
+        const markdown = file?.type === constants.DOC_TYPES.API_LANDING || /\.(md|markdown)$/i.test(name);
+        const body = file?.content ?? file?.buffer ?? '';
+        if (markdown && Buffer.byteLength(body) > limit) {
+            throw new CustomError(413, 'Payload Too Large', `The Markdown file '${shownName(path.basename(name))}' is too large.`);
+        }
+    }
+}
 
 const cardString = (card, key) => (isPlainObject(card) && typeof card[key] === 'string' && card[key].trim()
     ? card[key].trim()
@@ -261,6 +281,7 @@ function prepareAgentArtifact(apiMetadata, uploads, existing) {
     try {
         result = validateAgentArtifact(apiMetadata.agentDocumentMetadata, spec, uploads, {
             maxDefinitionBytes: config.uploads?.maxAgentDefinitionBytes || DEFAULT_MAX_AGENT_DEFINITION_BYTES,
+            maxMarkdownBytes: maxMarkdownBytes(),
             existing: existing || undefined,
         });
     } catch (error) {
@@ -396,4 +417,5 @@ module.exports = {
     prepareAgentArtifact,
     storeAgentDefinitions,
     assignSkillIds,
+    assertAgentMarkdownSize,
 };

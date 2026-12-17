@@ -593,7 +593,8 @@ const TRYOUT_CAPABLE_TYPES = new Set([
 ]);
 
 const loadDocument = async (req, res, next) => {
-    const { orgName, apiHandle, viewName, docType, docName } = req.params;
+    const { orgName, apiHandle, viewName, docType } = req.params;
+    const docName = util.docNameParam(req);
 
     if (config.designMode?.enabled) {
         const layoutPath = config.designMode.pathToLayout;
@@ -1589,4 +1590,5 @@ module.exports = {
     loadDocumentMd,
     loadSpecificationRaw: loadAPIDefinitionRaw,
     resolveShowApiKeysNav,
+    replaceEndpointParams,
 };
