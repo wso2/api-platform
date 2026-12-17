@@ -1,0 +1,4 @@
+start 1797483803996 wso2-gw-gateway-controller-7957d49c6-6nvg4 380260
+start 1797483803996 wso2-gw-gateway-gateway-runtime-54974b8f44-97nm5 1493577098
+end 1797483825021 wso2-gw-gateway-controller-7957d49c6-6nvg4 394725
+end 1797483825021 wso2-gw-gateway-gateway-runtime-54974b8f44-97nm5 1565547694
