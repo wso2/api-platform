@@ -28,6 +28,7 @@ const labelDao = require('../dao/labelDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
 const planConditions = require('../utils/subscriptionPlanConditions');
 const whDao = require('../dao/webhookSubscriberDao');
+const accessKeyDao = require('../dao/accessKeyDao');
 const meterDao = require('../dao/meterDao');
 const billingConfigurationService = require('../services/billing/billingConfigurationService');
 const { FILTER_PRESETS, filterFieldsLabel, meterTypeLabel } = require('../utils/meterLabels');
@@ -36,6 +37,8 @@ const { pricingSummary } = require('../utils/pricingLabels');
 const { CURRENCIES } = require('../utils/currencies');
 const PlanPricingDTO = require('../dto/planPricingDto');
 const { WebhookSubscriberDTO } = require('../dto/webhookSubscriberDto');
+const accessKeyService = require('../services/accessKeyService');
+const accessKeys = require('../utils/accessKeys');
 const kmDao = require('../dao/keyManagerDao');
 const kmRegistry = require('../services/keyManagerRegistry');
 const kmConfigDao = require('../dao/keyManagerConfigurationDao');
@@ -272,12 +275,19 @@ const loadSettingsPage = async (req, res) => {
         };
         templateContent.currencies = CURRENCIES;
 
+        // A section in settings.hidden_sections is left out of the page, and its data isn't read.
+        const { hiddenSections } = config.settings;
+        const showWebhooks = !hiddenSections.includes('webhooks');
+        templateContent.showWebhooks = showWebhooks;
+
         let webhookSubscribers = [];
-        try {
-            const webhookSubscriberRecords = await whDao.list(orgId);
-            webhookSubscribers = webhookSubscriberRecords.map(r => new WebhookSubscriberDTO(r));
-        } catch (err) {
-            logger.warn('Failed to load webhook subscribers for settings page', { error: err.message });
+        if (showWebhooks) {
+            try {
+                const webhookSubscriberRecords = await whDao.list(orgId);
+                webhookSubscribers = webhookSubscriberRecords.map(r => new WebhookSubscriberDTO(r));
+            } catch (err) {
+                logger.warn('Failed to load webhook subscribers for settings page', { error: err.message });
+            }
         }
         templateContent.webhookSubscribers = webhookSubscribers;
         // Grouped by event-type prefix so the picker renders as categories rather than a
@@ -285,6 +295,33 @@ const loadSettingsPage = async (req, res) => {
         // shows up without editing the template. Hidden types aren't offered.
         templateContent.webhookEventGroups = groupWebhookEventTypes(
             [...VALID_EVENT_TYPES].filter((type) => !HIDDEN_EVENT_TYPES.has(type)));
+
+        // Access Key groups with their keys: shown by name, last four characters and
+        // last use; never the key. No panel while it is hidden or Access Keys are off.
+        let accessKeyGroups = [];
+        const showAccessKeys = !hiddenSections.includes('access-keys') && accessKeys.isEnabled();
+        let accessKeysLoadError = false;
+        if (showAccessKeys) {
+            try {
+                accessKeyGroups = (await accessKeyService.toDtos(await accessKeyDao.listGroups(orgId)))
+                    .map((dto) => {
+                        // The group's last use: the latest of its keys'.
+                        dto.lastUsedAt = dto.keys.map((k) => k.lastUsedAt).filter(Boolean)
+                            .sort((a, b) => new Date(b) - new Date(a))[0] || null;
+                        return dto;
+                    });
+            } catch (err) {
+                // The panel says the read failed, rather than "no keys yet".
+                accessKeysLoadError = true;
+                logger.warn('Failed to load Access Keys for settings page', { error: err.message });
+            }
+        }
+        templateContent.showAccessKeys = showAccessKeys;
+        // The menu heading over the two, left out when neither is shown.
+        templateContent.showIntegrations = showWebhooks || showAccessKeys;
+        templateContent.accessKeysLoadError = accessKeysLoadError;
+        templateContent.accessKeyLimit = accessKeyService.MAX_GROUPS_PER_ORG;
+        templateContent.accessKeys = accessKeyGroups;
 
         // Both sources, through the one resolver — the same list GET /key-managers
         // returns. Reading kmDao directly here would show only the stored rows, so a
