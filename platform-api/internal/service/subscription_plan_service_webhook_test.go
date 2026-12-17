@@ -257,14 +257,14 @@ func TestDeletePlanFromWebhook_DeletesAnUnusedPlan(t *testing.T) {
 	}
 }
 
-// The API Portal's deletion of a plan that something offers or uses here deprecates it instead, so the
-// subscriptions on it keep working.
-func TestDeletePlanFromWebhook_DeprecatesAPlanInUseHere(t *testing.T) {
+// The API Portal's deletion of a plan deletes it here too, whatever uses it here: a deletion is a
+// deletion (a plan to keep for its subscribers is deprecated instead, with its own event).
+func TestDeletePlanFromWebhook_DeletesEvenWhenUsedHere(t *testing.T) {
 	repo := &webhookPlanRepo{plans: map[string]*model.SubscriptionPlan{"gold": {UUID: "u1", Handle: "gold", Name: "Gold"}},
 		usage: model.SubscriptionPlanUsage{RESTAPIs: 1, Subscriptions: 3}}
 	svc := NewSubscriptionPlanService(repo, nil, nil, nil, nil, nil)
 
-	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deprecations != 1 || repo.deletes != 0 {
+	if err := svc.DeletePlanFromWebhook("org-1", "gold", planEventT0); err != nil || repo.deletes != 1 || repo.deprecations != 0 {
 		t.Fatalf("delete: err = %v, deprecations = %d, deletes = %d", err, repo.deprecations, repo.deletes)
 	}
 }

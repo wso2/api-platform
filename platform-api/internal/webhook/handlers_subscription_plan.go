@@ -35,7 +35,7 @@ const (
 	// EventSubscriptionPlanDeprecated is what the API Portal sends when it deprecates a plan.
 	EventSubscriptionPlanDeprecated = "subscription_plan.deprecated"
 	// EventSubscriptionPlanDeleted is what the API Portal sends when it deletes a plan, which it does only
-	// while nothing uses the plan there. The plan is deleted here too unless something uses it here.
+	// while nothing uses the plan there. The plan is deleted here too.
 	EventSubscriptionPlanDeleted = "subscription_plan.deleted"
 )
 
@@ -137,8 +137,8 @@ func (r *Receiver) handleSubscriptionPlanDeprecated(ctx context.Context, env *En
 }
 
 // handleSubscriptionPlanDeleted follows a plan deleted in the API Portal (subscription_plan.deleted):
-// the plan is deleted here when nothing offers or uses it here, and deprecated otherwise. A plan that is
-// not here, or an event older than the plan's last change, answers 200 and changes nothing.
+// the plan is deleted here too. A plan that is not here, or an event older than the plan's last change,
+// answers 200 and changes nothing.
 func (r *Receiver) handleSubscriptionPlanDeleted(ctx context.Context, env *Envelope) error {
 	var d subscriptionPlanData
 	if err := env.decodeData(&d); err != nil {
