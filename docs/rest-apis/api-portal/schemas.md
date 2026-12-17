@@ -1406,6 +1406,8 @@ Give `status`, `name`, or both.
   "name": "Mobile app",
   "subscriptionPlanName": "Gold",
   "subscriptionPlanId": "gold",
+  "artifactName": "Weather API",
+  "artifactType": "RestApi",
   "subscriptionPlanDeprecated": false,
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -1428,6 +1430,8 @@ Subscription payload.
 |name|string¦null|false|none|The subscriber's name for the subscription, or null when it has none.|
 |subscriptionPlanName|string|false|none|Display name of the subscription plan.|
 |subscriptionPlanId|string¦null|false|none|Handle of the subscription's plan.|
+|artifactName|string¦null|false|none|Name of the subscribed API or MCP server.|
+|artifactType|string¦null|false|none|Type of the subscribed artifact, such as `RestApi` or `Mcp`.|
 |subscriptionPlanDeprecated|boolean|false|none|Whether the plan is deprecated; the subscription keeps working on it.|
 |status|string|false|none|none|
 |createdBy|string|false|none|Identity of the user who created the subscription, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses and list items.|

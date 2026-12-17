@@ -118,7 +118,7 @@ const readerToken = (extra) => base({ userId: 'reader-1', scopes: ['dp:subscript
 const foreignAdmin = (extra) => base({ userId: 'admin-3', scopes: [] }, { ...extra, user: { isAdmin: true }, foreignOrgSession: true });
 
 const db = new Database(DB_FILE);
-const row = (id) => db.prepare('SELECT plan_uuid, status, created_by, updated_by FROM subscriptions WHERE uuid = ?').get(id);
+const row = (id) => db.prepare('SELECT plan_uuid, status, display_name, created_by, updated_by FROM subscriptions WHERE uuid = ?').get(id);
 const lastEvent = () => db.prepare('SELECT type, aggregate_uuid, payload FROM events ORDER BY rowid DESC LIMIT 1').get();
 const ids = (r) => (r.body.list || []).map((s) => s.subscriptionId).sort();
 const sub = (userId, artifactId, planId) => call(subscriptions.createSubscription,
@@ -188,6 +188,13 @@ const sub = (userId, artifactId, planId) => call(subscriptions.createSubscriptio
     out.suspendEvent = lastEvent();
     out.resumeAsAdminToken = await call(subscriptions.updateSubscription, adminToken({ params: { subId: s2 }, body: { status: 'ACTIVE' } }));
     out.afterResume = row(s2);
+
+    // --- rename stays the owner's ----------------------------------------------------------------
+    out.renameAsAdmin = await call(subscriptions.updateSubscription, adminSession({ params: { subId: s2 }, body: { name: 'Admin label' } }));
+    out.renameWithStatusAsAdmin = await call(subscriptions.updateSubscription, adminToken({ params: { subId: s2 }, body: { status: 'INACTIVE', name: 'Admin label' } }));
+    out.afterAdminRename = row(s2);
+    out.renameAsOwner = await call(subscriptions.updateSubscription, user('user-2', { params: { subId: s2 }, body: { name: 'Owner label' } }));
+    out.afterOwnerRename = row(s2);
 
     // --- change plan ---------------------------------------------------------------------------
     out.changeOthersAsUser = await call(subscriptions.changePlan, user('user-1', { params: { subId: s2 }, body: { artifactId: 'weather-v1', planId: 'free' } }));
@@ -345,6 +352,17 @@ test('an admin suspends and resumes any subscription; it stays the owner\'s, and
     assert.equal(o.resumeAsAdminToken.status, 200);
     assert.equal(o.afterResume.status, 'ACTIVE');
     assert.equal(o.afterResume.updated_by, 'admin-2');
+});
+
+test('only the owner renames a subscription; an admin renaming another user\'s is refused and changes nothing', () => {
+    const o = r();
+    assert.equal(o.renameAsAdmin.status, 403);
+    assert.equal(o.renameWithStatusAsAdmin.status, 403);
+    assert.deepEqual({ status: o.afterAdminRename.status, display_name: o.afterAdminRename.display_name },
+        { status: 'ACTIVE', display_name: null });
+    assert.equal(o.renameAsOwner.status, 200);
+    assert.equal(o.renameAsOwner.body.name, 'Owner label');
+    assert.equal(o.afterOwnerRename.display_name, 'Owner label');
 });
 
 test('an admin moves any subscription to another plan the API offers', () => {

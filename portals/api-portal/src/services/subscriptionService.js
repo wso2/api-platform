@@ -417,6 +417,11 @@ const updateSubscription = async (req, res) => {
         if (!existing) {
             return util.sendError(res, 404, 'Not Found', { errors: [{ message: 'Subscription not found' }] });
         }
+        // An administrator manages any subscription's status, plan and life, but its name is the
+        // owner's label for it, so only the owner renames it.
+        if (hasName && existing.created_by !== actorId) {
+            return util.sendError(res, 403, 'Forbidden', { errors: [{ message: 'Only the subscription\'s owner can rename it.' }] });
+        }
         // Stripe keeps charging a paid subscription regardless of its status here, and the gateway
         // reads an inactive paid subscription as unpaid; a paid one is stopped by unsubscribing.
         // It can still be renamed.

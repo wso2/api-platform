@@ -109,16 +109,6 @@ Required scopes (the token must carry at least one of): `dp:subscription:create`
 }
 ```
 
-> 502 Response
-
-```json
-{
-  "status": "error",
-  "code": "BILLING_PROVIDER_UNAVAILABLE",
-  "message": "The billing page could not be opened. Try again later."
-}
-```
-
 <h3 id="create-a-subscription-responses">Responses</h3>
 
 |Status|Meaning|Description|Schema|
@@ -128,7 +118,6 @@ Required scopes (the token must carry at least one of): `dp:subscription:create`
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The request conflicts with an existing resource.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
-|502|[Bad Gateway](https://tools.ietf.org/html/rfc7231#section-6.6.3)|A billing provider (such as Stripe or Moesif) could not be reached or failed the request.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 
 <h3 id="create-a-subscription-responseschema">Response Schema</h3>
 
@@ -270,10 +259,11 @@ Status Code **200**
 |»» artifactId|string|false|none|API ID.|
 |»» subscriptionToken|string¦null|false|none|Plaintext subscription token, decrypted on every read (not just on create). Null if decryption fails (e.g. the encryption key changed since the token was stored).|
 |»» name|string¦null|false|none|The subscriber's name for the subscription, or null when it has none.|
-|»» subscriptionPlanName|string|false|none|none|
+|»» subscriptionPlanName|string|false|none|Display name of the subscription plan.|
 |»» subscriptionPlanId|string¦null|false|none|Handle of the subscription's plan.|
 |»» artifactName|string¦null|false|none|Name of the subscribed API or MCP server.|
 |»» artifactType|string¦null|false|none|Type of the subscribed artifact, such as `RestApi` or `Mcp`.|
+|»» subscriptionPlanDeprecated|boolean|false|none|Whether the plan is deprecated; the subscription keeps working on it.|
 |»» status|string|false|none|none|
 |»» createdBy|string|false|none|Identity of the user who created the subscription, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses and list items.|
 |»» updatedBy|string|false|none|Identity of the user who last updated the subscription, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses only, omitted on list items.|
@@ -453,6 +443,16 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 }
 ```
 
+> 403 Response
+
+```json
+{
+  "status": "error",
+  "code": "FORBIDDEN",
+  "message": "Forbidden"
+}
+```
+
 > 404 Response
 
 ```json
@@ -489,6 +489,7 @@ Required scopes (the token must carry at least one of): `dp:subscription:update`
 |---|---|---|---|
 |200|[OK](https://tools.ietf.org/html/rfc7231#section-6.3.1)|Subscription DTO.|[SubscriptionResponse](schemas.md#schemasubscriptionresponse)|
 |400|[Bad Request](https://tools.ietf.org/html/rfc7231#section-6.5.1)|Bad request. Validation and other bad-request errors are returned as a standard error object (field-level details, when present, are carried in its `errors` array); some legacy handlers return a message-only object.|Inline|
+|403|[Forbidden](https://tools.ietf.org/html/rfc7231#section-6.5.3)|Request is forbidden — because the caller lacks the required permission, because the current runtime mode disallows the operation (read-only mode), or because an organization was named that is not the single one this instance serves. In that last case an organization that does not exist is answered identically to one belonging to someone else, so the response cannot be used to discover what a shared database holds.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |404|[Not Found](https://tools.ietf.org/html/rfc7231#section-6.5.4)|Resource not found.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |409|[Conflict](https://tools.ietf.org/html/rfc7231#section-6.5.8)|The request conflicts with an existing resource.|[ErrorResponse](schemas.md#schemaerrorresponse)|
 |500|[Internal Server Error](https://tools.ietf.org/html/rfc7231#section-6.6.1)|Internal server error.|[ErrorResponse](schemas.md#schemaerrorresponse)|
