@@ -19,6 +19,7 @@
 package subplan
 
 import (
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -30,7 +31,7 @@ import (
 
 // Subscription plan create/publish moved to the unified `ap devportal apply`
 // command; its kind detection and CR validation are covered in the devportal
-// package's apply tests. Get/list/delete remain under this group.
+// package's apply tests. Get/list/delete/deprecate remain under this group.
 
 func TestRunGetCommand_GetsPlanByPolicyID(t *testing.T) {
 	testutil.WithTempHome(t)
@@ -124,6 +125,63 @@ func TestRunDeleteCommand_MissingPolicyID(t *testing.T) {
 	deletePolicyID = ""
 
 	if err := runDeleteCommand(); err == nil || !strings.Contains(err.Error(), "policy ID is required") {
+		t.Fatalf("expected policy ID validation error, got %v", err)
+	}
+}
+
+func TestRunDeprecateCommand_DeprecatesPlanByPolicyID(t *testing.T) {
+	testutil.WithTempHome(t)
+
+	server := testutil.NewDevPortalServer(t, func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			t.Fatalf("expected POST request, got %s", req.Method)
+		}
+		if req.URL.Path != "/api/v0.9/subscription-plans/deprecate" {
+			t.Fatalf("unexpected request path %s", req.URL.Path)
+		}
+		body, _ := io.ReadAll(req.Body)
+		if strings.TrimSpace(string(body)) != `{"id":"plan-1"}` {
+			t.Fatalf("unexpected request body %s", body)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	writeSubPlanConfig(t, server.URL)
+
+	deprecatePolicyID = "plan-1"
+	deprecateName = ""
+	deprecatePlatform = ""
+	deprecateInsecure = false
+
+	if err := runDeprecateCommand(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestRunDeprecateCommand_RefusedShowsTheStatus(t *testing.T) {
+	testutil.WithTempHome(t)
+
+	server := testutil.NewDevPortalServer(t, func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	writeSubPlanConfig(t, server.URL)
+
+	deprecatePolicyID = "plan-1"
+	deprecateName = ""
+	deprecatePlatform = ""
+	deprecateInsecure = false
+
+	if err := runDeprecateCommand(); err == nil || !strings.Contains(err.Error(), "deprecate subscription plan") {
+		t.Fatalf("expected a deprecate error, got %v", err)
+	}
+}
+
+func TestRunDeprecateCommand_MissingPolicyID(t *testing.T) {
+	testutil.WithTempHome(t)
+
+	deprecatePolicyID = ""
+
+	if err := runDeprecateCommand(); err == nil || !strings.Contains(err.Error(), "policy ID is required") {
 		t.Fatalf("expected policy ID validation error, got %v", err)
 	}
 }

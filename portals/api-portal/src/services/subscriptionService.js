@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 const apiDao = require('../dao/apiDao');
 const subDao = require('../dao/subscriptionDao');
 const userIdpReferenceDao = require('../dao/userIdpReferenceDao');
@@ -25,11 +26,22 @@ const constants = require('../utils/constants');
 const logger = require('../config/logger');
 const { logUserAction } = require('../middlewares/auditLogger');
 const planPricingDao = require('../dao/planPricingDao');
+const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
 const billingSubscriptionDao = require('../dao/billingSubscriptionDao');
 const subscriptionBillingService = require('./billing/subscriptionBillingService');
 
 // A paid plan starts with a payment, so it is subscribed to through checkout, never directly.
 const PAID_PLAN_CODE = 'PAID_PLAN_REQUIRES_CHECKOUT';
+
+// A deprecated plan keeps its subscriptions but takes no new ones.
+const PLAN_DEPRECATED_CODE = 'PLAN_DEPRECATED';
+
+/** Refuses (409 PLAN_DEPRECATED) subscribing to, or moving onto, a deprecated plan. */
+function sendPlanDeprecated(res, plan) {
+    return util.sendError(res, 409,
+        `The plan ${plan.display_name || plan.handle} is deprecated and can't be subscribed to.`,
+        { code: PLAN_DEPRECATED_CODE });
+}
 
 /** Whether the plan (a subscription_plans row) is paid. */
 async function isPaidPlan(orgId, plan) {
@@ -142,7 +154,9 @@ function formatSubscriptionResponse(sub, audit) {
         subscriptionToken: sub.token,
         status: sub.status,
         artifactId: api.handle || sub.api_uuid,
+        subscriptionPlanId: plan.handle || null,
         subscriptionPlanName: plan.display_name || null,
+        subscriptionPlanDeprecated: plan.handle ? subscriptionPlanDao.isDeprecated(plan) : false,
         ...audit,
     };
 }
@@ -188,6 +202,9 @@ const createSubscription = async (req, res) => {
         const matchedPlan = plans.find(p => p.handle === reqPlanHandle);
         if (!matchedPlan) {
             return util.sendError(res, 400, 'Bad Request', { errors: [{ message: 'Subscription plan not found for this API' }] });
+        }
+        if (subscriptionPlanDao.isDeprecated(matchedPlan)) {
+            return sendPlanDeprecated(res, matchedPlan);
         }
         if (await isPaidPlan(orgId, matchedPlan)) {
             return util.sendError(res, 409, 'This is a paid plan. Subscribe to it through checkout.', { code: PAID_PLAN_CODE });
@@ -349,6 +366,10 @@ const changePlan = async (req, res) => {
         const planId = newPlan.uuid;
 
         const previousPlan = existing.subscription_plan;
+        // A subscription stays on its plan once the plan is deprecated, but can't move onto one.
+        if (subscriptionPlanDao.isDeprecated(newPlan) && planId !== existing.plan_uuid) {
+            return sendPlanDeprecated(res, newPlan);
+        }
         // Moving into or out of a paid plan changes what is billed, which checkout and the
         // billing provider handle; a plan change here only moves between free plans.
         if (await isPaidPlan(orgId, newPlan) || await isPaidPlan(orgId, previousPlan)) {
