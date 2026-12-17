@@ -2658,9 +2658,10 @@ paths:
         `upstream.main.ref` or `upstream.sandbox.ref` names it, and an API routes to it
         through the dynamic-endpoint policy when `targetUpstream` names it. A GraphQL API,
         and an Agent with no upstream definitions, has one fixed upstream, so a policy
-        can't route its requests to a Backend. A REST API
+        can't route its requests to a Backend. Deploying a REST API
         whose upstream names a Backend that doesn't exist is refused (`400`), so create the
-        Backend first; changing it later needs no change to those APIs. An API's own
+        Backend first; an API saved as undeployed isn't checked. Changing the Backend later
+        needs no change to those APIs. An API's own
         upstream definition comes first: when the API has one of the same name, its
         upstream and `targetUpstream` name that definition, so creating the Backend
         doesn't change where the API sends its requests. A templated Backend, whose
@@ -6395,8 +6396,10 @@ components:
           description: >
             Reference to a predefined upstreamDefinition. Only in a RestApi can it name a
             gateway-wide Backend: there, a name that is not one of the API's
-            `upstreamDefinitions` refers to the Backend of that name, which must exist;
-            otherwise the API is refused (`400`). The other kinds that use this field, such as
+            `upstreamDefinitions` refers to the Backend of that name, which must exist when
+            the API is deployed; otherwise the API is refused (`400`). An API saved with
+            `deploymentState` `undeployed` isn't checked, so it can be saved before the Backend
+            exists. The other kinds that use this field, such as
             an MCP proxy, an Agent or an LLM provider, must name one of their own
             `upstreamDefinitions`, and a GraphQLApi, which has none, rejects it. Requests go to
             the Backend's current endpoints. A templated Backend's key comes only from a
