@@ -594,13 +594,16 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	}
 
 	// A request the policy engine never captured (a router 404, an undefined operation, a
-	// response the engine gave before routing) has no client path property. Every route
-	// that rewrites the path runs the engine first, so such a request was never rewritten
-	// and the path Envoy logged is the one the client sent. Envoy's original path is not
-	// used here: for these requests it is not set by a rewrite, so it can only be a
-	// header the client forged (x-envoy-original-path).
-	if _, captured := event.Properties[dto.PropKeyClientPath]; !captured && requestPath != "" {
-		event.Properties[dto.PropKeyClientPath] = requestPath
+	// response the engine gave before routing) has no client path property. Such a request
+	// was never rewritten, so the path Envoy logged is the one the client sent. This relies
+	// on the policy engine running for every route that rewrites the path, which holds
+	// because the collector system policy is injected whenever traffic logging is on.
+	// Envoy's original path is not used here: it is only set by a rewrite, and a value a
+	// client sent in x-envoy-original-path must not be trusted.
+	if _, captured := event.Properties[dto.PropKeyClientPath]; !captured {
+		if clientPath, _, _ := strings.Cut(requestPath, "#"); clientPath != "" {
+			event.Properties[dto.PropKeyClientPath] = clientPath
+		}
 	}
 
 	// Prepare Subscription

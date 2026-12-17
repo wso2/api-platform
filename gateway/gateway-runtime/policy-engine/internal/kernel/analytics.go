@@ -427,8 +427,8 @@ func buildAnalyticsStruct(analyticsData map[string]any, execCtx *PolicyExecution
 
 // addClientFields records the request ID as it arrived and the path as the client sent it.
 // An empty value is left out so the access-log handler falls back to its own source. The
-// query string is dropped from the path so query-string credentials never reach the
-// traffic log.
+// query string and any fragment are dropped from the path so credentials carried there
+// never reach the traffic log.
 //
 // Both values come from client-controlled headers, which may hold bytes that are not valid
 // UTF-8. A protobuf string field must be valid UTF-8, and marshalling one that is not fails
@@ -437,8 +437,11 @@ func addClientFields(fields map[string]*structpb.Value, requestID, clientPath st
 	if requestID = strings.ToValidUTF8(requestID, "\uFFFD"); requestID != "" {
 		fields[analytics.ClientRequestIDKey] = structpb.NewStringValue(requestID)
 	}
-	if path, _, _ := strings.Cut(clientPath, "?"); path != "" {
-		fields[analytics.ClientPathKey] = structpb.NewStringValue(strings.ToValidUTF8(path, "\uFFFD"))
+	if end := strings.IndexAny(clientPath, "?#"); end >= 0 {
+		clientPath = clientPath[:end]
+	}
+	if clientPath != "" {
+		fields[analytics.ClientPathKey] = structpb.NewStringValue(strings.ToValidUTF8(clientPath, "\uFFFD"))
 	}
 }
 

@@ -77,7 +77,8 @@ const (
 	// as Envoy normalised it), before any policy rewrote it. Set from the policy engine's
 	// capture, or from the logged request path for a request the engine never saw.
 	// Consumed by the traffic-log publisher's operation.path field and the global
-	// "$ctx:request.path" property.
+	// "$ctx:request.path" property. OTel and Moesif do not read it: they keep the
+	// post-rewrite path (constants.RequestPathPropertyKey).
 	PropKeyClientPath = "x-wso2-client-path"
 
 	// Fault metadata keys, written only on the fault path by the collector system policy's
