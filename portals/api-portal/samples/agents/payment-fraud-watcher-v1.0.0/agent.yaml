@@ -20,5 +20,8 @@ spec:
       name: Score a payment for fraud risk
       description: Checks payee history, bank-detail changes and amount patterns, and returns RELEASE, HOLD or BLOCK with reasons.
       tags: [fraud, payments]
+      examples:
+        - Should we release the payment to Northwind Supplies?
+        - Why was payment PAY-4410 put on hold?
   interfaces:
     - type: EVENT

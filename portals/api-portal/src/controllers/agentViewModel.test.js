@@ -101,8 +101,8 @@ test('each interface uses the definition file of its type; skills come from the 
     assert.deepEqual(vm.skills.items.map((s) => s.name), ['Triage']);
     assert.deepEqual(a2a.bindings, ['JSONRPC', 'HTTP+JSON']);
     assert.ok(a2a.a2aInfo.endsWith('Transports: JSON-RPC, HTTP+JSON'), a2a.a2aInfo);
-    // No cardUrl in the YAML: none is guessed.
-    assert.equal(a2a.cardUrl, null);
+    // No cardUrl in the YAML: the A2A well-known path under the production address (A2A section 8.2).
+    assert.equal(a2a.cardUrl, 'https://agents.example.com/a/.well-known/agent-card.json');
     assert.ok(!a2a.rawDefinition.text.includes('secret.example.com'), 'extended card is never shown');
     assert.ok(a2a.snippet.includes(`"${URL}/rpc"`));
     assert.ok(a2a.snippet.includes('X-API-Key: <your-key>'));
@@ -322,6 +322,21 @@ test('only the extended card fields are hidden, not schemes whose names mention 
     assert.ok(!tab.rawDefinition.text.includes('extendedAgentCard'));
 });
 
+test('a card changed for display drops its signatures; an unchanged one keeps them', () => {
+    const a2aAgent = agent({ types: ['API'], interfaces: [{ type: 'A2A', endpoints: { productionUrl: URL } }] });
+    const SIG = [{ protected: 'eyJhbGciOiJFUzI1NiJ9', signature: 'c2ln' }];
+    const shown = (card) => JSON.parse(buildAgentViewModel(a2aAgent, cardDef(card)).tabs[0].rawDefinition.text);
+    const { extendedAgentCard: _e, ...plain } = CARD;
+    // Nothing changed: the publisher's signature still covers the card.
+    assert.deepEqual(shown({ ...plain, signatures: SIG }).signatures, SIG);
+    // A backend address replaced by the production URL.
+    const backend = { ...plain, supportedInterfaces: [{ url: 'http://10.0.0.7:8080/rpc', protocolBinding: 'JSONRPC' }], signatures: SIG };
+    assert.equal(shown(backend).signatures, undefined);
+    assert.equal(shown(backend).supportedInterfaces[0].url, URL);
+    // Extended-card fields left out.
+    assert.equal(shown({ ...CARD, signatures: SIG }).signatures, undefined);
+});
+
 test('the example request escapes publisher values for the shell', () => {
     const risky = 'https://agents.example.com/$(id)/`whoami`/"x"';
     const rest = buildAgentViewModel(
@@ -360,6 +375,33 @@ test('AsyncAPI channels that are not maps are skipped, and message $refs resolve
 
     const v3 = asyncApiSummary({ asyncapi: '3.0.0', channels: { bad: 'x', good: { address: 'orders', messages: { m: { name: 'M' } } } } });
     assert.deepEqual(names(v3), [['orders', ['M']]]);
+});
+
+test('AsyncAPI 3: two root channels sharing a component each keep the operations that name them', () => {
+    const summary = asyncApiSummary({ asyncapi: '3.0.0',
+        components: { channels: { shared: { address: 'events' } } },
+        channels: { orders: { $ref: '#/components/channels/shared' }, sales: { $ref: '#/components/channels/shared' },
+            'a/b': { address: 'slashed' } },
+        operations: {
+            toOrders: { action: 'send', summary: 'to orders', channel: { $ref: '#/channels/orders' } },
+            toShared: { action: 'receive', summary: 'to shared', channel: { $ref: '#/components/channels/shared' } },
+            toSlashed: { action: 'send', summary: 'to slashed', channel: { $ref: '#/channels/a~1b' } },
+        } });
+    const ops = (i) => summary.channels[i].operations.map((op) => op.summary);
+    assert.deepEqual(ops(0), ['to orders', 'to shared']);
+    assert.deepEqual(ops(1), ['to shared']);
+    assert.deepEqual(ops(2), ['to slashed']);
+});
+
+test('an OpenAPI security scheme that refers to another is shown, and used in the example call', () => {
+    const doc = { openapi: '3.0.0', info: { title: 't', version: '1' }, paths: { '/chat': { post: {} } },
+        security: [{ keyAlias: [] }],
+        components: { securitySchemes: { keyAlias: { $ref: '#/components/securitySchemes/key' },
+            key: { type: 'apiKey', in: 'header', name: 'X-Key' } } } };
+    const [tab] = buildAgentViewModel(restAgent(), openApiDef(doc)).tabs;
+    const alias = tab.auth.schemes.find((s) => s.name === 'keyAlias');
+    assert.equal(alias.type, 'apiKey');
+    assert.ok(tab.snippet.includes('-H "X-Key: <your-key>"'), tab.snippet);
 });
 
 test('AsyncAPI 3 operations that name a channel directly stay on it, even through a long $ref chain', () => {

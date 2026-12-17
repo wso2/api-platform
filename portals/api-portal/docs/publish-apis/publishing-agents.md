@@ -70,9 +70,12 @@ Rules that apply everywhere:
 - Unknown fields are rejected. Use `metadata.annotations` for anything extra.
 - Problems in the document are reported together, in the `errors` list of the `400` response. A request that
   cannot be read as an agent (for example, unknown `agent` keys in the flat JSON form) is refused first, on its own.
-- An empty list, an empty object or an empty string counts as absent, except on an update: there an empty `labels`
-  or `subscriptionPlans` list removes them all, and an empty `referenceId` clears it. Leaving `labels` out keeps
-  them; leaving plans out keeps them only in flat JSON (see [Uploading](#uploading)).
+- An empty list, an empty object or an empty string counts as absent, with these exceptions, as for APIs. An empty
+  `labels` list means no labels, so the agent is in no view (leave `labels` out on create for the default view, and on
+  an update to keep them). On an update an empty `subscriptionPlans` list removes them all and an empty `referenceId`
+  clears it; leaving plans out keeps them only in flat JSON (see [Uploading](#uploading)).
+- In flat JSON, each plan is a `{ "id": "Gold" }` object, as for APIs and MCP servers. In the document,
+  `spec.subscriptionPlans` lists plan IDs.
 - Errors name the field and say what to do, never the field's value.
 - URLs are `http` or `https`, at most 255 characters, with no user name or password in them.
 - Quote a version that looks like a number (`version: "1.0"`): YAML reads `1.0` as the number 1, as for APIs and MCP servers.
@@ -86,7 +89,7 @@ not named in the YAML: they are uploaded beside it, one field per kind (see [Upl
 |---|---|---|---|
 | `endpoints.productionUrl` | required | required | — |
 | Definition file | `a2aDefinition`, required: an Agent Card (JSON) | `restDefinition`, required: an OpenAPI document | `eventDefinition`, required: an AsyncAPI 2 or 3 document |
-| `cardUrl` | optional: where A2A clients read the live card, e.g. at your gateway (stored and returned, never fetched; the portal never guesses one) | — | — |
+| `cardUrl` | optional: where A2A clients read the live card, e.g. at your gateway (stored and returned, never fetched). Without one, `<production URL>/.well-known/agent-card.json` is shown; it isn't stored, so it follows the production URL | — | — |
 | `protocol` | — | optional label, any value | — |
 
 Every interface needs its definition file, as every API needs its OpenAPI. The YAML gives an interface only its URLs:
@@ -126,8 +129,11 @@ are needed.
 
 ### Icon
 
-The icon is uploaded with the agent's content, as for APIs and MCP servers: an image named `api-icon` in the ZIP's `web/` folder, or
-the `/agents/{agentId}/assets` upload with `imageMetadata` `{"api-icon": "<file name>"}`.
+As for APIs and MCP servers, the icon (thumbnail) is set in Settings → Agents (Details → General), sent as a `thumbnail`
+part (PNG or JPEG) with `POST /agents` or `PUT /agents/{agentId}` (`removeThumbnail=true` on `PUT` deletes it), or
+uploaded with the
+agent's content: an image named `api-icon` in the ZIP's `web/` folder, or the `/agents/{agentId}/assets` upload with
+`imageMetadata` `{"api-icon": "<file name>"}`.
 
 ## Uploading
 
@@ -162,7 +168,8 @@ A file without its interface (or without `LOCAL`) is rejected.
 it may be left out) must be the agent's handle. A field that isn't sent keeps the stored file. Removing an interface
 (or `LOCAL`) removes its file. Flat JSON without `subscriptionPlans` keeps the agent's plans, as for MCP servers; a
 name, version, description or provider that the Agent Card filled and that is sent back unchanged stays filled from
-the card.
+the card. When the update also sends a new Agent Card, a name, version or description sent with it is kept; one left out
+comes from the new card.
 
 Other operations:
 
@@ -172,16 +179,69 @@ Other operations:
   the `agent.yaml` document can also be sent again as it is.
 - `GET /agents/{agentId}/assets?type=AGENT_CARD` (or `API_DEFINITION`, `AGENT_EVENT_DEFINITION`,
   `AGENT_LOCAL_DEFINITION`): the stored file, exactly as uploaded.
-- `DELETE /agents/{agentId}` (refused while the agent has subscriptions or active keys), and `/agents/{agentId}/assets`
-  for documents and images.
+- `DELETE /agents/{agentId}` (refused while the agent has active subscriptions), and `/agents/{agentId}/assets`
+  for documents and images. The landing page is `web/api-content.md`; a `web/api-content.hbs` is stored but not
+  shown, as for MCP servers.
 
-`spec.referenceId` is stored as the reference ID that subscription and key events carry (`api.ref_id`), as for APIs. An
+`spec.referenceId` is stored as the reference ID that subscription events carry (`api.ref_id`), as for APIs. An
 agent added in the portal without one has none.
 
 ## What Developers See
 
 Developers find agents on each view's **Agents** page and read how to use each one on its page. See
 [Find and Use Agents](../discover-apis/find-agents.md) for what they see.
+
+## Settings → Agents
+
+Admins manage agents under **Settings → Agents** (shown when `agents` is enabled):
+
+- **Add Agent** and **Edit** open the same four-step form:
+  - **Interfaces:** A2A, REST, Events and Run it yourself, at most one of each, each with its URLs and its definition
+    file. An Agent Card fills the name, version and description of a new agent in the next step (change them to use your
+    own); once the agent is saved, a new card doesn't change them. The
+    A2A **Card URL** is optional: left empty, the card is at `<production URL>/.well-known/agent-card.json`.
+  - **Details:** General (thumbnail, name, version, description, handle, visibility; the handle is made from the name
+    and version, as for APIs), then optional sections that start folded: Labels and tags, Ownership and Subscription
+    plans (with A2A or REST).
+  - **Skills and identity:** the skills (written here without A2A; read-only from the Agent Card with A2A), then the
+    models and agent ID shown on the agent page.
+  - **Assets:** documents, or a content ZIP instead (a `web/api-content.md` landing page, Markdown only, and `docs/`),
+    uploaded when you save.
+
+  Fields the form doesn't show, such as `provider` or annotations, are kept when you edit. To set them, use the REST
+  API.
+- Each row's menu has Edit, Publish or Deprecate, and Delete.
+
+As for APIs and MCP servers, Settings has no import from file: send `agent.yaml` with its files, or one ZIP, to
+`POST /agents` or `PUT /agents/{agentId}` (above).
+
+Every problem the portal finds is listed in the form, naming the field.
+
+## What AI Clients See
+
+When the view's AI features are on, each published agent with `agentVisibility: VISIBLE` is also offered to AI
+tools, as APIs and MCP servers are. `HIDDEN` agents appear on the portal's pages but in none of these:
+
+- **Markdown views:** `/{org}/views/{view}/agent/{handle}.md` (one section per way of use, with example calls), and
+  `/{org}/views/{view}/agents.md` (the list). The agent page's **Try with AI** button points an assistant at the
+  agent's Markdown view.
+- **`llms.txt`:** an Agents group linking each agent's Markdown view.
+- **ARD manifest** ([Agentic Resource Discovery](https://agenticresourcediscovery.org/spec/)): each organization has
+  one, at `/api-portal/{org}/.well-known/ard.json`, served as `application/ai-catalog+json`. It lists the
+  organization's agents from every view whose AI features are on, each once:
+  - an A2A agent's entry points at its Agent Card: the A2A card URL, or `<production URL>/.well-known/agent-card.json`
+    when none is given;
+  - any other agent's entry points at its Markdown view (`text/markdown`).
+
+  Each entry's `identifier` is `urn:air:<host>:<org>/<agent name>:agent`, the same for every version of the agent;
+  its `version` is the Agent Card's version for an A2A agent, else the agent's. The host is that of
+  `[api_portal.server] base_url`: set it to the portal's public URL so identifiers don't change with the host a request
+  uses. A skill's example prompts become the entry's `representativeQueries` when there are at least two.
+
+  AI clients find the manifest from every page of the organization (a `Link: <...>; rel="ard"` header and a
+  `<link rel="ard">` in the default layout), from `llms.txt`, and from an `Agentmap:` line in `robots.txt`. A portal
+  serving one organization also answers at `/.well-known/ard.json`; with several organizations that path answers
+  `404`, and each organization's manifest is found from its own pages.
 
 ## Samples
 

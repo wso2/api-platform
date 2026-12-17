@@ -57,10 +57,15 @@ roles:
       - dp:api_key:manage
       - dp:api_key:revoke
       - dp:mcp_server_key:create
+      - dp:agent_key:create
       - dp:mcp_server_key:read
+      - dp:agent_key:read
       - dp:mcp_server_key:update
+      - dp:agent_key:update
       - dp:mcp_server_key:manage
+      - dp:agent_key:manage
       - dp:mcp_server_key:revoke
+      - dp:agent_key:revoke
       - dp:agent:read
       - dp:agent:create
       - dp:agent:update
@@ -138,6 +143,7 @@ roles:
       - dp:view:manage
       - dp:api_key:manage
       - dp:mcp_server_key:manage
+      - dp:agent_key:manage
       - dp:agent:manage
       - dp:agent_content:manage
       - dp:organization:read
@@ -147,6 +153,7 @@ roles:
       - dp:subscription_plan:read
       - dp:api_key:read
       - dp:mcp_server_key:read
+      - dp:agent_key:read
       - dp:event:read
 
   - name: ap_subscriber

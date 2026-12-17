@@ -61,9 +61,24 @@ require.cache[servicePath] = {
     }),
 };
 
+// The key handlers delegate to the shared API key controller; record any call that gets through.
+const keyControllerPath = path.resolve(__dirname, '../../../controllers/apiKeyController.js');
+require.cache[keyControllerPath] = {
+    id: keyControllerPath,
+    filename: keyControllerPath,
+    loaded: true,
+    exports: new Proxy({}, {
+        get: (target, name) => (req, res) => {
+            serviceCalls.push(name);
+            res.status(200).json({});
+        },
+    }),
+};
+
 const handlerModules = {
     agentsHandler: require('./agentsHandler'),
     agentContentHandler: require('./agentContentHandler'),
+    agentKeysHandler: require('./agentKeysHandler'),
 };
 
 function call(handler, method) {
@@ -93,3 +108,8 @@ for (const [moduleName, handlers] of Object.entries(handlerModules)) {
         assert.deepEqual(serviceCalls, []);
     });
 }
+
+test('agentKeysHandler: the agent key operations match the MCP server ones', () => {
+    const mcpOps = Object.keys(require('./mcpServerKeysHandler')).map((name) => name.replace('McpServer', 'Agent')).sort();
+    assert.deepEqual(Object.keys(handlerModules.agentKeysHandler).sort(), mcpOps);
+});

@@ -28,6 +28,7 @@ const constants = require('../utils/constants');
 const logger = require('../config/logger');
 const { config } = require('../config/configLoader');
 const { parseJsonColumn } = require('../db/rows');
+const { withCardUrls, withoutDefaultCardUrls } = require('../utils/agentCardUrl');
 const { ValidationError, CustomError } = require('../utils/errors/customErrors');
 const {
     validateAgentArtifact, isPlainObject, shownName, isAllowedHttpUrl, toText, assertDocumentSize,
@@ -85,12 +86,19 @@ const sameValue = (sent, stored) => isDeepStrictEqual(sent, stored)
 // The flat JSON form (as /mcp-servers takes, agent fields under `agent`) as a kind: Agent document.
 // Read-only response fields are ignored, so a GET response can be sent back as is.
 // options.id is the agent being updated; options.stored is its stored state, so values the card
-// filled and sent back unchanged stay filled from the card.
+// filled and sent back unchanged stay filled from the card. options.newCard says the update brings
+// another card: a name, version or description sent with it is then kept, not taken from that card.
 function flatToAgentDocument(flat, options = {}) {
     const agent = isPlainObject(flat.agent) ? flat.agent : {};
     const owners = isPlainObject(flat.owners) ? withoutEmpty(flat.owners) : flat.owners;
+    // As for APIs and MCP servers, each plan is an { "id" } object.
+    if (Array.isArray(flat.subscriptionPlans) && flat.subscriptionPlans.some((plan) =>
+        !isPlainObject(plan) || typeof plan.id !== 'string' || !plan.id.trim())) {
+        throw new ValidationError(
+            'Each entry in subscriptionPlans must be an object with a non-empty plan id, e.g. {"id": "gold"}');
+    }
     const plans = Array.isArray(flat.subscriptionPlans)
-        ? flat.subscriptionPlans.map((plan) => (typeof plan === 'string' ? plan : plan?.id))
+        ? flat.subscriptionPlans.map((plan) => plan.id)
         : flat.subscriptionPlans;
     const listing = {
         displayName: flat.name,
@@ -104,6 +112,7 @@ function flatToAgentDocument(flat, options = {}) {
         && agent.interfaces.some((entry) => entry?.type === constants.AGENT_INTERFACE_TYPES.A2A)
         && Boolean(stored?.definitions?.[constants.DOC_TYPES.AGENT_CARD]);
     for (const key of keepsCard && Array.isArray(stored?.fromCard) ? stored.fromCard : []) {
+        if (options.newCard && key !== 'provider') continue;
         if (Object.hasOwn(listing, key) && isGiven(listing[key]) && sameValue(listing[key], stored.listing?.[key])) {
             listing[key] = undefined;
         }
@@ -184,12 +193,13 @@ function mapAgentJsonMetadata(parsed, mapDocument, options = {}) {
     return mapFlatAgent(parsed, mapDocument, options);
 }
 
-// The stored agent fields a response shows; internal bookkeeping is left out.
+// The stored agent fields a response shows; internal bookkeeping is left out. An A2A interface stored
+// without a card URL shows the one it gets by default.
 function publicAgentView(agent) {
     const source = isPlainObject(agent) ? agent : {};
     return Object.fromEntries(PUBLIC_AGENT_KEYS
         .filter((key) => source[key] !== undefined)
-        .map((key) => [key, source[key]]));
+        .map((key) => [key, key === 'interfaces' ? withCardUrls(source[key]) : source[key]]));
 }
 
 // Unknown `*Definition` parts are passed on so the validator rejects them by name.
@@ -231,6 +241,7 @@ async function loadExistingAgentState(orgId, apiId) {
         definitions,
         skillIds: isPlainObject(agent?.skillIds) ? agent.skillIds : {},
         fromCard: Array.isArray(agent?.fromCard) ? agent.fromCard : [],
+        interfaces: Array.isArray(agent?.interfaces) ? agent.interfaces : [],
         listing: { displayName: api?.name, version: api?.version, description: api?.description, provider: agent?.provider },
     };
 }
@@ -265,9 +276,24 @@ function assignSkillIds(skills, card, existingIds) {
     return Object.keys(ids).length ? ids : undefined;
 }
 
-// Flat JSON names the handle `id`.
+// Document fields under their flat JSON names, as the caller sent them.
+const FLAT_NAMES = {
+    'metadata.name': 'id',
+    'metadata.annotations': 'agent.annotations',
+    'spec.displayName': 'name',
+    'spec.businessInformation': 'owners',
+    'spec.types': 'agent.types',
+    'spec.interfaces': 'agent.interfaces',
+    'spec.skills': 'agent.skills',
+    'spec.models': 'agent.models',
+    'spec.provider': 'agent.provider',
+    'spec.agentId': 'agent.agentId',
+};
+
+// Errors in the flat form name the flat fields: `spec.version` is `version`, and so on.
 function withFlatNames(error) {
-    const rename = (message) => String(message).replaceAll("'metadata.name'", "'id'");
+    const rename = (message) => String(message).replace(/\b(?:spec|metadata)\.[A-Za-z]+\b/g,
+        (field) => FLAT_NAMES[field] || (field.startsWith('spec.') ? field.slice('spec.'.length) : field));
     return new ValidationError(rename(error.message),
         error.errors?.map((entry) => ({ ...entry, message: rename(entry.message) })));
 }
@@ -277,9 +303,13 @@ function prepareAgentArtifact(apiMetadata, uploads, existing) {
     if (!spec) {
         throw new ValidationError("Field 'kind' must be 'Agent'.");
     }
+    // A card URL that is only the default one is not stored, so it follows the production address. It is
+    // dropped before the checks: a long production address can make it longer than a given one may be.
+    const given = Array.isArray(spec.interfaces)
+        ? { ...spec, interfaces: withoutDefaultCardUrls(spec.interfaces, existing?.interfaces) } : spec;
     let result;
     try {
-        result = validateAgentArtifact(apiMetadata.agentDocumentMetadata, spec, uploads, {
+        result = validateAgentArtifact(apiMetadata.agentDocumentMetadata, given, uploads, {
             maxDefinitionBytes: config.uploads?.maxAgentDefinitionBytes || DEFAULT_MAX_AGENT_DEFINITION_BYTES,
             maxMarkdownBytes: maxMarkdownBytes(),
             existing: existing || undefined,
@@ -289,10 +319,6 @@ function prepareAgentArtifact(apiMetadata, uploads, existing) {
     }
     const doc = result.spec;
     const card = result.card;
-    // On create, `labels: []` gets the default view; on update it removes every label, as for APIs.
-    if (!existing && Array.isArray(apiMetadata.labels) && !apiMetadata.labels.length) {
-        apiMetadata.labels = undefined;
-    }
     if (!existing && typeof apiMetadata.referenceId === 'string' && !apiMetadata.referenceId.trim()) {
         apiMetadata.referenceId = undefined;
     }

@@ -51,10 +51,13 @@ async function resolveApiId(orgId, apiHandle, req) {
         : apiDao.getIdExcludingType(orgId, apiHandle, constants.DEDICATED_FAMILY_TYPES);
 }
 
+// What a missing artifact is called: "Agent" on the /agents key routes, as on the rest of /agents.
+const notFoundMessage = (req) => `${req?.__forceApiType === constants.API_TYPE.AGENT ? 'Agent' : 'API'} not found`;
+
 async function resolveApiIdOrRespond(orgId, apiHandle, res, req) {
     const apiId = await resolveApiId(orgId, apiHandle, req);
     if (!apiId) {
-        util.sendError(res, 404, 'Not Found', { errors: [{ message: 'API not found' }] });
+        util.sendError(res, 404, 'Not Found', { errors: [{ message: notFoundMessage(req) }] });
         return null;
     }
     return apiId;
@@ -177,7 +180,7 @@ async function listApiKeys(req, res) {
         const apiId = await resolveApiId(orgId, apiHandle, req);
         if (!apiId) {
             return res.status(404).json({
-                status: 'error', code: 'RESOURCE_NOT_FOUND', message: 'Not Found', errors: [{ field: 'apiId', message: 'API not found' }],
+                status: 'error', code: 'RESOURCE_NOT_FOUND', message: 'Not Found', errors: [{ field: 'apiId', message: notFoundMessage(req) }],
             });
         }
         const appId = await resolveAppId(orgId, util.resolveActor(req), appIdResult.value);

@@ -52,7 +52,7 @@ const loadApiKeysOverview = async (req, res, next) => {
                 expiresAt: k.expires_at,
                 apiName: k.api_metadata?.name || '',
                 apiVersion: k.api_metadata?.version || '',
-                // apiHandle is the path segment the per-API / per-MCP endpoints expect.
+                // apiHandle is the path segment the per-API / per-MCP / per-agent endpoints expect.
                 apiHandle: k.api_metadata?.handle || k.api_uuid,
                 apiType: k.api_metadata?.type || '',
                 appId: k.api_key_app_mapping?.application?.handle || '',

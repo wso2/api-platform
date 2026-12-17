@@ -109,7 +109,8 @@
         "controls"
       ],
       "examples": [
-        "Is this a duplicate of anything we paid last quarter?"
+        "Is this a duplicate of anything we paid last quarter?",
+        "Does anything look wrong with this invoice?"
       ]
     }
   ]

@@ -17,9 +17,10 @@
  */
 'use strict';
 
+const { isDeepStrictEqual } = require('util');
 const constants = require('../utils/constants');
 const yaml = require('../utils/yaml');
-const { safeHref } = require('../utils/safeHref');
+const { cardLocation } = require('../utils/agentCardUrl');
 const { renderPublisherMarkdown } = require('../utils/publisherContent');
 
 const { A2A, REST } = constants.AGENT_INTERFACE_TYPES;
@@ -113,9 +114,21 @@ function asyncApiSummary(doc) {
     const channels = [];
     const rawChannels = isPlainObject(doc.channels) ? doc.channels : {};
     if (v3) {
-        // Each operation is resolved once and indexed both by its literal channel $ref and by the
-        // channel it resolves to, so a long $ref chain still matches through the literal ref.
+        // An operation that names a root channel (`#/channels/<id>`) belongs to that channel only, even
+        // when other root channels point at the same component, and even through a long $ref chain.
+        // An operation that names a component channel belongs to every root channel resolving to it.
         const operationsByChannel = new Map();
+        const rootKey = (ref) => {
+            const match = /^#\/channels\/([^/]+)$/.exec(ref);
+            if (!match) return null;
+            let id = match[1];
+            try {
+                id = decodeURIComponent(id);
+            } catch {
+                // Not percent-encoded: used as written.
+            }
+            return `root:${id.replace(/~1/g, '/').replace(/~0/g, '~')}`;
+        };
         const index = (key, entry) => {
             if (!operationsByChannel.has(key)) operationsByChannel.set(key, []);
             operationsByChannel.get(key).push(entry);
@@ -123,13 +136,17 @@ function asyncApiSummary(doc) {
         Object.entries(isPlainObject(doc.operations) ? doc.operations : {}).forEach(([opId, op], order) => {
             if (!isPlainObject(op)) return;
             const entry = [opId, op, order];
-            if (typeof op.channel?.$ref === 'string') index(op.channel.$ref, entry);
+            const root = typeof op.channel?.$ref === 'string' ? rootKey(op.channel.$ref) : null;
+            if (root) {
+                index(root, entry);
+                return;
+            }
             const target = resolveRef(doc, op.channel);
             if (isPlainObject(target)) index(target, entry);
         });
         const operationsFor = (key, channel) => {
             const found = new Set([
-                ...(operationsByChannel.get(`#/channels/${key}`) || []),
+                ...(operationsByChannel.get(`root:${key}`) || []),
                 ...(operationsByChannel.get(channel) || []),
             ]);
             return [...found].sort((a, b) => a[2] - b[2]);
@@ -462,6 +479,17 @@ function withPublicUrls(card, productionUrl, sandboxUrl) {
     return copy;
 }
 
+// A card the portal changed for display keeps no signatures: they cover the publisher's original
+// only, so an unsigned card is shown rather than a falsely signed one (as the gateway does).
+// An unchanged card keeps them.
+function withHonestSignatures(original, shown) {
+    if (!isPlainObject(shown) || !('signatures' in shown) || isDeepStrictEqual(original, shown)) {
+        return shown;
+    }
+    const { signatures: _dropped, ...unsigned } = shown;
+    return unsigned;
+}
+
 // Auth comes only from the agent's own definition; the portal's subscription token is
 // shown once you subscribe, as for MCP servers.
 function exampleRequest(entry, transports, productionUrl, protocolVersion, resources, auth) {
@@ -494,9 +522,6 @@ function exampleRequest(entry, transports, productionUrl, protocolVersion, resou
     return `curl -X ${first.method} ${shellQuoted(joinUrl(productionUrl, first.path))} \\\n  -H "Content-Type: application/json"${header}${body}`;
 }
 
-function cardLocation(entry) {
-    return safeHref(entry.cardUrl) || null;
-}
 
 // badgeClass: the portal's dp-badge colours; REST and Events as for REST and async APIs.
 const KINDS = {
@@ -591,11 +616,17 @@ function callableTab(entry, base, definition) {
     if (card) {
         auth = buildAuth(card.securitySchemes, card.securityRequirements || card.security, 'card');
     } else if (openApi) {
-        auth = buildAuth(openApi.components?.securitySchemes || openApi.securityDefinitions, openApi.security, 'openapi');
+        // A scheme may be a local $ref to another; it keeps its own name, which the requirements use.
+        const schemes = openApi.components?.securitySchemes || openApi.securityDefinitions;
+        const resolved = isPlainObject(schemes)
+            ? Object.fromEntries(Object.entries(schemes).map(([name, scheme]) => [name, resolveRef(openApi, scheme)]))
+            : schemes;
+        auth = buildAuth(resolved, openApi.security, 'openapi');
     }
     let rawDefinition = null;
     if (card) {
-        rawDefinition = { title: 'Agent Card', text: JSON.stringify(withPublicUrls(card, productionUrl, sandboxUrl), null, 2) };
+        const shown = withHonestSignatures(parsed.parsed, withPublicUrls(card, productionUrl, sandboxUrl));
+        rawDefinition = { title: 'Agent Card', text: JSON.stringify(shown, null, 2) };
     } else if (openApi) {
         rawDefinition = { title: 'OpenAPI definition', text: parsed.text };
     }
@@ -678,6 +709,7 @@ function buildAgentViewModel(metadata, definitions = {}) {
             label: SELF_HOSTED,
             isLocal: true,
             localHtml: local?.type === AGENT_LOCAL_DEFINITION ? renderLocal(local.content) : '',
+            localText: local?.type === AGENT_LOCAL_DEFINITION ? textOf(local.content) : '',
         });
     }
     tabs.forEach((tab, i) => { tab.isFirst = i === 0; });
@@ -708,6 +740,7 @@ function buildAgentViewModel(metadata, definitions = {}) {
 
 module.exports = {
     buildAgentViewModel,
+    cardLocation,
     asyncApiSummary,
     kindBadges,
     parseDefinition,

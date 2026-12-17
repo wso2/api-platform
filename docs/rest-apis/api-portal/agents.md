@@ -1,5 +1,37 @@
 <h1 id="wso2-api-portal-and-mcp-hub-agents">Agents</h1>
 
+## The flat JSON form
+
+The `metadata` JSON string of `POST /agents` and `PUT /agents/{agentId}` is the flat form, as for
+`/mcp-servers`. It maps onto the `kind: Agent` document like this:
+
+|Flat field|Document field|
+|---|---|
+|`id`|`metadata.name`|
+|`name`|`spec.displayName`|
+|`version`, `description`, `status`, `agentVisibility`, `labels`, `tags`|the `spec` field of the same name|
+|`referenceId` (or `refId`)|`spec.referenceId`|
+|`owners`|`spec.businessInformation`|
+|`subscriptionPlans` (`{ "id" }` objects, as for MCP servers)|`spec.subscriptionPlans`|
+|`agent.types`, `agent.interfaces`, `agent.skills`, `agent.models`, `agent.provider`, `agent.agentId`|the `spec` field of the same name|
+|`agent.annotations`|`metadata.annotations`|
+
+As for MCP servers:
+
+- Unknown top-level fields and read-only response fields (`type`, `title`, `remotes`, `apiImageMetadata`,
+  `endPoints`, audit fields, `dataSource`) are ignored, and `refId` is read as `referenceId`, so a
+  `GET /agents/{agentId}` response can be sent back as is. A `type` other than `Agent` is rejected.
+- `id` is optional. On create the handle is made from `name` and `version`; on update it is the agent's.
+- `docsToRemove` and `removeThumbnail` may be sent in the JSON.
+- Without `subscriptionPlans`, an update keeps the agent's plans.
+
+For agents, `docsToRemove` and `removeThumbnail` may also be sent as their own form fields.
+
+An unknown field under `agent` is rejected, and so is `kind`: the `kind: Agent` document is uploaded as a
+file or in a ZIP, not sent as a JSON string. A name, version, description or provider that the Agent Card
+filled and that is sent back unchanged stays filled from the card; when the update also sends a new Agent
+Card, a name, version or description sent with it is kept. Both forms are checked by the same rules. Errors in the flat form name the fields as they were sent (`id`, `name`, `owners`, `agent.types`).
+
 ## Create an agent
 
 <a id="opIdcreateAgent"></a>
@@ -15,7 +47,7 @@ curl -X POST https://localhost:9543/api-portal/api/v0.9/agents \
   -H 'Content-Type: multipart/form-data' \
   -H 'Accept: application/json' \
   -F 'artifact=string' \
-  -F 'metadata=string' \
+  -F 'metadata={"id":"invoice-agent","name":"Invoice agent","version":"1.0.0","description":"Sorts invoices.","agentVisibility":"VISIBLE","status":"PUBLISHED","tags":["finance"], "labels":["default"],"subscriptionPlans":[{"id":"Gold"}],"agent":{"types":["API"], "interfaces":[{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.com/invoice"}}]}}' \
   -F 'a2aDefinition=string' \
   -F 'restDefinition=string' \
   -F 'eventDefinition=string' \
@@ -479,7 +511,7 @@ curl -X PUT https://localhost:9543/api-portal/api/v0.9/agents/{agentId} \
   -H 'Content-Type: multipart/form-data' \
   -H 'Accept: application/json' \
   -F 'artifact=string' \
-  -F 'metadata=string' \
+  -F 'metadata={"id":"invoice-agent","name":"Invoice agent","version":"1.0.0","description":"Sorts invoices.","agentVisibility":"VISIBLE","status":"PUBLISHED","tags":["finance"], "labels":["default"],"subscriptionPlans":[{"id":"Gold"}],"agent":{"types":["API"], "interfaces":[{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.com/invoice"}}]}}' \
   -F 'a2aDefinition=string' \
   -F 'restDefinition=string' \
   -F 'eventDefinition=string' \
@@ -653,7 +685,7 @@ curl -X DELETE https://localhost:9543/api-portal/api/v0.9/agents/{agentId} \
 
 ```
 
-Deletes an agent that has no subscriptions or active API keys.
+Deletes agent metadata when the agent has no active subscriptions.
 
 ### Authentication
 
@@ -741,27 +773,3 @@ Required scopes (the token must carry at least one of): `dp:agent:delete`, `dp:a
 |Property|Value|
 |---|---|
 |status|error|
-
-## The flat JSON form
-
-The `metadata` JSON string of `POST /agents` and `PUT /agents/{agentId}` is the flat form, as for `/mcp-servers`. It maps onto the `kind: Agent` document like this:
-
-|Flat field|Document field|
-|---|---|
-|`id`|`metadata.name`|
-|`name`|`spec.displayName`|
-|`version`, `description`, `status`, `agentVisibility`, `labels`, `tags`|the `spec` field of the same name|
-|`referenceId` (or `refId`)|`spec.referenceId`|
-|`owners`|`spec.businessInformation`|
-|`subscriptionPlans` (plan IDs, or `{ "id" }` objects)|`spec.subscriptionPlans`|
-|`agent.types`, `agent.interfaces`, `agent.skills`, `agent.models`, `agent.provider`, `agent.agentId`|the `spec` field of the same name|
-|`agent.annotations`|`metadata.annotations`|
-
-As for MCP servers:
-
-- Unknown top-level fields and read-only response fields (`type`, `title`, `remotes`, `apiImageMetadata`, `endPoints`, audit fields, `dataSource`) are ignored, and `refId` is read as `referenceId`, so a `GET /agents/{agentId}` response can be sent back as is. A `type` other than `Agent` is rejected.
-- `id` is optional. On create the handle is made from `name` and `version`; on update it is the agent's.
-- `docsToRemove` and `removeThumbnail` may be sent in the JSON as well as in their own fields.
-- Without `subscriptionPlans`, an update keeps the agent's plans.
-
-An unknown field under `agent` is rejected, and so is `kind`: the `kind: Agent` document is uploaded as a file or in a ZIP, not sent as a JSON string. A name, version, description or provider that the Agent Card filled and that is sent back unchanged stays filled from the card. Both forms are checked by the same rules, and errors name the document field (`spec.*`), except the handle, named `id`.

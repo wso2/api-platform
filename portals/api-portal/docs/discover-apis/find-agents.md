@@ -26,6 +26,10 @@ The page also lists the agent's skills and its subscription plans, each with a *
 **Authentication** shows only what the agent's own definitions declare. Once you subscribe, the page shows your
 subscription token and the header to send it in, as for MCP servers.
 
+As for MCP servers, API keys for an agent are managed through the REST API
+(`/agents/{agentId}/api-keys`, see [Agent Keys](../../../../docs/rest-apis/api-portal/agent-keys.md)), not on the
+agent page. Keys you create are listed under **Keys** → **API Keys**, where you can regenerate or revoke them.
+
 A publisher can upload a landing page for the agent; it then replaces the How to use, Skills and Authentication
 sections.
 

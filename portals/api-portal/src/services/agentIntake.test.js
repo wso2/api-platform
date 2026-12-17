@@ -70,6 +70,15 @@ function prepare(extra = {}, card = CARD, existing = null) {
     return apiMetadata;
 }
 
+test('a default card URL sent back is dropped before its length is checked; a given one is still checked', () => {
+    const productionUrl = `${URL}/${'p'.repeat(255 - URL.length - 1)}`;
+    const withCard = (cardUrl) => ({ agentSpec: { types: ['API'], interfaces: [{ type: 'A2A', cardUrl, endpoints: { productionUrl } }] } });
+    const card = { ...CARD, supportedInterfaces: [{ ...CARD.supportedInterfaces[0], url: productionUrl }] };
+    const meta = prepare(withCard(`${productionUrl}/.well-known/agent-card.json`), card);
+    assert.equal(meta.agent.interfaces[0].cardUrl, undefined);
+    assert.throws(() => prepare(withCard(`${productionUrl}/card.json`), card), /cardUrl.*too long/);
+});
+
 test('the card fills the listing and its skills are kept on the agent for the listing', () => {
     const meta = prepare();
     assert.equal(meta.name, 'Invoice agent');
@@ -92,9 +101,9 @@ test('on update, empty labels and reference id clear them', () => {
     assert.equal(meta.referenceId, '');
 });
 
-test('on create, empty labels and reference id count as absent', () => {
+test('on create, empty labels stay empty, as for APIs; an empty reference id counts as absent', () => {
     const meta = prepare({ labels: [], referenceId: '  ' });
-    assert.equal(meta.labels, undefined);
+    assert.deepEqual(meta.labels, []);
     assert.equal(meta.referenceId, undefined);
     const kept = prepare({ labels: ['partners'], referenceId: 'ref-1' });
     assert.deepEqual(kept.labels, ['partners']);
@@ -223,6 +232,27 @@ test('flat JSON errors name the handle id', () => {
         { message: "Field 'id' is invalid." });
 });
 
+test('flat JSON errors name the fields as the caller sent them, not the document fields', () => {
+    const { mapAgentJsonMetadata } = require('./agentIntake');
+    const local = { localDefinition: { fileName: 'run-locally.md', buffer: Buffer.from('# Run') } };
+    const messagesOf = (flat) => {
+        try {
+            prepareAgentArtifact(mapAgentJsonMetadata(flat, mapDocument), local, null);
+        } catch (error) {
+            return [error.message, ...(error.errors || []).map((entry) => entry.message)].join(' | ');
+        }
+        assert.fail('expected a validation error');
+    };
+    const long = messagesOf({ id: 'invoice-agent', name: 'n'.repeat(256), version: '1'.repeat(31), agent: { types: ['LOCAL'] } });
+    assert.ok(long.includes("Field 'name' is too long."), long);
+    assert.ok(long.includes("Field 'version' is too long."), long);
+    assert.ok(!long.includes('spec.'), long);
+
+    const types = messagesOf({ id: 'invoice-agent', name: 'x', version: '1', agent: { types: ['API'] } });
+    assert.ok(types.includes("'agent.types'") && types.includes('agent.interfaces'), types);
+    assert.ok(!types.includes('spec.'), types);
+});
+
 test('a GET response sent back keeps the values the card filled linked to the card', () => {
     const { mapAgentJsonMetadata, publicAgentView } = require('./agentIntake');
     const card = { ...CARD, provider: { organization: 'Example', url: 'https://example.com' } };
@@ -269,6 +299,11 @@ test('values from the card are kept when the agent drops its A2A interface or pl
     const withCard = { ...restOnly, agent: { ...restOnly.agent, interfaces: [{ type: 'A2A', endpoints: { productionUrl: 'https://agents.example.com/a' } }] } };
     const linked = flatToAgentDocument(withCard, { id: 'a', stored });
     assert.equal(linked.spec.displayName, undefined);
+
+    // With a new card, the name and version sent are kept; one left out comes from that card.
+    const newCard = flatToAgentDocument({ ...withCard, version: undefined }, { id: 'a', stored, newCard: true });
+    assert.equal(newCard.spec.displayName, 'Card name');
+    assert.equal(newCard.spec.version, undefined);
 
     const mapped = mapAgentJsonMetadata(restOnly, mapDocument, { id: 'a', stored });
     assert.equal(mapped.subscriptionPlans, undefined);

@@ -20,9 +20,9 @@
 // Global "API Keys" page. The list is rendered server-side; this script handles inline
 // per-key management using the SAME modals as the per-API API Keys page
 // (regenerateApiKeyModal, showApiKeySecretModal, ak-revoke-modal, ak-app-modal). It reads
-// each row's data-* attributes and calls the per-API or per-MCP-server key endpoints,
-// then reloads on success. MCP-server keys are routed to /mcp-servers/{handle}/api-keys/...
-// — the /apis/{apiId} path only resolves non-MCP APIs.
+// each row's data-* attributes and calls the per-API, per-MCP-server or per-agent key endpoints,
+// then reloads on success. MCP-server and agent keys are routed to /mcp-servers/{handle}/api-keys/...
+// and /agents/{handle}/api-keys/... — the /apis/{apiId} path resolves neither.
 (function () {
     var root = document.getElementById('api-keys-overview-root');
     if (!root) return;
@@ -42,8 +42,12 @@
     async function alertMsg(message, type) {
         if (typeof showAlert === 'function') { try { await showAlert(message, type); } catch (e) { /* noop */ } }
     }
-    function isMcp(key) {
-        return String((key && key.apiType) || '').toUpperCase() === 'MCP';
+    // Each family's keys live under its own REST resource; /apis matches neither MCP servers nor agents.
+    function keysBase(key) {
+        var type = String((key && key.apiType) || '').toUpperCase();
+        if (type === 'MCP') return '/mcp-servers/';
+        if (type === 'AGENT') return '/agents/';
+        return '/apis/';
     }
     function expiresToIso(val) {
         if (!val || !String(val).trim()) return null;
@@ -70,10 +74,10 @@
         return true;
     }
 
-    // MCP servers expose an identical but separately-rooted key API
-    // (/mcp-servers/{handle}/api-keys/...). Pick the base from the key's apiType.
+    // MCP servers and agents expose an identical but separately-rooted key API
+    // (/mcp-servers/{handle}/api-keys/..., /agents/{handle}/api-keys/...). Pick the base from the key's apiType.
     function keyEndpoint(suffix) {
-        var base = isMcp(_manageKey) ? '/mcp-servers/' : '/apis/';
+        var base = keysBase(_manageKey);
         return apiPortalApi.root(base + encodeURIComponent(_manageKey.apiId) + '/api-keys/' + suffix);
     }
 

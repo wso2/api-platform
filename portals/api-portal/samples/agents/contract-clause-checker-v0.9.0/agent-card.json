@@ -35,7 +35,7 @@
       "name": "Flag risky clauses",
       "description": "Lists clauses that differ from the standard playbook and explains the risk.",
       "tags": ["legal", "review"],
-      "examples": ["Check this NDA against our standard playbook."],
+      "examples": ["Check this NDA against our standard playbook.", "Which clauses in this supplier agreement differ from our standard terms?"],
       "inputModes": ["application/pdf", "text/plain"]
     }
   ]

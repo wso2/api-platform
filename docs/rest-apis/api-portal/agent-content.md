@@ -20,7 +20,7 @@ curl -X POST https://localhost:9543/api-portal/api/v0.9/agents/{agentId}/assets 
 
 ```
 
-Adds new content (documents, landing page, images) to an agent; existing content is never changed or removed, and any clash rejects the whole request with `409`. Mirrors `POST /api-portal/api/v0.9/mcp-servers/{mcpServerId}/assets`.
+Adds new content (documents, landing page, images) to an agent; existing content is never changed or removed, and any clash rejects the whole request with `409`. The agent page shows `web/api-content.md` as its landing page; `web/api-content.hbs` is stored but not shown. Mirrors `POST /api-portal/api/v0.9/mcp-servers/{mcpServerId}/assets`.
 
 ### Authentication
 
@@ -168,7 +168,7 @@ curl -X PUT https://localhost:9543/api-portal/api/v0.9/agents/{agentId}/assets \
 
 ```
 
-Replaces all of an agent's content (documents, landing page, images) with the ZIP's. The definition files are never changed. Returns `201` when the agent had no content and the upload adds some, and `200` otherwise. Mirrors the MCP server operation.
+Replaces all of an agent's content (documents, landing page, images) with the upload; anything not in it is removed, and an empty ZIP with no `docMetadata` links removes all content. The definition files are never changed. Returns `201` when the agent had no content and the upload adds some, and `200` otherwise. Mirrors the MCP server operation.
 
 ### Authentication
 

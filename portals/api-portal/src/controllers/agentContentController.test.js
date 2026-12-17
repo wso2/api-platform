@@ -40,15 +40,29 @@ let rendered;      // the model handed to the template
 let audits;        // logUserAction calls
 
 stub(local('../config/logger.js'), { warn: () => {}, error: () => {}, info: () => {}, debug: () => {} });
-stub(local('../config/configLoader.js'), { config: {} });
+let aiOff;         // views whose AI access is off
+let multiOrg;      // whether the portal serves several organizations
+const portalConfig = { server: { baseUrl: 'https://portal.example.com' } };
+stub(local('../config/configLoader.js'), { config: portalConfig });
 stub(local('../utils/util.js'), {
     renderTemplateFromAPI: async (content) => { rendered = content; return '<html></html>'; },
+    renderMarkdownTemplateFromAPI: async (content) => { rendered = content; return '# md'; },
+    isAiDisabledForPortal: async (_org, viewName) => aiOff.has(viewName),
+    docNameParam: (request) => request.params.docName,
     resolveActor: () => 'alice',
     pageErrorStatus: () => 500,
 });
+stub(local('../dao/viewDao.js'), { list: async () => [{ handle: 'partners' }, { handle: 'default' }] });
+stub(local('../utils/orgContext.js'), {
+    getFallbackViewHandle: async () => 'default',
+    isMultiOrganizationEnabled: () => multiOrg,
+    getHandle: () => 'acme',
+});
 stub(local('../middlewares/auditLogger.js'), { logUserAction: (action, _req, data) => audits.push({ action, ...data }) });
-stub(local('../dao/organizationDao.js'), { get: async () => ({ uuid: 'org-1' }) });
-stub(local('../dao/apiDao.js'), { getIdInView: async (_org, handle) => (handle === 'known' ? 'api-1' : null) });
+stub(local('../dao/organizationDao.js'), { get: async (handle) => ({ uuid: 'org-1', handle, display_name: 'Acme' }) });
+stub(local('../dao/apiDao.js'), {
+    getIdInView: async (_org, handle) => (handle === 'known' ? 'api-1' : listed.some((a) => a.id === handle) ? `id-${handle}` : null),
+});
 stub(local('../dao/apiFileDao.js'), {
     listAgentDefinitions: async () => definitions,
     listDocs: async () => [],
@@ -59,6 +73,7 @@ stub(local('../services/billing/planPresentation.js'), { decoratePlans: async ()
 stub(local('../services/apiMetadataService.js'), {
     getMetadataFromDB: async () => metadata,
     getMetadataListFromDB: async () => listed,
+    getAPIDocTypes: async () => [],
 });
 stub(local('./apiContentController.js'), {
     replaceEndpointParams: (doc, prod) => ({ ...doc, servers: prod ? [{ url: prod }] : [] }),
@@ -71,12 +86,16 @@ const req = (params, query = {}) => ({
     params: { orgName: 'acme', viewName: 'default', apiHandle: 'known', ...params },
     query,
     isAuthenticated: () => false,
+    protocol: 'http',
+    hostname: 'localhost',
+    get: () => 'localhost:3000',
 });
 const res = () => {
     const out = { headers: {}, statusCode: 200, body: undefined };
     out.setHeader = (name, value) => { out.headers[name] = value; };
     out.status = (code) => { out.statusCode = code; return out; };
     out.send = (body) => { out.body = body; return out; };
+    out.json = (body) => { out.body = body; return out; };
     out.redirect = (url) => { out.redirectedTo = url; };
     return out;
 };
@@ -99,6 +118,9 @@ test.beforeEach(() => {
     definitions = [];
     rendered = null;
     audits = [];
+    aiOff = new Set();
+    multiOrg = false;
+    portalConfig.server.baseUrl = 'https://portal.example.com';
 });
 
 test('an OpenAPI download shows the public address, also for JSON a YAML parser refuses', async () => {
@@ -179,4 +201,127 @@ test('a repeated search parameter is ignored rather than failing the page', asyn
     const { error } = await run(controller.loadAgents, req({}, { query: ['x', 'y'] }));
     assert.equal(error, undefined);
     assert.deepEqual(rendered.apiMetadata.map((a) => a.id), ['a']);
+});
+
+const { ROUTE } = require('../utils/constants');
+const a2aAgent = (id, extra = {}) => listedAgent(id, {
+    types: ['API'], interfaces: [{ type: 'A2A', endpoints: { productionUrl: 'https://gw.example.com/sales/' } }],
+}, { version: 'v1', ...extra });
+const ardOf = async (handler = controller.loadOrgArdManifest) => {
+    const { response } = await run(handler, req({}));
+    return { response, manifest: typeof response.body === 'string' ? JSON.parse(response.body) : response.body };
+};
+const urn = (name) => `urn:air:portal.example.com:acme/${name}:agent`;
+
+test('agent Markdown views follow the API rules: AI access on, and not hidden', async () => {
+    let { response } = await run(controller.loadAgentMd, req({}));
+    assert.equal(response.statusCode, 200);
+    assert.equal(response.headers['Content-Type'], 'text/markdown; charset=utf-8');
+    assert.equal(response.headers['X-Content-Type-Options'], 'nosniff');
+
+    metadata = { ...restAgent(), agentVisibility: 'HIDDEN' };
+    ({ response } = await run(controller.loadAgentMd, req({})));
+    assert.equal(response.statusCode, 404);
+
+    metadata = restAgent();
+    aiOff = new Set(['default']);
+    ({ response } = await run(controller.loadAgentMd, req({})));
+    assert.equal(response.statusCode, 404);
+    ({ response } = await run(controller.loadAgentsMd, req({})));
+    assert.equal(response.statusCode, 404);
+});
+
+test('the Markdown view shows the public address, also for JSON a YAML parser refuses', async () => {
+    definitions = [{ type: 'API_DEFINITION', file_content: Buffer.from('{"openapi":"3.0.0","info":{"title":"t","version":"1"},'
+        + '"servers":[{"url":"http://10.0.0.7:8080/internal"}],"paths":{},"x-note":1,"x-note":2}') }];
+    await run(controller.loadAgentMd, req({}));
+    const { text } = rendered.agentView.tabs.find((tab) => tab.isRest).rawDefinition;
+    assert.ok(!text.includes('10.0.0.7'), 'the backend address must not be served');
+    assert.deepEqual(JSON.parse(text).servers, [{ url: PROD }]);
+});
+
+test('the agents Markdown index leaves out agents hidden from AI', async () => {
+    listed = [listedAgent('shown', { interfaces: [] }), listedAgent('secret', { interfaces: [] }, { agentVisibility: 'HIDDEN' })];
+    await run(controller.loadAgentsMd, req({}));
+    assert.deepEqual(rendered.agents.map((agent) => agent.id), ['shown']);
+});
+
+test('ARD: an A2A agent points at its card; others at their Markdown view', async () => {
+    listed = [
+        a2aAgent('sales'),
+        listedAgent('weather', { types: ['API'], interfaces: [{ type: 'REST', endpoints: { productionUrl: PROD } }] }, { version: 'v2' }),
+        listedAgent('local', { types: ['LOCAL'], interfaces: [] }, { version: 'v1' }),
+    ];
+    const { response, manifest } = await ardOf();
+    assert.equal(response.headers['Content-Type'], 'application/ai-catalog+json; charset=utf-8');
+    assert.equal(manifest.specVersion, '1.0');
+    assert.deepEqual(manifest.host, { displayName: 'Acme' });
+    const byId = Object.fromEntries(manifest.entries.map((entry) => [entry.identifier, entry]));
+    assert.deepEqual(Object.keys(byId), [urn('sales'), urn('weather'), urn('local')]);
+    assert.equal(byId[urn('sales')].type, 'application/a2a-agent-card+json');
+    assert.equal(byId[urn('sales')].url, 'https://gw.example.com/sales/.well-known/agent-card.json');
+    assert.equal(byId[urn('weather')].type, 'text/markdown');
+    assert.equal(byId[urn('weather')].url, `https://portal.example.com${ROUTE.BASE_PATH}/acme/views/default/agent/weather.md`);
+    assert.equal(byId[urn('local')].type, 'text/markdown');
+});
+
+test('ARD: the publisher\'s card URL wins, and the entry carries the card\'s own version', async () => {
+    listed = [listedAgent('sales', { interfaces: [{ type: 'A2A', cardUrl: 'https://cards.example.com/sales.json',
+        endpoints: { productionUrl: 'https://gw.example.com/sales' } }] }, { version: 'v1' })];
+    definitions = [{ type: 'AGENT_CARD', file_content: Buffer.from(JSON.stringify({ name: 'Sales', version: '1.2.0',
+        skills: [{ id: 'quote', examples: ['Quote 10 laptops', 'Quote 10 laptops', 'Price a renewal'] }] })) }];
+    const [entry] = (await ardOf()).manifest.entries;
+    assert.equal(entry.url, 'https://cards.example.com/sales.json');
+    assert.equal(entry.version, '1.2.0');
+    assert.deepEqual(entry.capabilities, ['quote']);
+    assert.deepEqual(entry.representativeQueries, ['Quote 10 laptops', 'Price a renewal']);
+});
+
+test('ARD: one example query is not enough to list', async () => {
+    listed = [a2aAgent('sales')];
+    definitions = [{ type: 'AGENT_CARD', file_content: Buffer.from(JSON.stringify({ skills: [{ id: 'q', examples: ['only one'] }] })) }];
+    const [entry] = (await ardOf()).manifest.entries;
+    assert.equal(entry.representativeQueries, undefined);
+    assert.deepEqual(entry.capabilities, ['q']);
+});
+
+test('ARD: hidden agents and views with AI access off are left out; an agent is listed once', async () => {
+    listed = [a2aAgent('sales'), a2aAgent('secret', { agentVisibility: 'HIDDEN' })];
+    let { manifest } = await ardOf();
+    assert.deepEqual(manifest.entries.map((entry) => entry.identifier), [urn('sales')]);
+    aiOff = new Set(['default', 'partners']);
+    ({ manifest } = await ardOf());
+    assert.deepEqual(manifest.entries, []);
+});
+
+test('ARD: two agents with one name and version are told apart by handle', async () => {
+    listed = [a2aAgent('sales-a', { name: 'Sales' }), a2aAgent('sales-b', { name: 'Sales' })];
+    const { manifest } = await ardOf();
+    assert.deepEqual(manifest.entries.map((entry) => entry.identifier), [urn('sales'), urn('sales-b')]);
+});
+
+test('ARD: an agent whose handle is already another one\'s name gets a free identifier', async () => {
+    listed = [a2aAgent('q', { name: 'Bar' }), a2aAgent('x', { name: 'Foo!' }), a2aAgent('bar', { name: 'Foo?' })];
+    const ids = (await ardOf()).manifest.entries.map((entry) => entry.identifier);
+    assert.equal(ids.length, 3);
+    assert.equal(new Set(ids).size, 3);
+    assert.equal(ids[2], urn('bar-2'));
+});
+
+test('ARD: a loopback base_url gives way to the request host', async () => {
+    portalConfig.server.baseUrl = 'https://localhost:9543';
+    listed = [a2aAgent('sales')];
+    const [entry] = (await ardOf()).manifest.entries;
+    assert.equal(entry.identifier, 'urn:air:localhost:acme/sales:agent');
+    assert.equal(entry.url, 'https://gw.example.com/sales/.well-known/agent-card.json');
+});
+
+test('ARD: the root manifest exists only when the portal serves one organization', async () => {
+    listed = [a2aAgent('sales')];
+    let { response, manifest } = await ardOf(controller.loadRootArdManifest);
+    assert.equal(response.statusCode, 200);
+    assert.equal(manifest.entries.length, 1);
+    multiOrg = true;
+    ({ response } = await ardOf(controller.loadRootArdManifest));
+    assert.equal(response.statusCode, 404);
 });

@@ -24,9 +24,13 @@ spec:
       tags: [docs]
       examples:
         - repo-docs-writer run --only readme
+        - Write a README for this repository
     - id: architecture-overview
       name: Architecture overview
       description: Writes docs/architecture.md describing the main modules and how requests flow between them.
+      examples:
+        - Explain how requests flow through this codebase
+        - repo-docs-writer run --only architecture
     - id: docs-drift-check
       name: Docs drift check
       description: Fails a CI job when public functions changed but their docs did not.
