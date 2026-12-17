@@ -19,16 +19,14 @@
 'use strict';
 
 /*
- * When Portal Access Keys are available: [api_portal.portal_access_keys] enabled and the
- * database has their tables. Each case runs against its own throwaway SQLite database in a
- * child process (the config loader reads its files at module load):
+ * When Portal Access Keys are on: [api_portal.portal_access_keys] enabled, and not design mode.
+ * Each case runs against its own throwaway SQLite database in a child process (the config
+ * loader reads its files at module load):
  *
- *   - tables missing (an upgraded database): the portal works as before the feature, warns
- *     once at startup, and still deletes organizations;
- *   - switched off: no lookup and no log; keys already made stop working, are kept, are
- *     still removed with their organization, and work again once switched back on;
- *   - a database failure while looking: fails closed and is asked again, not kept as "off";
- *   - design mode (no database): off, with no lookup.
+ *   - switched off: keys already made stop working, are kept, are still removed with their
+ *     organization, and work again once switched back on;
+ *   - design mode (no database): off;
+ *   - a database failure: fails closed with 500, without details.
  */
 
 const test = require('node:test');
@@ -83,7 +81,7 @@ role_to_scope_mapping = ${JSON.stringify(MAPPING)}
 enabled = ${enabled}
 ${designMode ? DESIGN_MODE : ''}`;
 
-// Shared by every case: helpers, and spies on the logger and on the tables lookup.
+// Shared by every case: helpers, and a spy on the logger.
 const PRELUDE = `
 const logger = require(${MOD('config/logger.js')});
 const warnings = [];
@@ -91,17 +89,6 @@ const realWarn = logger.warn.bind(logger);
 logger.warn = (msg, meta) => { warnings.push(String(msg)); return realWarn(msg, meta); };
 
 const db = require(${MOD('db/driver.js')});
-let lookups = 0;
-let failNextLookup = false;
-const realQuery = db.query;
-db.query = (sql, params) => {
-    if (/WHERE 1 = 0/.test(sql)) {
-        lookups++;
-        if (failNextLookup) { failNextLookup = false; return Promise.reject(new Error('connection refused')); }
-    }
-    return realQuery(sql, params);
-};
-
 const pak = require(${MOD('utils/portalAccessKeys.js')});
 const svc = require(${MOD('services/portalAccessKeyService.js')});
 const handler = require(${MOD('routes/api/handlers/portalAccessKeysHandler.js')});
@@ -130,10 +117,10 @@ function resolve(authorization) {
     const req = { headers: { authorization } };
     return new Promise((done) => authResolver(req, {}, (err) => done({ status: err ? err.status : 200, req })));
 }
-const count = async (table, orgId) => (await realQuery('SELECT COUNT(*) AS n FROM ' + table + ' WHERE org_uuid = ?', [orgId]))[0].n;
+const count = async (table, orgId) => (await db.query('SELECT COUNT(*) AS n FROM ' + table + ' WHERE org_uuid = ?', [orgId]))[0].n;
 // Keys by the ids their groups had, so a key left behind without its group is counted too.
-const groupIds = async (orgId) => (await realQuery('SELECT uuid FROM portal_access_key_groups WHERE org_uuid = ?', [orgId])).map((g) => g.uuid);
-const countKeys = async (ids) => (await realQuery('SELECT COUNT(*) AS n FROM portal_access_keys WHERE group_uuid IN ('
+const groupIds = async (orgId) => (await db.query('SELECT uuid FROM portal_access_key_groups WHERE org_uuid = ?', [orgId])).map((g) => g.uuid);
+const countKeys = async (ids) => (await db.query('SELECT COUNT(*) AS n FROM portal_access_keys WHERE group_uuid IN ('
     + ids.map(() => '?').join(', ') + ')', ids))[0].n;
 const finish = () => { process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n'); process.exit(0); };
 `;
@@ -174,8 +161,6 @@ const CASES = {
     } finally {
         Object.assign(dao, saved);
     }
-    pak.resetForTests();
-    out.availableAfterReset = await pak.isAvailable();
     finish();` },
 
     // The key is committed before its group is read back: if that read fails, the 201 still
@@ -199,54 +184,23 @@ const CASES = {
     }
     finish();` },
 
-    // Only the keys table missing: the organization's groups are still removed.
-    keysTableMissing: { enabled: true, dropKeysTableOnly: true, body: `
-    await db.execute('INSERT INTO portal_access_key_groups (uuid, org_uuid, portal_id, display_name, created_by) VALUES (?, ?, ?, ?, ?)',
-        ['g-b', ${JSON.stringify(ORG_B)}, 'test-portal', 'CP B', 'test']);
-    out.deleteOrg = await db.withTransaction((t) => orgDao.delete('acme', t)).then(() => 'ok', (e) => String(e && e.message));
-    out.groupsOfBAfter = await count('portal_access_key_groups', ${JSON.stringify(ORG_B)});
-    finish();` },
-
     // Design mode: no database, so no keys, whatever the switch says.
     designMode: { enabled: true, designMode: true, body: `
-    await pak.checkAtStartup();
-    out.startupWarnings = warnings.filter((w) => w.includes('Portal Access Keys'));
-    out.available = await pak.isAvailable();
-    out.lookups = lookups;
+    out.enabled = pak.isEnabled();
     out.unknownKey = (await resolve('SharedKey ' + 'e'.repeat(64))).status;
     out.listGroups = (await call(handler.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
-    finish();` },
-
-    // Switch on, but the database has no key tables.
-    tablesMissing: { enabled: true, dropTables: true, body: `
-    out.lookupsBefore = lookups;
-    await pak.checkAtStartup();
-    out.startupWarnings = warnings.filter((w) => w.includes('Portal Access Keys'));
-    out.available = await pak.isAvailable();
-    out.lookups = lookups;
-    out.unknownKey = (await resolve('SharedKey ' + 'e'.repeat(64))).status;
-    const inst = await resolve('SharedKey ${INSTANCE_RAW}');
-    out.instanceKey = inst.status;
-    out.listGroups = (await call(handler.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
-    out.createGroup = (await call(handler.createPortalAccessKey,
-        admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP' } }))).status;
-    out.deleteOrg = await db.withTransaction((t) => orgDao.delete('acme', t)).then(() => 'ok', (e) => String(e && e.message));
-    out.orgBGone = (await realQuery('SELECT COUNT(*) AS n FROM organizations WHERE uuid = ?', [${JSON.stringify(ORG_B)}]))[0].n === 0;
     finish();` },
 
     // Switch off, with keys made while it was on.
     switchedOff: { enabled: false, body: `
     const keyA = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
     const keyB = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_B)}, { body: { displayName: 'CP B' } }));
-    await pak.checkAtStartup();
-    out.startupWarnings = warnings.filter((w) => w.includes('Portal Access Keys'));
-    out.available = await pak.isAvailable();
+    out.enabled = pak.isEnabled();
     out.keyA = (await resolve('SharedKey ' + keyA.body.key)).status;
     out.unknownKey = (await resolve('SharedKey ' + 'e'.repeat(64))).status;
     const inst = await resolve('SharedKey ${INSTANCE_RAW}');
     out.instanceKey = inst.status;
     out.listGroups = (await call(handler.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
-    out.lookups = lookups;
     out.keysOfAKept = await countKeys(await groupIds(${JSON.stringify(ORG_A)}));
     const groupsOfB = await groupIds(${JSON.stringify(ORG_B)});
     out.keysOfBBefore = await countKeys(groupsOfB);
@@ -257,19 +211,6 @@ const CASES = {
     config.portalAccessKeys.enabled = true;
     out.keyAAfterOn = (await resolve('SharedKey ' + keyA.body.key)).status;
     out.listGroupsAfterOn = (await call(handler.getPortalAccessKeys, admin(${JSON.stringify(ORG_A)}))).status;
-    finish();` },
-
-    // Switch on and tables present, but the first lookup fails for another reason.
-    lookupFails: { enabled: true, body: `
-    const keyA = await call(svc.createPortalAccessKey, admin(${JSON.stringify(ORG_A)}, { body: { displayName: 'CP A' } }));
-    failNextLookup = true;
-    out.firstCall = (await resolve('SharedKey ' + keyA.body.key)).status;
-    out.secondCall = (await resolve('SharedKey ' + keyA.body.key)).status;
-    out.thirdCall = (await resolve('SharedKey ' + keyA.body.key)).status;
-    out.lookups = lookups;
-    await pak.checkAtStartup();
-    out.startupWarnings = warnings.filter((w) => w.includes('Portal Access Keys'));
-    out.instanceKey = (await resolve('SharedKey ${INSTANCE_RAW}')).status;
     finish();` },
 };
 
@@ -290,8 +231,6 @@ function run(name) {
         const fs = require('fs');
         const db = new (require('node:sqlite').DatabaseSync)(${JSON.stringify(dbFile)});
         db.exec(fs.readFileSync(${JSON.stringify(SCHEMA)}, 'utf8'));
-        ${c.dropTables ? "db.exec('DROP TABLE portal_access_keys; DROP TABLE portal_access_key_groups;');" : ''}
-        ${c.dropKeysTableOnly ? "db.exec('DROP TABLE portal_access_keys;');" : ''}
         const ins = db.prepare(\`INSERT INTO organizations
             (uuid, portal_id, display_name, handle, idp_ref_id, configuration, created_by, updated_by)
             VALUES (?,?,?,?,?,?,?,?)\`);
@@ -315,38 +254,6 @@ function run(name) {
     return cache[name];
 }
 
-// ---------------------------------------------------------------------------
-// tables missing
-// ---------------------------------------------------------------------------
-
-test('tables missing: one warning at startup, and Portal Access Keys are off', () => {
-    const r = run('tablesMissing');
-    assert.equal(r.startupWarnings.length, 1);
-    assert.match(r.startupWarnings[0], /schema\.sqlite\.sql/);
-    assert.equal(r.available, false);
-    // Looked up once (both tables' first, which is missing), not again on later questions.
-    assert.equal(r.lookupsBefore, 0);
-    assert.equal(r.lookups, 1);
-});
-
-test('tables missing: a wrong SharedKey is refused with 401, not 500; the instance key works', () => {
-    const r = run('tablesMissing');
-    assert.equal(r.unknownKey, 401);
-    assert.equal(r.instanceKey, 200);
-});
-
-test('tables missing: the key routes answer 404', () => {
-    const r = run('tablesMissing');
-    assert.equal(r.listGroups, 404);
-    assert.equal(r.createGroup, 404);
-});
-
-test('tables missing: an organization can still be deleted', () => {
-    const r = run('tablesMissing');
-    assert.equal(r.deleteOrg, 'ok');
-    assert.equal(r.orgBGone, true);
-});
-
 test('a database failure under any key operation answers 500 without details; a failed "last used" write is logged', () => {
     const r = run('dbFails');
     for (const op of ['create', 'list', 'get', 'del', 'rotate', 'remove']) {
@@ -355,7 +262,6 @@ test('a database failure under any key operation answers 500 without details; a 
     }
     assert.equal(r.recordUseWarned, true);
     assert.equal(r.orgCheckFails, 500);
-    assert.equal(r.availableAfterReset, true);
 });
 
 test('a key is still returned when its group cannot be read back after it was saved', () => {
@@ -369,25 +275,13 @@ test('a key is still returned when its group cannot be read back after it was sa
     assert.equal(r.keysStored, 2);
 });
 
-test('only the keys table missing: deleting an organization still removes its groups', () => {
-    const r = run('keysTableMissing');
-    assert.equal(r.deleteOrg, 'ok');
-    assert.equal(r.groupsOfBAfter, 0);
-});
-
 // ---------------------------------------------------------------------------
 // switched off
 // ---------------------------------------------------------------------------
 
-test('switched off: nothing is looked up and nothing is logged', () => {
-    const r = run('switchedOff');
-    assert.deepEqual(r.startupWarnings, []);
-    assert.equal(r.available, false);
-    assert.equal(r.lookups, 0);
-});
-
 test('switched off: a key made earlier is refused with 401 and kept; the instance key works', () => {
     const r = run('switchedOff');
+    assert.equal(r.enabled, false);
     assert.equal(r.keyA, 401);
     assert.equal(r.unknownKey, 401);
     assert.equal(r.instanceKey, 200);
@@ -416,26 +310,9 @@ test('switched back on: the kept key works again and the routes are back', () =>
 // design mode
 // ---------------------------------------------------------------------------
 
-test('design mode (no database): keys are off without a lookup, and a wrong SharedKey gets 401, not 500', () => {
+test('design mode (no database): keys are off, and a wrong SharedKey gets 401, not 500', () => {
     const r = run('designMode');
-    assert.equal(r.available, false);
-    assert.equal(r.lookups, 0);
-    assert.deepEqual(r.startupWarnings, []);
+    assert.equal(r.enabled, false);
     assert.equal(r.unknownKey, 401);
     assert.equal(r.listGroups, 404);
-});
-
-// ---------------------------------------------------------------------------
-// the lookup fails
-// ---------------------------------------------------------------------------
-
-test('a database failure while looking for the tables fails closed and is asked again', () => {
-    const r = run('lookupFails');
-    assert.equal(r.firstCall, 500);
-    assert.equal(r.secondCall, 200);
-    assert.equal(r.thirdCall, 200);
-    // The failed lookup plus one good one (two tables); the good answer is kept.
-    assert.equal(r.lookups, 3);
-    assert.deepEqual(r.startupWarnings, []);
-    assert.equal(r.instanceKey, 200);
 });

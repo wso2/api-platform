@@ -66,12 +66,11 @@ The operator upgrades the portal, turns the feature off, or hides its panel.
 
 **Why this priority**: the defaults work without it.
 
-**Independent test**: start the portal with each setting, and against a database without the tables.
+**Independent test**: start the portal with each setting.
 
 **Acceptance scenarios**
 
-1. **Given** a database without the tables, **When** the portal starts, **Then** it runs with the feature off and logs one warning.
-2. **Given** the feature is turned off, **When** a control plane calls with a Portal Access Key, **Then** it gets 401, and the key works again once the feature is on.
+1. **Given** the feature is turned off, **When** a control plane calls with a Portal Access Key, **Then** it gets 401, and the key works again once the feature is on.
 
 ## Edge Cases
 
@@ -98,9 +97,8 @@ The operator upgrades the portal, turns the feature off, or hides its panel.
 | FR-011 | With multi-organization off, keys of other organizations MUST be refused. | Must | |
 | FR-012 | The instance key MUST keep working as before. | Must | |
 | FR-013 | An operator MUST be able to turn the feature off, and to hide its panel. | Must | |
-| FR-014 | A portal whose database lacks the tables MUST run with the feature off. | Must | |
-| FR-015 | The system MUST show when each key was last used. | Must | Accurate to five minutes. |
-| FR-016 | Audit entries of calls made with a key MUST name its Portal Access Key. | Must | |
+| FR-014 | The system MUST show when each key was last used. | Must | Accurate to five minutes. |
+| FR-015 | Audit entries of calls made with a key MUST name its Portal Access Key. | Must | |
 
 # 4. Key Entities
 

@@ -72,7 +72,7 @@ The portal does not support MySQL. The dialects differ only in their types (`DAT
 # 5. Upgrade and Migration Impact
 
 * **Fresh install**: covered by the guarded CREATE statements.
-* **Existing deployment**: a SQLite portal creates the tables at startup. On PostgreSQL and SQL Server the operator runs the schema file again, which adds only what is missing, then restarts the portal. Until then the feature is off and the portal works as before.
+* **Existing deployment**: a SQLite portal creates the tables at startup. On PostgreSQL and SQL Server the operator runs the schema file again, which adds only what is missing, before starting the upgraded portal. Without the tables the instance key works, and calls that need Portal Access Keys fail.
 * **Migration steps**: not included. `.claude/rules/db-schema-changes.md` asks for a step per dialect in `migrations/storage/next/`, and the portal has no such folder. This is an open question in the Specification document, §7.
 * **Rollback**: the previous release does not read the new tables and runs against the new schema.
 * **Tested against**: PostgreSQL and SQL Server with the API tests, and SQLite with the portal's own tests.

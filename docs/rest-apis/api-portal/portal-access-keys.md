@@ -1,6 +1,6 @@
 <h1 id="wso2-api-portal-and-mcp-hub-portal-access-keys">Portal Access Keys</h1>
 
-Portal Access Keys: keys an organization admin creates for the control planes that publish into the organization. In this API a Portal Access Key is a key group (`/portal-access-keys`): it holds one key, or more while the key is being rotated. These operations answer 404 when Portal Access Keys are turned off ([api_portal.portal_access_keys] enabled = false) or the database lacks their tables.
+Portal Access Keys: keys an organization admin creates for the control planes that publish into the organization. In this API a Portal Access Key is a key group (`/portal-access-keys`): it holds one key, or more while the key is being rotated. These operations answer 404 when Portal Access Keys are turned off ([api_portal.portal_access_keys] enabled = false).
 
 ## Create a Portal Access Key
 

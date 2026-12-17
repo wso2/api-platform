@@ -64,7 +64,6 @@ const { config } = require(${MOD('config/configLoader.js')});
 const db = require(${MOD('db/driver.js')});
 const keyDao = require(${MOD('dao/portalAccessKeyDao.js')});
 const whDao = require(${MOD('dao/webhookSubscriberDao.js')});
-const portalAccessKeys = require(${MOD('utils/portalAccessKeys.js')});
 
 (async () => {
     await db.execute('INSERT INTO organizations (uuid, portal_id, display_name, handle, idp_ref_id, configuration, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
@@ -101,8 +100,7 @@ const portalAccessKeys = require(${MOD('utils/portalAccessKeys.js')});
     }
     // Nothing hidden, and one read failing at a time.
     config.settings.hiddenSections = [];
-    for (const [name, target, fn] of [['webhooksFail', whDao, 'list'], ['keysFail', keyDao, 'listGroups'],
-        ['availabilityFails', portalAccessKeys, 'isAvailable']]) {
+    for (const [name, target, fn] of [['webhooksFail', whDao, 'list'], ['keysFail', keyDao, 'listGroups']]) {
         const real = target[fn];
         target[fn] = async () => { throw new Error('database down'); };
         out[name] = await load();
@@ -157,9 +155,9 @@ for (const hidden of [[], ['webhooks'], ['portal-access-keys'], ['webhooks', 'po
 }
 
 test('Settings still loads when the webhooks or the keys cannot be read', () => {
-    const { webhooksFail, keysFail, availabilityFails } = pages;
+    const { webhooksFail, keysFail } = pages;
     const FAILED = 'The keys could not be loaded. Try again later.';
-    for (const page of [webhooksFail, keysFail, availabilityFails]) {
+    for (const page of [webhooksFail, keysFail]) {
         assert.equal(page.status, 200);
         assert.ok(page.html.includes('id="cfg-webhooks"'));
         assert.ok(!page.html.includes('database down'), 'no error details on the page');
@@ -169,6 +167,4 @@ test('Settings still loads when the webhooks or the keys cannot be read', () => 
     // Keys: the panel says the read failed.
     assert.ok(keysFail.html.includes('id="cfg-access-keys"') && keysFail.html.includes(FAILED));
     assert.ok(!pages[''].html.includes(FAILED));
-    // Can't tell whether keys are available: no panel.
-    assert.ok(!availabilityFails.html.includes('id="cfg-access-keys"'));
 });

@@ -22,7 +22,7 @@ A key is 32 random bytes from `crypto.randomBytes`, written as 64 lowercase hexa
 | :---- | :---- | :---- |
 | `src/middlewares/authMiddleware.js` | `authResolver` | Checks the instance key first, then the Portal Access Keys, and sets the organization of the request. |
 | `src/middlewares/portalAccessKeyAuth.js` | `authenticate`, `recordUse` | Finds the key and builds the caller's identity; records its last use. |
-| `src/utils/portalAccessKeys.js` | `isAvailable`, `checkAtStartup` | The one place that says whether the feature is on and its tables exist. |
+| `src/utils/portalAccessKeys.js` | `isEnabled` | The one place that says whether the feature is on. |
 
 ## **2.3 Behaviour**
 
@@ -62,7 +62,7 @@ One table holds the Portal Access Keys and one holds their keys. Only the first 
 
 ## **3.4 Create, Rotate, Remove and Delete Request Handling**
 
-1. Answer 404 if the feature is off or its tables are missing.
+1. Answer 404 if the feature is off.
 2. Refuse any shared key caller, and any browser session that is not an administrator's. Check the CSRF token of a changing request.
 3. In one transaction, lock the organization (create) or the Portal Access Key (the others), check the limit, and write.
 4. Write the audit entry, set `Location` on create and rotate, and answer.
@@ -105,7 +105,7 @@ The feature is on by default, but no key exists until an administrator creates o
 
 # **6\. Observability**
 
-* **Logs**: one warning at startup if the tables are missing; a warning for a key of an organization not served; a warning if the last use cannot be recorded. No raw key is logged.
+* **Logs**: a warning for a key of an organization not served; a warning if the last use cannot be recorded. No raw key is logged.
 * **Audit**: `PORTAL_ACCESS_KEY_GROUP_CREATED`, `PORTAL_ACCESS_KEY_GROUP_DELETED`, `PORTAL_ACCESS_KEY_CREATED` and `PORTAL_ACCESS_KEY_DELETED`, each recorded against the Portal Access Key. Entries of calls made with a key name the actor `portal-access-key:<id>`.
 * **Metrics**: none.
 
@@ -115,7 +115,7 @@ The feature is on by default, but no key exists until an administrator creates o
 | :---- | :---- |
 | Authentication | Both kinds of shared key, unknown and removed keys, organization isolation, multi-organization off |
 | Management | Each operation, each limit, who may call |
-| Configuration | Defaults, invalid values, feature off, tables missing |
+| Configuration | Defaults, invalid values, feature off |
 | Settings panel | Key shown once, copy, rotate, remove, delete, limits |
 
 The cases are in the Test Scenarios document.

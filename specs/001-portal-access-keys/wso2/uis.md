@@ -26,7 +26,7 @@
 
 **Entry points**: the Settings menu.
 
-**Permissions**: organization administrators, as for the rest of Settings. The panel is absent when the feature is off, its tables are missing, or the operator hid it.
+**Permissions**: organization administrators, as for the rest of Settings. The panel is absent when the feature is off or the operator hid it.
 
 **Elements**
 

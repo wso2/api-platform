@@ -49,7 +49,7 @@ A Portal Access Key is a named group that holds one key, or more while it is bei
 
 * **The key decides the organization** - No header, path or body field can move a call to another organization.
 * **A key cannot manage keys** - A leaked key cannot create its own replacement.
-* **Existing deployments keep working** - The instance key is unchanged, and a portal whose database lacks the new tables runs as it did before.
+* **Existing deployments keep working** - The instance key is unchanged.
 
 ## **Rotating a key**
 
@@ -68,7 +68,7 @@ A Portal Access Key is a named group that holds one key, or more while it is bei
 | Challenge | Solution |
 | :---- | :---- |
 | Replacing a key in two systems would cause an outage if only one key could exist. | A Portal Access Key holds several keys at once (three by default), and all of them work. |
-| PostgreSQL and SQL Server databases get new tables only when the operator runs the schema file, so new code can run on an old database. | The portal looks for the tables at startup. Without them the feature is off and one warning names the file to run. |
+| PostgreSQL and SQL Server databases get new tables only when the operator runs the schema file, so new code can run on an old database. | The operator runs the schema file before starting the upgraded portal, as for any new table. The administrator guide says so. |
 | Recording each use would turn every read into a database write. | The last use is written at most every five minutes per key. |
 | Parallel requests could pass a limit, or remove a key's last key. | Each change counts and writes in one transaction that first locks the organization or the Portal Access Key. |
 

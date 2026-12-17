@@ -53,9 +53,8 @@ admin      = "ap_admin"
 subscriber = "ap_subscriber"
 
 [api_portal.internal_auth]
-# Empty disables the instance key (Portal Access Keys still work unless
-# [api_portal.portal_access_keys] enabled = false). Cloud portal vault does not stage a hash file yet;
-# switch to {{ file "..." }} once the plugin provisions it.
+# SHA-256 hash of the instance key. Empty turns the instance key off.
+# Portal Access Keys are turned on or off separately, in [api_portal.portal_access_keys].
 hash = ""
 
 [api_portal.organization]

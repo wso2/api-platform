@@ -6,7 +6,7 @@
 | :---- | :---- | :---- | :---- | :---- |
 | Authentication | Yes | Yes | No | API tests on PostgreSQL and SQL Server |
 | Management API | Yes | Yes | No | |
-| Configuration and missing tables | Yes | No | No | |
+| Configuration | Yes | No | No | |
 | Settings panel | Yes | Yes | Yes | Browser journeys on PostgreSQL |
 
 # 2. Preconditions and Test Data
@@ -26,7 +26,7 @@
 | TS-5 | FR-007 | Delete | Delete, then call with its key and read the published API | The key gets 401; the API is still there |
 | TS-6 | FR-001, FR-002, FR-004 | Settings journey | Create, copy, rotate, click outside, close, remove, delete in a browser | Each key is shown once and is gone from the page after its dialog closes |
 | TS-7 | FR-008 | Settings at the limit | Open the panel with 10 Portal Access Keys, then delete one | Create key is off with a reason, then on |
-| TS-8 | FR-015, FR-016 | Last use and audit | Call with a key | Its last use is set; audit entries name it |
+| TS-8 | FR-014, FR-015 | Last use and audit | Call with a key | Its last use is set; audit entries name it |
 
 # 4. Negative and Validation Scenarios
 
@@ -64,9 +64,8 @@
 
 | ID | Scenario | Expected result |
 | :---- | :---- | :---- |
-| TS-U1 | The portal starts on a database without the tables | It runs with the feature off and logs one warning |
-| TS-U2 | The feature is turned off and on again | The key gets 401 while off and works afterwards |
-| TS-U3 | A control plane uses the instance key | It works as before |
+| TS-U1 | The feature is turned off and on again | The key gets 401 while off and works afterwards |
+| TS-U2 | A control plane uses the instance key | It works as before |
 
 # 8. Automation
 

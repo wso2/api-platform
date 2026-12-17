@@ -124,10 +124,9 @@ creates them at startup. A PostgreSQL or SQL Server database gets them only when
 (`database/schema.postgres.sql` or `database/schema.sqlserver.sql`; every statement in it is guarded, so
 running it again on an existing database adds only what is missing).
 
-Until the tables are there, the portal runs as if Portal Access Keys were turned off (see above), and
-logs one warning at startup naming the schema file to run. After running it, restart the portal: the
-tables are looked for once, at startup. With `enabled = false` the portal doesn't look for them and
-logs nothing.
+Run the schema file before you start the upgraded portal. Without the tables, the instance key still
+works, but Portal Access Keys can't be created or used: those calls fail with an error. If you don't
+want the feature, set `enabled = false` (see above).
 
 ## Storage
 

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
  *
- * Choreo Labs licenses this file to you under the Apache License,
+ * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied.  See the License for the
+ * KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -38,7 +38,6 @@ const sqliteColumns = require('./db/sqliteColumns');
 const sessionStore = require('./db/sessionStoreConfig');
 const { seedDefaultOrg } = require('./services/seederService');
 const orgContext = require('./utils/orgContext');
-const portalAccessKeys = require('./utils/portalAccessKeys');
 const orgDao = require('./dao/organizationDao');
 const constants = require('./utils/constants');
 const app = require('./app');
@@ -212,9 +211,6 @@ async function startServer() {
     if (!config.designMode?.enabled) {
         await seedDefaultOrg();
         await logMultiOrganizationMode();
-        // Looks for the Portal Access Keys tables now (only when they are switched on), so a
-        // database that lacks them is reported at startup rather than on the first key.
-        await portalAccessKeys.checkAtStartup();
     }
 
     if (!useHttps) {

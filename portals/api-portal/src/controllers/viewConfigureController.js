@@ -297,16 +297,10 @@ const loadSettingsPage = async (req, res) => {
             [...VALID_EVENT_TYPES].filter((type) => !HIDDEN_EVENT_TYPES.has(type)));
 
         // Portal Access Key groups with their keys: shown by name, last four characters and
-        // last use; never the key. No panel while it is hidden, or Portal Access Keys are off or
-        // their tables are missing (src/utils/portalAccessKeys.js).
+        // last use; never the key. No panel while it is hidden or Portal Access Keys are off.
         let accessKeyGroups = [];
-        let showPortalAccessKeys = false;
+        const showPortalAccessKeys = !hiddenSections.includes('portal-access-keys') && portalAccessKeys.isEnabled();
         let portalAccessKeysLoadError = false;
-        try {
-            showPortalAccessKeys = !hiddenSections.includes('portal-access-keys') && await portalAccessKeys.isAvailable();
-        } catch (err) {
-            logger.warn('Could not tell whether Portal Access Keys are available', { error: err.message });
-        }
         if (showPortalAccessKeys) {
             try {
                 accessKeyGroups = (await portalAccessKeyService.toDtos(await portalAccessKeyDao.listGroups(orgId)))

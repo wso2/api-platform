@@ -531,8 +531,6 @@ auto_create_subscription_plans = true    # Auto-create Bronze/Silver/Gold/Unlimi
 # false turns them off: no Settings panel, their REST routes answer 404, and only the
 # instance key ([api_portal.internal_auth]) is accepted. Keys already made are kept
 # and work again once this is true.
-# They are also off while the database lacks their tables (an upgraded Postgres or
-# SQL Server database): re-run the schema file, then restart the portal.
 [api_portal.portal_access_keys]
 enabled = true
 # How many keys one Portal Access Key may hold at once: the one in use, plus new ones added

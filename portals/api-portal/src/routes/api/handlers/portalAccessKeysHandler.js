@@ -56,12 +56,11 @@ function requireAdminSession(req, res, next) {
 }
 
 /*
- * These routes exist only while Portal Access Keys are available (switch on and
- * tables present, src/utils/portalAccessKeys.js); otherwise 404, as for an artifact type
- * the portal doesn't serve.
+ * These routes exist only while Portal Access Keys are on; otherwise 404, as for an artifact
+ * type the portal doesn't serve.
  */
-async function requirePortalAccessKeys(req, res, next) {
-    if (!(await portalAccessKeys.isAvailable())) {
+function requirePortalAccessKeys(req, res, next) {
+    if (!portalAccessKeys.isEnabled()) {
         return util.sendError(res, 404, 'Not Found');
     }
     return next();

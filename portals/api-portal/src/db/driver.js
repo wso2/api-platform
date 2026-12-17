@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
  *
- * Choreo Labs licenses this file to you under the Apache License,
+ * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied.  See the License for the
+ * KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -32,7 +32,6 @@
  *   db.paginationClause(limit, offset)
  *   db.buildUpsert(table, insertCols, conflictCols, updateCols)
  *   db.isDuplicateKeyError(err)
- *   db.isMissingTableError(err) -> the statement named a table the database doesn't have
  *   db.binaryParam(value)       -> wrap a nullable BLOB/BYTEA/VARBINARY column's
  *                                  bind value (Buffer or null) so every adapter binds
  *                                  it correctly — see ./paramTypes.js
@@ -320,7 +319,6 @@ const driverApi = {
         rebindHelpers.buildUpsert(dialect, table, insertCols, conflictCols, updateCols),
     bindNamedParams: (sqlText, valuesByName) => rebindHelpers.bindNamedParams(sqlText, valuesByName),
     isDuplicateKeyError: (err) => rebindHelpers.isDuplicateKeyError(dialect, err),
-    isMissingTableError: (err) => rebindHelpers.isMissingTableError(dialect, err),
     binaryParam,
     /**
      * Runs `fn` guarded by a SAVEPOINT when `exec` is a live transaction handle,

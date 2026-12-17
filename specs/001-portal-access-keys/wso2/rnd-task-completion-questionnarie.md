@@ -35,4 +35,4 @@
 | Customer Impact |  |
 | Explain why this task doesn’t impact the existing customers of the product. If this has an impact, has it been discussed with the leads? Provide details. | The instance key and every existing endpoint work as before, and no key exists until an administrator creates one. |
 | Migration Impact |  |
-| Explain why this task doesn’t impact the smooth upgrade flow of the product. | The portal starts and works on a database without the new tables. The feature turns on after the schema file is run and the portal is restarted. |
+| Explain why this task doesn’t impact the smooth upgrade flow of the product. | No shipped table changes. The operator runs the schema file, which adds the two new tables, before starting the upgraded portal. |

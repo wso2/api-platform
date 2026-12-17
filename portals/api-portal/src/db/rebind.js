@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
  *
- * Choreo Labs licenses this file to you under the Apache License,
+ * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied.  See the License for the
+ * KIND, either express or implied. See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -285,27 +285,6 @@ function isDuplicateKeyError(dialect, err) {
     return false;
 }
 
-/**
- * Reports whether `err` says a table the statement names does not exist, for the
- * active dialect. Lets a feature whose tables an upgraded database may not have yet
- * tell "not there" apart from every other failure (connection lost, permissions, …),
- * which must not be read as "not there".
- */
-function isMissingTableError(dialect, err) {
-    if (!err) return false;
-    if (dialect === DIALECTS.POSTGRES) {
-        return err.code === '42P01'; // undefined_table
-    }
-    if (dialect === DIALECTS.SQLITE) {
-        return typeof err.message === 'string' && err.message.includes('no such table');
-    }
-    if (dialect === DIALECTS.MSSQL) {
-        // 208: Invalid object name
-        return err.number === 208 || err.originalError?.info?.number === 208;
-    }
-    return false;
-}
-
 module.exports = {
     DIALECTS,
     DRIVER_ALIASES,
@@ -316,5 +295,4 @@ module.exports = {
     bindNamedParams,
     savepointStatements,
     isDuplicateKeyError,
-    isMissingTableError,
 };

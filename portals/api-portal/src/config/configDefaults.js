@@ -389,9 +389,7 @@ const DEFAULTS = {
         enabled: false,
     },
     // Portal Access Keys (docs/administer/portal-access-keys.md): keys organization admins
-    // make in Settings for their control planes. Also off, whatever this says, while the
-    // database lacks their tables (an upgraded Postgres or SQL Server database the schema
-    // file has not been re-run on); see src/utils/portalAccessKeys.js.
+    // make in Settings for their control planes.
     portalAccessKeys: {
         enabled: true,
         // How many keys one Portal Access Key may hold at once: the one in use, plus new ones
