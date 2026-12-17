@@ -4468,8 +4468,10 @@ func healthRouteRBAC(t *testing.T, r *route.Route) *rbacv3.RBACPerRoute {
 	return perRoute
 }
 
-// Every listener's filter chain runs an RBAC filter with no rules ahead of ext_proc, so
-// API traffic is unaffected and a refused health request never reaches the policy engine.
+// Every listener's filter chain carries an RBAC filter with no rules ahead of ext_proc,
+// disabled by default: API traffic never creates it, and on a health route that enables
+// it, a refused request never reaches the policy engine. ext_proc and Lua stay enabled by
+// default; a route that has no use for them disables them itself.
 func TestTranslator_CreateListener_RBACFilterBeforeExtProc(t *testing.T) {
 	for _, isHTTPS := range []bool{false, true} {
 		t.Run(fmt.Sprintf("https=%t", isHTTPS), func(t *testing.T) {
@@ -4500,8 +4502,12 @@ func TestTranslator_CreateListener_RBACFilterBeforeExtProc(t *testing.T) {
 						assert.Nil(t, base.GetRules(), "the listener-level RBAC config must have no rules")
 						assert.Nil(t, base.GetMatcher(), "the listener-level RBAC config must have no matcher")
 						assert.Nil(t, base.GetShadowRules())
+						assert.True(t, f.GetDisabled(), "the RBAC filter must be disabled by default")
 					case constants.ExtProcFilterName:
 						extProcIdx = i
+						assert.False(t, f.GetDisabled(), "ext_proc must be enabled by default")
+					case constants.LuaFilterName:
+						assert.False(t, f.GetDisabled(), "lua must be enabled by default")
 					}
 				}
 				require.NotEqual(t, -1, rbacIdx, "the RBAC filter must be on every filter chain")

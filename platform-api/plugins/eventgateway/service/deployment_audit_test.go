@@ -43,6 +43,11 @@ func (a *recordingAudit) Record(action, resourceUUID, resourceType, orgUUID, per
 
 type auditArtifactRepo struct{ repository.ArtifactRepository }
 
+// GetByUUID reports a control-plane artifact, so the read-only check lets the delete through.
+func (auditArtifactRepo) GetByUUID(uuid, orgUUID string) (*model.Artifact, error) {
+	return &model.Artifact{UUID: uuid, OrganizationUUID: orgUUID}, nil
+}
+
 func (auditArtifactRepo) GetByHandle(handle, orgUUID string) (*model.Artifact, error) {
 	return &model.Artifact{UUID: auditTestAPI, Handle: handle, OrganizationUUID: orgUUID}, nil
 }
