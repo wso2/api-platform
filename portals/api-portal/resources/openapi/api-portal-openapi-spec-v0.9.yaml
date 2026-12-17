@@ -1703,7 +1703,7 @@ paths:
       summary: List subscriptions
       description: >-
         Lists subscriptions owned by the authenticated user; for an administrator (a portal admin session, or a token
-        with `dp:subscription:admin`), every subscription in the organization, with `subscriptionToken` null on those
+        with `dp:organization_subscription:read` or `dp:organization_subscription:manage`), every subscription in the organization, with `subscriptionToken` null on those
         the caller does not own. Use `query` to list one user's subscriptions. When `artifactId` is provided,
         results are additionally filtered by the API ID.
       parameters:
@@ -1751,7 +1751,8 @@ paths:
         - OAuth2Security:
             - dp:subscription:read
             - dp:subscription:manage
-            - dp:subscription:admin
+            - dp:organization_subscription:read
+            - dp:organization_subscription:manage
   /subscriptions/{subId}:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -1762,7 +1763,7 @@ paths:
       summary: Get a subscription
       description: >-
         Retrieves a single subscription by subscription ID: one the caller owns, or, for an administrator (see
-        `dp:subscription:admin`), any in the organization, without another user's token.
+        `dp:organization_subscription:read`), any in the organization, without another user's token.
       responses:
         "200":
           $ref: "#/components/responses/SubscriptionResponse"
@@ -1774,7 +1775,8 @@ paths:
         - OAuth2Security:
             - dp:subscription:read
             - dp:subscription:manage
-            - dp:subscription:admin
+            - dp:organization_subscription:read
+            - dp:organization_subscription:manage
     put:
       tags:
         - Subscriptions
@@ -1783,7 +1785,7 @@ paths:
       description: >-
         Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways
         until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped
-        by deleting it. An administrator (see `dp:subscription:admin`) can update any subscription in the
+        by deleting it. An administrator (see `dp:organization_subscription:manage`) can update any subscription in the
         organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionUpdateBody"
@@ -1802,7 +1804,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:update
             - dp:subscription:manage
-            - dp:subscription:admin
+            - dp:organization_subscription:manage
     delete:
       tags:
         - Subscriptions
@@ -1814,7 +1816,7 @@ paths:
         now and is deleted, and the provider issues a final invoice for the usage reported so far. A flat rate plan
         runs to the end of the period already paid for: the answer carries `endsAt`, and the subscription stays
         active until then and is removed when the provider ends it. Unsubscribing again before then gives the same
-        answer, unless `immediate` is true. An administrator (see `dp:subscription:admin`) can delete any
+        answer, unless `immediate` is true. An administrator (see `dp:organization_subscription:manage`) can delete any
         subscription in the organization.
       parameters:
         - name: immediate
@@ -1853,7 +1855,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:delete
             - dp:subscription:manage
-            - dp:subscription:admin
+            - dp:organization_subscription:manage
   /subscriptions/{subId}/change-plan:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -1867,7 +1869,7 @@ paths:
         only the plan is updated. A `subscription.plan_changed` webhook event is published to
         the organization's configured webhook subscribers. A subscription cannot move to or from a
         paid plan here: `409` ("Paid plans cannot be changed here. Unsubscribe, then subscribe to
-        the new plan."). An administrator (see `dp:subscription:admin`) can change the plan of any
+        the new plan."). An administrator (see `dp:organization_subscription:manage`) can change the plan of any
         subscription in the organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionChangePlanBody"
@@ -1886,7 +1888,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:update
             - dp:subscription:manage
-            - dp:subscription:admin
+            - dp:organization_subscription:manage
   /subscriptions/{subId}/regenerate-token:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -3801,7 +3803,10 @@ components:
             dp:subscription:update: Update subscriptions.
             dp:subscription:delete: Delete subscriptions.
             dp:subscription:manage: Manage subscriptions.
-            dp:subscription:admin: >-
+            dp:organization_subscription:read: >-
+              Read every subscription in the organization, not only the caller's own. Another user's subscription
+              token is never returned.
+            dp:organization_subscription:manage: >-
               Read, suspend, resume, move to another plan and delete every subscription in the organization, not
               only the caller's own. Another user's subscription token is never returned, and only its owner can
               regenerate it.

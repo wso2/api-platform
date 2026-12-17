@@ -33,17 +33,37 @@ const subscriptionBillingService = require('./billing/subscriptionBillingService
 // A paid plan starts with a payment, so it is subscribed to through checkout, never directly.
 const PAID_PLAN_CODE = 'PAID_PLAN_REQUIRES_CHECKOUT';
 
-// An admin manages every subscription in the organization; anyone else only their own.
-const SUBSCRIPTION_ADMIN_SCOPE = 'dp:subscription:admin';
+// An admin reads and manages every subscription in the organization; anyone else only their own.
+// dp:organization_subscription:read lists and reads them; :manage also suspends, resumes, moves to another
+// plan and deletes them, and covers reading too, as every dp:<resource>:manage does.
+const ORG_SUBSCRIPTION_READ_SCOPE = 'dp:organization_subscription:read';
+const ORG_SUBSCRIPTION_MANAGE_SCOPE = 'dp:organization_subscription:manage';
 
 /**
- * Whether the caller manages every subscription in the organization rather than only their own:
- * a portal administrator's session (the role that opens Settings), or a token granted
- * dp:subscription:admin. A session of another organization's administrator never is.
+ * Whether the request is a portal administrator's session (the role that opens Settings). A session of
+ * another organization's administrator never is.
+ */
+function isPortalAdminSession(req) {
+    return req?.user?.isAdmin === true && !req.foreignOrgSession;
+}
+
+/**
+ * Whether the caller reads every subscription in the organization rather than only their own: a portal
+ * administrator's session, or a token granted dp:organization_subscription:read or :manage.
+ */
+function readsAllSubscriptions(req) {
+    if (isPortalAdminSession(req)) return true;
+    const scopes = req?.auth?.scopes || [];
+    return scopes.includes(ORG_SUBSCRIPTION_MANAGE_SCOPE) || scopes.includes(ORG_SUBSCRIPTION_READ_SCOPE);
+}
+
+/**
+ * Whether the caller changes and deletes every subscription in the organization rather than only their
+ * own: a portal administrator's session, or a token granted dp:organization_subscription:manage.
  */
 function managesAllSubscriptions(req) {
-    if (req?.user?.isAdmin === true && !req.foreignOrgSession) return true;
-    return (req?.auth?.scopes || []).includes(SUBSCRIPTION_ADMIN_SCOPE);
+    if (isPortalAdminSession(req)) return true;
+    return (req?.auth?.scopes || []).includes(ORG_SUBSCRIPTION_MANAGE_SCOPE);
 }
 
 // GET /subscriptions?query=user:<user>: the subscriptions of one user. `@me` is the caller (their own,
@@ -67,13 +87,18 @@ async function queryOwners(req, query) {
     const self = util.resolveActor(req);
     if (name === ME) return { owner: self };
     const owners = await userIdpReferenceDao.findUuidsByName(name);
-    if (managesAllSubscriptions(req)) return { owner: owners };
+    if (readsAllSubscriptions(req)) return { owner: owners };
     // Anyone else lists only their own, under any name of theirs, and isn't told whether another user exists.
     if (owners.includes(self)) return { owner: self };
     return { error: [403, 'Only an administrator can list another user\'s subscriptions.'] };
 }
 
-/** The owner a subscription query is limited to: none for an admin, else the caller. */
+/** The owner a subscription read is limited to: none for a caller who reads them all, else the caller. */
+function subscriptionReadOwner(req) {
+    return readsAllSubscriptions(req) ? null : util.resolveActor(req);
+}
+
+/** The owner a subscription change is limited to: none for a caller who manages them all, else the caller. */
 function subscriptionOwner(req) {
     return managesAllSubscriptions(req) ? null : util.resolveActor(req);
 }
@@ -300,7 +325,7 @@ const listSubscriptions = async (req, res) => {
     let apiId;
 
     try {
-        let owner = subscriptionOwner(req);
+        let owner = subscriptionReadOwner(req);
         if (req.query.query !== undefined) {
             const scoped = await queryOwners(req, req.query.query);
             if (scoped.error) {
@@ -334,7 +359,7 @@ const getSubscription = async (req, res) => {
     const subscriptionId = req.params.subId;
 
     try {
-        const sub = await subDao.get(orgId, subscriptionId, subscriptionOwner(req));
+        const sub = await subDao.get(orgId, subscriptionId, subscriptionReadOwner(req));
         if (!sub) {
             return util.sendError(res, 404, 'Not Found', { errors: [{ message: 'Subscription not found' }] });
         }
@@ -601,9 +626,11 @@ async function listAllForAdmin(orgId, viewerId) {
 }
 
 module.exports = {
-    SUBSCRIPTION_ADMIN_SCOPE,
+    ORG_SUBSCRIPTION_READ_SCOPE,
+    ORG_SUBSCRIPTION_MANAGE_SCOPE,
     OWN_SUBSCRIPTIONS_QUERY,
     listAllForAdmin,
+    readsAllSubscriptions,
     managesAllSubscriptions,
     existingSubscriptionMessage,
     createSubscriptionRecord,

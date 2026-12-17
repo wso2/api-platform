@@ -157,14 +157,14 @@ curl -X GET https://localhost:9543/api-portal/api/v0.9/subscriptions \
 
 ```
 
-Lists subscriptions owned by the authenticated user; for an administrator (a portal admin session, or a token with `dp:subscription:admin`), every subscription in the organization, with `subscriptionToken` null on those the caller does not own. Use `query` to list one user's subscriptions. When `artifactId` is provided, results are additionally filtered by the API ID.
+Lists subscriptions owned by the authenticated user; for an administrator (a portal admin session, or a token with `dp:organization_subscription:read` or `dp:organization_subscription:manage`), every subscription in the organization, with `subscriptionToken` null on those the caller does not own. Use `query` to list one user's subscriptions. When `artifactId` is provided, results are additionally filtered by the API ID.
 
 ### Authentication
 
 <aside class="warning">
 This operation requires a <strong>Bearer JWT</strong> access token in the <code>Authorization</code> header.
 
-Required scopes (the token must carry at least one of): `dp:subscription:read`, `dp:subscription:manage`, `dp:subscription:admin`
+Required scopes (the token must carry at least one of): `dp:subscription:read`, `dp:subscription:manage`, `dp:organization_subscription:read`, `dp:organization_subscription:manage`
 
 </aside>
 
@@ -302,14 +302,14 @@ curl -X GET https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId} \
 
 ```
 
-Retrieves a single subscription by subscription ID: one the caller owns, or, for an administrator (see `dp:subscription:admin`), any in the organization, without another user's token.
+Retrieves a single subscription by subscription ID: one the caller owns, or, for an administrator (see `dp:organization_subscription:read`), any in the organization, without another user's token.
 
 ### Authentication
 
 <aside class="warning">
 This operation requires a <strong>Bearer JWT</strong> access token in the <code>Authorization</code> header.
 
-Required scopes (the token must carry at least one of): `dp:subscription:read`, `dp:subscription:manage`, `dp:subscription:admin`
+Required scopes (the token must carry at least one of): `dp:subscription:read`, `dp:subscription:manage`, `dp:organization_subscription:read`, `dp:organization_subscription:manage`
 
 </aside>
 
@@ -383,7 +383,7 @@ curl -X PUT https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId} \
 
 ```
 
-Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped by deleting it. An administrator (see `dp:subscription:admin`) can update any subscription in the organization.
+Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped by deleting it. An administrator (see `dp:organization_subscription:manage`) can update any subscription in the organization.
 
 > Payload
 
@@ -398,7 +398,7 @@ Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE` (suspends t
 <aside class="warning">
 This operation requires a <strong>Bearer JWT</strong> access token in the <code>Authorization</code> header.
 
-Required scopes (the token must carry at least one of): `dp:subscription:update`, `dp:subscription:manage`, `dp:subscription:admin`
+Required scopes (the token must carry at least one of): `dp:subscription:update`, `dp:subscription:manage`, `dp:organization_subscription:manage`
 
 </aside>
 
@@ -507,14 +507,14 @@ curl -X DELETE https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId} 
 
 ```
 
-Unsubscribes. A free subscription is deleted. A paid subscription is first ended with the billing provider; when the provider cannot be reached, the subscription is kept (`409` or `502`). A plan charged by usage ends now and is deleted, and the provider issues a final invoice for the usage reported so far. A flat rate plan runs to the end of the period already paid for: the answer carries `endsAt`, and the subscription stays active until then and is removed when the provider ends it. Unsubscribing again before then gives the same answer, unless `immediate` is true. An administrator (see `dp:subscription:admin`) can delete any subscription in the organization.
+Unsubscribes. A free subscription is deleted. A paid subscription is first ended with the billing provider; when the provider cannot be reached, the subscription is kept (`409` or `502`). A plan charged by usage ends now and is deleted, and the provider issues a final invoice for the usage reported so far. A flat rate plan runs to the end of the period already paid for: the answer carries `endsAt`, and the subscription stays active until then and is removed when the provider ends it. Unsubscribing again before then gives the same answer, unless `immediate` is true. An administrator (see `dp:organization_subscription:manage`) can delete any subscription in the organization.
 
 ### Authentication
 
 <aside class="warning">
 This operation requires a <strong>Bearer JWT</strong> access token in the <code>Authorization</code> header.
 
-Required scopes (the token must carry at least one of): `dp:subscription:delete`, `dp:subscription:manage`, `dp:subscription:admin`
+Required scopes (the token must carry at least one of): `dp:subscription:delete`, `dp:subscription:manage`, `dp:organization_subscription:manage`
 
 </aside>
 
@@ -613,7 +613,7 @@ curl -X POST https://localhost:9543/api-portal/api/v0.9/subscriptions/{subId}/ch
 
 ```
 
-Changes the subscription plan in-place. The subscription UUID and token remain unchanged; only the plan is updated. A `subscription.plan_changed` webhook event is published to the organization's configured webhook subscribers. A subscription cannot move to or from a paid plan here: `409` ("Paid plans cannot be changed here. Unsubscribe, then subscribe to the new plan."). An administrator (see `dp:subscription:admin`) can change the plan of any subscription in the organization.
+Changes the subscription plan in-place. The subscription UUID and token remain unchanged; only the plan is updated. A `subscription.plan_changed` webhook event is published to the organization's configured webhook subscribers. A subscription cannot move to or from a paid plan here: `409` ("Paid plans cannot be changed here. Unsubscribe, then subscribe to the new plan."). An administrator (see `dp:organization_subscription:manage`) can change the plan of any subscription in the organization.
 
 > Payload
 
@@ -629,7 +629,7 @@ Changes the subscription plan in-place. The subscription UUID and token remain u
 <aside class="warning">
 This operation requires a <strong>Bearer JWT</strong> access token in the <code>Authorization</code> header.
 
-Required scopes (the token must carry at least one of): `dp:subscription:update`, `dp:subscription:manage`, `dp:subscription:admin`
+Required scopes (the token must carry at least one of): `dp:subscription:update`, `dp:subscription:manage`, `dp:organization_subscription:manage`
 
 </aside>
 
