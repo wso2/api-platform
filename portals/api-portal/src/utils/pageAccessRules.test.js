@@ -148,8 +148,6 @@ test('every page router registering a view-scoped page has a pattern covering it
         /\/agents?(\/|\.|$)/,
         /\/docs(\/|$)/, /\/specification/,
         /\/api-workflows(\/|\.|$)/,
-        // The organization's ARD manifest: public, like the catalogue it lists.
-        /\/\.well-known\/ard\.json$/,
         // Guarded by enforceSecurity(scope) in the router instead of by this gate.
         /\/llms(-config|\.txt)/, /\/v0\.1\//,
         // Tryout proxy and design-mode preview, both gated in their own routers.

@@ -441,6 +441,8 @@ Feature: Agents are shown in the API Portal catalogue
     When I send an unauthenticated API Portal public "GET" request to "/api-portal/default/.well-known/ard.json"
     Then the response status code should be 200
     And the response header "Content-Type" should contain "application/ai-catalog+json"
+    And the response header "Cache-Control" should contain "public"
+    And the response header "Set-Cookie" should not exist
     And the JSON response field "specVersion" should be "1.0"
     # An A2A agent points at its Agent Card: the well-known path under its address, or the card URL it gives
     And the JSON response array "entries" item with "displayName" equal to "Agent ${CTX:a2aId}" should have "type" equal to "application/a2a-agent-card+json"

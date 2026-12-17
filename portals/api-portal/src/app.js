@@ -36,7 +36,8 @@ const apiKeysOverviewContent = require('./routes/pages/apiKeysOverviewRoute');
 const oauth2KeysContent = require('./routes/pages/oauth2KeysRoute');
 const mcpRegistryRoute = require('./routes/pages/mcpRegistryRoute');
 const { config, ORG_HANDLE_PATTERN } = require('./config/configLoader');
-const { loadRootArdManifest } = require('./controllers/agentContentController');
+const { loadOrgArdManifest, loadRootArdManifest } = require('./controllers/agentContentController');
+const { orgGuardMiddleware } = require('./middlewares/orgGuard');
 const Handlebars = require('handlebars');
 const constants = require("./utils/constants");
 const designRoute = require('./routes/pages/designModeRoute');
@@ -172,8 +173,9 @@ app.get('/llms.txt', (req, res) => {
 
 // ARD consumers look for a domain's manifest here (section 5.1). Only a single-organization portal
 // answers; behind a proxy that forwards only the base path, the organization's own path still does.
-app.get('/.well-known/ard.json', (req, res, next) => (util.artifactTypeEnabled('agents')
-    ? next() : res.status(404).json({ error: 'not_found' })), loadRootArdManifest);
+const ardAgentsEnabled = (req, res, next) => (util.artifactTypeEnabled('agents')
+    ? next() : res.status(404).json({ error: 'not_found' }));
+app.get('/.well-known/ard.json', ardAgentsEnabled, loadRootArdManifest);
 
 // Bound JSON/urlencoded body size (config-sourced).
 const bodyLimit = config.uploads?.maxBytes || 10485760;
@@ -204,6 +206,15 @@ app.use(auditMiddleware({
         `${BP}/styles`, `${BP}/scripts`, `${BP}/images`, `${BP}/technical-styles`, `${BP}/technical-scripts`],
     sensitiveFields: SENSITIVE_FIELDS,
 }));
+
+// An organization's own ARD manifest. Answered before the session and XSRF middleware below: it is
+// publicly cacheable, so it must not carry a visitor's cookies. Design mode has no organization.
+if (!config.designMode?.enabled) {
+    app.get(ardManifestPath(':orgName'), ardAgentsEnabled,
+        orgGuardMiddleware('orgName', (res, err) => res.status(err.status || 500)
+            .json({ error: err.status === 404 ? 'not_found' : 'internal_error' })),
+        loadOrgArdManifest);
+}
 
 // Session and everything that reads it stay scoped to BASE_PATH. passport.session()
 // throws outright without req.session, and the XSRF cookie below is bound to the same
