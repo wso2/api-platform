@@ -2697,7 +2697,12 @@ func (ec *PolicyExecutionContext) noteBackendRedirect(info policyenginev1.Upstre
 // contexts were built. A header policy's choice of an upstream definition is shown as soon as it
 // is made (noteUpstreamRedirect); when a later header policy replaces it with a Backend that does
 // not resolve, the request is not routed to that definition, so body policies must not see it.
+// The header view is reset too: a fault policy reads it when the body view is empty, as it is when
+// the route's own Backend was missing at binding (faultUpstream).
 func (ec *PolicyExecutionContext) noteRouteDefault() {
+	if ec.requestHeaderCtx != nil {
+		ec.requestHeaderCtx.Upstream = toRequestUpstream(ec.defaultUpstream)
+	}
 	if ec.requestBodyCtx != nil {
 		ec.requestBodyCtx.UpstreamInfo = ec.defaultUpstream
 		ec.requestBodyCtx.Upstream = toRequestUpstream(ec.defaultUpstream)

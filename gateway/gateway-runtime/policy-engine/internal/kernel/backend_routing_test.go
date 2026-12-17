@@ -336,6 +336,47 @@ func TestBackendRouting_BodyPoliciesDontSeeAReplacedUpstreamDefinition(t *testin
 		assert.Equal(t, "/v2", execCtx.requestBodyCtx.Upstream.BasePath)
 		assert.Equal(t, "backend_tenant-a", execCtx.requestBodyCtx.UpstreamInfo.ClusterName)
 	})
+
+	// With no route default (the route's own Backend was missing at binding), the body view is
+	// empty and a fault policy reads the header view instead. That view must not still show the
+	// replaced definition, which the request never went to.
+	for _, path := range []struct {
+		name string
+		run  func(t *testing.T, execCtx *PolicyExecutionContext)
+	}{
+		{"translated before the body phase", func(t *testing.T, execCtx *PolicyExecutionContext) {
+			_, err := TranslateRequestHeaderActions(replaced, bufferedChain, execCtx)
+			require.NoError(t, err)
+		}},
+		{"body policies run before translation", func(t *testing.T, execCtx *PolicyExecutionContext) {
+			execCtx.noteHeaderBackendChoice(replaced)
+		}},
+	} {
+		t.Run("fault policies, no route default, "+path.name, func(t *testing.T) {
+			execCtx := newBufferedExecCtx(bufferedChain)
+			execCtx.upstreamDefinitionURLs = map[string]string{"alt-upstream": "http://alt:8080/alternate"}
+			execCtx.requestHeaderCtx = &policy.RequestHeaderContext{SharedContext: execCtx.sharedCtx}
+			execCtx.noteUpstreamRedirect("alt-upstream")
+			require.Equal(t, "/alternate", execCtx.requestHeaderCtx.Upstream.BasePath)
+
+			path.run(t, execCtx)
+			assert.Nil(t, execCtx.requestHeaderCtx.Upstream)
+			assert.Nil(t, execCtx.requestBodyCtx.Upstream)
+			assert.Nil(t, execCtx.faultUpstream(), "a fault policy saw the replaced upstream definition")
+		})
+	}
+
+	t.Run("fault policies, with a route default", func(t *testing.T) {
+		execCtx := newExecCtx(t)
+		execCtx.requestHeaderCtx = &policy.RequestHeaderContext{
+			SharedContext: execCtx.sharedCtx, Upstream: toRequestUpstream(original),
+		}
+		execCtx.noteUpstreamRedirect("alt-upstream")
+		execCtx.noteHeaderBackendChoice(replaced)
+		assert.Equal(t, "/original", execCtx.requestHeaderCtx.Upstream.BasePath)
+		require.NotNil(t, execCtx.faultUpstream())
+		assert.Equal(t, "/original", execCtx.faultUpstream().BasePath)
+	})
 }
 
 func TestBackendRouting_NoDirectiveKeepsTheRouteDefault(t *testing.T) {
