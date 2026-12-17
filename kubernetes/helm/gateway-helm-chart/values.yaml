@@ -723,6 +723,18 @@ gateway:
         # Log format: json, text
         format: json
 
+      # Policy events: guardrail interventions, failures, bypasses and restores, written to
+      # the outputs whatever the log level, and never to stdout unless listed. The file output
+      # lands on gatewayRuntime.trafficLogVolume. For the otel and http outputs, add
+      # [policy_engine.policy_events.otel] or [policy_engine.policy_events.http] in config_toml.
+      policy_events:
+        enabled: true
+        include_passes: false
+        outputs: ["file"]
+        file:
+          path: /var/log/wso2/policy-events.log
+          max_size_mb: 100
+
       # Health checks behind the gateway health routes. Health events go to stdout: one
       # line when a check starts failing and one when it recovers. Who may call the routes
       # is set in gateway.config.router.health.allowed_clients.
@@ -1298,7 +1310,9 @@ gateway:
     # Keep sizeLimit above 2 x traffic_logging.file.max_size_mb so rotation
     # bounds the file, not the kubelet — the kubelet's limit EVICTS the pod.
     trafficLogVolume:
-      # enabled is auto-derived from whether traffic_logging.outputs contains "file".
+      # enabled is auto-derived from whether traffic_logging.outputs or
+      # policy_engine.policy_events.outputs contains "file". Keep sizeLimit above twice the
+      # sum of both streams' max_size_mb (rotation keeps one backup of each).
       # Uncomment only to override; leaving it commented is what keeps the auto-provisioning working.
       # enabled: true
       mountPath: /var/log/wso2
