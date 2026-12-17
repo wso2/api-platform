@@ -130,7 +130,7 @@ func setupMonetizationHandlerTestEnv(t *testing.T) http.Handler {
 	planHandler := NewSubscriptionPlanHandler(planService, identityService, slog.Default())
 	planHandler.SetPricingRepository(pricingRepo)
 	planHandler.RegisterRoutes(mux)
-	NewMonetizationHandler(adminService, slog.Default()).RegisterRoutes(mux)
+	NewMonetizationHandler(adminService, identityService, slog.Default()).RegisterRoutes(mux)
 	receiver.RegisterRoutes(mux)
 	return middleware.NewTestContextMiddleware(mux)
 }
@@ -572,6 +572,39 @@ func TestMonetizationHandler_LateDeletionLeavesAPlanCreatedAfterIt(t *testing.T)
 	}
 	if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", ""); rec.Code != http.StatusOK {
 		t.Fatalf("the plan created after the deletion must stay: status %d", rec.Code)
+	}
+}
+
+// A deprecation dated between a portal plan's creation and a later change at the portal is out of
+// date, whichever event reports it: the plan stays current with that change, and a later
+// deprecation still deprecates it.
+func TestMonetizationHandler_OutOfDatePortalDeprecationLeavesThePlanCurrent(t *testing.T) {
+	for _, eventType := range []string{webhook.EventSubscriptionPlanDeprecated, webhook.EventSubscriptionPlanDeleted} {
+		t.Run(eventType, func(t *testing.T) {
+			h := setupMonetizationHandlerTestEnv(t)
+			made := time.Now().UTC().Add(-3 * time.Hour)
+			if rec := postPortalEventAt(t, h, webhook.EventSubscriptionPlanCreated, made,
+				`{"handle":"gold","display_name":"Gold v1","limits":[]}`); rec.Code != http.StatusOK {
+				t.Fatalf("subscription_plan.created: status %d, body %s", rec.Code, rec.Body.String())
+			}
+			if rec := postPortalEventAt(t, h, webhook.EventSubscriptionPlanUpdated, made.Add(2*time.Hour),
+				`{"handle":"gold","display_name":"Gold v2","limits":[]}`); rec.Code != http.StatusOK {
+				t.Fatalf("subscription_plan.updated: status %d, body %s", rec.Code, rec.Body.String())
+			}
+			if rec := postPortalEventAt(t, h, eventType, made.Add(time.Hour), `{"handle":"gold"}`); rec.Code != http.StatusOK {
+				t.Fatalf("%s out of date: status %d, body %s", eventType, rec.Code, rec.Body.String())
+			}
+			if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", ""); rec.Code != http.StatusOK ||
+				strings.Contains(rec.Body.String(), `"deprecated":true`) || !strings.Contains(rec.Body.String(), `"Gold v2"`) {
+				t.Fatalf("the plan changed after that deprecation must stay current: status %d, body %s", rec.Code, rec.Body.String())
+			}
+			if rec := postPortalEventAt(t, h, eventType, made.Add(150*time.Minute), `{"handle":"gold"}`); rec.Code != http.StatusOK {
+				t.Fatalf("%s: status %d, body %s", eventType, rec.Code, rec.Body.String())
+			}
+			if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", ""); !strings.Contains(rec.Body.String(), `"deprecated":true`) {
+				t.Fatalf("a current deprecation must deprecate the plan: body %s", rec.Body.String())
+			}
+		})
 	}
 }
 

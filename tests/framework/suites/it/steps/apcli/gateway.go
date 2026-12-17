@@ -68,6 +68,7 @@ var cliResources = map[string]cliResource{
 	"API":          {verb: "apply", group: "rest-api", artifact: true},
 	"MCP proxy":    {verb: "apply", group: "mcp", artifact: true},
 	"subscription": {verb: "create", group: "subscription", cleanup: cleanup.KindSubscription},
+	"Budget":       {verb: "apply", group: "budget", artifact: true},
 }
 
 // Steps holds one scenario's CLI session. Register builds a fresh instance for every
@@ -92,7 +93,7 @@ func Register(sc *godog.ScenarioContext, topo *runtime.Topology, featureRoot str
 	sc.Step(`^the "ap" CLI is available$`, s.cliAvailable)
 	sc.Step(`^the CLI uses (the platform gateway|a gateway at "[^"]*") as "([^"]*)"$`, s.useGateway)
 	sc.Step(`^I run ap with arguments "([^"]*)"$`, s.runWithArguments)
-	sc.Step(`^I (apply|create) (API|MCP proxy|subscription) from "([^"]*)" through the CLI with values:$`, s.deployFromTemplate)
+	sc.Step(`^I (apply|create) (API|MCP proxy|subscription|Budget) from "([^"]*)" through the CLI with values:$`, s.deployFromTemplate)
 	sc.Step(`^the CLI command should (succeed|fail)$`, s.commandOutcome)
 	sc.Step(`^the CLI (output|error output) should (contain|not contain) "([^"]*)"$`, s.outputContains)
 }
@@ -310,7 +311,18 @@ func (s *Steps) deployFromTemplate(ctx context.Context, verb, kind, templateName
 		return err
 	}
 	if res.Exit != 0 {
-		return nil // nothing was deployed; the published result carries the rejection
+		// A rejected deployment saved nothing, except a Budget: it is saved before it is published, so
+		// one whose publish failed is stored although apply failed. Register it for the sweep, which
+		// counts a budget that was never saved as already deleted.
+		if cleanupKind == cleanup.KindBudget {
+			if err := cleanup.Register(ctx, cleanup.Resource{
+				Kind: cleanupKind, ID: name, Actor: "admin", Description: "applied through the ap CLI, which failed",
+			}); err != nil {
+				return fmt.Errorf("registering %s %q for cleanup: %w", kind, name, err)
+			}
+			s.deployed[resource.group+"/"+name] = cleanupKind
+		}
+		return nil // the published result carries the rejection
 	}
 	id := name
 	if !resource.artifact {

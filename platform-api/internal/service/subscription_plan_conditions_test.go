@@ -185,8 +185,11 @@ func TestSameConditions(t *testing.T) {
 	if !sameConditions(a, []model.SubscriptionPlanCondition{*requestLimit(1, "MINUTE"), condition("promo", "custom", `{}`)}) {
 		t.Error("equal lists reported different")
 	}
+	// Conditions are kept in one fixed order, so the order they come in is not a change.
+	if !sameConditions(a, []model.SubscriptionPlanCondition{condition("promo", "custom", `{}`), *requestLimit(1, "MINUTE")}) {
+		t.Error("the same conditions in another order reported different")
+	}
 	for name, b := range map[string][]model.SubscriptionPlanCondition{
-		"other order":  {condition("promo", "custom", `{}`), *requestLimit(1, "MINUTE")},
 		"other params": {*requestLimit(2, "MINUTE"), condition("promo", "custom", `{}`)},
 		"shorter":      {*requestLimit(1, "MINUTE")},
 		"other id":     {*requestLimit(1, "MINUTE"), condition("promo2", "custom", `{}`)},

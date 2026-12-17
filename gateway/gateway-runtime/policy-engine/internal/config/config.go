@@ -112,7 +112,11 @@ type Config struct {
 	TrafficLogging       TrafficLoggingConfig   `koanf:"traffic_logging"`
 	TracingConfig        TracingConfig          `koanf:"tracing"`
 	Signing              SigningConfig          `koanf:"signing"`
-	Counters             CountersConfig         `koanf:"counters"`
+	// Redis is [redis]: the Redis (or Valkey) the engine and the gateway-controller share, with
+	// the same settings as the controller's. The shared counters any policy can use
+	// (sdk/core/counters) are synced with it when it is enabled, and otherwise through the
+	// gateway-controller.
+	Redis counterstore.Config `koanf:"redis"`
 }
 
 // CollectorConfig holds the data-collection ("collector") configuration. The
@@ -126,6 +130,11 @@ type CollectorConfig struct {
 	// onto the collected event.
 	RequestBody  bool `koanf:"request_body"`
 	ResponseBody bool `koanf:"response_body"`
+	// RequestHeaders / ResponseHeaders are read only to warn about traffic log
+	// template fields that read headers the collector does not capture. The
+	// gateway-controller reads the same keys to switch header capture on.
+	RequestHeaders  bool `koanf:"request_headers"`
+	ResponseHeaders bool `koanf:"response_headers"`
 	// Server tunes the policy-engine ALS receiver (the gRPC server that ingests
 	// collected access logs). It is part of the collector transport and is
 	// configured under the shared [collector.server] section (the controller
@@ -413,6 +422,7 @@ type TrafficLoggingConfig struct {
 	// arbitrary depth into nested JSON objects (e.g. "requestHeaders.authorization",
 	// or "properties.claims.internal_debug" to reach into a nested object produced
 	// by a Properties $ctx: expression that evaluates to a CEL map wholesale).
+	// With a template, the paths name fields of the template line.
 	ExcludeFields []string `koanf:"exclude_fields"`
 	// Properties adds extra key->value pairs to the emitted line's top-level
 	// "properties" object. A value prefixed "$ctx:" is evaluated as a CEL
@@ -422,6 +432,8 @@ type TrafficLoggingConfig struct {
 	// generically for any authenticated request; other values are emitted as
 	// literal strings.
 	Properties map[string]string `koanf:"properties"`
+	// Template is the template (JSON text). Non-empty selects template lines.
+	Template string `koanf:"template"`
 }
 
 // TrafficLogFileConfig configures the "file" traffic-log sink
@@ -1041,16 +1053,6 @@ type ConfigModeConfig struct {
 	Mode string `koanf:"mode"`
 }
 
-// CountersConfig is the shared [counters] section, as the policy engine reads it: the
-// shared counters any policy can use (sdk/core/counters), synced once one is used, with
-// Redis when it is set up and otherwise through the gateway-controller. Budgets keep their
-// spend in them.
-type CountersConfig struct {
-	// Redis is the Redis (or Valkey) the engine and the gateway-controller share; the
-	// same settings as the controller's.
-	Redis counterstore.Config `koanf:"redis"`
-}
-
 // XDSConfig holds xDS client configuration
 type XDSConfig struct {
 	// ConnectTimeout is the timeout for establishing initial connection
@@ -1485,6 +1487,8 @@ func defaultConfig() *Config {
 		Collector: CollectorConfig{
 			RequestBody:      false,
 			ResponseBody:     false,
+			RequestHeaders:   false,
+			ResponseHeaders:  false,
 			Server:           defaultAccessLogsServiceConfig(),
 			CorrelationStore: defaultCorrelationStoreConfig(),
 		},
@@ -1504,10 +1508,9 @@ func defaultConfig() *Config {
 			ResponseBody:    false,
 			ExcludeFields:   []string{},
 			Properties:      map[string]string{},
+			Template:        "",
 		},
-		Counters: CountersConfig{
-			Redis: counterstore.DefaultConfig(),
-		},
+		Redis: counterstore.DefaultConfig(),
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
 			EnabledPublishers: []string{"moesif"},
@@ -1835,7 +1838,7 @@ func (c *Config) validateXDSConfig() error {
 		return fmt.Errorf("xds.keepalive_timeout must be positive")
 	}
 
-	if err := counterstore.ValidateSettings(c.Counters.Redis); err != nil {
+	if err := counterstore.ValidateSettings(c.Redis); err != nil {
 		return err
 	}
 
@@ -2316,6 +2319,9 @@ func (c *Config) validateTrafficLoggingConfig() error {
 	if !tl.Enabled {
 		if len(tl.Properties) > 0 {
 			slog.Warn("traffic_logging.properties is set but traffic_logging.enabled is false; it has no effect")
+		}
+		if tl.Template != "" {
+			slog.Warn("traffic_logging.template is set but traffic_logging.enabled is false; the template has no effect")
 		}
 		return nil
 	}

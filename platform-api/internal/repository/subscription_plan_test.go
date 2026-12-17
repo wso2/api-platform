@@ -492,9 +492,10 @@ func TestSubscriptionPlanRepo_ConditionsRoundTrip(t *testing.T) {
 	if got.Description != "For partners" || got.LegacyLimits {
 		t.Errorf("description = %q, legacy = %v", got.Description, got.LegacyLimits)
 	}
-	if len(got.Conditions) != 3 || got.Conditions[0].ID != "tool-calls" || got.Conditions[1].ID != "requests" || got.Conditions[2].ID != "ip-ranges" ||
+	// Saved as tool calls, requests, custom: read back in the one fixed order, requests first.
+	if len(got.Conditions) != 3 || got.Conditions[0].ID != "requests" || got.Conditions[1].ID != "tool-calls" || got.Conditions[2].ID != "ip-ranges" ||
 		string(got.Conditions[2].Params) != `{"cidr":"10.0.0.0/8","limit":50}` {
-		t.Fatalf("conditions = %+v, want tool-calls, requests, ip-ranges in that order", got.Conditions)
+		t.Fatalf("conditions = %+v, want requests, tool-calls, ip-ranges in that order", got.Conditions)
 	}
 	if got.ThrottleLimitCount == nil || *got.ThrottleLimitCount != 100 || got.ThrottleLimitUnit != "MINUTE" || !got.StopOnQuotaReach {
 		t.Errorf("legacy limit = %v %q %v, want 100 MINUTE blocking", got.ThrottleLimitCount, got.ThrottleLimitUnit, got.StopOnQuotaReach)

@@ -244,13 +244,14 @@ func (r *SubscriptionPlanRepo) saveConditionsTx(tx *sql.Tx, plan *model.Subscrip
 	`), plan.UUID); err != nil {
 		return fmt.Errorf("failed to clear subscription plan conditions: %w", err)
 	}
-	for i, c := range plan.Conditions {
+	model.SortConditions(plan.Conditions)
+	for _, c := range plan.Conditions {
 		if _, err := tx.Exec(r.db.Rebind(`
 			INSERT INTO subscription_plan_conditions (uuid, subscription_plan_uuid, organization_uuid,
-				condition_id, condition_type, params, sort_order)
-			VALUES (?, ?, ?, ?, ?, ?, ?)
+				condition_id, condition_type, params)
+			VALUES (?, ?, ?, ?, ?, ?)
 		`),
-			uuid.New().String(), plan.UUID, plan.OrganizationUUID, c.ID, c.Type, []byte(c.Params), i,
+			uuid.New().String(), plan.UUID, plan.OrganizationUUID, c.ID, c.Type, []byte(c.Params),
 		); err != nil {
 			return fmt.Errorf("failed to insert subscription plan condition %s: %w", c.ID, err)
 		}
@@ -436,7 +437,7 @@ func (r *SubscriptionPlanRepo) readConditions(byUUID map[string]*model.Subscript
 		SELECT subscription_plan_uuid, condition_id, condition_type, params
 		FROM subscription_plan_conditions
 		WHERE subscription_plan_uuid IN (`+inPlaceholders(len(planUUIDs))+`)
-		ORDER BY subscription_plan_uuid, sort_order
+		ORDER BY subscription_plan_uuid, condition_id
 	`), planUUIDs...)
 	if err != nil {
 		return fmt.Errorf("failed to read subscription plan conditions: %w", err)
@@ -454,7 +455,13 @@ func (r *SubscriptionPlanRepo) readConditions(byUUID map[string]*model.Subscript
 			p.Conditions = append(p.Conditions, c)
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range byUUID {
+		model.SortConditions(p.Conditions)
+	}
+	return nil
 }
 
 // loadLegacyLimits reads old REQUEST_COUNT rows as each plan's request-count condition.
@@ -800,7 +807,10 @@ func (r *SubscriptionPlanRepo) Update(plan *model.SubscriptionPlan) error {
 
 // Deprecate marks the plan deprecated at the given time, with the actor that did it, and returns
 // false when the plan doesn't exist or is already deprecated (the earlier time is kept). sourceChangedAt
-// is when an API Portal deprecated it, by the portal's clock; nil for a deprecation made here.
+// is when an API Portal deprecated it, by the portal's clock; nil for a deprecation made here. A portal
+// deprecation older than the plan's last change at the portal is out of date: it changes nothing and
+// returns false. That is part of the update itself, so a change that lands after the caller read the
+// plan is never undone, and source_changed_at never moves back.
 func (r *SubscriptionPlanRepo) Deprecate(planUUID, orgUUID, actor string, at time.Time, sourceChangedAt *time.Time) (bool, error) {
 	schema, err := r.schema()
 	if err != nil {
@@ -816,8 +826,12 @@ func (r *SubscriptionPlanRepo) Deprecate(planUUID, orgUUID, actor string, at tim
 		args = append(args, sourceChangedAt.UTC())
 	}
 	args = append(args, planUUID, orgUUID)
-	result, err := r.db.Exec(r.db.Rebind(`UPDATE subscription_plans SET `+set+`
-		WHERE uuid = ? AND organization_uuid = ? AND deprecated_at IS NULL`), args...)
+	where := "uuid = ? AND organization_uuid = ? AND deprecated_at IS NULL"
+	if sourceChangedAt != nil {
+		where += " AND (source_changed_at IS NULL OR source_changed_at <= ?)"
+		args = append(args, sourceChangedAt.UTC())
+	}
+	result, err := r.db.Exec(r.db.Rebind(`UPDATE subscription_plans SET `+set+` WHERE `+where), args...)
 	if err != nil {
 		return false, fmt.Errorf("failed to deprecate subscription plan: %w", err)
 	}

@@ -47,17 +47,20 @@ type modelServiceFixture struct {
 	hub    *mockLLMEventHub
 	logger *slog.Logger
 	models config.ModelsConfig
+	// writes fails the database writes a test names; it passes every other call on.
+	writes *modelWriteFailingDB
 }
 
 func newModelServiceFixture(t *testing.T) *modelServiceFixture {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	metrics.Init()
-	db, err := storage.NewStorage(storage.BackendConfig{
+	sqlite, err := storage.NewStorage(storage.BackendConfig{
 		Type: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "gw.db"), GatewayID: testGatewayID,
 	}, logger)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() { _ = sqlite.Close() })
+	db := &modelWriteFailingDB{Storage: sqlite, fail: map[string]error{}}
 
 	templates, err := NewLLMTemplateLoader(logger).LoadTemplatesFromDirectory("../../default-llm-provider-templates")
 	require.NoError(t, err)
@@ -89,7 +92,7 @@ func newModelServiceFixture(t *testing.T) *modelServiceFixture {
 		NewLoadedPolicyVersionResolver(defs), config.NewPolicyValidator(defs, nil))
 	mc := config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Provision: true, Context: config.DefaultModelsContext}}
 	svc.SetModelsConfig(mc)
-	return &modelServiceFixture{t: t, svc: svc, db: db, store: store, hub: hub, logger: logger, models: mc}
+	return &modelServiceFixture{t: t, svc: svc, db: db, store: store, hub: hub, logger: logger, models: mc, writes: db}
 }
 
 func (f *modelServiceFixture) params(body any) LLMDeploymentParams {
@@ -228,7 +231,7 @@ func TestModelService_CreateUpdateDelete(t *testing.T) {
 	list := f.svc.ListModels(api.ListModelsParams{ModelName: ptrTo("gpt-4o-latest")})
 	assert.Len(t, list, 1)
 
-	_, err = f.svc.DeleteModel("gpt", "", f.logger)
+	_, err = f.svc.DeleteModel("gpt", "", "", f.logger)
 	require.NoError(t, err)
 	_, err = f.svc.GetModelByHandle("gpt")
 	assert.True(t, storage.IsNotFoundError(err))
@@ -299,7 +302,7 @@ func TestModelService_ReferencedProviderCannotBeDeletedOrUndeployed(t *testing.T
 	_, err := f.svc.CreateModel(f.params(modelBody("gpt", "gpt-4o", modelTarget("a", "openai", "gpt-4o"))))
 	require.NoError(t, err)
 
-	_, err = f.svc.DeleteLLMProvider("openai", "", f.logger)
+	_, err = f.svc.DeleteLLMProvider("openai", "", "", f.logger)
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err))
 	assert.Contains(t, err.Error(), "gpt")
@@ -321,9 +324,9 @@ func TestModelService_ReferencedProviderCannotBeDeletedOrUndeployed(t *testing.T
 	assert.True(t, storage.IsConflictError(err))
 
 	// With the Model gone, the provider can be deleted.
-	_, err = f.svc.DeleteModel("gpt", "", f.logger)
+	_, err = f.svc.DeleteModel("gpt", "", "", f.logger)
 	require.NoError(t, err)
-	_, err = f.svc.DeleteLLMProvider("openai", "", f.logger)
+	_, err = f.svc.DeleteLLMProvider("openai", "", "", f.logger)
 	require.NoError(t, err)
 }
 
@@ -464,7 +467,7 @@ func TestModelEndpointService_CreateUpdateListDelete(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrModelEndpointValidation))
 
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.NoError(t, err)
 	_, err = f.svc.GetModelEndpointByHandle("partners")
 	assert.True(t, storage.IsNotFoundError(err))
@@ -541,17 +544,53 @@ func TestModelEndpointService_DefaultEndpointRules(t *testing.T) {
 	assert.Equal(t, "Renamed Endpoint", cfg.DisplayName)
 
 	// It cannot be deleted while provisioning is on.
-	_, err = f.svc.DeleteModelEndpoint("openai", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("openai", "", "", f.logger)
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err))
 	assert.Contains(t, err.Error(), "provisioned by the gateway")
 
 	// With provisioning off it is an ordinary endpoint.
 	f.svc.SetModelsConfig(config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Context: config.DefaultModelsContext}})
-	_, err = f.svc.DeleteModelEndpoint("openai", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("openai", "", "", f.logger)
 	require.NoError(t, err)
 	_, err = f.svc.CreateModelEndpoint(f.params(endpointBody("openai", "")))
 	require.NoError(t, err)
+}
+
+// While another artifact serves the configured context, startup leaves `openai` at
+// the context it already serves. The API can still edit it there, and still cannot
+// move it.
+func TestModelEndpointService_DefaultEndpointLeftInPlaceStaysEditable(t *testing.T) {
+	f := newModelServiceFixture(t)
+	require.NoError(t, f.svc.ProvisionModelEndpoint(f.logger))
+	_, err := f.svc.CreateModelEndpoint(f.params(endpointBody("partners", "/partners/v1")))
+	require.NoError(t, err)
+	f.svc.SetModelsConfig(config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Provision: true, Context: "/partners/v1"}})
+
+	// An edit that leaves the context out keeps the one it is served at.
+	stepPastLastWrite()
+	_, err = f.svc.UpdateModelEndpoint("openai", f.params(endpointBody("openai", "", func(spec map[string]any) {
+		spec["displayName"] = "Renamed Endpoint"
+	})))
+	require.NoError(t, err)
+	cfg, err := f.db.GetConfigByKindAndHandle(models.KindModelEndpoint, "openai")
+	require.NoError(t, err)
+	assert.Equal(t, config.DefaultModelsContext, *cfg.SourceConfiguration.(api.ModelEndpointConfiguration).Spec.Context)
+	assert.Equal(t, "Renamed Endpoint", cfg.DisplayName)
+
+	// So does one that names it.
+	stepPastLastWrite()
+	_, err = f.svc.UpdateModelEndpoint("openai", f.params(endpointBody("openai", config.DefaultModelsContext)))
+	require.NoError(t, err)
+
+	// Neither the configured context nor any other is reachable through the API.
+	for _, context := range []string{"/partners/v1", "/elsewhere"} {
+		stepPastLastWrite()
+		_, err = f.svc.UpdateModelEndpoint("openai", f.params(endpointBody("openai", context)))
+		require.Error(t, err, context)
+		assert.True(t, errors.Is(err, ErrModelEndpointReserved), "%s: %v", context, err)
+		assert.Contains(t, err.Error(), "served at '"+config.DefaultModelsContext+"'", context)
+	}
 }
 
 func TestModelEndpointService_DeleteRefusedWhileAModelNamesIt(t *testing.T) {
@@ -564,14 +603,14 @@ func TestModelEndpointService_DeleteRefusedWhileAModelNamesIt(t *testing.T) {
 	_, err = f.svc.CreateModel(f.params(body))
 	require.NoError(t, err)
 
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err))
 	assert.Contains(t, err.Error(), "gpt")
 
-	_, err = f.svc.DeleteModel("gpt", "", f.logger)
+	_, err = f.svc.DeleteModel("gpt", "", "", f.logger)
 	require.NoError(t, err)
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.NoError(t, err)
 }
 
@@ -747,7 +786,7 @@ func TestModelService_HandleOfADeletedEndpointMustBeRemoved(t *testing.T) {
 	_, err = f.svc.UpdateModel("gpt", f.params(body))
 	require.NoError(t, err)
 
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.NoError(t, err, "an undeployed Model does not hold its endpoints")
 
 	delete(spec, "deploymentState")
@@ -781,36 +820,43 @@ func TestCheckModelEndpointStartup(t *testing.T) {
 	}
 
 	store := storage.NewConfigStore()
-	require.NoError(t, CheckModelEndpointStartup(store, provisioned, logger))
+	require.True(t, CheckModelEndpointStartup(store, provisioned, logger))
+	assert.Empty(t, logs.String())
 
-	// First provisioning does not take over an artifact already at the context.
+	// First provisioning does not take over an artifact already at the context: it
+	// is skipped with a warning naming the artifact, and the gateway still starts.
 	require.NoError(t, store.Add(restAt("/openai/v1/")))
-	err := CheckModelEndpointStartup(store, provisioned, logger)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "RestApi 'orders'")
-	assert.NoError(t, CheckModelEndpointStartup(store, config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Context: "/openai/v1"}}, logger),
-		"nothing is provisioned at the context with provisioning off")
+	assert.False(t, CheckModelEndpointStartup(store, provisioned, logger))
+	assert.Contains(t, logs.String(), "The default model endpoint is not provisioned")
+	assert.Contains(t, logs.String(), "other_kind=RestApi other=orders")
+	logs.Reset()
+	assert.True(t, CheckModelEndpointStartup(store, config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Context: "/openai/v1"}}, logger),
+		"nothing is provisioned at the context with provisioning off, so nothing is skipped")
+	assert.Empty(t, logs.String())
 
-	// Nor does moving the endpoint to a context in use.
+	// Nor does moving the endpoint to a context in use: it stays where it is.
 	store = storage.NewConfigStore()
 	require.NoError(t, store.Add(endpointAt(models.DefaultModelEndpointHandle, "/old/v1")))
 	require.NoError(t, store.Add(restAt("/openai/v1")))
-	err = CheckModelEndpointStartup(store, provisioned, logger)
-	require.Error(t, err, "controller.models.endpoint.context moved onto an artifact")
+	assert.False(t, CheckModelEndpointStartup(store, provisioned, logger),
+		"controller.models.endpoint.context moved onto an artifact")
+	assert.Contains(t, logs.String(), "The default model endpoint is not moved to the configured context")
+	assert.Contains(t, logs.String(), "current_context=/old/v1")
+	logs.Reset()
 
 	// An artifact written later at the context an endpoint already serves is a
-	// conflict to report, not a gateway that can no longer restart.
+	// conflict to report; the endpoint stays provisioned.
 	store = storage.NewConfigStore()
 	require.NoError(t, store.Add(endpointAt(models.DefaultModelEndpointHandle, "/openai/v1")))
 	require.NoError(t, store.Add(endpointAt("partners", "/orders")))
-	require.NoError(t, CheckModelEndpointStartup(store, provisioned, logger))
+	require.True(t, CheckModelEndpointStartup(store, provisioned, logger))
 	assert.Empty(t, logs.String())
 	require.NoError(t, store.Add(restAt("/orders")))
 	require.NoError(t, store.Add(&models.StoredConfig{
 		UUID: "rest-2", Kind: models.KindRestApi, Handle: "shadow", DisplayName: "Shadow", Version: "v1.0",
 		SourceConfiguration: api.RestAPI{Spec: api.APIConfigData{Context: "/openai/v1"}},
 	}))
-	require.NoError(t, CheckModelEndpointStartup(store, provisioned, logger))
+	require.True(t, CheckModelEndpointStartup(store, provisioned, logger))
 	assert.Contains(t, logs.String(), "model_endpoint=partners")
 	assert.Contains(t, logs.String(), "other=orders")
 	assert.Contains(t, logs.String(), "model_endpoint=openai")

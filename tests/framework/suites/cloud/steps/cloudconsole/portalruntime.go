@@ -28,6 +28,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -397,7 +398,8 @@ func (s *Steps) assertPortalAnswerHeaderOmits(ctx context.Context, header, text 
 	return portalAnswerHeaderHas(ctx, header, text, false)
 }
 
-// portalAnswerHeaderHas checks whether a header of the published answer contains text, ignoring case.
+// portalAnswerHeaderHas checks whether any value of a header of the published answer contains text,
+// ignoring case.
 func portalAnswerHeaderHas(ctx context.Context, header, text string, want bool) error {
 	text, err := expandCloudValue(ctx, text)
 	if err != nil {
@@ -407,10 +409,15 @@ func portalAnswerHeaderHas(ctx context.Context, header, text string, want bool) 
 	if err != nil {
 		return err
 	}
-	got := resp.Headers.Get(header)
-	if strings.Contains(strings.ToLower(got), strings.ToLower(text)) == want {
+	// Every value of a repeated header counts: the first one alone could hide the text.
+	values := resp.Headers.Values(header)
+	contains := slices.ContainsFunc(values, func(value string) bool {
+		return strings.Contains(strings.ToLower(value), strings.ToLower(text))
+	})
+	if contains == want {
 		return nil
 	}
+	got := strings.Join(values, ", ")
 	verdict := "contain"
 	if !want {
 		verdict = "not contain"

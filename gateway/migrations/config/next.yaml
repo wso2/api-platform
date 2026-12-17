@@ -50,22 +50,28 @@ spec:
               default: '"/openai/v1"'
           action: |
             set - provision = false keeps the previous behaviour. Left on, the gateway
-            serves the model endpoint "openai" at /openai/v1, and does not start while
-            an API, LLM provider or LLM proxy serves that context on the same vhost.
-            Move that artifact, set another context, or turn provisioning off:
+            serves the model endpoint "openai" at /openai/v1. Where an API, LLM
+            provider or LLM proxy already serves that context on the same vhost, the
+            endpoint is not provisioned, that artifact keeps serving, and the
+            controller logs a warning at startup until you move the artifact, set
+            another context, or turn provisioning off:
 
               [controller.models.endpoint]
               provision = false
 
-            Helm: the same block under gateway.config_toml.
+            Helm: provision: false under gateway.config.controller.models.endpoint, not
+            this block in gateway.config_toml. The chart already renders
+            [controller.models.endpoint], and a second copy of the table stops the
+            controller from starting; remove the block if you added it there.
           detail: >
             New in this release and on by default. The endpoint "openai" is the
             OpenAI-format API for Models and authenticates with API keys issued on it,
-            so a gateway with nothing at /openai/v1 only gains a route there. A
-            gateway with an artifact at that context refuses to start until the clash
-            is resolved. While provisioning is on, "openai" cannot be created or
-            deleted through the management API, and its context always comes from
-            controller.models.endpoint.context.
+            so a gateway with nothing at /openai/v1 gains a route there. While
+            provisioning is on, "openai" cannot be created or deleted through the
+            management API, and its context comes from
+            controller.models.endpoint.context. When that context changes but another
+            artifact already serves the new one, "openai" stays at the context it had
+            until the clash is resolved.
 
         - keys:
             - key: policy_engine.llm_errors.enable_openai_format
@@ -88,6 +94,33 @@ spec:
             The provider's own error responses, successful responses and other API
             kinds are unchanged, and so is a model endpoint that names its own
             error_format.
+
+        - keys:
+            - key: router.policy_engine.enable_empty_chain_bypass
+              type: boolean
+              default: true
+          action: |
+            set - false keeps the previous behaviour, where every route goes through the
+            policy engine. Left on, a REST API route with no policies and no fault
+            policies, with analytics and traffic logging off, skips the policy engine and
+            the Lua filter.
+
+            Add the key to the [router.policy_engine] table your file already has; a
+            second [router.policy_engine] header is a TOML error and the controller does
+            not start. A file without that table takes the whole block:
+
+              [router.policy_engine]
+              enable_empty_chain_bypass = false
+
+            Helm: gateway.config.router.policy_engine.enable_empty_chain_bypass
+          detail: >
+            New and on by default. Responses on those routes are unchanged: the engine had
+            nothing to run there, and a route with upstream definitions or a sandbox
+            upstream is sent to the default cluster the engine would have chosen. What
+            changes is what the policy engine sees. Its request metrics and trace spans no
+            longer include requests on those routes, and those routes keep serving while
+            the policy engine is unavailable, where they failed before. Attaching a
+            policy to a route sends it back through the engine.
 
       # A gateway that does nothing behaves exactly as before.
       compatible:
@@ -179,44 +212,181 @@ spec:
             Helm: gateway.config.ai_cost. The chart mounts the pricing file
             into both.
         - keys:
-            - key: counters.redis.enabled
+            - key: redis.enabled
               type: boolean
               default: false
-            - key: counters.redis.address
+            - key: redis.address
               type: string
               default: '"localhost:6379"'
-            - key: counters.redis.username
+            - key: redis.username
               type: string
               default: '""'
-            - key: counters.redis.password
+            - key: redis.password
               type: string
               default: '""'
-            - key: counters.redis.db
+            - key: redis.db
               type: int
               default: 0
-            - key: counters.redis.key_prefix
+            - key: redis.key_prefix
               type: string
               default: '"{apip}:"'
-            - key: counters.redis.tls
+            - key: redis.tls.enabled
               type: boolean
               default: false
+            - key: redis.tls.ca_file
+              type: string
+              default: '""'
+            - key: redis.tls.server_name
+              type: string
+              default: '""'
+            - key: redis.tls.insecure_skip_verify
+              type: boolean
+              default: false
+            - key: redis.tls.cert_file
+              type: string
+              default: '""'
+            - key: redis.tls.key_file
+              type: string
+              default: '""'
           action: |
             none - Redis is off: counters live in the gateway-controller's memory, shared
             by its own policy engines and lost when it restarts. To keep them and share
             them between gateways:
 
-              [counters.redis]
+              [redis]
               enabled = true
               address = "redis:6379"
 
             Keep Redis persistence on and eviction off, and give the gateways of each
             organization their own Redis or key_prefix.
 
-            Helm: gateway.config.counters.redis, with the password from
+            Helm: gateway.config.redis, with the password from
             gateway.controller.redis.passwordSecretRef.
+        - keys:
+            - key: controller.audit.enabled
+              type: boolean
+              default: false
+            - key: controller.audit.mask_sensitive_fields
+              type: boolean
+              default: false
+            - key: controller.audit.outputs
+              type: list
+              default: '[]'
+            - key: controller.audit.file.path
+              type: string
+              default: '""'
+            - key: controller.audit.file.max_size_mb
+              type: int
+              default: 100
+            - key: controller.audit.http.endpoint
+              type: string
+              default: '""'
+            - key: controller.audit.http.allow_insecure_transport
+              type: boolean
+              default: false
+            - key: controller.audit.http.content_type
+              type: string
+              default: '"application/x-ndjson"'
+            - key: controller.audit.http.batch_max_events
+              type: int
+              default: 100
+            - key: controller.audit.http.batch_max_bytes
+              type: int
+              default: 1048576
+            - key: controller.audit.http.flush_interval
+              type: duration
+              default: '"5s"'
+            - key: controller.audit.http.queue_capacity
+              type: int
+              default: 10000
+            - key: controller.audit.http.request_timeout
+              type: duration
+              default: '"10s"'
+            - key: controller.audit.http.max_retries
+              type: int
+              default: 3
+            - key: controller.audit.http.retry_backoff
+              type: duration
+              default: '"1s"'
+            - key: controller.audit.http.auth.type
+              type: string
+              default: '"none"'
+            - key: controller.audit.http.auth.bearer.token
+              type: string
+              default: '""'
+            - key: controller.audit.http.auth.basic.username
+              type: string
+              default: '""'
+            - key: controller.audit.http.auth.basic.password
+              type: string
+              default: '""'
+            - key: controller.audit.http.auth.header.name
+              type: string
+              default: '""'
+            - key: controller.audit.http.auth.header.value
+              type: string
+              default: '""'
+            - key: controller.audit.http.tls.ca_file
+              type: string
+              default: '""'
+            - key: controller.audit.http.tls.cert_file
+              type: string
+              default: '""'
+            - key: controller.audit.http.tls.key_file
+              type: string
+              default: '""'
+            - key: controller.audit.http.tls.insecure_skip_verify
+              type: boolean
+              default: false
+          action: |
+            none - off by default: nothing is recorded and no output is opened. To
+            record changes made through the management API, turn it on and list at
+            least one of stdout, file and http. An empty list then fails startup, as
+            does a file output without a path or an http output without an endpoint.
+
+              [controller.audit]
+              enabled = true
+              outputs = ["stdout"]
+
+            Helm: gateway.config.controller.audit
+
+        - keys:
+            - key: traffic_logging.template
+              type: string
+              default: '""'
+          action: |
+            none - empty keeps the default traffic log line, as before. Set it to a
+            JSON layout to write every line in that layout instead.
+
+              [traffic_logging]
+              template = '{"status": "$ctx:response.status"}'
+
+            Helm: template under gateway.config.traffic_logging.
 
     # Keys that moved to a new name.
     renamed:
+
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - renames:
+            - from: counters.redis.enabled
+              to: redis.enabled
+            - from: counters.redis.address
+              to: redis.address
+            - from: counters.redis.username
+              to: redis.username
+            - from: counters.redis.password
+              to: redis.password
+            - from: counters.redis.db
+              to: redis.db
+            - from: counters.redis.key_prefix
+              to: redis.key_prefix
+            - from: counters.redis.tls
+              to: redis.tls.enabled
+          action: |
+            none - [counters.redis] was never in a release; [redis], under added above,
+            is its only name. A file written for an unreleased build must say [redis]:
+            the old table is not read.
 
       # The old name is still read and warns. Breaks in a later release.
       deprecated:

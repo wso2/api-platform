@@ -29,6 +29,7 @@ import (
 
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/modelgateway"
@@ -198,18 +199,19 @@ func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploy
 	storedCfg.Configuration = endpoint
 	storedCfg.SensitiveValues = nil
 
+	action := "CREATE"
+	if isUpdate {
+		action = "UPDATE"
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, logger)
 	if err != nil {
+		s.auditService.Record(action, id, handle, "model_endpoint", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, fmt.Errorf("failed to save or update model endpoint configuration: %w", err)
 	}
 	if !affected {
 		return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate, IsStale: true}, nil
 	}
 
-	action := "CREATE"
-	if isUpdate {
-		action = "UPDATE"
-	}
 	logger.Info("Model endpoint configuration saved",
 		slog.String("uuid", id),
 		slog.String("handle", handle),
@@ -217,16 +219,19 @@ func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploy
 		slog.String("action", action),
 		slog.String("correlation_id", params.CorrelationID))
 	s.publishModelEndpointEvent(action, id, params.CorrelationID, logger)
+	s.auditService.Record(action, id, handle, "model_endpoint", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate}, nil
 }
 
 // applyDefaultEndpointRules enforces what the provisioned endpoint does not let the
 // API change. While provisioning is on, `openai` is the gateway's: the API can
-// neither create it nor move it off controller.models.endpoint.context. Its context is
-// configuration, so a write that omits it keeps the configured one. With
-// provisioning off it is an ordinary endpoint, still defaulting to the configured
-// context.
+// neither create it nor move it. Its context is configuration, applied at startup, so
+// a write keeps the context it is served at, and one that omits it gets that context.
+// That is controller.models.endpoint.context, unless startup left the endpoint where
+// it was because another artifact serves the configured context (see
+// CheckModelEndpointStartup). With provisioning off it is an ordinary endpoint, still
+// defaulting to the configured context.
 func (s *LLMDeploymentService) applyDefaultEndpointRules(endpoint *api.ModelEndpointConfiguration,
 	existing *models.StoredConfig, provisioning bool) error {
 	if endpoint.Metadata.Name != models.DefaultModelEndpointHandle {
@@ -237,14 +242,21 @@ func (s *LLMDeploymentService) applyDefaultEndpointRules(endpoint *api.ModelEndp
 		return fmt.Errorf("%w: the model endpoint '%s' is provisioned by the gateway and cannot be created "+
 			"through the API", ErrModelEndpointReserved, models.DefaultModelEndpointHandle)
 	}
-	configured := s.modelsConfig.EffectiveContext()
+	served := s.modelsConfig.EffectiveContext()
+	if reserved && existing != nil && !provisioning {
+		if stored, ok := existing.SourceConfiguration.(api.ModelEndpointConfiguration); ok {
+			if context := trimmedOrEmpty(stored.Spec.Context); context != "" {
+				served = context
+			}
+		}
+	}
 	if endpoint.Spec.Context == nil || strings.TrimSpace(*endpoint.Spec.Context) == "" {
-		endpoint.Spec.Context = &configured
+		endpoint.Spec.Context = &served
 		return nil
 	}
-	if reserved && strings.TrimSpace(*endpoint.Spec.Context) != configured {
-		return fmt.Errorf("%w: the model endpoint '%s' is served at '%s', set by controller.models.endpoint.context",
-			ErrModelEndpointReserved, models.DefaultModelEndpointHandle, configured)
+	if reserved && strings.TrimSpace(*endpoint.Spec.Context) != served {
+		return fmt.Errorf("%w: the model endpoint '%s' is served at '%s'; only controller.models.endpoint.context "+
+			"moves it, at startup", ErrModelEndpointReserved, models.DefaultModelEndpointHandle, served)
 	}
 	return nil
 }
@@ -579,7 +591,7 @@ func (s *LLMDeploymentService) ModelsNamingEndpoint(handle string) ([]string, er
 // keys with it. The provisioned endpoint cannot be deleted while provisioning is
 // on — the provisioner would recreate it on the next start — and no endpoint can
 // be deleted while a deployed Model names it.
-func (s *LLMDeploymentService) DeleteModelEndpoint(handle, correlationID string, logger *slog.Logger) (*models.StoredConfig, error) {
+func (s *LLMDeploymentService) DeleteModelEndpoint(handle, correlationID, actor string, logger *slog.Logger) (*models.StoredConfig, error) {
 	cfg, err := s.GetModelEndpointByHandle(handle)
 	if err != nil {
 		return nil, err
@@ -598,9 +610,13 @@ func (s *LLMDeploymentService) DeleteModelEndpoint(handle, correlationID string,
 	}
 	// DeleteConfig removes the endpoint's API keys in the same transaction.
 	if err := s.db.DeleteConfig(cfg.UUID); err != nil {
+		if !storage.IsNotFoundError(err) {
+			s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "model_endpoint", audit.OutcomeFailed, actor, correlationID)
+		}
 		return cfg, fmt.Errorf("failed to delete model endpoint from database: %w", err)
 	}
 	s.publishModelEndpointEvent("DELETE", cfg.UUID, correlationID, logger)
+	s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "model_endpoint", audit.OutcomeSucceeded, actor, correlationID)
 	return cfg, nil
 }
 
