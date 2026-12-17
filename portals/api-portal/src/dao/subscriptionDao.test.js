@@ -133,13 +133,21 @@ test('updateName sets the name of the caller\'s own subscription', async () => {
     const { dao, calls } = loadDao();
     assert.strictEqual(await dao.updateName('org-1', 'sub-1', 'Team A', 'alice', null), true);
     assert.match(calls[0].sql,
-        /SET display_name = \?, updated_by = \?, updated_at = \? WHERE uuid = \? AND org_uuid = \? AND portal_id = \? AND created_by = \?/);
+        /SET display_name = \?, updated_by = \?, updated_at = \?\s+WHERE uuid = \? AND org_uuid = \? AND portal_id = \? AND created_by = \?/);
     assert.strictEqual(calls[0].params[0], 'Team A');
     assert.strictEqual(calls[0].params[1], 'alice');
     assert.deepStrictEqual(calls[0].params.slice(3), ['sub-1', 'org-1', 'portal-1', 'alice']);
 
     await dao.updateName('org-1', 'sub-1', null, 'alice', null);
     assert.strictEqual(calls[1].params[0], null);
+});
+
+test('updateName without a caller changes nothing', async () => {
+    const { dao, calls } = loadDao();
+    for (const caller of [undefined, null, '']) {
+        assert.strictEqual(await dao.updateName('org-1', 'sub-1', 'Team A', caller, null), false);
+    }
+    assert.strictEqual(calls.length, 0);
 });
 
 const CATALOGS = [
