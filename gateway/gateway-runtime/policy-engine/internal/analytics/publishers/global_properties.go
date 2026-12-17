@@ -407,8 +407,8 @@ func buildGlobalPropertyEvalCtx(event *dto.Event, referenced map[string]bool, ma
 	}
 
 	if event.Operation != nil {
-		if referenced["request.path"] && event.Operation.APIResourceTemplate != "" {
-			ctx["request.path"] = event.Operation.APIResourceTemplate
+		if path := requestPath(event); referenced["request.path"] && path != "" {
+			ctx["request.path"] = path
 		}
 		if referenced["request.method"] && event.Operation.APIMethod != "" {
 			ctx["request.method"] = event.Operation.APIMethod
