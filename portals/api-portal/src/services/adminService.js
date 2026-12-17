@@ -29,6 +29,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const logger = require('../config/logger');
+const { setAccessErrorCode } = require('../utils/accessErrorCode');
 const { logUserAction } = require('../middlewares/auditLogger');
 const constants = require('../utils/constants');
 const db = require('../db/driver');
@@ -524,6 +525,8 @@ const applyTheme = async (req, res) => {
         logUserAction('THEME_APPLIED', req, { orgId, viewId: viewName, fileName: zipFile.originalname, resourceUuid: orgId, resourceType: 'theme' });
     } catch (error) {
         logger.error('Apply theme failed', { error: error.message, stack: error.stack, orgId, viewName });
+        // A 4xx here is the uploaded archive itself: empty, too large, or a template the theme check refused.
+        if (error.statusCode >= 400 && error.statusCode < 500) setAccessErrorCode(res, 'THEME_INVALID');
         fs.rmSync(extractPath, { recursive: true, force: true });
         if (tempZipPath) fs.rmSync(tempZipPath, { force: true });
         util.handleError(res, error);

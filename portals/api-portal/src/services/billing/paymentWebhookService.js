@@ -34,6 +34,7 @@ const billingConfigurationDao = require('../../dao/billingConfigurationDao');
 const billingProvider = require('../../billing/billingProvider');
 const paymentEventService = require('./paymentEventService');
 const logger = require('../../config/logger');
+const { setAccessErrorCode } = require('../../utils/accessErrorCode');
 const { config } = require('../../config/configLoader');
 
 function reject(res, status) {
@@ -55,6 +56,7 @@ const receivePaymentEvent = async (req, res) => {
             config.billing.stripe.webhookSignatureToleranceSec);
         if (!event) {
             logger.warn('Payment event with an invalid signature or body', { orgId });
+            setAccessErrorCode(res, 'PAYMENT_EVENT_INVALID');
             return reject(res, 400);
         }
         const outcome = await paymentEventService.handle({ orgId: conn.orgId, type: event.type, objectRef: event.objectRef });

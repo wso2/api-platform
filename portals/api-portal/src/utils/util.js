@@ -24,6 +24,7 @@ const Handlebars = require('handlebars');
 const logger = require('../config/logger');
 const { CustomError, NotFoundError, ValidationError, ConflictError } = require('../utils/errors/customErrors');
 const { validateTemplateAttributes } = require('./themeTemplateCheck');
+const { setAccessErrorCode } = require('./accessErrorCode');
 const orgDao = require('../dao/organizationDao');
 const constants = require('../utils/constants');
 const unzipper = require('unzipper');
@@ -547,6 +548,9 @@ function handleError(res, error) {
  * there are no field-level errors), matching handleError's shape.
  */
 function sendError(res, statusCode, message, opts = {}) {
+    // A code the handler chose names why the request failed; the access log line carries it too.
+    // The status-derived default does not: the line already has the status.
+    if (opts.code) setAccessErrorCode(res, opts.code);
     const body = {
         status: 'error',
         code: opts.code || HTTP_CODE_TO_CATALOG[statusCode] || 'INTERNAL_SERVER_ERROR',

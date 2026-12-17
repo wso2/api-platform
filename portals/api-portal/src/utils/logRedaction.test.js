@@ -19,26 +19,14 @@
 'use strict';
 
 /*
- * Secrets in request URLs, queries and bodies never reach a log: the redaction helpers, and the audit
- * log line they feed. The audit logger's own logger and database are replaced, so the test reads the
- * line it writes.
+ * Secrets in request URLs, queries and bodies never reach a log: the redaction helpers. The access
+ * log line writes no URL, query or body at all (middlewares/accessLog.test.js).
  */
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const path = require('node:path');
-
-const stub = (relative, exports) => {
-    const file = path.resolve(__dirname, relative);
-    require.cache[file] = { id: file, filename: file, loaded: true, exports };
-};
-const audited = [];
-stub('../config/logger.js', { audit: (message, entry) => audited.push({ message, entry }) });
-stub('../dao/auditDao.js', { record: async () => {} });
-stub('./util.js', { resolveActor: () => 'admin-1' });
 
 const { REDACTED, redactObject, redactQuery, redactUrl, sessionRef } = require('./logRedaction');
-const { auditMiddleware } = require('../middlewares/auditLogger');
 
 test('an OAuth callback URL keeps its path, but not its authorization code or state', () => {
     assert.equal(redactUrl('/api-portal/default/callback?code=AUTH123&state=XYZ'),
@@ -67,24 +55,4 @@ test('a session is logged by a short stable reference, never its id', () => {
     assert.equal(sessionRef('s%3Aabc.def'), ref);
     assert.ok(!ref.includes('abc'));
     assert.equal(sessionRef(undefined), 'no-session');
-});
-
-test('the audit line of a request names no code, key, secret or session id', () => {
-    audited.length = 0;
-    const req = {
-        method: 'GET', path: '/api-portal/default/callback',
-        originalUrl: '/api-portal/default/callback?code=AUTH123&state=XYZ&view=default',
-        query: { code: 'AUTH123', state: 'XYZ', view: 'default' },
-        body: { password: 'p', name: 'n' }, headers: {}, socket: {}, sessionID: 'raw-session-id',
-    };
-    const res = { statusCode: 302, end() {} };
-    auditMiddleware()(req, res, () => {});
-    res.end();
-    assert.equal(audited.length, 1);
-    const line = JSON.stringify(audited[0]);
-    for (const secret of ['AUTH123', 'XYZ', 'raw-session-id', '"p"']) {
-        assert.ok(!line.includes(secret), `${secret} is in ${line}`);
-    }
-    assert.match(audited[0].message, /callback\?code=\[REDACTED\]&state=\[REDACTED\]&view=default/);
-    assert.deepEqual(audited[0].entry.queryParams, { code: REDACTED, state: REDACTED, view: 'default' });
 });
