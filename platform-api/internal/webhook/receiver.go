@@ -106,6 +106,7 @@ type applicationService interface {
 type subscriptionPlanService interface {
 	UpsertPlanFromWebhook(orgUUID, handle, name, description string, conditions *[]model.SubscriptionPlanCondition, requestWindows []model.ConditionWindow, pricing *model.SubscriptionPlanPricing, occurredAt time.Time) (*model.SubscriptionPlan, error)
 	DeletePlanFromWebhook(orgUUID, handle string, occurredAt time.Time) error
+	DeprecatePlanFromWebhook(orgUUID, handle string, occurredAt time.Time) error
 }
 
 // monetizationService is the subset of *service.MonetizationService the receiver depends on to
@@ -180,7 +181,7 @@ func NewReceiver(
 		EventSubscriptionPlanCreated:      r.handleSubscriptionPlanUpserted,
 		EventSubscriptionPlanUpdated:      r.handleSubscriptionPlanUpserted,
 		EventSubscriptionPlanDeprecated:   r.handleSubscriptionPlanDeprecated,
-		EventSubscriptionPlanDeleted:      r.handleSubscriptionPlanDeprecated,
+		EventSubscriptionPlanDeleted:      r.handleSubscriptionPlanDeleted,
 		EventSubscriptionBillingUpdated:   r.handleSubscriptionBillingUpdated,
 		EventMeterCreated:                 r.handleMeterUpserted,
 		EventMeterUpdated:                 r.handleMeterUpserted,

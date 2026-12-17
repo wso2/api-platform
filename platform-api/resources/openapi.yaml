@@ -8456,12 +8456,13 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
     delete:
-      summary: Deprecate subscription plan
+      summary: Delete subscription plan
       description: >-
-        Deprecates the plan: plans are never deleted, so the subscriptions on a plan keep working. A deprecated plan
-        stays, read only, and is listed after the current ones; it can't be changed, attached to an API, offered in a
-        publication or subscribed to again. The APIs and publications that already offer it keep it until it is
-        removed from them. Deprecating a deprecated plan changes nothing.
+        Deletes the plan, only while nothing offers or uses it: no REST API or MCP proxy offers it, no API Portal
+        publication draft or publication offers it, and it has no subscriptions. Otherwise the answer is `409`
+        SUBSCRIPTION_PLAN_IN_USE; deprecate such a plan instead (POST
+        /subscription-plans/{subscriptionPlanId}/deprecate). The organization's gateways are told the plan is
+        deleted.
       operationId: DeleteSubscriptionPlan
       security:
         - OAuth2Security:
@@ -8478,7 +8479,49 @@ paths:
             maxLength: 50
       responses:
         '204':
-          description: Subscription plan deprecated (no content)
+          description: Subscription plan deleted (no content)
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /subscription-plans/{subscriptionPlanId}/deprecate:
+    post:
+      summary: Deprecate subscription plan
+      description: >-
+        Deprecates the plan, so the subscriptions on it keep working. A deprecated plan stays, read only, and is
+        listed after the current ones; it can't be changed, attached to an API, offered in a publication or
+        subscribed to again. The APIs and publications that already offer it keep it until it is removed from
+        them. Gateways aren't told: they keep the plan for its subscriptions. Deprecating a deprecated plan
+        changes nothing. A plan nothing uses can be deleted instead (DELETE
+        /subscription-plans/{subscriptionPlanId}).
+      operationId: DeprecateSubscriptionPlan
+      security:
+        - OAuth2Security:
+            - ap:subscription_plan:delete
+            - ap:subscription_plan:manage
+      tags:
+        - SubscriptionPlans
+      parameters:
+        - name: subscriptionPlanId
+          in: path
+          required: true
+          schema:
+            type: string
+            maxLength: 50
+      responses:
+        '200':
+          description: The deprecated subscription plan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionPlan'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -12928,7 +12971,7 @@ components:
           type: boolean
           readOnly: true
           description: >-
-            Whether the plan is deprecated (DELETE /subscription-plans/{subscriptionPlanId}): kept for the
+            Whether the plan is deprecated (POST /subscription-plans/{subscriptionPlanId}/deprecate): kept for the
             subscriptions on it, but it can't be changed, attached, offered or subscribed to again.
         deprecatedAt:
           type: string

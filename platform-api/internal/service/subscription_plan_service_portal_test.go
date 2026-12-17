@@ -43,19 +43,23 @@ func newPlanTestService() (*SubscriptionPlanService, *webhookPlanRepo) {
 	return NewSubscriptionPlanService(repo, nil, nil, nil, nil, nil), repo
 }
 
-// Deleting a plan through the REST API deprecates it, whatever offers or uses it: it stays, for its
-// subscriptions, and a deprecated plan can't change. Deprecating it again changes nothing.
-func TestDeletePlan_DeprecatesEvenWhileInUse(t *testing.T) {
+// A plan that something offers or uses can't be deleted (409 SUBSCRIPTION_PLAN_IN_USE), but it can be
+// deprecated: it stays, for its subscriptions, and a deprecated plan can't change. Deprecating it again
+// changes nothing.
+func TestDeprecatePlan_DeprecatesEvenWhileInUse(t *testing.T) {
 	svc, repo := newPlanTestService()
 	repo.usage = model.SubscriptionPlanUsage{RESTAPIs: 1, Publications: 1, Subscriptions: 2}
 
-	if err := svc.DeletePlan("gold", "org-1", "actor"); err != nil || repo.deprecations != 1 {
-		t.Fatalf("deprecate: err = %v, deprecations = %d", err, repo.deprecations)
+	if err := svc.DeletePlan("gold", "org-1", "actor"); !apperror.SubscriptionPlanInUse.Is(err) || repo.plans["gold"] == nil {
+		t.Fatalf("delete in use: err = %v, plan = %+v, want 409 and the plan kept", err, repo.plans["gold"])
+	}
+	if p, err := svc.DeprecatePlan("gold", "org-1", "actor"); err != nil || repo.deprecations != 1 || p == nil || !p.Deprecated() {
+		t.Fatalf("deprecate: plan = %+v, err = %v, deprecations = %d", p, err, repo.deprecations)
 	}
 	if p := repo.plans["gold"]; p == nil || !p.Deprecated() {
 		t.Fatalf("plan = %+v, want it kept and deprecated", p)
 	}
-	if err := svc.DeletePlan("gold", "org-1", "actor"); err != nil || repo.deprecations != 1 {
+	if _, err := svc.DeprecatePlan("gold", "org-1", "actor"); err != nil || repo.deprecations != 1 {
 		t.Fatalf("deprecating again: err = %v, deprecations = %d", err, repo.deprecations)
 	}
 	description := "Still here"

@@ -132,7 +132,7 @@ Feature: API publication drafts are prepared and validated before anything reach
     Then the response status code should be 200
     And the JSON response field "subscriptionPlans[0].id" should be "${CTX:plan}"
 
-  Scenario: A draft shows when a plan it offers was deleted, and so deprecated, in the API Portal
+  Scenario: A draft shows when a plan it offers was deprecated in the API Portal
     When I send a "PUT" request to the control plane at "/api-portals/${CTX:portal}/apis/rest-api/${CTX:api}/draft" with body:
       """
       {"displayName": "${CTX:apiName}", "version": "v1", "subscriptionPlanIds": ["${CTX:plan}"]}
