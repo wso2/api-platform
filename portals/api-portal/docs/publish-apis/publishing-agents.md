@@ -129,8 +129,11 @@ are needed.
 
 ### Icon
 
-The icon is uploaded with the agent's content, as for APIs and MCP servers: an image named `api-icon` in the ZIP's `web/` folder, or
-the `/agents/{agentId}/assets` upload with `imageMetadata` `{"api-icon": "<file name>"}`.
+As for APIs and MCP servers, the icon (thumbnail) is set in Settings → Agents (Details → General), sent as a `thumbnail`
+part (PNG or JPEG) with `POST /agents` or `PUT /agents/{agentId}` (`removeThumbnail=true` on `PUT` deletes it), or
+uploaded with the
+agent's content: an image named `api-icon` in the ZIP's `web/` folder, or the `/agents/{agentId}/assets` upload with
+`imageMetadata` `{"api-icon": "<file name>"}`.
 
 ## Uploading
 
@@ -186,6 +189,57 @@ agent added in the portal without one has none.
 
 Developers find agents on each view's **Agents** page and read how to use each one on its page. See
 [Find and Use Agents](../discover-apis/find-agents.md) for what they see.
+
+## Settings → Agents
+
+Admins manage agents under **Settings → Agents** (shown when `agents` is enabled):
+
+- **Add Agent** and **Edit** open the same four-step form:
+  - **Interfaces:** A2A, REST, Events and Run it yourself, at most one of each, each with its URLs and its definition
+    file. An Agent Card fills the name, version and description in the next step (change them to use your own). The
+    A2A **Card URL** is optional: left empty, the card is at `<production URL>/.well-known/agent-card.json`.
+  - **Details:** General (thumbnail, name, version, description, handle, visibility; the handle is made from the name
+    and version, as for APIs), then optional sections that start folded: Labels and tags, Ownership and Subscription
+    plans (with A2A or REST).
+  - **Skills and identity:** the skills (written here without A2A; read-only from the Agent Card with A2A), then the
+    models and agent ID shown on the agent page.
+  - **Assets:** documents, or a content ZIP instead (a `web/api-content.md` landing page, Markdown only, and `docs/`),
+    uploaded when you save.
+
+  Fields the form doesn't show, such as `provider` or annotations, are kept when you edit. To set them, use the REST
+  API.
+- Each row's menu has Edit, Publish or Deprecate, and Delete.
+
+As for APIs and MCP servers, Settings has no import from file: send `agent.yaml` with its files, or one ZIP, to
+`POST /agents` or `PUT /agents/{agentId}` (above).
+
+Every problem the portal finds is listed in the form, naming the field.
+
+## What AI Clients See
+
+When the view's AI features are on, each published agent with `agentVisibility: VISIBLE` is also offered to AI
+tools, as APIs and MCP servers are. `HIDDEN` agents appear on the portal's pages but in none of these:
+
+- **Markdown views:** `/{org}/views/{view}/agent/{handle}.md` (one section per way of use, with example calls), and
+  `/{org}/views/{view}/agents.md` (the list). The agent page's **Try with AI** button points an assistant at the
+  agent's Markdown view.
+- **`llms.txt`:** an Agents group linking each agent's Markdown view.
+- **ARD manifest** ([Agentic Resource Discovery](https://agenticresourcediscovery.org/spec/)): each organization has
+  one, at `/api-portal/{org}/.well-known/ard.json`, served as `application/ai-catalog+json`. It lists the
+  organization's agents from every view whose AI features are on, each once:
+  - an A2A agent's entry points at its Agent Card: the A2A card URL, or `<production URL>/.well-known/agent-card.json`
+    when none is given;
+  - any other agent's entry points at its Markdown view (`text/markdown`).
+
+  Each entry's `identifier` is `urn:air:<host>:<org>/<agent name>:agent`, the same for every version of the agent;
+  its `version` is the Agent Card's version for an A2A agent, else the agent's. The host is that of
+  `[api_portal.server] base_url`: set it to the portal's public URL so identifiers don't change with the host a request
+  uses. A skill's example prompts become the entry's `representativeQueries` when there are at least two.
+
+  AI clients find the manifest from every page of the organization (a `Link: <...>; rel="ard"` header and a
+  `<link rel="ard">` in the default layout), from `llms.txt`, and from an `Agentmap:` line in `robots.txt`. A portal
+  serving one organization also answers at `/.well-known/ard.json`; with several organizations that path answers
+  `404`, and each organization's manifest is found from its own pages.
 
 ## Samples
 
