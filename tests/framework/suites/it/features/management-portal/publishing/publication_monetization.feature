@@ -152,14 +152,13 @@ Feature: Publishing priced plans to an API Portal
     When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}" until the JSON field "displayName" is "Portal-renamed ${CTX:planId}"
     Then the JSON response field "pricing.prices[0].unitAmount" should be "0.03"
 
-    # Deleting the plan in the portal deprecates it in the control plane: it keeps its price for its
-    # subscribers, so the meter still counts it.
+    # Deleting the plan in the portal deletes it in the control plane too, since nothing uses it there:
+    # the meter no longer counts it, and the plan is gone.
     When I send an authenticated API Portal "DELETE" request to "/subscription-plans/${CTX:planId}" as "admin"
     Then the response status code should be 204
-    When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}" until the JSON field "deprecated" is "true"
-    Then the JSON response field "pricing.prices[0].unitAmount" should be "0.03"
-    When I send a "GET" request to the control plane at "/meters/${CTX:meterId}"
-    Then the JSON response field "planCount" should be 1
+    When I send a "GET" request to the control plane at "/meters/${CTX:meterId}" until the JSON field "planCount" is "0"
+    When I send a "GET" request to the control plane at "/subscription-plans/${CTX:planId}"
+    Then the response status code should be 404
 
   Scenario: Conflicting prices and meters block the publish, and control-plane plan changes follow their rules
     # A plan the API Portal already sells at another price blocks the publish
