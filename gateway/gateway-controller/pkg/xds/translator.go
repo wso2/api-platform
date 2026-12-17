@@ -2321,6 +2321,9 @@ func (t *Translator) createRoutePerTopic(apiId, apiName, apiVersion, context, me
 	}
 
 	r.GetRoute().PrefixRewrite = "/hub"
+	// Every topic's subscription goes to the hub's one path, not to a path the script would
+	// complete from the API context, so the route's rewrite stays in charge.
+	setFixedUpstreamPathRoute(r)
 
 	t.stripClientCertificateHeaders(r)
 	return r
@@ -3898,7 +3901,8 @@ func setRouteHTTPRoute(r *route.Route, pathTemplate string) {
 
 // setFixedUpstreamPathRoute marks route r, in its metadata under the request transformation
 // filter's name, as a route whose rewrite maps its whole path to one fixed upstream path (an
-// MCP endpoint, a GraphQL API, an agent card) rather than stripping the API context and
+// MCP endpoint, a GraphQL API, an agent card, a WebSub topic's subscriptions, which all go to
+// the hub's /hub) rather than stripping the API context and
 // prepending the upstream's base path. The script computes a path the second way, so on such a
 // route it leaves the route's rewrite in charge instead of handing its path to the router's
 // upstream filter (see lua/request_transformation.lua).
