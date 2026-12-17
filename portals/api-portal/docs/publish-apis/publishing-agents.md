@@ -14,16 +14,16 @@ An agent is a listing plus one or more ways to use it:
 An agent can have more than one type, for example a hosted endpoint **and** a Docker image (`types: [API, LOCAL]`).
 Each type needs its part, and each part needs its type.
 
-## Turning Agents On
+## Turning Agents Off
 
-Agents are opt-in. Add `agents` to the artifact types in `config.toml`:
+Agents are on by default. To turn them off, leave `agents` out of the artifact types in `config.toml`:
 
 ```toml
 [api_portal.artifacts]
-enabled_types = ["apis", "mcp-servers", "api-workflows", "agents"]
+enabled_types = ["apis", "mcp-servers", "api-workflows"]
 ```
 
-While `agents` is not enabled, `/agents` operations answer `404`. A request that fails the usual checks first (no sign-in,
+The Agents pages, Settings → Agents and the ARD manifest are then not served. While `agents` is not enabled, `/agents` operations answer `404`. A request that fails the usual checks first (no sign-in,
 missing scope, malformed request) gets that error instead (`401`, `403` or `400`), as for any other operation.
 
 Each definition file may be at most `[api_portal.uploads] max_agent_definition_bytes` (default 1 MiB). A larger one is

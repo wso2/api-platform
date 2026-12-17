@@ -40,6 +40,9 @@ blocks:
       - name: api-portal
         db: postgres
         dependsOn: [platform-api]
+        # Agents turned off (they are on by default): routing.feature checks /agents then
+        # answers 404. Agents are tested, on the defaults, in api-portal-agents.
+        overlay: tests/framework/core/catalog/overlays/api-portal-without-agents.toml
       - name: testbench
     runners:
       - name: security
@@ -141,8 +144,8 @@ blocks:
         features:
           - features/apiportal/subscriptions/subscription_plan_upgrade.feature
 
-  # Agents are opt-in (api-portal-agents.toml). Other runners use the default artifact
-  # types, so this setting has its own block.
+  # Agents on the default artifact types, alone so their organization-wide manifest and
+  # listings hold only these scenarios' agents.
   - name: api-portal-agents
     parallel: 1
     components:
@@ -155,7 +158,6 @@ blocks:
       - name: api-portal
         db: postgres
         dependsOn: [platform-api]
-        overlay: tests/framework/core/catalog/overlays/api-portal-agents.toml
       - name: testbench
     runners:
       - name: agents

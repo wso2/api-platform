@@ -89,7 +89,7 @@ Feature: The API Portal answers health checks and unknown paths predictably
 
   @APIP-063 @type:negative
   Scenario: While agents are not enabled, the /agents API answers not found and MCP servers are still served
-    # This block's portal serves the default artifact types, which leave agents out
+    # This block's portal turns agents off (they are on by default)
     When I send an authenticated API Portal "GET" request to "/mcp-servers" as "publisher"
     Then the response status code should be 200
     When I send an authenticated API Portal "GET" request to "/agents" as "publisher"

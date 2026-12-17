@@ -347,7 +347,7 @@ $agentsDir = Join-Path $SamplesDir 'agents'
 if (Test-Path -LiteralPath $agentsDir -PathType Container) {
     Write-Host ''
     Write-Host 'Seeding agents'
-    # Agents are opt-in. When they are off, /agents answers 404, so skip them.
+    # Agents can be turned off. When they are, /agents answers 404, so skip them.
     $agentsStatus = Invoke-CurlQuiet { & curl.exe -sk -o NUL -w '%{http_code}' -H $AuthHeader "$ApiPortalUrl$ApiPortalApiBase/agents?limit=1" }
     $agentsSkip = $null
     if (([string]$agentsStatus).Trim() -eq '404') {

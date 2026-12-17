@@ -273,7 +273,7 @@ fi
 if [ -d "$SAMPLES_DIR/agents" ]; then
     echo
     echo "${C_BOLD}Seeding agents${C_RESET}"
-    # Agents are opt-in. When they are off, /agents answers 404, so skip them.
+    # Agents can be turned off. When they are, /agents answers 404, so skip them.
     agents_status=$(curl -sk -o /dev/null -w "%{http_code}" -H "$AUTH_HEADER" \
         "$API_PORTAL_URL$API_PORTAL_API_BASE/agents?limit=1")
     agents_skip=""

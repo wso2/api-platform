@@ -556,12 +556,13 @@ hidden_sections = []
 # portal with nothing to browse.
 #
 # Valid entries: "apis", "mcp-servers", "api-workflows", "agents".
-# "agents" is opt-in and not in the default list. While it is off, the /agents
-# admin API answers 404 (after the usual sign-in, scope and request checks).
+# Leave "agents" out to turn agents off: the Agents pages and the ARD manifest are then
+# not served, and the /agents admin API answers 404 (after the usual sign-in, scope and
+# request checks).
 # An unrecognised entry aborts startup, so a typo can't silently drop a type.
-# Omit the whole section to serve the default list below (agents stay off).
+# Omit the whole section to serve the default list below.
 [api_portal.artifacts]
-enabled_types = ["apis", "mcp-servers", "api-workflows"]
+enabled_types = ["apis", "mcp-servers", "api-workflows", "agents"]
 
 # =============================================================================
 # DESIGN MODE CONFIGURATION

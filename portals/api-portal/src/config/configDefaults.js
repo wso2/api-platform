@@ -410,7 +410,7 @@ const DEFAULTS = {
     // Unknown entries are rejected at startup (see configLoader) so a typo can't
     // silently drop a type.
     artifacts: {
-        enabledTypes: ['apis', 'mcp-servers', 'api-workflows'],
+        enabledTypes: ['apis', 'mcp-servers', 'api-workflows', 'agents'],
     },
     designMode: {
         enabled: false,

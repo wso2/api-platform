@@ -27,7 +27,7 @@ Feature: Agents are managed through the API Portal's /agents API
   # JSON text in the metadata field, as for MCP servers. Definition files are given as "field=fixture":
   # a2aDefinition (Agent Card), restDefinition (OpenAPI), eventDefinition (AsyncAPI) and
   # localDefinition (run-it-yourself Markdown). A ZIP holds them at its root under fixed names.
-  # The block's overlay (api-portal-agents.toml) enables agents.
+  # Agents are on by default, so this block's portal serves them.
 
   @APIP-075 @type:smoke
   Scenario Outline: A publisher adds a <shape> agent from <form>, and it reads back with its ways of use
