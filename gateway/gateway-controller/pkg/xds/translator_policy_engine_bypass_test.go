@@ -21,8 +21,7 @@ package xds
 import (
 	"testing"
 
-	extproc "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
-	luav3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/lua/v3"
+	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
@@ -30,7 +29,7 @@ import (
 )
 
 // TestCreateRouteFromRDC_PolicyEngineBypass checks the Envoy side of the bypass: a route
-// that needs nothing from the policy engine gets ext_proc and Lua turned off per route,
+// that needs nothing from the policy engine gets ext_proc and Lua disabled per route,
 // only while router.policy_engine.enable_empty_chain_bypass is on, and a route that picked
 // its upstream through the cluster header names its default cluster instead. Which routes
 // need the engine is covered by the RouteNeedsPolicyEngine tests in pkg/models and
@@ -103,17 +102,24 @@ func TestCreateRouteFromRDC_PolicyEngineBypass(t *testing.T) {
 				return
 			}
 
-			require.Contains(t, perFilter, constants.ExtProcFilterName)
-			extProcOverride := &extproc.ExtProcPerRoute{}
-			require.NoError(t, perFilter[constants.ExtProcFilterName].UnmarshalTo(extProcOverride))
-			assert.True(t, extProcOverride.GetDisabled(), "ext_proc must be disabled on the route")
-
-			require.Contains(t, perFilter, constants.LuaFilterName)
-			luaOverride := &luav3.LuaPerRoute{}
-			require.NoError(t, perFilter[constants.LuaFilterName].UnmarshalTo(luaOverride))
-			assert.True(t, luaOverride.GetDisabled(), "lua must be disabled on the route")
+			assertFilterDisabledOnRoute(t, r, constants.ExtProcFilterName)
+			assertFilterDisabledOnRoute(t, r, constants.LuaFilterName)
 		})
 	}
+}
+
+// assertFilterDisabledOnRoute checks that r turns the named HTTP filter off with Envoy's
+// generic per-route FilterConfig, so Envoy never creates the filter for the route's
+// requests. A filter-specific override such as ExtProcPerRoute{disabled} would leave Envoy
+// creating the filter on every request, only for it to step aside.
+func assertFilterDisabledOnRoute(t *testing.T, r *route.Route, filterName string) {
+	t.Helper()
+	cfg, ok := r.GetTypedPerFilterConfig()[filterName]
+	require.True(t, ok, "route %q has no per-route config for %s", r.GetName(), filterName)
+	filterCfg := &route.FilterConfig{}
+	require.NoError(t, cfg.UnmarshalTo(filterCfg),
+		"route %q must turn %s off with a route FilterConfig, not the filter's own override", r.GetName(), filterName)
+	assert.True(t, filterCfg.GetDisabled(), "route %q must disable %s", r.GetName(), filterName)
 }
 
 // The per-route override must name the Lua filter exactly as the listener does, or Envoy

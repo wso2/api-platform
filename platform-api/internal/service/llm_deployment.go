@@ -699,6 +699,11 @@ func (s *LLMProviderDeploymentService) DeleteLLMProviderDeployment(providerID, d
 	if provider == nil {
 		return apperror.LLMProviderNotFound.New()
 	}
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureOriginMutable(provider.Origin); err != nil {
+		return err
+	}
 
 	deployment, err := s.deploymentRepo.GetWithState(deploymentID, provider.UUID, orgUUID)
 	if err != nil {
@@ -2108,6 +2113,11 @@ func (s *LLMProxyDeploymentService) DeleteLLMProxyDeployment(proxyID, deployment
 	}
 	if proxy == nil {
 		return apperror.LLMProxyNotFound.New()
+	}
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureOriginMutable(proxy.Origin); err != nil {
+		return err
 	}
 
 	deployment, err := s.deploymentRepo.GetWithState(deploymentID, proxy.UUID, orgUUID)
