@@ -7652,9 +7652,9 @@ components:
           minLength: 1
           maxLength: 255
           description: >-
-            Optional name that tells the subscriber's subscriptions apart, such as the application that uses it. Need
-            not be unique. Surrounding spaces are removed; a name of only spaces is refused with `400`. Omitted or
-            null, the subscription has no name.
+            Optional name that tells the subscriber's subscriptions apart, such as the application that uses it. At
+            most 255 characters, and need not be unique. Surrounding spaces are removed; a name of only spaces is
+            refused with `400`. Omitted or null, the subscription has no name.
           example: Mobile app
       additionalProperties: false
     SubscriptionUpdateRequest:
@@ -7674,8 +7674,8 @@ components:
           minLength: 1
           maxLength: 255
           description: >-
-            The subscription's new name. Need not be unique. Surrounding spaces are removed; a name of only spaces is
-            refused with `400`. Null removes the name.
+            The subscription's new name. At most 255 characters, and need not be unique. Surrounding spaces are
+            removed; a name of only spaces is refused with `400`. Null removes the name.
           example: Mobile app (production)
       additionalProperties: false
     SubscriptionChangePlanRequest:

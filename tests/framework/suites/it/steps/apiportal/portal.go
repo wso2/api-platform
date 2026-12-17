@@ -3207,11 +3207,32 @@ func (s *Steps) sendPortalWithHeaders(ctx context.Context, method, path, role st
 	if len(body) > 0 {
 		request.ContentType = "application/json"
 	}
-	_, err = s.portalFunnel().Send(ctx, request)
+	response, err := s.portalFunnel().Send(ctx, request)
 	if err != nil {
 		return fmt.Errorf("API Portal %s %s: %w", method, path, err)
 	}
-	return nil
+	return s.registerCreatedSubscription(ctx, request.Method, path, role, response)
+}
+
+// registerCreatedSubscription registers for cleanup a subscription that a raw POST /subscriptions
+// created, as the role that sent it. Scenarios send such requests to assert a refusal, so a create
+// is a failure the assertion that follows reports, and the subscription must still not outlive the
+// scenario (it would also block deleting the scenario's API).
+func (s *Steps) registerCreatedSubscription(ctx context.Context, method, path, role string, response *httpx.Response) error {
+	if method != http.MethodPost || response == nil || response.StatusCode != http.StatusCreated {
+		return nil
+	}
+	if strings.SplitN(path, "?", 2)[0] != "/subscriptions" {
+		return nil
+	}
+	var created struct {
+		ID string `json:"subscriptionId"`
+	}
+	if err := json.Unmarshal(response.Body, &created); err != nil || created.ID == "" {
+		return fmt.Errorf("API Portal POST /subscriptions created a subscription without a readable subscriptionId: %s", response.Describe())
+	}
+	return s.registerPortalResource(ctx, portalSubscriptionKind, created.ID, cleanup.ScenarioScope,
+		portalCleanupRequest{method: http.MethodDelete, path: "/subscriptions", role: role})
 }
 
 // sendPortalMultipart sends metadata, and a definition part when one is given, through the

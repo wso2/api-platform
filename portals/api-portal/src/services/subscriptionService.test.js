@@ -39,7 +39,9 @@ const API = {
 /**
  * Loads subscriptionService with fakes. `stored` holds the subscription rows the fake database
  * has after each create() (sub-1, sub-2, ...). `actor` is the calling user, `createError` makes
- * create() throw, and `paidSubscriptions` lists the subscriptions that have billing.
+ * create() throw, and `paidSubscriptions` lists the subscriptions that have billing. A
+ * `state.beforeWrite(row)` hook runs before each update, standing in for another request that
+ * changes the row after the handler first read it.
  */
 function loadService({ createError, subscriptionNames = true, paidSubscriptions = [] } = {}) {
     const calls = { create: [], list: [], published: [], updateName: [], updateStatus: [], audit: [] };
@@ -47,6 +49,7 @@ function loadService({ createError, subscriptionNames = true, paidSubscriptions 
     const state = { actor: 'user-uuid-1' };
     const withRefs = (row) => ({ ...row, api_metadata: API, subscription_plan: API.subscription_plans[0] });
     const owned = (subId, createdBy) => stored.has(subId) && (!createdBy || stored.get(subId).created_by === createdBy);
+    const concurrentChange = (subId) => { if (state.beforeWrite && stored.has(subId)) state.beforeWrite(stored.get(subId)); };
     const subDao = {
         create: async (orgId, apiId, planId, createdBy, t, opts = {}) => {
             calls.create.push({ orgId, apiId, planId, createdBy, opts });
@@ -66,17 +69,24 @@ function loadService({ createError, subscriptionNames = true, paidSubscriptions 
         },
         updateStatus: async (orgId, subId, status, createdBy) => {
             calls.updateStatus.push({ subId, status });
+            concurrentChange(subId);
             if (!owned(subId, createdBy)) return false;
             stored.get(subId).status = status;
             return true;
         },
         updateName: async (orgId, subId, name, updatedBy) => {
             calls.updateName.push({ subId, name });
+            concurrentChange(subId);
             if (!owned(subId, updatedBy)) return false;
             stored.get(subId).display_name = name;
             return true;
         },
-        updatePlan: async () => true,
+        updatePlan: async (orgId, subId, planId) => {
+            concurrentChange(subId);
+            if (!stored.has(subId)) return false;
+            stored.get(subId).plan_uuid = planId;
+            return true;
+        },
         regenerateToken: async () => 'tok-regenerated',
         delete: async () => true,
         supportsSubscriptionNames: () => subscriptionNames,
@@ -257,6 +267,40 @@ test('status and name together update both, and the event carries the new name',
     const updated = calls.published.find((p) => p.eventType === 'subscription.updated');
     assert.strictEqual(updated.payload.name, 'Paused');
     assert.strictEqual(updated.payload.status, 'INACTIVE');
+});
+
+test('a rename\'s event carries the status another request set after the handler read the subscription', async () => {
+    const { service, calls, state } = loadService();
+    await create(service, { name: 'Gold' });
+    state.beforeWrite = (row) => { row.status = 'INACTIVE'; };
+    const res = await update(service, 'sub-1', { name: 'Renamed' });
+
+    assert.strictEqual(res.statusCode, 200);
+    const updated = calls.published.find((p) => p.eventType === 'subscription.updated');
+    assert.deepStrictEqual([updated.payload.status, updated.payload.name], ['INACTIVE', 'Renamed']);
+});
+
+test('a status change\'s event carries the name another request set after the handler read the subscription', async () => {
+    const { service, calls, state } = loadService();
+    await create(service, { name: 'Gold' });
+    state.beforeWrite = (row) => { row.display_name = 'Renamed meanwhile'; };
+    const res = await update(service, 'sub-1', { status: 'INACTIVE' });
+
+    assert.strictEqual(res.statusCode, 200);
+    const updated = calls.published.find((p) => p.eventType === 'subscription.updated');
+    assert.deepStrictEqual([updated.payload.status, updated.payload.name], ['INACTIVE', 'Renamed meanwhile']);
+});
+
+test('a plan change\'s event carries the status and name the subscription has when it moves', async () => {
+    const { service, calls, state } = loadService();
+    await create(service, { name: 'Gold' });
+    state.beforeWrite = (row) => { row.status = 'INACTIVE'; row.display_name = 'Renamed meanwhile'; };
+    const res = fakeResponse();
+    await service.changePlan(forSub('sub-1', { artifactId: 'orders-api', planId: 'Gold' }), res);
+
+    assert.strictEqual(res.statusCode, 200, JSON.stringify(res.body));
+    const changed = calls.published.find((p) => p.eventType === 'subscription.plan_changed');
+    assert.deepStrictEqual([changed.payload.status, changed.payload.name], ['INACTIVE', 'Renamed meanwhile']);
 });
 
 test('an update with neither status nor name is a 400', async () => {

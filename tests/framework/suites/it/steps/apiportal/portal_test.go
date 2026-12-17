@@ -367,6 +367,31 @@ func TestTrackPublishedPlanRemovesThePlanFromThePortalAtCleanup(t *testing.T) {
 	require.Error(t, s.trackPublishedPlan(context.Background(), "gold"), "without a cleanup registry nothing can be tracked")
 }
 
+func TestARawSubscriptionCreateIsRegisteredForCleanupAsItsSender(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	reg := cleanup.NewRegistry(slog.Default())
+	require.NoError(t, cleanup.Install(ctx, reg))
+	s := &Steps{}
+	created := &httpx.Response{StatusCode: http.StatusCreated, Body: []byte(`{"subscriptionId":"sub-1"}`)}
+
+	// Refusals, other paths and other methods register nothing.
+	require.NoError(t, s.registerCreatedSubscription(ctx, http.MethodPost, "/subscriptions", "developer",
+		&httpx.Response{StatusCode: http.StatusBadRequest, Body: []byte(`{}`)}))
+	require.NoError(t, s.registerCreatedSubscription(ctx, http.MethodPost, "/subscriptions/sub-1/change-plan", "developer", created))
+	require.NoError(t, s.registerCreatedSubscription(ctx, http.MethodPut, "/subscriptions", "developer", created))
+	require.Empty(t, reg.Pending())
+
+	require.NoError(t, s.registerCreatedSubscription(ctx, http.MethodPost, "/subscriptions?x=1", "developer", created))
+	pending := reg.Pending()
+	require.Len(t, pending, 1)
+	require.Equal(t, portalSubscriptionKind.Name, pending[0].Kind.Name)
+	require.Equal(t, "sub-1", pending[0].ID)
+	require.Equal(t, "developer", pending[0].Actor)
+
+	require.Error(t, s.registerCreatedSubscription(ctx, http.MethodPost, "/subscriptions", "developer",
+		&httpx.Response{StatusCode: http.StatusCreated, Body: []byte(`{}`)}), "a create without an id cannot be cleaned up")
+}
+
 func TestPortalProberTrustsOnlyThePortalCertificateAndFollowsRedirects(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/signin", http.StatusFound) })

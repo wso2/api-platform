@@ -171,6 +171,16 @@ async function resolveSubscriberId(createdBy) {
 
 // name is the subscriber's label for the subscription, or null when it has none. A subscriber may
 // hold several subscriptions to the same API and plan, so subscription_id is what identifies one.
+/**
+ * The subscription as it stands now. Called inside a transaction after its writes, the read joins
+ * that transaction, so it sees those writes and any change another request committed before them.
+ */
+async function currentSubscription(orgId, subscriptionId) {
+    const current = await subDao.get(orgId, subscriptionId);
+    if (!current) throw Object.assign(new Error('Subscription not found'), { status: 404 });
+    return current;
+}
+
 async function buildWebhookPayload(sub, apiMetadata, plan) {
     return {
         subscription_id: sub.uuid,
@@ -435,13 +445,11 @@ const updateSubscription = async (req, res) => {
             const notFound = () => Object.assign(new Error('Subscription not found'), { status: 404 });
             if (hasName && !(await subDao.updateName(orgId, subscriptionId, name, actorId, t))) throw notFound();
             if (hasStatus && !(await subDao.updateStatus(orgId, subscriptionId, status, ownerId, t, actorId))) throw notFound();
-            const current = {
-                ...existing,
-                ...(hasStatus ? { status } : {}),
-                ...(hasName ? { display_name: name } : {}),
-            };
+            // The event carries the row as it stands after these writes, read in this transaction:
+            // a copy from before it could hold a status or name another request has changed since.
+            const current = await currentSubscription(orgId, subscriptionId);
             await publishWebhookEvent('subscription.updated',
-                await buildWebhookPayload(current, existing.api_metadata, existing.subscription_plan),
+                await buildWebhookPayload(current, current.api_metadata, current.subscription_plan),
                 { transaction: t, orgId: orgId, aggregateType: 'subscription', aggregateId: subscriptionId });
         });
         const onBehalfOfOwner = existing.created_by !== actorId;
@@ -519,8 +527,9 @@ const changePlan = async (req, res) => {
                 err.status = 404;
                 throw err;
             }
+            const current = await currentSubscription(orgId, subscriptionId);
             const payload = {
-                ...(await buildWebhookPayload(existing, apiMetadata, newPlan)),
+                ...(await buildWebhookPayload(current, apiMetadata, newPlan)),
                 previous_plan: {
                     ref_id: previousPlan ? (previousPlan.ref_id || null) : null,
                     name: previousPlan ? (previousPlan.display_name || null) : null,

@@ -1336,7 +1336,7 @@ xor
 |---|---|---|---|---|
 |artifactId|string|true|none|API ID.|
 |subscriptionPlanId|string|true|none|API Portal subscription plan ID.|
-|name|string¦null|false|none|Optional name that tells the subscriber's subscriptions apart, such as the application that uses it. Need not be unique. Surrounding spaces are removed; a name of only spaces is refused with `400`. Omitted or null, the subscription has no name.|
+|name|string¦null|false|none|Optional name that tells the subscriber's subscriptions apart, such as the application that uses it. At most 255 characters, and need not be unique. Surrounding spaces are removed; a name of only spaces is refused with `400`. Omitted or null, the subscription has no name.|
 
 ## SubscriptionUpdateRequest
 
@@ -1360,7 +1360,7 @@ Give `status`, `name`, or both.
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
 |status|string|false|none|none|
-|name|string¦null|false|none|The subscription's new name. Need not be unique. Surrounding spaces are removed; a name of only spaces is refused with `400`. Null removes the name.|
+|name|string¦null|false|none|The subscription's new name. At most 255 characters, and need not be unique. Surrounding spaces are removed; a name of only spaces is refused with `400`. Null removes the name.|
 
 ##### Enumerated Values
 
