@@ -47,7 +47,8 @@ import {
  *
  * A plain CRUD resource, so most of this is URL and method pinning. A paid
  * plan is created with its pricing in the same request; afterwards the pricing
- * is only read. A DELETE deprecates the plan; a refusal (a deprecated plan
+ * is only read. POST /subscription-plans/deprecate (the id in the body)
+ * deprecates the plan; a refusal (a deprecated plan
  * can't change) is told apart from any other by its `code` only.
  */
 
