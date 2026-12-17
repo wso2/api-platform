@@ -868,3 +868,90 @@ Feature: Agents are managed through the API Portal's /agents API
     Then the response status code should be 200
     When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}" as "publisher"
     Then the JSON response field "agent.interfaces[0].cardUrl" should be "https://cards.example.invalid/invoice.json"
+
+  @APIP-074
+  Scenario: An agent key is listed, regenerated, linked to an application and revoked for good, as an MCP server key is
+    # Keys and applications belong to the user who created them, so one administrator owns both here;
+    # another user's application is not found.
+    Given I generate a unique resource name from "portal-keyed-agent" and store it as "agentId"
+    And I generate a unique resource name from "portal-agent-key" and store it as "keyId"
+    And I generate a unique resource name from "portal-agent-key-app" and store it as "appId"
+    And I generate a unique resource name from "portal-agent-foreign-app" and store it as "foreignAppId"
+    And I create an API Portal agent from "resources/templates/api-portal-api.yaml" as "publisher" in flat JSON form with files "a2aDefinition=card" with values:
+      | id    | ${CTX:agentId} |
+      | name  | ${CTX:agentId} |
+      | type  | Agent          |
+      | agent | {"types":["API"],"interfaces":[{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.invalid/keyed"}}]} |
+    And the response status code should be 201
+    And a unique API Portal resource is created at "/applications" as "admin" with values and stored as "appId":
+      | id          | ${CTX:appId}          |
+      | displayName | Agent Key Application |
+      | description | Holds an agent key    |
+    And a unique API Portal resource is created at "/applications" as "developer" with values and stored as "foreignAppId":
+      | id          | ${CTX:foreignAppId}    |
+      | displayName | Another User's App     |
+      | description | Owned by the developer |
+    When I send an authenticated API Portal "POST" request to "/agents/${CTX:agentId}/api-keys/generate" as "admin" with JSON values:
+      | id          | ${CTX:keyId}    |
+      | displayName | Agent Key       |
+    Then the response status code should be 201
+    And the JSON response field "status" should be "ACTIVE"
+    And I store the JSON response field "key" as "originalKey"
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/api-keys" as "admin"
+    Then the response status code should be 200
+    And the JSON response array "list" should contain an item with "id" equal to "${CTX:keyId}"
+    And the JSON response array "list" item with "id" equal to "${CTX:keyId}" should have "status" equal to "ACTIVE"
+    And the JSON response array "list" item with "id" equal to "${CTX:keyId}" should not have field "key"
+    When I send an authenticated API Portal "POST" request to "/agents/${CTX:agentId}/api-keys/regenerate" as "admin" with JSON values:
+      | keyId | ${CTX:keyId} |
+    Then the response status code should be 200
+    And the JSON response field "key" should not equal "${CTX:originalKey}"
+    When I send an authenticated API Portal "POST" request to "/agents/${CTX:agentId}/api-keys/associate" as "admin" with JSON values:
+      | keyId | ${CTX:keyId}        |
+      | appId | ${CTX:foreignAppId} |
+    Then the response status code should be 404
+    And the response body should not contain "stack"
+    When I send an authenticated API Portal "POST" request to "/agents/${CTX:agentId}/api-keys/associate" as "admin" with JSON values:
+      | keyId | ${CTX:keyId} |
+      | appId | ${CTX:appId} |
+    Then the response status code should be 200
+    And the JSON response field "application.id" should be "${CTX:appId}"
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/api-keys?appId=${CTX:appId}" as "admin"
+    Then the JSON response array "list" should contain an item with "id" equal to "${CTX:keyId}"
+    When I send an authenticated API Portal "POST" request to "/agents/${CTX:agentId}/api-keys/dissociate" as "admin" with JSON values:
+      | keyId | ${CTX:keyId} |
+    Then the response status code should be 204
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/api-keys?appId=${CTX:appId}" as "admin"
+    Then the JSON response array "list" should not contain an item with "id" equal to "${CTX:keyId}"
+
+    # The key belongs to the agent only: other families' key routes do not find it, a missing agent
+    # is called an Agent, and a user without agent key scopes is refused
+    When I send an authenticated API Portal "GET" request to "/apis/${CTX:agentId}/api-keys" as "admin"
+    Then the response status code should be 404
+    When I send an authenticated API Portal "GET" request to "/mcp-servers/${CTX:agentId}/api-keys" as "admin"
+    Then the response status code should be 404
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}-missing/api-keys" as "admin"
+    Then the response status code should be 404
+    And the response body should contain "Agent not found"
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/api-keys" as "developer"
+    Then the response status code should be 403
+    When I send an authenticated API Portal "GET" request to "/agents/${CTX:agentId}/api-keys" as "publisher"
+    Then the response status code should be 200
+
+    # A revoked key stays revoked
+    When I send an authenticated API Portal "POST" request to "/agents/${CTX:agentId}/api-keys/revoke" as "admin" with JSON values:
+      | keyId | ${CTX:keyId} |
+    Then the response status code should be 204
+    When I send an authenticated API Portal "POST" request to "/agents/${CTX:agentId}/api-keys/revoke" as "admin" with JSON values:
+      | keyId | ${CTX:keyId} |
+    Then the response status code should be 409
+    When I send an authenticated API Portal "POST" request to "/agents/${CTX:agentId}/api-keys/regenerate" as "admin" with JSON values:
+      | keyId | ${CTX:keyId} |
+    Then the response status code should be 409
+    When I send an authenticated API Portal "POST" request to "/agents/${CTX:agentId}/api-keys/associate" as "admin" with JSON values:
+      | keyId | ${CTX:keyId} |
+      | appId | ${CTX:appId} |
+    Then the response status code should be 409
+    When I send an authenticated API Portal "DELETE" request to "/agents/${CTX:agentId}" as "publisher"
+    Then the response status code should be 200
+    And I deregister API Portal resource "${CTX:agentId}" at "/agents" from cleanup

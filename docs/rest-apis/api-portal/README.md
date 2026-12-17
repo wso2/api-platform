@@ -89,6 +89,15 @@ Base URLs:
 - [Get an agent content file](agent-content.md#get-an-agent-content-file)
 - [Delete agent content files](agent-content.md#delete-agent-content-files)
 
+### [Agent Keys](agent-keys.md)
+
+- [Generate an agent API key](agent-keys.md#generate-an-agent-api-key)
+- [List agent API keys](agent-keys.md#list-agent-api-keys)
+- [Regenerate an agent API key](agent-keys.md#regenerate-an-agent-api-key)
+- [Revoke an agent API key](agent-keys.md#revoke-an-agent-api-key)
+- [Associate an agent API key with an application](agent-keys.md#associate-an-agent-api-key-with-an-application)
+- [Remove an agent API key's application association](agent-keys.md#remove-an-agent-api-keys-application-association)
+
 ### [Subscription Plans](subscription-plans.md)
 
 - [List subscription plans](subscription-plans.md#list-subscription-plans)

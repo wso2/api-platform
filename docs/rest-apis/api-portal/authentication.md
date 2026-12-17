@@ -81,6 +81,11 @@ request them at login.
 |`dp:mcp_server_key:update`|Regenerate MCP server API keys.|
 |`dp:mcp_server_key:revoke`|Revoke MCP server API keys.|
 |`dp:mcp_server_key:manage`|Manage MCP server API keys.|
+|`dp:agent_key:read`|Read agent API keys.|
+|`dp:agent_key:create`|Generate agent API keys.|
+|`dp:agent_key:update`|Regenerate agent API keys.|
+|`dp:agent_key:revoke`|Revoke agent API keys.|
+|`dp:agent_key:manage`|Manage agent API keys.|
 |`dp:subscription_plan:read`|Read subscription plans.|
 |`dp:subscription_plan:create`|Create subscription plans.|
 |`dp:subscription_plan:update`|Update subscription plans.|

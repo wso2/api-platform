@@ -804,3 +804,13 @@ scenarios:
       refs:
         - feature: suites/it/features/apiportal/ai/agents.feature
           scenario: "An A2A agent without a card URL shows its default one, which follows its production address until the publisher sets one"
+  - id: APIP-074
+    title: "Agent keys: generate, list, regenerate, link to an application and revoke, as for MCP servers"
+    priority: P1
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/ai/agents.feature
+          scenario: "An agent key is listed, regenerated, linked to an application and revoked for good, as an MCP server key is"

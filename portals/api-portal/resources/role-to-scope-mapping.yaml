@@ -89,6 +89,7 @@ roles:
       - dp:api_workflow:manage
       - dp:api_key:manage
       - dp:mcp_server_key:manage
+      - dp:agent_key:manage
       - dp:application:manage
       - dp:application_key:manage
       - dp:application_key:revoke
@@ -118,6 +119,7 @@ roles:
       - dp:subscription:manage
       - dp:api_key:manage
       - dp:mcp_server_key:manage
+      - dp:agent_key:manage
       - dp:key_manager:metadata_read
       - dp:oauth2_key:manage
       - dp:api:read

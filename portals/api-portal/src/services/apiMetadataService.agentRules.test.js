@@ -73,7 +73,7 @@ test('every /agents operation accepts only agent scopes', () => {
                 assert.deepEqual(operation.security, []);
             }
             for (const scope of scopes) {
-                assert.match(scope, /^dp:agent(_content)?:(create|read|update|delete|manage)$/,
+                assert.match(scope, /^dp:agent(_content)?:(create|read|update|delete|manage)$|^dp:agent_key:(create|read|update|revoke|manage)$/,
                     `${method.toUpperCase()} ${p} accepts ${scope}`);
             }
             operations += 1;
