@@ -91,6 +91,16 @@ function viewAssetEndpoint(orgId, viewName) {
 }
 
 /**
+ * `orgId=<org>&` when an organization is known, else nothing. orgPath() ignores its
+ * argument, so the organization travels only in this parameter. Without it, an asset that a
+ * stylesheet references resolves against the session or configured organization, not the
+ * organization whose page is being rendered (see orgContext.resolvePublicContentOrg).
+ */
+function viewAssetOrgQuery(orgId) {
+    return orgId ? `orgId=${encodeURIComponent(orgId)}&` : '';
+}
+
+/**
  * Rewrite `{{basePath}}/styles/` (or a legacy bare `/styles/`) reference in a layout
  * or stylesheet to the view asset endpoint, carrying orgId so the PUBLIC endpoint can
  * resolve the view's theme even without a session — e.g. anonymous view pages and the
@@ -140,7 +150,7 @@ function rewriteViewStyleImports(content, orgId, viewName) {
         'g'
     );
     return content.replace(pattern, (_match, _quote, fileName) =>
-        `@import url("${viewAssetEndpoint(orgId, viewName)}fileType=style&fileName=${fileName}");`);
+        `@import url("${viewAssetEndpoint(orgId, viewName)}${viewAssetOrgQuery(orgId)}fileType=style&fileName=${fileName}");`);
 }
 
 /**
@@ -157,7 +167,7 @@ function rewriteViewStyleImports(content, orgId, viewName) {
  * a root-absolute `/images/x` used to do off the static mount.
  */
 function rewriteViewImages(content, orgId, viewName) {
-    const target = `${viewAssetEndpoint(orgId, viewName)}fileType=image&fileName=$1`;
+    const target = `${viewAssetEndpoint(orgId, viewName)}${viewAssetOrgQuery(orgId)}fileType=image&fileName=$1`;
     let out = content;
     for (const quote of ['"', "'"]) {
         out = out.replace(
@@ -1657,6 +1667,8 @@ async function isAiDisabledForPortal(orgId, viewName) {
 module.exports = {
     artifactTypeEnabled,
     loadMarkdown,
+    rewriteViewImages,
+    rewriteViewStyleImports,
     renderTemplate,
     renderTemplateWithView,
     rewriteViewStyles,

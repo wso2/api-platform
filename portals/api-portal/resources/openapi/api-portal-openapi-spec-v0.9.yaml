@@ -1742,15 +1742,39 @@ paths:
       operationId: listSubscriptions
       summary: List subscriptions
       description: >-
-        Lists subscriptions owned by the authenticated user. When `artifactId` is provided, results are additionally filtered
-        by the API ID.
+        Lists subscriptions owned by the authenticated user; for an administrator (a portal admin session, or a token
+        with `dp:organization_subscription:read` or `dp:organization_subscription:manage`), every subscription in the organization, with `subscriptionToken` null on those
+        the caller does not own. Use `query` to list one user's subscriptions. When `artifactId` is provided,
+        results are additionally filtered by the API ID.
       parameters:
         - $ref: "#/components/parameters/artifactIdQueryOptional"
+        - name: query
+          in: query
+          required: false
+          schema:
+            type: string
+            example: "user:@me"
+          description: >-
+            Lists only one user's subscriptions, in the form `user:<user>`. Use `user:@me` for the caller's own
+            subscriptions. Any other `<user>` matches a user's ID or display name. Only an administrator can list
+            another user's subscriptions.
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
       responses:
         "200":
           $ref: "#/components/responses/SubscriptionListResponse"
+        "400":
+          description: Returned when `query` is not of the form `user:<user>`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Returned when someone other than an administrator asks for another user's subscriptions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Returned when `artifactId` is provided but does not match an existing API.
           content:
@@ -1767,6 +1791,8 @@ paths:
         - OAuth2Security:
             - dp:subscription:read
             - dp:subscription:manage
+            - dp:organization_subscription:read
+            - dp:organization_subscription:manage
   /subscriptions/{subId}:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -1775,7 +1801,9 @@ paths:
         - Subscriptions
       operationId: getSubscription
       summary: Get a subscription
-      description: Retrieves a single subscription by subscription ID.
+      description: >-
+        Retrieves a single subscription by subscription ID: one the caller owns, or, for an administrator (see
+        `dp:organization_subscription:read`), any in the organization, without another user's token.
       responses:
         "200":
           $ref: "#/components/responses/SubscriptionResponse"
@@ -1787,14 +1815,18 @@ paths:
         - OAuth2Security:
             - dp:subscription:read
             - dp:subscription:manage
+            - dp:organization_subscription:read
+            - dp:organization_subscription:manage
     put:
       tags:
         - Subscriptions
       operationId: updateSubscription
       summary: Update a subscription
       description: >-
-        Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE`. The status of a paid subscription cannot
-        be changed (409); it is stopped by deleting it.
+        Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE` (suspends the token at the gateways
+        until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed (409); it is stopped
+        by deleting it. An administrator (see `dp:organization_subscription:manage`) can update any subscription in the
+        organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionUpdateBody"
       responses:
@@ -1812,6 +1844,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:update
             - dp:subscription:manage
+            - dp:organization_subscription:manage
     delete:
       tags:
         - Subscriptions
@@ -1823,7 +1856,8 @@ paths:
         now and is deleted, and the provider issues a final invoice for the usage reported so far. A flat rate plan
         runs to the end of the period already paid for: the answer carries `endsAt`, and the subscription stays
         active until then and is removed when the provider ends it. Unsubscribing again before then gives the same
-        answer, unless `immediate` is true.
+        answer, unless `immediate` is true. An administrator (see `dp:organization_subscription:manage`) can delete any
+        subscription in the organization.
       parameters:
         - name: immediate
           in: query
@@ -1861,6 +1895,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:delete
             - dp:subscription:manage
+            - dp:organization_subscription:manage
   /subscriptions/{subId}/change-plan:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -1874,7 +1909,8 @@ paths:
         only the plan is updated. A `subscription.plan_changed` webhook event is published to
         the organization's configured webhook subscribers. A subscription cannot move to or from a
         paid plan here: `409` ("Paid plans cannot be changed here. Unsubscribe, then subscribe to
-        the new plan.").
+        the new plan."). An administrator (see `dp:organization_subscription:manage`) can change the plan of any
+        subscription in the organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionChangePlanBody"
       responses:
@@ -1892,6 +1928,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:update
             - dp:subscription:manage
+            - dp:organization_subscription:manage
   /subscriptions/{subId}/regenerate-token:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -1901,7 +1938,8 @@ paths:
       operationId: regenerateSubscriptionToken
       summary: Regenerate subscription token
       description: >-
-        Regenerates the subscription token, immediately invalidating the old one. A
+        Regenerates the subscription token, immediately invalidating the old one. Only the subscription's
+        owner can regenerate its token, administrators included. A
         `subscription.token_regenerated` webhook event is published to the organization's
         configured webhook subscribers so they can update the token at the gateway.
         The new plaintext token is returned in the response.
@@ -4266,6 +4304,13 @@ components:
             dp:subscription:update: Update subscriptions.
             dp:subscription:delete: Delete subscriptions.
             dp:subscription:manage: Manage subscriptions.
+            dp:organization_subscription:read: >-
+              Read every subscription in the organization, not only the caller's own. Another user's subscription
+              token is never returned.
+            dp:organization_subscription:manage: >-
+              Read, suspend, resume, move to another plan and delete every subscription in the organization, not
+              only the caller's own. Another user's subscription token is never returned, and only its owner can
+              regenerate it.
             dp:api_key:read: Read API keys.
             dp:api_key:create: Generate API keys.
             dp:api_key:update: Regenerate API keys.
@@ -7634,6 +7679,16 @@ components:
           nullable: true
           description: Handle of the subscription's plan.
           example: gold
+        artifactName:
+          type: string
+          nullable: true
+          description: Name of the subscribed API or MCP server.
+          example: Weather API
+        artifactType:
+          type: string
+          nullable: true
+          description: Type of the subscribed artifact, such as `RestApi` or `Mcp`.
+          example: RestApi
         subscriptionPlanDeprecated:
           type: boolean
           description: Whether the plan is deprecated; the subscription keeps working on it.
