@@ -18,13 +18,17 @@ build runs the Go unit tests and code generation on the host, and the setup scri
 
 The policy engine pins `sdk/core v0.5.6-alpha`, which lacks the Backend SDK, until `sdk/core`
 v0.6.0 is tagged. Until then, point it at the local SDK for this build only. Save a copy of
-`go.mod` first, so the cleanup puts back exactly what was there:
+`go.mod` first, so the cleanup puts back exactly what was there. The step is safe to rerun: it
+keeps a copy that already exists, which a second copy would overwrite with the changed file, and
+adds the replace only once:
 
 ```bash
 cd gateway
-cp gateway-runtime/policy-engine/go.mod gateway-runtime/policy-engine/go.mod.orig
-echo 'replace github.com/wso2/api-platform/sdk/core => ../../../sdk/core' \
-  >> gateway-runtime/policy-engine/go.mod
+[ -e gateway-runtime/policy-engine/go.mod.orig ] ||
+  cp gateway-runtime/policy-engine/go.mod gateway-runtime/policy-engine/go.mod.orig
+grep -q '^replace github.com/wso2/api-platform/sdk/core ' gateway-runtime/policy-engine/go.mod ||
+  echo 'replace github.com/wso2/api-platform/sdk/core => ../../../sdk/core' \
+    >> gateway-runtime/policy-engine/go.mod
 make build        # tags ghcr.io/wso2/api-platform/gateway-*:$(cat VERSION), as docker-compose.yaml expects
 ```
 
