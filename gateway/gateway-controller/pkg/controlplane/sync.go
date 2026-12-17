@@ -342,6 +342,9 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 
 		correlationID := syncCorrelationID(dep)
 		deployedAt := dep.DeployedAt
+		// A Model or model endpoint is saved in the state the control plane holds, so one fetched while undeployed
+		// is never served first and undeployed afterwards. An unknown state is saved as deployed, as before.
+		remoteState, _ := models.ParseDesiredState(dep.State)
 
 		switch dep.Kind {
 		case models.KindLlmProvider:
@@ -373,7 +376,7 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 				continue
 			}
 			_, err = c.apiUtilsService.CreateModelEndpointFromYAML(yamlData, dep.ArtifactID,
-				dep.DeploymentID, &deployedAt, correlationID, c.llmDeploymentService)
+				dep.DeploymentID, &deployedAt, remoteState, correlationID, c.llmDeploymentService)
 
 		case models.KindModel:
 			if c.llmDeploymentService == nil {
@@ -383,7 +386,7 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 				continue
 			}
 			_, err = c.apiUtilsService.CreateModelFromYAML(yamlData, dep.ArtifactID,
-				dep.DeploymentID, &deployedAt, correlationID, c.llmDeploymentService)
+				dep.DeploymentID, &deployedAt, remoteState, correlationID, c.llmDeploymentService)
 
 		case models.KindRestApi:
 			_, err = c.apiUtilsService.CreateAPIFromYAML(yamlData, dep.ArtifactID,
@@ -875,7 +878,7 @@ func (c *Client) pushGatewayArtifacts() {
 			continue
 		}
 		if item.Error != "" {
-			if dbErr := c.db.UpdateCPSyncStatus(cfg.UUID, "", models.CPSyncStatusFailed, item.Error); dbErr != nil {
+			if dbErr := c.db.UpdateCPSyncStatus(cfg.UUID, cfg.CPArtifactID, models.CPSyncStatusFailed, item.Error); dbErr != nil {
 				c.logger.Warn("Failed to record artifact CP sync failure",
 					slog.String("artifact_id", cfg.UUID), slog.Any("error", dbErr))
 			}

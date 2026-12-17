@@ -693,9 +693,10 @@ func (s *APIUtilsService) FetchModelEndpointDefinition(endpointID string) ([]byt
 }
 
 // CreateModelFromYAML deploys a Model fetched from the control plane, stored with
-// origin control_plane under modelID, the control plane's Model UUID.
+// origin control_plane under modelID, the control plane's Model UUID, in
+// desiredState (empty is deployed).
 func (s *APIUtilsService) CreateModelFromYAML(yamlData []byte, modelID string, deploymentID string,
-	deployedAt *time.Time, correlationID string,
+	deployedAt *time.Time, desiredState models.DesiredState, correlationID string,
 	llmDeploymentService *LLMDeploymentService) (*APIDeploymentResult, error) {
 	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
 		return nil, fmt.Errorf("control-plane deployments require non-empty deploymentID and deployedAt")
@@ -707,6 +708,7 @@ func (s *APIUtilsService) CreateModelFromYAML(yamlData []byte, modelID string, d
 		DeploymentID:  deploymentID,
 		Origin:        models.OriginControlPlane,
 		DeployedAt:    deployedAt,
+		DesiredState:  desiredState,
 		CorrelationID: correlationID,
 		Logger:        s.logger,
 	})
@@ -718,9 +720,9 @@ func (s *APIUtilsService) CreateModelFromYAML(yamlData []byte, modelID string, d
 
 // CreateModelEndpointFromYAML deploys a model endpoint fetched from the control
 // plane, stored with origin control_plane under endpointID, the control plane's
-// endpoint UUID.
+// endpoint UUID, in desiredState (empty is deployed).
 func (s *APIUtilsService) CreateModelEndpointFromYAML(yamlData []byte, endpointID string, deploymentID string,
-	deployedAt *time.Time, correlationID string,
+	deployedAt *time.Time, desiredState models.DesiredState, correlationID string,
 	llmDeploymentService *LLMDeploymentService) (*APIDeploymentResult, error) {
 	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
 		return nil, fmt.Errorf("control-plane deployments require non-empty deploymentID and deployedAt")
@@ -732,6 +734,7 @@ func (s *APIUtilsService) CreateModelEndpointFromYAML(yamlData []byte, endpointI
 		DeploymentID:  deploymentID,
 		Origin:        models.OriginControlPlane,
 		DeployedAt:    deployedAt,
+		DesiredState:  desiredState,
 		CorrelationID: correlationID,
 		Logger:        s.logger,
 	})

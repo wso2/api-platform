@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -219,6 +219,8 @@ func TestModelService_CreateUpdateDelete(t *testing.T) {
 	_, err = f.svc.CreateModel(f.params(modelBody("gpt-copy", "gpt-4o", modelTarget("a", "openai", "gpt-4o"))))
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err), "got %v", err)
+	// It is also a refusal of the definition, so the control plane's ack says MODEL_VALIDATION_FAILED.
+	assert.True(t, errors.Is(err, ErrModelValidation), "got %v", err)
 
 	updated := modelBody("gpt", "gpt-4o-latest", modelTarget("a", "openai", "gpt-4o"))
 	stepPastLastWrite()
@@ -1106,4 +1108,36 @@ func TestModelEndpointService_ControlPlaneIDIsKept(t *testing.T) {
 	_, err = f.svc.DeployModelEndpointConfiguration(params)
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err), "got %v", err)
+}
+
+// A Model or model endpoint the control plane holds undeployed is saved undeployed when sync fetches it, not served
+// first and undeployed afterwards.
+func TestModelFromControlPlane_KeepsTheRemoteState(t *testing.T) {
+	f := newModelServiceFixture(t)
+	f.provisionDefaultEndpoint()
+	f.createDirectProvider("openai")
+	utilsSvc := NewAPIUtilsService(PlatformAPIConfig{}, nil, f.logger)
+	deployedAt := time.Now().Truncate(time.Millisecond)
+
+	data, err := json.Marshal(modelBody("gpt", "gpt-4o", modelTarget("a", "openai", "gpt-4o")))
+	require.NoError(t, err)
+	_, err = utilsSvc.CreateModelFromYAML(data, "0000-model", "dep-1", &deployedAt, models.StateUndeployed, "corr", f.svc)
+	require.NoError(t, err)
+	stored, err := f.svc.GetModelByHandle("gpt")
+	require.NoError(t, err)
+	assert.Equal(t, models.StateUndeployed, stored.DesiredState)
+
+	endpoint, err := json.Marshal(map[string]any{
+		"apiVersion": "gateway.api-platform.wso2.com/v1", "kind": "ModelEndpoint",
+		"metadata": map[string]any{"name": "partners"},
+		"spec": map[string]any{"displayName": "partners", "version": "v1.0", "context": "/partners/v1",
+			"inboundTemplate": "openai"},
+	})
+	require.NoError(t, err)
+	_, err = utilsSvc.CreateModelEndpointFromYAML(endpoint, "0000-endpoint", "dep-2", &deployedAt, models.StateUndeployed,
+		"corr", f.svc)
+	require.NoError(t, err)
+	cfg, err := f.db.GetConfig("0000-endpoint")
+	require.NoError(t, err)
+	assert.Equal(t, models.StateUndeployed, cfg.DesiredState)
 }

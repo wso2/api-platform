@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -20,6 +20,7 @@ package controlplane
 import (
 	"encoding/json"
 	"log/slog"
+	"sort"
 
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -50,29 +51,90 @@ type ModelServingMessage struct {
 // SetModelServingSource sets where the client reads Models' serving from.
 func (c *Client) SetModelServingSource(src ModelServingSource) { c.modelServing = src }
 
-// ReportModelServing sends the serving of each named Model: it is the compiler's observer, called when a Model
-// starts or stops being served on an endpoint. Without a connection nothing is sent; the connect resends it all.
+// ReportModelServing queues the serving of each named Model for sending: it is the compiler's observer, called
+// when a Model is compiled on an endpoint for the first time or its serving there changes. It never writes to the
+// connection itself, so a slow control plane can't hold up applying configuration; runModelServingReports sends
+// what is queued. Without a connection nothing is queued; the connect resends it all.
 func (c *Client) ReportModelServing(handles []string) {
 	if c.modelServing == nil || c.config.Host == "" || !c.IsConnected() {
 		return
 	}
-	for _, h := range handles {
-		cfg, err := c.store.GetByKindAndHandle(models.KindModel, h)
-		if err != nil || cfg == nil {
-			continue
-		}
-		c.sendModelServing(cfg)
-	}
+	c.queueModelServing(handles)
 }
 
-// resendModelServing sends the serving of every deployed Model, after a connect: what changed while disconnected,
-// and what the control plane may have missed, is then current again.
+// resendModelServing queues the serving of every deployed Model, after a connect: what changed while disconnected,
+// and what the control plane may have missed, is then current again. A Model the event listener has not applied
+// yet is reported when the compiler first compiles it.
 func (c *Client) resendModelServing() {
 	if c.modelServing == nil {
 		return
 	}
+	var handles []string
 	for _, cfg := range c.store.GetAllByKind(models.KindModel) {
 		if cfg.DesiredState == models.StateDeployed {
+			handles = append(handles, cfg.Handle)
+		}
+	}
+	c.queueModelServing(handles)
+}
+
+// queueModelServing adds the handles to the reports waiting to be sent, once each however often they are queued,
+// and wakes the sender.
+func (c *Client) queueModelServing(handles []string) {
+	if len(handles) == 0 {
+		return
+	}
+	c.servingMu.Lock()
+	if c.servingPending == nil {
+		c.servingPending = make(map[string]struct{})
+	}
+	for _, h := range handles {
+		c.servingPending[h] = struct{}{}
+	}
+	wake := c.servingWakeLocked()
+	c.servingMu.Unlock()
+	select {
+	case wake <- struct{}{}:
+	default: // already woken; the sender takes everything pending
+	}
+}
+
+// servingWakeLocked is the channel that wakes the sender; servingMu must be held.
+func (c *Client) servingWakeLocked() chan struct{} {
+	if c.servingWake == nil {
+		c.servingWake = make(chan struct{}, 1)
+	}
+	return c.servingWake
+}
+
+// runModelServingReports sends the queued serving reports until stop is closed.
+func (c *Client) runModelServingReports(stop <-chan struct{}) {
+	c.servingMu.Lock()
+	wake := c.servingWakeLocked()
+	c.servingMu.Unlock()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-wake:
+		}
+		c.servingMu.Lock()
+		pending := c.servingPending
+		c.servingPending = nil
+		c.servingMu.Unlock()
+		if !c.IsConnected() {
+			continue // the connect resends it all
+		}
+		handles := make([]string, 0, len(pending))
+		for h := range pending {
+			handles = append(handles, h)
+		}
+		sort.Strings(handles)
+		for _, h := range handles {
+			cfg, err := c.store.GetByKindAndHandle(models.KindModel, h)
+			if err != nil || cfg == nil {
+				continue
+			}
 			c.sendModelServing(cfg)
 		}
 	}

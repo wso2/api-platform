@@ -71,7 +71,7 @@ var modelEventLane = modelLane{
 	},
 	createFromYAML: func(c *Client, yamlData []byte, id, deploymentID string, deployedAt *time.Time,
 		correlationID string) (*utils.APIDeploymentResult, error) {
-		return c.apiUtilsService.CreateModelFromYAML(yamlData, id, deploymentID, deployedAt, correlationID,
+		return c.apiUtilsService.CreateModelFromYAML(yamlData, id, deploymentID, deployedAt, models.StateDeployed, correlationID,
 			c.llmDeploymentService)
 	},
 	delete: func(c *Client, handle, correlationID string) (*models.StoredConfig, error) {
@@ -91,7 +91,7 @@ var modelEndpointEventLane = modelLane{
 	},
 	createFromYAML: func(c *Client, yamlData []byte, id, deploymentID string, deployedAt *time.Time,
 		correlationID string) (*utils.APIDeploymentResult, error) {
-		return c.apiUtilsService.CreateModelEndpointFromYAML(yamlData, id, deploymentID, deployedAt, correlationID,
+		return c.apiUtilsService.CreateModelEndpointFromYAML(yamlData, id, deploymentID, deployedAt, models.StateDeployed, correlationID,
 			c.llmDeploymentService)
 	},
 	delete: func(c *Client, handle, correlationID string) (*models.StoredConfig, error) {

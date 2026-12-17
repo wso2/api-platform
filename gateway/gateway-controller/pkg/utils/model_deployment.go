@@ -77,6 +77,14 @@ func ModelResolveOptions(routerConfig *config.RouterConfig, strict bool) modelga
 // DeployModelConfiguration parses, validates, resolves and persists a Model, then
 // publishes the event every replica recompiles the Model's endpoints from.
 func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentParams) (*APIDeploymentResult, error) {
+	var secrets []string
+	result, err := s.deployModelConfiguration(params, &secrets)
+	return result, redactError(err, secrets)
+}
+
+// deployModelConfiguration is DeployModelConfiguration, adding to secrets every secret rendering produces, so the
+// error it returns can be redacted.
+func (s *LLMDeploymentService) deployModelConfiguration(params LLMDeploymentParams, secrets *[]string) (*APIDeploymentResult, error) {
 	if !models.IsValidOrigin(params.Origin) {
 		return nil, fmt.Errorf("invalid or missing origin: %q", params.Origin)
 	}
@@ -99,6 +107,7 @@ func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentPara
 	if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, params.Logger); err != nil {
 		return nil, err
 	}
+	*secrets = append(*secrets, renderHolder.SensitiveValues...)
 	rendered, ok := renderHolder.Configuration.(api.ModelConfiguration)
 	if !ok {
 		return nil, fmt.Errorf("unexpected configuration type %T after rendering Model", renderHolder.Configuration)
@@ -117,7 +126,9 @@ func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentPara
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := modelgateway.Resolve(&rendered, s.modelLookup(), ModelResolveOptions(s.routerConfig, true))
+	lookup := s.modelLookup()
+	resolved, err := modelgateway.Resolve(&rendered, lookup, ModelResolveOptions(s.routerConfig, true))
+	*secrets = append(*secrets, lookup.SensitiveValues()...)
 	if err != nil {
 		var resolveErrs modelgateway.Errors
 		if errors.As(err, &resolveErrs) {
@@ -338,7 +349,10 @@ func (s *LLMDeploymentService) validateModelNameUnique(currentID, modelName stri
 			continue
 		}
 		if other.Spec.ModelName == modelName {
-			return fmt.Errorf("%w: Model '%s' already serves model name '%s'", storage.ErrConflict, cfg.Handle, modelName)
+			// A refusal of the definition, so the deployment ack reports MODEL_VALIDATION_FAILED; still a conflict,
+			// so the REST API answers 409.
+			return fmt.Errorf("%w: %w: Model '%s' already serves model name '%s'", ErrModelValidation, storage.ErrConflict,
+				cfg.Handle, modelName)
 		}
 	}
 	return nil

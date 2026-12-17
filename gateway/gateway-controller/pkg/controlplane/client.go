@@ -143,7 +143,10 @@ type Client struct {
 	wg                          sync.WaitGroup
 	writeMu                     sync.Mutex // serializes writes to the WebSocket connection
 	store                       *storage.ConfigStore
-	modelServing                ModelServingSource // where Models are served; nil until main wires the compiler
+	modelServing                ModelServingSource  // where Models are served; nil until main wires the compiler
+	servingMu                   sync.Mutex          // guards servingPending and servingWake
+	servingPending              map[string]struct{} // Model handles whose serving waits to be sent
+	servingWake                 chan struct{}       // wakes runModelServingReports
 	db                          storage.Storage
 	snapshotManager             *xds.SnapshotManager
 	parser                      *config.Parser
@@ -440,6 +443,13 @@ func (c *Client) Start() error {
 			c.costReporter.Run(c.stopChan)
 		}()
 	}
+
+	// Models' serving is sent from its own goroutine, never from the compile that noticed the change.
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		c.runModelServingReports(c.stopChan)
+	}()
 
 	return nil
 }

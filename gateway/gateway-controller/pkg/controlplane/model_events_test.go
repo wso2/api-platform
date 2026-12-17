@@ -649,6 +649,8 @@ func TestModelAckFailureCode(t *testing.T) {
 		{"route access denied", fmt.Errorf("%w: %w", utils.ErrModelRouteAccessDenied,
 			fmt.Errorf("%w: 1 error(s)", utils.ErrModelValidation)), ackCodeModelRouteAccessDenied},
 		{"other validation", fmt.Errorf("%w: 1 error(s)", utils.ErrModelValidation), ackCodeModelValidationFailed},
+		{"duplicate model name", fmt.Errorf("%w: %w: Model 'a' already serves model name 'gpt'", utils.ErrModelValidation,
+			storage.ErrConflict), ackCodeModelValidationFailed},
 		{"gateway fault", errors.New("database is down"), ackCodeGatewayProcessingError},
 	}
 	for _, tc := range cases {

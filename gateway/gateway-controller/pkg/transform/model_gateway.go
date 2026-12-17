@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -762,6 +762,36 @@ func (c *ModelGatewayCompiler) maxRequestBodyBytes() int64 {
 	return 0
 }
 
+// EndpointUnavailable records that the endpoint is not deployed on this gateway, so none of the Models that name it
+// is served there, and tells the observer about each whose serving changed. An undeployed endpoint is not compiled,
+// so without this its last compile would still say they are served. When the endpoint is deployed again, its
+// compile reports them served.
+func (c *ModelGatewayCompiler) EndpointUnavailable(endpoint string, modelHandles []string) {
+	reason := fmt.Sprintf("model endpoint '%s' is not deployed on this gateway", endpoint)
+	var changed []string
+	c.mu.Lock()
+	observer := c.servingObserver
+	previous := c.lastStatus[endpoint]
+	current := make(map[string]ModelCompileStatus, len(modelHandles))
+	for _, h := range modelHandles {
+		current[h] = ModelCompileStatus{Endpoint: endpoint, Handle: h, Reason: reason}
+		if prev, seen := previous[h]; !seen || prev.Served || prev.Reason != reason {
+			changed = append(changed, h)
+		}
+	}
+	// A Model left out before that no longer names the endpoint is no longer left out here.
+	for h, prev := range previous {
+		if _, still := current[h]; !still && !prev.Served {
+			changed = append(changed, h)
+		}
+	}
+	c.lastStatus[endpoint] = current
+	c.mu.Unlock()
+	if observer != nil && len(changed) > 0 {
+		observer(changed)
+	}
+}
+
 // logStatusChanges logs a Model that stopped or started being served on an
 // endpoint, or whose warning changed, once, rather than on every snapshot that
 // recompiles the endpoint.
@@ -783,11 +813,10 @@ func (c *ModelGatewayCompiler) logStatusChanges(endpoint string, statuses []Mode
 		if seen && prev == s {
 			continue
 		}
-		// A served Model seen for the first time is the normal case and changes nothing to report.
-		if seen || !s.Served {
-			if !seen || prev.Served != s.Served || prev.Reason != s.Reason {
-				changed = append(changed, s.Handle)
-			}
+		// A Model seen for the first time is reported too, served or not: after a restart the control plane may still
+		// hold what the gateway reported before, and the connect's resend may run before the Model is compiled.
+		if !seen || prev.Served != s.Served || prev.Reason != s.Reason {
+			changed = append(changed, s.Handle)
 		}
 		switch {
 		case !s.Served:

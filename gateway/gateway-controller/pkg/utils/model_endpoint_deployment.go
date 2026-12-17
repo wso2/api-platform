@@ -65,6 +65,14 @@ func (s *LLMDeploymentService) publishModelEndpointEvent(action, entityID, corre
 // DeployModelEndpointConfiguration parses, validates and persists a model
 // endpoint, then publishes the event every replica recompiles it from.
 func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploymentParams) (*APIDeploymentResult, error) {
+	var secrets []string
+	result, err := s.deployModelEndpointConfiguration(params, &secrets)
+	return result, redactError(err, secrets)
+}
+
+// deployModelEndpointConfiguration is DeployModelEndpointConfiguration, adding to secrets every secret rendering
+// produces, so the error it returns can be redacted.
+func (s *LLMDeploymentService) deployModelEndpointConfiguration(params LLMDeploymentParams, secrets *[]string) (*APIDeploymentResult, error) {
 	if !models.IsValidOrigin(params.Origin) {
 		return nil, fmt.Errorf("invalid or missing origin: %q", params.Origin)
 	}
@@ -107,6 +115,7 @@ func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploy
 	if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, logger); err != nil {
 		return nil, err
 	}
+	*secrets = append(*secrets, renderHolder.SensitiveValues...)
 	rendered, ok := renderHolder.Configuration.(api.ModelEndpointConfiguration)
 	if !ok {
 		return nil, fmt.Errorf("unexpected configuration type %T after rendering model endpoint", renderHolder.Configuration)
