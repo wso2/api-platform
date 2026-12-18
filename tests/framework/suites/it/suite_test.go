@@ -156,7 +156,8 @@ func TestEveryBlockSweepsEveryEngine(t *testing.T) {
 // how the control plane reads plans an earlier release stored, and the gateway only enforces what
 // it is sent.
 // The traffic log template block runs one engine too: its subject is the data plane's traffic
-// log line, not the store.
+// log line, not the store. The tracing blocks run on SQLite: their subject is the spans the
+// data plane exports.
 var singleEngineBlocks = map[string]components.DBType{
 	"platform-api-gateway-api-portal":                 components.Postgres,
 	"multigateway":                                    components.SQLite,
@@ -178,6 +179,9 @@ var singleEngineBlocks = map[string]components.DBType{
 	"health-dependency-outage": components.Postgres,
 	// Its scenarios refuse health probes, which do not depend on the gateway's database.
 	"health-restricted-clients": components.SQLite,
+	// Their subject is the spans the data plane exports, not the store.
+	"tracing":           components.SQLite,
+	"tracing-otlp-http": components.SQLite,
 }
 
 const coverageSubject = "platform-gateway"
