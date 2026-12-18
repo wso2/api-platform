@@ -115,7 +115,7 @@ test('a public read of an API that is in no view is 404 and reads no file', asyn
     await getAPIFile(request(), res);
     assert.strictEqual(res.statusCode, 404);
     assert.strictEqual(res.body.message, 'API not found');
-    assert.deepStrictEqual(calls.inView, [{ orgId: ORG, handle: 'pets', opts: { excludeType: constants.API_TYPE.MCP } }]);
+    assert.deepStrictEqual(calls.inView, [{ orgId: ORG, handle: 'pets', opts: { excludeType: constants.DEDICATED_FAMILY_TYPES } }]);
     assert.deepStrictEqual(calls.orgWide, []);
     assert.deepStrictEqual(calls.files, []);
 });
@@ -135,7 +135,7 @@ test('a session in the organization resolves the handle organization-wide', asyn
     const res = response();
     await getAPIFile(request({ orgId: ORG }), res);
     assert.strictEqual(res.statusCode, 200);
-    assert.deepStrictEqual(calls.orgWide, [{ orgId: ORG, handle: 'pets', excludeType: constants.API_TYPE.MCP }]);
+    assert.deepStrictEqual(calls.orgWide, [{ orgId: ORG, handle: 'pets', excludeType: constants.DEDICATED_FAMILY_TYPES }]);
     assert.deepStrictEqual(calls.inView, []);
     assert.strictEqual(calls.files[0].apiId, 'api-1');
 });
@@ -148,12 +148,21 @@ test('a public read through the MCP server family keeps the MCP type filter', as
     assert.deepStrictEqual(calls.inView, [{ orgId: ORG, handle: 'pets', opts: { type: constants.API_TYPE.MCP } }]);
 });
 
+test('a public read through the agent family matches agents only', async () => {
+    const calls = stub({ inView: undefined });
+    const res = response();
+    await getAPIFile(request({ __forceApiType: constants.API_TYPE.AGENT }), res);
+    assert.strictEqual(res.statusCode, 404);
+    assert.strictEqual(res.body.message, 'Agent not found');
+    assert.deepStrictEqual(calls.inView, [{ orgId: ORG, handle: 'pets', opts: { type: constants.API_TYPE.AGENT } }]);
+});
+
 test('in multi-organization mode a session in another organization is a public read of this one', async () => {
     const calls = stub({ inView: undefined, orgWide: 'api-1', multiOrg: true });
     const res = response();
     await getAPIFile(request({ orgId: OTHER_ORG, query: { fileName: 'icon.png', type: constants.DOC_TYPES.IMAGES, orgId: ORG } }), res);
     assert.strictEqual(res.statusCode, 404);
-    assert.deepStrictEqual(calls.inView, [{ orgId: ORG, handle: 'pets', opts: { excludeType: constants.API_TYPE.MCP } }]);
+    assert.deepStrictEqual(calls.inView, [{ orgId: ORG, handle: 'pets', opts: { excludeType: constants.DEDICATED_FAMILY_TYPES } }]);
     assert.deepStrictEqual(calls.orgWide, []);
     assert.deepStrictEqual(calls.files, []);
 });

@@ -410,13 +410,14 @@ const DEFAULTS = {
     // Unknown entries are rejected at startup (see configLoader) so a typo can't
     // silently drop a type.
     artifacts: {
-        enabledTypes: ['apis', 'mcp-servers', 'api-workflows'],
+        enabledTypes: ['apis', 'mcp-servers', 'api-workflows', 'agents'],
     },
     designMode: {
         enabled: false,
         pathToLayout: './src/defaultContent/',
         apiSamplesPath: './samples/apis/',
         mcpSamplesPath: './samples/mcps/',
+        agentSamplesPath: './samples/agents/',
         subscriptionPlansPath: './samples/subscription-plans.yaml',
         applicationsPath: './samples/applications.yaml',
     },
@@ -477,6 +478,8 @@ const DEFAULTS = {
         maxTotalBytes: 52428800, // 50 MiB — total extracted per archive
         maxZipEntries: 500,
         maxDepth: 10,
+        maxAgentDefinitionBytes: 1048576, // 1 MiB — per agent definition file
+        maxAgentMarkdownBytes: 102400,    // 100 KiB — per agent Markdown file
     },
     // API "Try It" proxy — see src/services/tryoutProxyService.js.
     tryout: {

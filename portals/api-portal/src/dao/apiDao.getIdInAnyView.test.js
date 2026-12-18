@@ -77,7 +77,7 @@ test('narrows to a type, or away from one, like getIdInView', async () => {
 
     const except = [];
     await loadDao(except, { uuid: 'api-1' }).getIdInAnyView('org-1', 'pets', { excludeType: 'MCP' });
-    assert.match(squash(except[0].sql), /AND type != \? AND EXISTS/);
+    assert.match(squash(except[0].sql), /AND type NOT IN \(\?\) AND EXISTS/);
     assert.deepStrictEqual(except[0].params, ['pets', 'org-1', 'portal-a', 'PUBLISHED', 'DEPRECATED', 'MCP', 'org-1', 'portal-a']);
 });
 

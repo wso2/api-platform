@@ -125,6 +125,10 @@ roles:
   - name: ap_publisher
     scopes: []
 
+  # Manages APIs but only reads agents in the Portal mapping (agents.feature).
+  - name: dp_api_writer_it
+    scopes: []
+
   # The role the portal authorizes shared keys as. Platform API never mints it; it is here because
   # both mappings must name the same roles.
   - name: platform-api-system
@@ -133,6 +137,8 @@ roles:
       - dp:api_content:manage
       - dp:mcp_server:manage
       - dp:mcp_server_content:manage
+      - dp:agent:manage
+      - dp:agent_content:manage
       - dp:subscription_plan:manage
       - dp:webhook_subscriber:manage
       - dp:meter:manage

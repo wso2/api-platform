@@ -67,7 +67,7 @@ An organization can have up to 10 Access Keys (groups).
 ## What an Access Key can do
 
 What the instance key can do: an Access Key authenticates with the same role,
-`platform-api-system` in `role-to-scope-mapping.yaml`. That is publishing APIs and MCP servers and
+`platform-api-system` in `role-to-scope-mapping.yaml`. That is publishing APIs, MCP servers and agents, and
 their content, subscription plans and meters, and webhook subscribers. A key can't create, list or
 delete Access Keys, even when `auth.authorization.enabled` is false. It can't do anything
 else an admin does either, as long as authorization is on: with `auth.authorization.enabled = false`
