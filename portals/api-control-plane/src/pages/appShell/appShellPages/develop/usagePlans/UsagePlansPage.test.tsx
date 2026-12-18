@@ -612,6 +612,26 @@ describe('UsagePlansPanel', () => {
     ]);
   });
 
+  it('refuses a save whose plan edit conflicts with plans changed elsewhere', async () => {
+    const updates = recorder();
+    const { api, rerender, user } = renderPanel({ subscriptionPlans: [{ id: 'silver' }] });
+    server.use(accepts('put', '/rest-apis/:restApiId', api, { record: updates }));
+    await user.click(await boxOf('Gold'));
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: 'Skip' }),
+    );
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    rerender(
+      <ApiScopeProvider orgId={ORG}>
+        <UsagePlansPanel api={{ ...api, subscriptionPlans: [] }} />
+      </ApiScopeProvider>,
+    );
+
+    await user.click(await screen.findByRole('button', { name: 'Save changes' }));
+    expect(await screen.findByText(/were changed elsewhere since you started/)).toBeInTheDocument();
+    expect(updates.count()).toBe(0);
+  });
+
   it('settles on the API as last received when an edit is discarded after a refetch', async () => {
     const { api, rerender, user } = renderPanel({ subscriptionPlans: [{ id: 'silver' }] });
     await user.click(await boxOf('Gold'));

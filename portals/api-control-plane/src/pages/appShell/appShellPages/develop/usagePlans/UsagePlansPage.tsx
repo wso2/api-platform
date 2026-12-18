@@ -360,7 +360,7 @@ const messages = defineMessages({
   changedElsewhere: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.changedElsewhere',
     defaultMessage:
-      'This API’s policies were changed elsewhere since you started. Discard your changes and make them again.',
+      'This API’s plans or policies were changed elsewhere since you started. Discard your changes and make them again.',
   },
   saved: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.saved',
@@ -705,6 +705,8 @@ function PlanAttachmentPanel({
       setPlanIds(attachedPlanIds);
       setPolicies(apiPolicies);
       setOps(operations);
+      // An open attach prompt was worked out from the old API: closed, so it is reopened on the new.
+      setPrompt(null);
       markSaved(received);
     }
   }
@@ -952,23 +954,29 @@ function PlanAttachmentPanel({
   };
 
   const save = () => {
-    // The update replaces the API's resource and API-level policies with what it sends. What this
+    // The update replaces the API's plans, resource and API-level policies with what it sends. What this
     // draft did not change is sent as last received, so a save never undoes another session's
     // edit to it. What both changed can't be merged: the user reloads and redoes the change.
     const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
     const opsEdited = !same(ops, saved.ops);
     const policiesEdited = !same(policies, saved.policies);
+    const plansEdited = !same(planIds, saved.planIds);
     if (
       (opsEdited && !same(operations, saved.ops)) ||
-      (policiesEdited && !same(apiPolicies, saved.policies))
+      (policiesEdited && !same(apiPolicies, saved.policies)) ||
+      (plansEdited && !same(attachedPlanIds, saved.planIds))
     ) {
       notify(intl.formatMessage(messages.changedElsewhere), 'error');
       return;
     }
     const sentOps = opsEdited ? ops : operations;
     const sentPolicies = policiesEdited ? policies : apiPolicies;
-    onSave(planIds, sentPolicies, sentOps, () => {
-      markSaved({ ops: sentOps, planIds, policies: sentPolicies });
+    const sentPlanIds = plansEdited ? planIds : attachedPlanIds;
+    onSave(sentPlanIds, sentPolicies, sentOps, () => {
+      setPlanIds(sentPlanIds);
+      setPolicies(sentPolicies);
+      setOps(sentOps);
+      markSaved({ ops: sentOps, planIds: sentPlanIds, policies: sentPolicies });
       setSaveCount((count) => count + 1);
       notify(intl.formatMessage(messages.saved), 'success');
     });

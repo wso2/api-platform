@@ -3087,6 +3087,9 @@
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.blockedTitle": {
     "defaultMessage": "Attach the policies on the Policies page"
   },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.changedElsewhere": {
+    "defaultMessage": "This API’s plans or policies were changed elsewhere since you started. Discard your changes and make them again."
+  },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.clearAll": {
     "defaultMessage": "Detach all plans"
   },
@@ -3200,6 +3203,9 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.previousPage": {
     "defaultMessage": "Previous page"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.refreshError": {
+    "defaultMessage": "Couldn’t refresh this API. You are seeing it as last loaded; your unsaved changes are kept."
   },
   "apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.removeCancel": {
     "defaultMessage": "Keep"
@@ -3413,6 +3419,12 @@
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecate.title": {
     "defaultMessage": "Deprecate plan"
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecateUsageError": {
+    "defaultMessage": "Couldn’t check which APIs offer this plan, so it can’t be deprecated yet."
+  },
+  "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecateUsageRetry": {
+    "defaultMessage": "Retry"
   },
   "apiControlPlane.pages.appShell.appShellPages.orgManage.SubscriptionPlansPage.deprecated": {
     "defaultMessage": "Deprecated",
