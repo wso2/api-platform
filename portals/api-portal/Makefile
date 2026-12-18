@@ -212,32 +212,6 @@ BINARY_NAME  := api-portal-$(VERSION)
 PRODUCT_BINARY_NAME := api-portal-binary-$(DIST_VERSION)
 DIST_ZIP     := target/$(DIST_NAME).zip
 
-# Version/image used to pin the optional ai-workspace image (the profile-gated
-# service in docker-compose.yaml). Its config is not merged into the active
-# config.toml — the profile is opt-in and self-served (see README) — so only the
-# image tag is pinned here for a reproducible release.
-#
-# Supplied explicitly when releasing (`make dist AIW_VERSION=1.0.0`, driven by the
-# release workflow's ai_workspace_version input) so the zip pins a *released*
-# ai-workspace image rather than whatever the working tree happens to carry. For
-# local builds it falls back to the sibling VERSION file. There is deliberately no
-# hardcoded version fallback — `dist` fails below if this resolves to empty, so a
-# release can never silently ship a placeholder tag.
-AIW_IMAGE   := $(DOCKER_REGISTRY)/ai-workspace
-AIW_VERSION ?= $(shell sed 's/-SNAPSHOT//' ../ai-workspace/VERSION 2>/dev/null | tr -d '[:space:]')
-AIW_TAG     := portals/ai-workspace/v$(AIW_VERSION)
-
-# As with PLATFORM_API_VERSION below: an explicitly supplied version means "bundle
-# that release", so the [ai_workspace] template appended to config-template.toml is
-# read from the tag rather than the working tree — otherwise the zip would document
-# settings from unreleased branch state against a released image.
-ifeq ($(origin AIW_VERSION),command line)
-AIW_FROM_TAG := true
-endif
-ifeq ($(origin AIW_VERSION),environment)
-AIW_FROM_TAG := true
-endif
-
 # Platform API is a first-class service of this distribution (not profile-gated),
 # so both its image tag AND its config sections are pinned to a released version.
 #
@@ -261,36 +235,11 @@ ifeq ($(origin PLATFORM_API_VERSION),environment)
 PLATFORM_API_FROM_TAG := true
 endif
 
-# Stage an OPTIONAL component's config template:
-# $(call stage_optional_template,<tag>,<repo-relative path>,<working-tree fallback>,<out>).
-#
-# The optional product does not have to be released when this distribution is cut —
-# its version may name a release that is only tagged/published later. So the tag is
-# preferred (its template then matches a published image) but a missing tag is a
-# warning, not an error: fall back to the working-tree template rather than failing
-# the release. CI checks out with actions/checkout's default shallow, tag-less clone,
-# so tags are fetched once before deciding.
-define stage_optional_template
-	@tag="$(1)"; \
-	if ! git -C ../.. rev-parse -q --verify "refs/tags/$$tag" >/dev/null 2>&1; then \
-		git -C ../.. fetch --tags --quiet || true; \
-	fi; \
-	if git -C ../.. cat-file -e "$$tag:$(2)" 2>/dev/null; then \
-		echo "  using config template from tag $$tag"; \
-		git -C ../.. show "$$tag:$(2)" > $(4); \
-	else \
-		echo "  NOTE: tag $$tag not found (not released yet?) — using the working-tree config template."; \
-		echo "        Documented settings may differ from the pinned image if that release diverges."; \
-		cp $(3) $(4); \
-	fi
-endef
-
 # Merge an API Portal config and a Platform API config into one unified
 # multi-component config file: $(call merge_config,<dp-toml>,<cp-toml>,<out>).
-# The components share no top-level keys ([api_portal.*] vs [platform_api.*],
-# and [ai_workspace.*] when append_section adds it below), so the merge is a
-# banner-separated concatenation — each service reads only its own root table and
-# ignores the other sections and their tokens.
+# The components share no top-level keys ([api_portal.*] vs [platform_api.*]),
+# so the merge is a banner-separated concatenation — each service reads only its
+# own root table and ignores the other section and its tokens.
 define merge_config
 	@printf '%s\n' \
 		'# =============================================================================' \
@@ -314,30 +263,10 @@ define merge_config
 	@cat $(2) >> $(3)
 endef
 
-# Append one more component section (banner + body) to a config file already
-# written by merge_config: $(call append_section,<title>,<toml>,<out>). Used for
-# the config-template only — it documents an optional component's settings at the
-# bottom of the reference file without adding that section to the active config.toml.
-define append_section
-	@printf '%s\n' \
-		'' '' \
-		'# #############################################################################' \
-		'# #  $(1)' \
-		'# #############################################################################' \
-		'' >> $(3)
-	@cat $(2) >> $(3)
-endef
-
 .PHONY: dist
 dist: clean-dist ## Build standalone API Portal distribution zip
-	@if [ -z "$(strip $(AIW_VERSION))" ]; then \
-		echo "Error: AIW_VERSION is empty — the optional ai-workspace image tag cannot be resolved." >&2; \
-		echo "Pass it explicitly (make dist AIW_VERSION=1.0.0) or ensure ../ai-workspace/VERSION exists." >&2; \
-		exit 1; \
-	fi
 	@echo "Building distribution $(DIST_NAME)..."
 	@echo "  platform-api image pinned to $(PLATFORM_API_IMAGE):$(PLATFORM_API_VERSION)"
-	@echo "  optional ai-workspace image pinned to $(AIW_IMAGE):$(AIW_VERSION)"
 	@mkdir -p $(DIST_DIR)/configs
 	@mkdir -p $(DIST_DIR)/resources/api-portal/db-scripts
 	@cp -R database/* $(DIST_DIR)/resources/api-portal/db-scripts
@@ -389,14 +318,7 @@ endif
 # Merge both components into one config.toml — each service reads only its own root table.
 	$(call merge_config,configs/config.toml,$(DIST_DIR)/configs/.pa-config.toml,$(DIST_DIR)/configs/config.toml)
 	$(call merge_config,configs/config-template.toml,$(DIST_DIR)/configs/.pa-config-template.toml,$(DIST_DIR)/configs/config-template.toml)
-# AI Workspace is opt-in: append its template to config-template.toml only, not the active config.
-ifeq ($(AIW_FROM_TAG),true)
-	$(call stage_optional_template,$(AIW_TAG),portals/ai-workspace/configs/config-template.toml,../ai-workspace/configs/config-template.toml,$(DIST_DIR)/configs/.aiw-config-template.toml)
-else
-	@cp ../ai-workspace/configs/config-template.toml $(DIST_DIR)/configs/.aiw-config-template.toml
-endif
-	$(call append_section,AI WORKSPACE (optional),$(DIST_DIR)/configs/.aiw-config-template.toml,$(DIST_DIR)/configs/config-template.toml)
-	@rm -f $(DIST_DIR)/configs/.pa-config.toml $(DIST_DIR)/configs/.pa-config-template.toml $(DIST_DIR)/configs/.aiw-config-template.toml
+	@rm -f $(DIST_DIR)/configs/.pa-config.toml $(DIST_DIR)/configs/.pa-config-template.toml
 # Point the platform-api mount at the merged config so both containers share one file.
 	@sed -e 's#\.\./\.\./platform-api/config/config\.toml:#./configs/config.toml:#' \
 	     -e 's#\.\./\.\./platform-api/resources/role-to-scope-mapping\.yaml:#./resources/platform-api/role-to-scope-mapping.yaml:#' \
@@ -434,7 +356,6 @@ endif
 	@sed -i.bak \
 	    -e 's|image: .*/api-portal:[^[:space:]]*|image: $(API_PORTAL_IMAGE):$(DIST_VERSION)|g' \
 	    -e 's|image: .*/platform-api:[^[:space:]]*|image: $(PLATFORM_API_IMAGE):$(PLATFORM_API_VERSION)|g' \
-	    -e 's|image: .*/ai-workspace:[^[:space:]]*|image: $(AIW_IMAGE):$(AIW_VERSION)|g' \
 	    $(DIST_DIR)/docker-compose.yaml
 	@rm -f $(DIST_DIR)/docker-compose.yaml.bak
 	@cd target && zip -rq $(DIST_NAME).zip $(DIST_NAME)

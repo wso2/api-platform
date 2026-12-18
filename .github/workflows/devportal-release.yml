@@ -8,11 +8,6 @@ on:
         required: true
         type: string
         default: ''
-      ai_workspace_version:
-        description: 'AI Workspace version to pin for the optional "with-ai-workspace" Compose profile (e.g. 1.0.0). Need not be released yet — the image tag is pinned regardless, and its config template is taken from tag portals/ai-workspace/v<version> if that tag exists, otherwise from the working tree.'
-        required: true
-        type: string
-        default: ''
       next_dev_version:
         description: 'Next development version (with -SNAPSHOT suffix, e.g. 1.1.0-SNAPSHOT)'
         required: true
@@ -147,13 +142,10 @@ jobs:
       - name: Build distribution zip
         env:
           PLATFORM_API_VERSION: ${{ inputs.platform_api_version }}
-          AIW_VERSION: ${{ inputs.ai_workspace_version }}
         run: |
           echo "Bundling platform-api configs and db-scripts from tag platform-api/v${PLATFORM_API_VERSION}"
-          echo "Pinning optional ai-workspace image to ${AIW_VERSION}"
           make -C portals/api-portal dist \
-            PLATFORM_API_VERSION="${PLATFORM_API_VERSION}" \
-            AIW_VERSION="${AIW_VERSION}"
+            PLATFORM_API_VERSION="${PLATFORM_API_VERSION}"
 
       # The binary zip of the Platform API version this pack pins, as attached to that
       # version's Platform API release. It goes into the product binary zip below.
