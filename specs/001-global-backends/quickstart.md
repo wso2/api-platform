@@ -35,9 +35,10 @@ cd gateway
   if cp "$saved" "$expected" &&
      go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core "$expected"; then
     if cmp -s go.mod "$saved" || cmp -s go.mod "$expected"; then
-      cp "$expected" go.mod && ok=0
+      { cp -p go.mod go.mod.tmp && cat "$expected" > go.mod.tmp && mv go.mod.tmp go.mod && ok=0; } ||
+        rm -f go.mod.tmp
     else
-      echo "go.mod has changed since step 1 saved a copy at $saved; run the cleanup below first" >&2
+      echo "go.mod has changed since step 1 saved a copy at $saved: see \"If go.mod has changed\" below" >&2
     fi
   fi
   rm -f "$expected"; exit $ok) &&
@@ -64,13 +65,40 @@ Once all three images are built, put `go.mod` back as it was before step 1:
   if cp "$saved" "$expected" &&
      go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core "$expected"; then
     if cmp -s go.mod "$saved" || cmp -s go.mod "$expected"; then
-      cp "$saved" go.mod && rm -f "$saved" && ok=0
+      { cp -p go.mod go.mod.tmp && cat "$saved" > go.mod.tmp && mv go.mod.tmp go.mod &&
+        rm -f "$saved" && ok=0; } || rm -f go.mod.tmp
     else
-      echo "go.mod has changed since step 1; left as is, with the saved copy at $saved" >&2
+      echo "go.mod has changed since step 1 saved a copy at $saved: see \"If go.mod has changed\" below" >&2
     fi
   fi
   rm -f "$expected"; exit $ok)
 ```
+
+### If `go.mod` has changed
+
+Both blocks write `go.mod` through a temporary file that keeps its permissions, so a failed
+copy never leaves it half written. If either block stops because `go.mod` has changed since step 1, compare it with the
+saved copy:
+
+```bash
+cd gateway-runtime/policy-engine
+saved=$(git rev-parse --git-path quickstart-policy-engine-go.mod)
+diff "$saved" go.mod
+```
+
+Then either put the saved copy back, so `go.mod` is exactly as it was before step 1:
+
+```bash
+cp -p go.mod go.mod.tmp && cat "$saved" > go.mod.tmp && mv go.mod.tmp go.mod && rm "$saved"
+```
+
+or keep `go.mod` as it is now, dropping the local SDK replace yourself if you no longer want it:
+
+```bash
+rm "$saved"
+```
+
+Then `cd ../..` back to `gateway`, and run step 1 again if you still need to build.
 
 ## 2. Start the gateway
 
