@@ -21,8 +21,9 @@
 /*
  * An admin manages every subscription in the organization through the same endpoints a subscriber
  * uses: list, read, change plan, suspend and resume, and unsubscribe. An admin is a portal admin
- * session (the role that opens Settings) or a token with dp:subscription:admin; an admin session of
- * another organization is not. Another user's token is never returned, and only a subscription's
+ * session (the role that opens Settings) or a token with dp:organization_subscription:manage; an admin
+ * session of another organization is not. A token with only dp:organization_subscription:read reads every
+ * subscription but changes only its own. Another user's token is never returned, and only a subscription's
  * owner regenerates it. Everyone else still sees and changes only their own subscriptions.
  *
  * Same setup as apiMetadataService.planDeprecate.handlers.test.js: a temporary SQLite file built from
@@ -77,6 +78,13 @@ const SEED = `
         ('map-1-silver', 'api-1', 'plan-silver', '${PORTAL}', 'test'),
         ('map-1-gold', 'api-1', 'plan-gold', '${PORTAL}', 'test'),
         ('map-2-free', 'api-2', 'plan-free', '${PORTAL}', 'test');
+    -- The users: created_by holds their uuid; user:<user> matches the IdP subject or the display name. user-3
+    -- shares user-1's display name and has no subscriptions.
+    INSERT INTO user_idp_references (portal_id, uuid, idp_id, display_name) VALUES
+        ('${PORTAL}', 'user-1', 'sub-alice', 'Alice'),
+        ('${PORTAL}', 'user-2', 'sub-bob', 'Bob'),
+        ('${PORTAL}', 'user-3', 'sub-alice-2', 'alice'),
+        ('${PORTAL}', 'admin-1', 'sub-admin', 'Admin');
 `;
 
 const PROBE = `
@@ -102,8 +110,10 @@ const base = (auth, extra) => Object.assign(
 const user = (userId, extra) => base({ userId, scopes: ['dp:subscription:manage'] }, extra);
 // A portal admin's browser session: the role that opens Settings.
 const adminSession = (extra) => base({ userId: 'admin-1', scopes: [] }, { ...extra, user: { isAdmin: true } });
-// A token granted dp:subscription:admin (dp_admin in role-to-scope-mapping.yaml).
-const adminToken = (extra) => base({ userId: 'admin-2', scopes: ['dp:subscription:manage', 'dp:subscription:admin'] }, extra);
+// A token granted dp:organization_subscription:manage (dp_admin in role-to-scope-mapping.yaml).
+const adminToken = (extra) => base({ userId: 'admin-2', scopes: ['dp:subscription:manage', 'dp:organization_subscription:manage'] }, extra);
+// A token that reads every subscription in the organization but manages only its own.
+const readerToken = (extra) => base({ userId: 'reader-1', scopes: ['dp:subscription:manage', 'dp:organization_subscription:read'] }, extra);
 // An admin of another organization, signed in here.
 const foreignAdmin = (extra) => base({ userId: 'admin-3', scopes: [] }, { ...extra, user: { isAdmin: true }, foreignOrgSession: true });
 
@@ -128,6 +138,26 @@ const sub = (userId, artifactId, planId) => call(subscriptions.createSubscriptio
     out.listAdminToken = await call(subscriptions.listSubscriptions, adminToken());
     out.listForeignAdmin = await call(subscriptions.listSubscriptions, foreignAdmin());
     out.listAdminFiltered = await call(subscriptions.listSubscriptions, adminSession({ query: { artifactId: 'docs-mcp' } }));
+    const listAs = (req) => call(subscriptions.listSubscriptions, req);
+    const q = (query, extra) => ({ query: { query, ...extra } });
+    out.byQuery = {
+        meUser2: await listAs(user('user-2', q('user:@me'))),
+        meAdminSession: await listAs(adminSession(q('user:@me'))),
+        meAdminToken: await listAs(adminToken(q(' user:@me '))),
+        meAdminFiltered: await listAs(adminSession(q('user:@me', { artifactId: 'weather-v1' }))),
+        adminBySubject: await listAs(adminSession(q('user:sub-bob'))),
+        adminByName: await listAs(adminToken(q('user:BOB'))),
+        adminBySharedName: await listAs(adminSession(q('user:Alice'))),
+        adminByNameFiltered: await listAs(adminSession(q('user:Bob', { artifactId: 'docs-mcp' }))),
+        adminUnknown: await listAs(adminSession(q('user:nobody'))),
+        adminPlainMe: await listAs(adminSession(q('user:me'))),
+        userOwnName: await listAs(user('user-2', q('user:bob'))),
+        userOther: await listAs(user('user-2', q('user:Alice'))),
+        userUnknown: await listAs(user('user-2', q('user:nobody'))),
+        badForm: await listAs(adminSession(q('author:Bob'))),
+        emptyUser: await listAs(adminSession(q('user:'))),
+    };
+    for (const [k, v] of Object.entries(out.byQuery)) out.byQuery[k] = { status: v.status, ids: ids(v) };
     out.listIds = {
         user1: ids(out.listUser1), adminSession: ids(out.listAdminSession), adminToken: ids(out.listAdminToken),
         foreignAdmin: ids(out.listForeignAdmin), adminFiltered: ids(out.listAdminFiltered),
@@ -137,6 +167,18 @@ const sub = (userId, artifactId, planId) => call(subscriptions.createSubscriptio
     out.getOthersAsUser = await call(subscriptions.getSubscription, user('user-1', { params: { subId: s2 } }));
     out.getAsAdmin = await call(subscriptions.getSubscription, adminSession({ params: { subId: s2 } }));
     out.getOwnAsOwner = await call(subscriptions.getSubscription, user('user-2', { params: { subId: s2 } }));
+
+    // --- a read-only token reads every subscription and changes none of them ----------------------
+    const listReader = await listAs(readerToken());
+    out.listReader = { status: listReader.status, ids: ids(listReader) };
+    const byNameReader = await listAs(readerToken(q('user:Bob')));
+    out.byNameReader = { status: byNameReader.status, ids: ids(byNameReader) };
+    out.getAsReader = await call(subscriptions.getSubscription, readerToken({ params: { subId: s2 } }));
+    out.suspendAsReader = await call(subscriptions.updateSubscription, readerToken({ params: { subId: s2 }, body: { status: 'INACTIVE' } }));
+    out.changeAsReader = await call(subscriptions.changePlan, readerToken({ params: { subId: s2 }, body: { artifactId: 'weather-v1', planId: 'free' } }));
+    out.afterReader = row(s2);
+    out.deleteAsReader = await call(subscriptions.deleteSubscription, readerToken({ params: { subId: s3 } }));
+    out.afterReaderDelete = row(s3) || null;
 
     // --- suspend and resume ------------------------------------------------------------------
     out.suspendOthersAsUser = await call(subscriptions.updateSubscription, user('user-1', { params: { subId: s2 }, body: { status: 'INACTIVE' } }));
@@ -219,12 +261,45 @@ test('a subscriber lists only their own subscriptions, with their token', () => 
     assert.ok(listUser1.body.list[0].subscriptionToken, 'the owner gets their token');
 });
 
-test('an admin session and a dp:subscription:admin token list every subscription in the organization', () => {
+test('an admin session and a dp:organization_subscription:manage token list every subscription in the organization', () => {
     const { listIds, ids } = r();
     const all = [ids.s1, ids.s2, ids.s3].sort();
     assert.deepEqual(listIds.adminSession, all);
     assert.deepEqual(listIds.adminToken, all);
     assert.deepEqual(listIds.adminFiltered, [ids.s3], 'artifactId still filters');
+});
+
+test('query=user:@me lists only the caller\'s own subscriptions, for an admin too', () => {
+    const { byQuery: b, ids: i } = r();
+    assert.equal(b.meUser2.status, 200);
+    assert.deepEqual(b.meUser2.ids, [i.s2, i.s3].sort());
+    assert.deepEqual(b.meAdminSession.ids, [], 'an admin session gets its own (none), not the organization\'s');
+    assert.deepEqual(b.meAdminToken.ids, [], 'so does a dp:organization_subscription:manage token');
+    assert.deepEqual(b.meAdminFiltered.ids, [], 'with artifactId too');
+});
+
+test('an admin lists one user\'s subscriptions by IdP subject or display name', () => {
+    const { byQuery: b, ids: i } = r();
+    assert.deepEqual(b.adminBySubject.ids, [i.s2, i.s3].sort(), 'by IdP subject');
+    assert.deepEqual(b.adminByName.ids, [i.s2, i.s3].sort(), 'by display name, ignoring case');
+    assert.deepEqual(b.adminBySharedName.ids, [i.s1], 'users who share a display name all match');
+    assert.deepEqual(b.adminByNameFiltered.ids, [i.s3], 'with artifactId too');
+    assert.equal(b.adminUnknown.status, 200);
+    assert.deepEqual(b.adminUnknown.ids, [], 'an unknown user lists nothing');
+    assert.deepEqual(b.adminPlainMe.ids, [], 'user:me is a user named me, not the caller');
+});
+
+test('anyone else lists only their own, by any of their names; another user\'s is 403', () => {
+    const { byQuery: b, ids: i } = r();
+    assert.deepEqual(b.userOwnName.ids, [i.s2, i.s3].sort());
+    assert.equal(b.userOther.status, 403);
+    assert.equal(b.userUnknown.status, 403, 'whether the user exists is not told');
+});
+
+test('a query of any other form is 400', () => {
+    const { byQuery: b } = r();
+    assert.equal(b.badForm.status, 400);
+    assert.equal(b.emptyUser.status, 400);
 });
 
 test('an admin session of another organization is not an admin here', () => {
@@ -306,14 +381,31 @@ test('Settings > Subscriptions lists every subscription, without tokens, with wh
     }
 });
 
-test('dp:subscription:admin is granted to admins only, and declared in the API spec', () => {
+test('a dp:organization_subscription:read token reads every subscription but changes none of them', () => {
+    const o = r();
+    const all = [o.ids.s1, o.ids.s2, o.ids.s3].sort();
+    assert.deepEqual(o.listReader.ids, all, 'lists every subscription in the organization');
+    assert.deepEqual(o.byNameReader.ids, [o.ids.s2, o.ids.s3].sort(), 'lists another user\'s by name');
+    assert.equal(o.getAsReader.status, 200, 'reads another user\'s subscription');
+    assert.equal(o.getAsReader.body.subscriptionToken, null, 'without their token');
+    assert.equal(o.suspendAsReader.status, 404);
+    assert.equal(o.changeAsReader.status, 404);
+    assert.equal(o.afterReader.status, 'ACTIVE', 'not suspended');
+    assert.equal(o.afterReader.plan_uuid, 'plan-silver', 'plan not changed');
+    assert.equal(o.deleteAsReader.status, 404);
+    assert.ok(o.afterReaderDelete, 'not deleted');
+});
+
+test('dp:organization_subscription:manage is granted to admins only, and both scopes are declared in the API spec', () => {
     const mapping = fs.readFileSync(ROLE_MAPPING, 'utf8');
     const grant = (role) => {
         const start = mapping.indexOf(`- name: ${role}\n`);
         const next = mapping.indexOf('\n  - name:', start + 1);
         return mapping.slice(start, next === -1 ? undefined : next);
     };
-    assert.match(grant('dp_admin'), /- dp:subscription:admin\n/);
-    assert.doesNotMatch(grant('dp_subscriber'), /dp:subscription:admin/);
-    assert.match(fs.readFileSync(SPEC, 'utf8'), /\n {12}dp:subscription:admin: /);
+    assert.match(grant('dp_admin'), /- dp:organization_subscription:manage\n/);
+    assert.doesNotMatch(grant('dp_subscriber'), /dp:organization_subscription:/);
+    const spec = fs.readFileSync(SPEC, 'utf8');
+    assert.match(spec, /\n {12}dp:organization_subscription:read: /);
+    assert.match(spec, /\n {12}dp:organization_subscription:manage: /);
 });

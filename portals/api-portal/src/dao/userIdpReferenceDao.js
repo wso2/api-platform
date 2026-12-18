@@ -112,6 +112,20 @@ const resolveDisplay = async (uuid) => {
 };
 
 /**
+ * The uuids (the created_by/updated_by values) of this portal's users whose idp_id is exactly `name`, or whose
+ * display name is `name` ignoring case: several when users share a display name, none when nobody matches.
+ */
+const findUuidsByName = async (name) => {
+    const value = typeof name === 'string' ? name.trim() : '';
+    if (!value) return [];
+    const rows = await db.query(
+        `SELECT uuid FROM ${TABLE} WHERE portal_id = ? AND (idp_id = ? OR LOWER(display_name) = LOWER(?))`,
+        [getPortalId(), value, value]
+    );
+    return [...new Set(rows.map((row) => row.uuid))];
+};
+
+/**
  * Batch-resolve multiple uuids to their raw idp_id in one query. Returns a
  * Map<uuid, idp_id | "deleted_user"> covering every uuid passed in.
  */
@@ -190,6 +204,7 @@ module.exports = {
     resolveReference,
     resolveDisplay,
     resolveMany,
+    findUuidsByName,
     resolveDisplayNames,
     normalizeDisplayName,
     buildSingleAuditFields,

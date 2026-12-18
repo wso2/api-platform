@@ -53,7 +53,7 @@ Handlebars.registerPartial('cfg-modals', modals);
 const renderPage = Handlebars.compile(page);
 
 function render(showMonetization) {
-    const context = { basePath: '/portal', slots: {}, showMonetization };
+    const context = { basePath: '/portal', slots: {}, showMonetization, showIntegrations: true, showWebhooks: true };
     const html = renderPage(context);
     return { html, scripts: context.slots.scripts || '' };
 }

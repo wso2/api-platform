@@ -1196,6 +1196,7 @@
 }
 
 .cfg-btn-secondary:hover { background: var(--primary-surface); color: var(--primary); text-decoration: none; }
+.cfg-btn-secondary:disabled { opacity: 0.45; cursor: default; background: var(--white); }
 
 /* ── Delete confirmation modal ───────────────────────────── */
 
@@ -3231,22 +3232,7 @@
 #wz-content-chip.cfg-spec-chip--error .cfg-spec-sub { color: var(--danger); font-weight: 600; }
 .cfg-spec-chip .cfg-action-btn[hidden] { display: none; }
 
-/* These set their own display, so [hidden] needs saying again, whatever the layout's base styles. */
-.pln-menu[hidden], .pln-add-cond[hidden], .pln-cond-body[hidden], .pln-chooser[hidden],
-.pln-cond-empty[hidden], .pln-cond-chip[hidden] { display: none !important; }
-/* The plans table's last rows open their condition cards upward, so they stay in the scroll area. */
-.cfg-table tbody tr:nth-last-child(-n+2) .cfg-cond-tip { top: auto; bottom: calc(100% + 6px); }
-
-/* Custom condition: its optional enforcing policy, name and version side by side. */
-.pln-policy-row { display: flex; gap: 8px; }
-.pln-policy-row .pln-policy-name { flex: 2; }
-.pln-policy-row .pln-policy-version { flex: 1; max-width: 120px; }
-.pln-policy-info { color: var(--text-muted); cursor: help; font-size: .8rem; }
 /* Settings > Subscriptions: the filters sit on their own row under the title. */
-.cfg-plan-deprecated-badge {
-  flex: none; border-radius: 6px; padding: 2px 7px; font-size: .688rem; font-weight: 600;
-  background: var(--surface-sunken); color: var(--text-muted); border: 1px solid var(--border);
-}
 .cfg-subs-header { flex-direction: column; align-items: stretch; gap: 14px; margin-bottom: 14px; }
 .cfg-subs-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 /* .form-select is width: 100% (Bootstrap); a filter is only as wide as its longest option. */
@@ -3316,6 +3302,18 @@
   .cfg-subs-controls .form-select.cfg-subs-filter,
   .cfg-subs-controls .cfg-subs-filter-combo { width: 100%; max-width: none; }
 }
+
+/* These set their own display, so [hidden] needs saying again, whatever the layout's base styles. */
+.pln-menu[hidden], .pln-add-cond[hidden], .pln-cond-body[hidden], .pln-chooser[hidden],
+.pln-cond-empty[hidden], .pln-cond-chip[hidden] { display: none !important; }
+/* The plans table's last rows open their condition cards upward, so they stay in the scroll area. */
+.cfg-table tbody tr:nth-last-child(-n+2) .cfg-cond-tip { top: auto; bottom: calc(100% + 6px); }
+
+/* Custom condition: its optional enforcing policy, name and version side by side. */
+.pln-policy-row { display: flex; gap: 8px; }
+.pln-policy-row .pln-policy-name { flex: 2; }
+.pln-policy-row .pln-policy-version { flex: 1; max-width: 120px; }
+.pln-policy-info { color: var(--text-muted); cursor: help; font-size: .8rem; }
 
 /* Plan form: "Advanced" holds the rarely used external reference ID. */
 .pln-advanced { margin-top: 0.25rem; }
