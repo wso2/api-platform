@@ -345,10 +345,7 @@ func (s *RestAPIService) Update(params UpdateParams) (*UpdateResult, error) {
 	}
 
 	// Extract deploymentState from spec (defaults to "deployed" if not specified)
-	desiredState := models.StateDeployed
-	if apiConfig.Spec.DeploymentState != nil && *apiConfig.Spec.DeploymentState == api.APIConfigDataDeploymentStateUndeployed {
-		desiredState = models.StateUndeployed
-	}
+	desiredState := utils.RestAPIDesiredState(apiConfig)
 
 	// Check if config exists
 	existing, err := s.db.GetConfigByKindAndHandle(models.KindRestApi, params.Handle)

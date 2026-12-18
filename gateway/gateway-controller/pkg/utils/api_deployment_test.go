@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -1042,4 +1042,74 @@ spec:
 	stored, err := db.GetConfig(cpUUID)
 	require.NoError(t, err)
 	assert.Equal(t, cpUUID, stored.UUID)
+}
+
+// A RestApi created through the gateway API is stored in the state its
+// spec.deploymentState asks for, as an update is: a draft created as undeployed
+// must not be stored as deployed, which would publish its routes.
+func TestDeployAPIConfiguration_CreateStoresRequestedDeploymentState(t *testing.T) {
+	cases := []struct {
+		name  string
+		field string
+		want  models.DesiredState
+	}{
+		{name: "field absent defaults to deployed", field: "", want: models.StateDeployed},
+		{name: "deployed", field: "  deploymentState: deployed\n", want: models.StateDeployed},
+		{name: "undeployed", field: "  deploymentState: undeployed\n", want: models.StateUndeployed},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTestMockDB()
+			routerConfig := &config.RouterConfig{
+				VHosts: config.VHostsConfig{
+					Main:    config.VHostEntry{Default: "api.example.com"},
+					Sandbox: config.VHostEntry{Default: "sandbox.example.com"},
+				},
+			}
+			service := newTestAPIDeploymentService(storage.NewConfigStore(), db, nil, config.NewAPIValidator(), routerConfig)
+
+			data := []byte(`apiVersion: gateway.api-platform.wso2.com/v1
+kind: RestApi
+metadata:
+  name: draft-api-` + string(rune('a'+i)) + `
+spec:
+  displayName: Draft API
+  version: "1.0.0"
+  context: /draft
+` + tc.field + `  upstream:
+    main:
+      url: https://example.com
+  operations:
+    - method: GET
+      path: /items
+`)
+			result, err := service.DeployAPIConfiguration(APIDeploymentParams{
+				Data:          data,
+				ContentType:   "application/yaml",
+				Kind:          "RestApi",
+				Origin:        models.OriginGatewayAPI,
+				CorrelationID: "test-corr",
+				Logger:        slog.New(slog.NewTextHandler(io.Discard, nil)),
+			})
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.False(t, result.IsUpdate)
+			assert.Equal(t, tc.want, result.StoredConfig.DesiredState)
+
+			stored, err := db.GetConfig(result.StoredConfig.UUID)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, stored.DesiredState, "state persisted by create")
+		})
+	}
+}
+
+func TestRestAPIDesiredState(t *testing.T) {
+	deployed := api.APIConfigDataDeploymentStateDeployed
+	undeployed := api.APIConfigDataDeploymentStateUndeployed
+	var cfg api.RestAPI
+	assert.Equal(t, models.StateDeployed, RestAPIDesiredState(cfg), "absent")
+	cfg.Spec.DeploymentState = &deployed
+	assert.Equal(t, models.StateDeployed, RestAPIDesiredState(cfg))
+	cfg.Spec.DeploymentState = &undeployed
+	assert.Equal(t, models.StateUndeployed, RestAPIDesiredState(cfg))
 }
