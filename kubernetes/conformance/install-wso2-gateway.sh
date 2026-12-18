@@ -172,10 +172,10 @@ helm upgrade --install gateway-operator "${OPERATOR_CHART}" \
   --set image.repository="${REGISTRY}/gateway-operator" \
   --set image.tag="${OPERATOR_VERSION}" \
   --set image.pullPolicy=IfNotPresent \
-  --set gateway.values.gateway.controller.image.repository="${REGISTRY}/gateway-controller" \
+  --set gateway.values.gateway.controller.image.repository="${REGISTRY}/ai-gateway-controller" \
   --set gateway.values.gateway.controller.image.tag="${GW_VERSION}" \
   --set gateway.values.gateway.controller.image.pullPolicy=IfNotPresent \
-  --set gateway.values.gateway.gatewayRuntime.image.repository="${REGISTRY}/gateway-runtime" \
+  --set gateway.values.gateway.gatewayRuntime.image.repository="${REGISTRY}/ai-gateway-runtime" \
   --set gateway.values.gateway.gatewayRuntime.image.tag="${GW_VERSION}" \
   --set gateway.values.gateway.gatewayRuntime.image.pullPolicy=IfNotPresent \
   --set gateway.values.gateway.config.controller.storage.type=sqlite \

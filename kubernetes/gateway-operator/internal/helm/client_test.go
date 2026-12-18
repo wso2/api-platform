@@ -63,6 +63,8 @@ func TestGetReleaseName_boundaryDependsOnChartName(t *testing.T) {
 		wantBudget int
 	}{
 		{"without the chart name", "a", 63 - len(runtimeServiceSuffix) - 1 - len(helmChartName)},
+		// "gateway" alone is not the chart name, so the chart still adds "-ai-gateway".
+		{"with only the earlier chart name", legacyHelmChartName, 63 - len(runtimeServiceSuffix) - 1 - len(helmChartName)},
 		{"with the chart name", helmChartName, 63 - len(runtimeServiceSuffix)},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
@@ -75,6 +77,22 @@ func TestGetReleaseName_boundaryDependsOnChartName(t *testing.T) {
 				t.Fatalf("a name past the budget should hash, got %q", got)
 			}
 		})
+	}
+}
+
+// TestIsGatewayChart pins that releases an earlier operator installed (chart
+// "gateway") still count as ours, alongside the chart's current name.
+func TestIsGatewayChart(t *testing.T) {
+	for chartName, want := range map[string]bool{
+		"ai-gateway":       true,
+		"gateway":          true,
+		"gateway-operator": false,
+		"event-gateway":    false,
+		"":                 false,
+	} {
+		if got := IsGatewayChart(chartName); got != want {
+			t.Errorf("IsGatewayChart(%q) = %v, want %v", chartName, got, want)
+		}
 	}
 }
 

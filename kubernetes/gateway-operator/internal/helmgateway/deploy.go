@@ -144,7 +144,7 @@ func removeLegacyRelease(ctx context.Context, in legacyCleanupInput) error {
 	if chartName == "" {
 		return nil
 	}
-	if chartName != helm.ChartName() {
+	if !helm.IsGatewayChart(chartName) {
 		in.Logger.Info("Leaving legacy release alone: not installed from the gateway chart",
 			slog.String("release", legacy), slog.String("namespace", in.Namespace),
 			slog.String("chart", chartName))

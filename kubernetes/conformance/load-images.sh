@@ -31,8 +31,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/versions.sh"
 CLUSTER_NAME="${CLUSTER_NAME:-wso2-conformance}"
 
 IMAGES=(
-  "${REGISTRY}/gateway-controller:${GW_VERSION}"
-  "${REGISTRY}/gateway-runtime:${GW_VERSION}"
+  "${REGISTRY}/ai-gateway-controller:${GW_VERSION}"
+  "${REGISTRY}/ai-gateway-runtime:${GW_VERSION}"
   "${REGISTRY}/gateway-operator:${OPERATOR_VERSION}"
 )
 
