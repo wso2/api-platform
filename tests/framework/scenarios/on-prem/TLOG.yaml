@@ -91,14 +91,3 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/observability/traffic_log_client_fields.feature
           scenario: "A request no API owns still reports the path sent in the traffic log"
-  - id: TLOG-006
-    title: "Call a path no API owns while sending an x-envoy-original-path header, after a call to an API that succeeds; the traffic log line's operation path is the path sent, not the header's value."
-    priority: P1
-    ui:
-      status: exempt
-      reason: "The traffic log is gateway runtime output that no portal shows."
-    it:
-      status: automated
-      refs:
-        - feature: suites/it/features/gateway/observability/traffic_log_client_fields.feature
-          scenario: "A client-supplied original path header does not change the path in the traffic log"

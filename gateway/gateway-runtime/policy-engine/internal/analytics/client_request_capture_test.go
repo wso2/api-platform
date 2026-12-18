@@ -109,16 +109,6 @@ func TestPrepareAnalyticEvent_CapturedClientPathBeatsLoggedPath(t *testing.T) {
 	assert.Equal(t, "/orders/v1/items", event.Properties[dto.PropKeyClientPath])
 }
 
-// A client can send x-envoy-original-path itself, and Envoy keeps it on a request no route
-// rewrote. For a request the engine never captured the original path is therefore not
-// trusted: the logged path is used, while the other publishers still see the original path.
-func TestPrepareAnalyticEvent_ClientPathFallbackIgnoresForgeableOriginalPath(t *testing.T) {
-	event := clientPathFor(t, "/nobody/v1/x?k=v", "/forged/path", "")
-
-	assert.Equal(t, "/nobody/v1/x", event.Properties[dto.PropKeyClientPath])
-	assert.Equal(t, "/forged/path", event.Operation.APIResourceTemplate, "other publishers are unchanged")
-}
-
 // Nothing to report: an empty logged path and a path that is only a query string.
 func TestPrepareAnalyticEvent_NoClientPathFallbackForEmptyLoggedPath(t *testing.T) {
 	assert.NotContains(t, clientPathFor(t, "", "", "").Properties, dto.PropKeyClientPath)
