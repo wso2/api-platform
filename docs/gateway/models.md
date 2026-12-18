@@ -321,6 +321,31 @@ Requests are reported under the model endpoint that received them, with:
 
 A request to a routed provider is reported once, by the model endpoint.
 
+## Kubernetes
+
+With the gateway operator, Models and model endpoints are custom resources, `Model` and `ModelEndpoint` (`gateway.api-platform.wso2.com/v1`). Their `spec` is the management API's `spec`, and the operator deploys them to the gateway they select, as it does every other management resource.
+
+```yaml
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: Model
+metadata:
+  name: gpt-4o
+spec:
+  displayName: GPT-4o
+  version: v1.0
+  modelName: gpt-4o
+  endpoints: [openai]
+  targets:
+    - name: gpt-4o
+      provider: openai-prod
+```
+
+- A Model applied before the endpoints or providers it names reach the gateway is retried until they do.
+- A target's `auth.value`, and any `valueFrom` in policy, routing or transformer `params`, can be read from a Secret in the resource's namespace. The operator sends the gateway only the resolved value, and redeploys the resource when the Secret changes.
+- An `ApiKey` resource issues Model and endpoint keys with `parentRef.kind` set to `Model` or `ModelEndpoint`.
+- An `LlmProvider` resource takes `exposure` and `upstream.apiVersion`, as the management API does.
+- Deleting a `ModelEndpoint` resource waits until no deployed Model names the endpoint. A `ModelEndpoint` resource named `openai` edits the endpoint the gateway provisions; deleting it leaves that endpoint on the gateway with the configuration it last had.
+
 ## Limits
 
 - An OpenAI endpoint serves chat completions only (`POST <context>/chat/completions`), plus the catalog. An Anthropic endpoint serves Messages, and a Gemini endpoint serves `generateContent` and `streamGenerateContent`.

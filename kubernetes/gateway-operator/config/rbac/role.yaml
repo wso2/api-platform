@@ -79,6 +79,8 @@ rules:
   - llmproxies
   - managedsecrets
   - mcps
+  - modelendpoints
+  - models
   - restapis
   - subscriptionplans
   - subscriptions
@@ -102,6 +104,8 @@ rules:
   - llmproxies/finalizers
   - managedsecrets/finalizers
   - mcps/finalizers
+  - modelendpoints/finalizers
+  - models/finalizers
   - restapis/finalizers
   - subscriptionplans/finalizers
   - subscriptions/finalizers
@@ -120,6 +124,8 @@ rules:
   - llmproxies/status
   - managedsecrets/status
   - mcps/status
+  - modelendpoints/status
+  - models/status
   - restapis/status
   - subscriptionplans/status
   - subscriptions/status
