@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -18,16 +18,41 @@
 
 import { alpha, Box, Chip, Form, Tooltip, Typography, type Theme } from '@wso2/oxygen-ui';
 import { Check } from '@wso2/oxygen-ui-icons-react';
-import { defineMessages, FormattedMessage, FormattedNumber, useIntl, type MessageDescriptor } from 'react-intl';
+import { useState, type MouseEvent } from 'react';
+import { defineMessages, FormattedMessage, useIntl, type MessageDescriptor } from 'react-intl';
 
+import { useFormatters } from '@/i18n/useFormatters';
+import { isExpired } from '../../develop/usagePlans/usagePlans';
 import { focusRingSx } from '@/theme/receipes';
-import type { PlanLimitDisplay } from '../utils/subscriptionPlanLimit';
 
 const messages = defineMessages({
+  deprecated: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.deprecated',
+    defaultMessage: 'Deprecated',
+    description: 'Chip after the name of a plan that was deprecated.',
+  },
+  deprecatedDraftHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.deprecatedDraftHint',
+    defaultMessage:
+      'Plan is deprecated. Its subscribers keep it, but once it is removed from the listing it can’t be offered again.',
+    description: 'Tooltip on a draft plan card whose plan is deprecated.',
+  },
+  deprecatedPublishedHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.deprecatedPublishedHint',
+    defaultMessage:
+      'Plan is deprecated. Its subscribers keep it, but no one new can subscribe. Republish without it to remove it from the listing.',
+    description: 'Tooltip on a published plan card whose plan is deprecated.',
+  },
   inactive: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.inactive',
     defaultMessage: 'Inactive',
-    description: 'Chip after the name of a published plan whose subscription plan is inactive.',
+    description: 'Status chip after the name of a plan whose subscription plan is inactive.',
+  },
+  inactiveDraftHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.inactiveDraftHint',
+    defaultMessage:
+      'Plan is inactive. A listing that offers it keeps it while it is selected, but once removed it can’t be offered again until it is active.',
+    description: 'Tooltip on a draft plan card whose plan is inactive.',
   },
   edited: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.edited',
@@ -38,6 +63,23 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.editedPublishedHint',
     defaultMessage: 'Plan was edited after publishing. Republish to apply changes.',
     description: 'Tooltip on a published plan card whose plan was edited.',
+  },
+  expired: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.expired',
+    defaultMessage: 'Expired',
+    description: 'Status chip after the name of a plan whose expiry date has passed.',
+  },
+  expiredDraftHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.expiredDraftHint',
+    defaultMessage:
+      'Plan has expired. A listing that offers it keeps it while it is selected, but once removed it can’t be offered again.',
+    description: 'Tooltip on a draft plan card whose plan has expired.',
+  },
+  expiredPublishedHint: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.expiredPublishedHint',
+    defaultMessage:
+      'Plan has expired. Its subscribers keep it, but no one new can subscribe. Republish without it to remove it from the listing.',
+    description: 'Tooltip on a published plan card whose plan has expired.',
   },
   inactivePublishedHint: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.inactivePublishedHint',
@@ -59,26 +101,29 @@ const messages = defineMessages({
     defaultMessage: 'Deleted since last publish',
     description: 'Helper text on a published plan card whose plan was deleted after it was last published.',
   },
-  unlimitedValue: {
-    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.unlimitedValue',
-    defaultMessage: 'Unlimited',
-    description: 'Plan card value when the plan has no configured limit.',
+  expires: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.components.PlanCard.expires',
+    defaultMessage: 'Expires {date}',
+    description: 'Chip under the name of a plan that has an expiry. {date} is a formatted date.',
   },
 });
 
 type PlanCardProps = {
   /** Published view only: the plan no longer exists, so its name is struck through. */
   deleted?: boolean;
+  /** The plan was deprecated: both views tag it. The draft shows it only while the selection holds it. */
+  deprecated?: boolean;
   disabled?: boolean;
   displayName: string;
   /** The plan was changed after the listing was published. Only the published view shows it; the draft always reads the live plan. */
   edited?: boolean;
-  /** Published view only: the draft never offers an inactive plan. */
+  /** The plan is inactive: both views tag it. The draft greys it, and lets it be unticked but not ticked. */
   inactive?: boolean;
-  /** Absent for a deleted plan, whose limit is no longer known. */
-  limit?: PlanLimitDisplay;
+  /** What the plan offers, as written in Settings. Absent for a deleted plan. */
+  description?: string;
+  /** When the plan expires, if it does. Absent for a deleted plan. */
+  expiryTime?: string | null;
   onToggle?: () => void;
-  pricing?: string;
   readOnly?: boolean;
   selected: boolean;
 };
@@ -86,14 +131,36 @@ type PlanCardProps = {
 /** The card's own colour: primary in the draft, success in the published view. State is carried by the chips, never the accent. */
 type Accent = 'primary' | 'success';
 
-/** The states of a published card that get a chip. Deleted has none: its name is struck through. */
-type Chipped = 'inactive' | 'edited';
+/** The states of a card that get a chip. Deleted has none: its name is struck through. */
+type Chipped = 'deprecated' | 'inactive' | 'expired' | 'edited';
 
 /** Side of the leading checkbox square. */
 const CHECK_SIZE = 20;
 
-/** Room for the limit, so cards with and without one stay level. */
-const BODY_MIN_HEIGHT = 42;
+/** Room for two lines of description, so cards with and without one stay level. */
+const BODY_MIN_HEIGHT = 40;
+/** The height of the name's line, which the selection square is centred on. */
+const NAME_LINE_HEIGHT = 28;
+
+/** The plan's name on one line; the whole name on hover, only when it is cut short. */
+function PlanName({ deleted, name, unavailable }: { deleted: boolean; name: string; unavailable: boolean }) {
+  const [cut, setCut] = useState(false);
+  return (
+    <Tooltip describeChild disableHoverListener={!cut} title={name}>
+      <Typography
+        component={deleted ? 'del' : 'span'}
+        noWrap
+        onMouseEnter={(event: MouseEvent<HTMLElement>) =>
+          setCut(event.currentTarget.scrollWidth > event.currentTarget.clientWidth)
+        }
+        sx={{ color: unavailable ? 'text.secondary' : undefined, fontSize: '1rem', fontWeight: 600, minWidth: 0 }}
+        variant="subtitle1"
+      >
+        {name}
+      </Typography>
+    </Tooltip>
+  );
+}
 
 /** The drawn checkbox at the card's left; a real checkbox cannot nest inside a button. A plan no longer available is drawn grey. */
 function SelectionSquare({ accent, selected, unavailable }: { accent: Accent; selected: boolean; unavailable: boolean }) {
@@ -155,39 +222,52 @@ const planCardSx = (
 /**
  * One plan in the grid: a single `Form.CardButton` with the `checkbox` role, so the whole card is the hit target
  * (the square is drawn; a real checkbox cannot nest in a button).
+ * It shows the plan's name and description only, plus when it expires: what a subscriber chooses by, not its limits
+ * or price, which Manage › Subscription Plans shows.
  * The published card (`readOnly`) shows what became of the plan since publish: a deleted or inactive plan goes grey
- * and keeps its tick; deleted is struck through; inactive or edited gets an outlined chip (inactive wins). An edited
- * plan hides its limit, which would be the current one, not the published one.
+ * and keeps its tick; deleted is struck through; deprecated, inactive or edited gets an outlined chip (in that
+ * order of precedence). A deprecated plan is tagged in the draft too. An edited
+ * plan's description gives way to an "Edited since last publish" line, as it would be the current one.
  * `readOnly` never sets `disabled`, so hovering still shows the tooltip.
  */
 export function PlanCard({
   deleted = false,
+  deprecated = false,
+  description,
   disabled,
   displayName,
   edited = false,
+  expiryTime,
   inactive = false,
-  limit,
   onToggle,
-  pricing,
   readOnly,
   selected,
 }: PlanCardProps) {
   const intl = useIntl();
+  const { shortDate } = useFormatters();
   const accent: Accent = readOnly ? 'success' : 'primary';
-  // A deleted or inactive plan is still held by the listing, but is no longer available.
-  const unavailable = Boolean(readOnly) && (deleted || inactive);
+  // No longer available: a deleted or inactive plan the listing still holds, or, in the draft, an inactive or
+  // deprecated plan. It goes grey; the draft keeps its tick until it is unticked, and can't tick it again.
+  // An expired plan (its expiry date has passed) counts as inactive.
+  const expired = !deleted && isExpired({ expiryTime });
+  const unavailable = readOnly ? deleted || inactive || expired : inactive || deprecated || expired;
 
   let chip: Chipped | undefined;
-  if (readOnly && !deleted && inactive) chip = 'inactive';
+  if (!deleted && deprecated) chip = 'deprecated';
+  else if (!deleted && inactive) chip = 'inactive';
+  else if (expired) chip = 'expired';
   else if (readOnly && !deleted && edited) chip = 'edited';
 
   let hint: MessageDescriptor | undefined;
   if (readOnly && deleted) hint = messages.deletedPublishedHint;
-  else if (chip === 'inactive') hint = messages.inactivePublishedHint;
+  else if (chip === 'deprecated')
+    hint = readOnly ? messages.deprecatedPublishedHint : messages.deprecatedDraftHint;
+  else if (chip === 'inactive') hint = readOnly ? messages.inactivePublishedHint : messages.inactiveDraftHint;
+  else if (chip === 'expired') hint = readOnly ? messages.expiredPublishedHint : messages.expiredDraftHint;
   else if (chip === 'edited') hint = messages.editedPublishedHint;
   const tooltip = hint ? intl.formatMessage(hint) : '';
 
-  // Where the limit would sit: an edited or deleted plan has none to show, even when the chip says Inactive.
+  // Where the description would sit: an edited or deleted plan has none to show, even when the chip says Inactive.
   const editedSincePublish = Boolean(readOnly) && !deleted && edited;
   let helper: MessageDescriptor | undefined;
   if (readOnly && deleted) helper = messages.deletedSincePublish;
@@ -199,7 +279,7 @@ export function PlanCard({
       <Form.CardButton
         alignItems="flex-start"
         aria-checked={selected}
-        aria-disabled={readOnly}
+        aria-disabled={readOnly || disabled}
         disabled={!readOnly && disabled}
         onClick={readOnly ? undefined : onToggle}
         role="checkbox"
@@ -209,52 +289,50 @@ export function PlanCard({
         }
         tabIndex={readOnly ? -1 : 0}
       >
-        <Box sx={{ alignItems: 'center', display: 'flex', gap: 1.5, minWidth: 0, width: '100%' }}>
-          <SelectionSquare accent={accent} selected={selected} unavailable={unavailable} />
-          <Typography
-            component={readOnly && deleted ? 'del' : 'span'}
-            noWrap
-            sx={{ color: unavailable ? 'text.secondary' : undefined, fontSize: '1rem', fontWeight: 600, minWidth: 0 }}
-            variant="subtitle1"
-          >
-            {displayName}
-          </Typography>
-          {chip && (
-            <Chip
-              color={chip === 'inactive' ? 'default' : 'warning'}
-              label={<FormattedMessage {...messages[chip]} />}
-              size="small"
-              sx={{ flexShrink: 0 }}
-              variant="outlined"
-            />
-          )}
+        <Box sx={{ alignItems: 'flex-start', display: 'flex', gap: 1.5, minWidth: 0, width: '100%' }}>
+          <Box sx={{ alignItems: 'center', display: 'flex', flexShrink: 0, height: NAME_LINE_HEIGHT }}>
+            <SelectionSquare accent={accent} selected={selected} unavailable={unavailable} />
+          </Box>
+          <Box sx={{ display: 'flex', flex: 1, flexDirection: 'column', gap: 0.75, minWidth: 0 }}>
+            <Box sx={{ alignItems: 'center', display: 'flex', gap: 1, minHeight: NAME_LINE_HEIGHT, minWidth: 0 }}>
+              <PlanName deleted={Boolean(readOnly) && deleted} name={displayName} unavailable={unavailable} />
+              {chip && (
+                <Chip
+                  color="warning"
+                  label={<FormattedMessage {...messages[chip]} />}
+                  size="small"
+                  sx={{ flexShrink: 0 }}
+                  variant="outlined"
+                />
+              )}
+            </Box>
+            {expiryTime && !deleted && (
+              <Chip
+                label={<FormattedMessage {...messages.expires} values={{ date: shortDate(expiryTime) }} />}
+                size="small"
+                sx={{ alignSelf: 'flex-start' }}
+              />
+            )}
+          </Box>
         </Box>
 
         <Box sx={{ minHeight: BODY_MIN_HEIGHT, textAlign: 'start', width: '100%' }}>
-          {helper && (
+          {helper ? (
             <Typography color="text.secondary" variant="body2">
               <FormattedMessage {...helper} />
             </Typography>
-          )}
-          {limit && !editedSincePublish && (
-            <Box sx={{ alignItems: 'baseline', columnGap: 1, display: 'flex' }}>
+          ) : (
+            description && (
               <Typography
-                sx={{ flexShrink: 0, fontSize: '1.75rem', fontVariantNumeric: 'tabular-nums', fontWeight: 600, lineHeight: 1.15 }}
-                variant="h4"
+                color="text.secondary"
+                sx={{ display: '-webkit-box', overflow: 'hidden', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2 }}
+                variant="body2"
               >
-                {limit.unlimited ? (
-                  <FormattedMessage {...messages.unlimitedValue} />
-                ) : (
-                  <FormattedNumber value={limit.count} />
-                )}
+                {description}
               </Typography>
-              <Typography color="text.secondary" noWrap sx={{ minWidth: 0 }} variant="body2">
-                <FormattedMessage {...limit.unit} values={limit.unlimited ? undefined : limit.unitValues} />
-              </Typography>
-            </Box>
+            )
           )}
         </Box>
-        {pricing && <Typography variant="body2">{pricing}</Typography>}
       </Form.CardButton>
     </Tooltip>
   );
