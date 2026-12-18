@@ -2651,7 +2651,8 @@ func TestTranslator_CreateOTELCollectorCluster(t *testing.T) {
 	translator, err := NewTranslator(logger, routerCfg, nil, cfg)
 	require.NoError(t, err)
 
-	cluster := translator.createOTELCollectorCluster()
+	cluster, err := translator.createOTELCollectorCluster()
+	require.NoError(t, err)
 	assert.NotNil(t, cluster)
 	assert.Equal(t, OTELCollectorClusterName, cluster.Name)
 }
@@ -2664,7 +2665,8 @@ func TestTranslator_CreateOTELCollectorCluster_Disabled(t *testing.T) {
 	translator, err := NewTranslator(logger, routerCfg, nil, cfg)
 	require.NoError(t, err)
 
-	cluster := translator.createOTELCollectorCluster()
+	cluster, err := translator.createOTELCollectorCluster()
+	require.NoError(t, err)
 	assert.Nil(t, cluster)
 }
 
@@ -4639,6 +4641,7 @@ func TestTranslator_CreateTracingConfig_HTTP(t *testing.T) {
 	cfg.TracingConfig.Enabled = true
 	cfg.TracingConfig.Protocol = config.TracingProtocolHTTP
 	cfg.TracingConfig.Endpoint = "collector.observability:4318"
+	cfg.TracingConfig.Insecure = true
 	translator, err := NewTranslator(createTestLogger(), testRouterConfig(), nil, cfg)
 	require.NoError(t, err)
 
@@ -4694,10 +4697,13 @@ func TestTranslator_OTELCollectorEndpoint(t *testing.T) {
 			cfg.TracingConfig.Enabled = true
 			cfg.TracingConfig.Protocol = tc.protocol
 			cfg.TracingConfig.Endpoint = tc.endpoint
+			cfg.TracingConfig.Insecure = true
 			translator, err := NewTranslator(createTestLogger(), testRouterConfig(), nil, cfg)
 			require.NoError(t, err)
 
-			addr := translator.createOTELCollectorCluster().GetLoadAssignment().GetEndpoints()[0].
+			c, err := translator.createOTELCollectorCluster()
+			require.NoError(t, err)
+			addr := c.GetLoadAssignment().GetEndpoints()[0].
 				GetLbEndpoints()[0].GetEndpoint().GetAddress().GetSocketAddress()
 			assert.Equal(t, tc.wantHost, addr.GetAddress())
 			assert.Equal(t, tc.wantPort, addr.GetPortValue())
@@ -4737,7 +4743,8 @@ func TestTranslator_CreateOTELCollectorCluster_HTTPNoHTTP2(t *testing.T) {
 			translator, err := NewTranslator(createTestLogger(), testRouterConfig(), nil, cfg)
 			require.NoError(t, err)
 
-			c := translator.createOTELCollectorCluster()
+			c, err := translator.createOTELCollectorCluster()
+			require.NoError(t, err)
 			require.NotNil(t, c)
 			assert.Equal(t, tc.http2, c.GetHttp2ProtocolOptions() != nil)
 			addr := c.GetLoadAssignment().GetEndpoints()[0].GetLbEndpoints()[0].GetEndpoint().GetAddress().GetSocketAddress()
@@ -4745,6 +4752,92 @@ func TestTranslator_CreateOTELCollectorCluster_HTTPNoHTTP2(t *testing.T) {
 			assert.Equal(t, tc.port, addr.GetPortValue())
 		})
 	}
+}
+
+// With insecure = false the collector cluster does TLS against the gateway's CA bundle and
+// pins the host; insecure = true keeps a plaintext cluster and an http:// URI.
+func TestTranslator_OTELCollectorTLS(t *testing.T) {
+	cases := map[string]struct {
+		protocol, endpoint string
+		insecure           bool
+		wantSNI            string
+		wantSAN            string
+		wantSANType        tlsv3.SubjectAltNameMatcher_SanType
+		wantALPN           []string
+		wantURI            string
+	}{
+		"insecure grpc": {protocol: config.TracingProtocolGRPC, endpoint: "collector:4317", insecure: true},
+		"insecure http": {protocol: config.TracingProtocolHTTP, endpoint: "collector:4318", insecure: true,
+			wantURI: "http://collector:4318/v1/traces"},
+		"secure grpc host": {protocol: config.TracingProtocolGRPC, endpoint: "obs.example.com:4319",
+			wantSNI: "obs.example.com", wantSAN: "obs.example.com", wantSANType: tlsv3.SubjectAltNameMatcher_DNS,
+			wantALPN: []string{"h2"}},
+		"secure grpc host with trailing dot": {protocol: config.TracingProtocolGRPC, endpoint: "obs.example.com.:4319",
+			wantSNI: "obs.example.com", wantSAN: "obs.example.com", wantSANType: tlsv3.SubjectAltNameMatcher_DNS,
+			wantALPN: []string{"h2"}},
+		"secure grpc ip": {protocol: config.TracingProtocolGRPC, endpoint: "10.0.0.5:4319",
+			wantSAN: "10.0.0.5", wantSANType: tlsv3.SubjectAltNameMatcher_IP_ADDRESS, wantALPN: []string{"h2"}},
+		"secure http": {protocol: config.TracingProtocolHTTP, endpoint: "obs.example.com:4318",
+			wantSNI: "obs.example.com", wantSAN: "obs.example.com", wantSANType: tlsv3.SubjectAltNameMatcher_DNS,
+			wantURI: "https://obs.example.com:4318/v1/traces"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.TracingConfig.Enabled = true
+			cfg.TracingConfig.Protocol = tc.protocol
+			cfg.TracingConfig.Endpoint = tc.endpoint
+			cfg.TracingConfig.Insecure = tc.insecure
+			translator, err := NewTranslator(createTestLogger(), testRouterConfig(), nil, cfg)
+			require.NoError(t, err)
+
+			c, err := translator.createOTELCollectorCluster()
+			require.NoError(t, err)
+			if tc.insecure {
+				assert.Nil(t, c.GetTransportSocket())
+			} else {
+				socket := c.GetTransportSocket()
+				require.NotNil(t, socket)
+				assert.Equal(t, "envoy.transport_sockets.tls", socket.GetName())
+				tlsCtx := &tlsv3.UpstreamTlsContext{}
+				require.NoError(t, socket.GetTypedConfig().UnmarshalTo(tlsCtx))
+				common := tlsCtx.GetCommonTlsContext()
+				assert.Equal(t, tc.wantSNI, tlsCtx.GetSni())
+				assert.Equal(t, tc.wantALPN, common.GetAlpnProtocols())
+				assert.Equal(t, tlsv3.TlsParameters_TLSv1_2, common.GetTlsParams().GetTlsMinimumProtocolVersion())
+				combined := common.GetCombinedValidationContext()
+				require.NotNil(t, combined)
+				assert.Equal(t, SecretNameUpstreamCA, combined.GetValidationContextSdsSecretConfig().GetName())
+				assert.NotNil(t, combined.GetValidationContextSdsSecretConfig().GetSdsConfig().GetAds())
+				sans := combined.GetDefaultValidationContext().GetMatchTypedSubjectAltNames()
+				require.Len(t, sans, 1)
+				assert.Equal(t, tc.wantSANType, sans[0].GetSanType())
+				assert.Equal(t, tc.wantSAN, sans[0].GetMatcher().GetExact())
+			}
+
+			if tc.wantURI != "" {
+				tracingCfg, err := translator.createTracingConfig()
+				require.NoError(t, err)
+				otelConfig := &tracev3.OpenTelemetryConfig{}
+				require.NoError(t, tracingCfg.GetProvider().GetTypedConfig().UnmarshalTo(otelConfig))
+				assert.Equal(t, tc.wantURI, otelConfig.GetHttpService().GetHttpUri().GetUri())
+			}
+		})
+	}
+}
+
+// The collector cluster's own transport socket references the CA bundle, so a snapshot
+// with only that cluster still carries the secret.
+func TestSnapshotReferencesSDSSecret_OTELCollectorCluster(t *testing.T) {
+	cfg := testConfig()
+	cfg.TracingConfig.Enabled = true
+	cfg.TracingConfig.Endpoint = "obs.example.com:4319"
+	translator, err := NewTranslator(createTestLogger(), testRouterConfig(), nil, cfg)
+	require.NoError(t, err)
+
+	c, err := translator.createOTELCollectorCluster()
+	require.NoError(t, err)
+	assert.True(t, SnapshotReferencesSDSSecret([]types.Resource{c}, nil, SecretNameUpstreamCA))
 }
 
 // The budget stamp is dropped by Envoy on provider routes only: a proxy route must pass it
