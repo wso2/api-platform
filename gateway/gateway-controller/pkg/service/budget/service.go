@@ -69,6 +69,10 @@ type Service struct {
 	now      func() time.Time
 
 	auditService *audit.AuditService // nil: nothing is recorded
+
+	// controlPlaneClient receives the budgets made on this gateway; nil or disabled: none are pushed.
+	controlPlaneClient utils.ArtifactPusher
+	pushEnabled        bool
 }
 
 // CounterStore is the shared counter store budgets count spend in.
@@ -243,6 +247,33 @@ func (s *Service) SetAuditService(auditService *audit.AuditService) {
 	s.auditService = auditService
 }
 
+// SetControlPlanePusher sets where budgets made on this gateway are pushed to the control
+// plane. Budgets applied from the control plane are never pushed back.
+func (s *Service) SetControlPlanePusher(pusher utils.ArtifactPusher, pushEnabled bool) {
+	s.controlPlaneClient = pusher
+	s.pushEnabled = pushEnabled
+}
+
+func (s *Service) canPushToControlPlane() bool {
+	return s.pushEnabled && s.controlPlaneClient != nil &&
+		s.controlPlaneClient.IsConnected() && !s.controlPlaneClient.IsOnPrem()
+}
+
+// pushToControlPlane sends a copy of a saved budget to the control plane in the background.
+// A failed push is logged: the change is already saved here.
+func (s *Service) pushToControlPlane(cfg *models.StoredConfig, log *slog.Logger) {
+	if cfg == nil || cfg.Origin != models.OriginGatewayAPI || !s.canPushToControlPlane() {
+		return
+	}
+	push := *cfg
+	s.controlPlaneClient.SubmitArtifactPush(func() {
+		if err := s.controlPlaneClient.PushArtifact(push.UUID, &push, push.DeploymentID); err != nil {
+			log.Error("Failed to push budget to control plane",
+				slog.String("handle", push.Handle), slog.Any("error", err))
+		}
+	})
+}
+
 // CreateParams holds the request for Create. Body is JSON or YAML, as ContentType says.
 type CreateParams struct {
 	Body          []byte
@@ -305,6 +336,7 @@ func (s *Service) Create(params CreateParams) (*models.StoredConfig, error) {
 	s.auditService.Record("CREATE", cfg.UUID, cfg.Handle, "budget", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	log.Info("Budget created", slog.String("uuid", cfg.UUID), slog.String("handle", cfg.Handle))
+	s.pushToControlPlane(cfg, log)
 	err = s.publish("CREATE", cfg.Handle, params.CorrelationID, log)
 	s.resendUsage(cfg.Handle) // after publish: usage is reported with the published budgets
 	return cfg, err
@@ -387,6 +419,7 @@ func (s *Service) Update(params UpdateParams) (*models.StoredConfig, error) {
 	s.auditService.Record("UPDATE", updated.UUID, updated.Handle, "budget", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	log.Info("Budget updated", slog.String("uuid", updated.UUID), slog.String("handle", updated.Handle))
+	s.pushToControlPlane(&updated, log)
 	return &updated, s.publish("UPDATE", updated.Handle, params.CorrelationID, log)
 }
 
@@ -413,6 +446,9 @@ func (s *Service) Delete(name, correlationID, actor string, log *slog.Logger) er
 	s.auditService.Record("DELETE", existing.UUID, name, "budget", audit.OutcomeSucceeded, actor, correlationID)
 
 	log.Info("Budget deleted", slog.String("uuid", existing.UUID), slog.String("handle", name))
+	undeploy := *existing
+	undeploy.DesiredState = models.StateUndeployed
+	s.pushToControlPlane(&undeploy, log)
 	return s.publish("DELETE", name, correlationID, log)
 }
 
