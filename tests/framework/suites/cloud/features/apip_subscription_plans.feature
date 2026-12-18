@@ -16,7 +16,7 @@
 # under the License.
 # --------------------------------------------------------------------
 
-@apip-cloud
+@apip-cloud @PLANS
 Feature: APIP cloud subscription plan conditions
   As an APIP cloud administrator
   I want my subscription plans to keep their conditions, and the plans I had before to keep working
@@ -163,7 +163,7 @@ Feature: APIP cloud subscription plan conditions
       | deprecatedAt | ${CTX:firstDeprecatedAt}    |
       | description  | Deprecated in this scenario |
     # Nothing uses the plan, so it can be deleted
-    When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
+    When I try to delete the synthetic subscription plan
     Then the cloud API response status code should be 204
     When I read the synthetic subscription plan
     Then the cloud API response status code should be 404
@@ -207,7 +207,7 @@ Feature: APIP cloud subscription plan conditions
       | displayName  | Renamed ${CTX:cloudSubscriptionPlanID} |
       | sourceStatus | UPDATED                                |
     # The API offers the plan, so it can't be deleted; it is deprecated instead
-    When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
+    When I try to delete the synthetic subscription plan
     Then the cloud API response status code should be 409
     And the cloud API error code should be "SUBSCRIPTION_PLAN_IN_USE"
     When I deprecate the synthetic subscription plan
@@ -251,10 +251,24 @@ Feature: APIP cloud subscription plan conditions
       | description | Changed while subscribed |
       | conditions  | [{"type":"request-count","params":{"limits":[{"count":100,"timeUnit":"MINUTE"}]}}] |
     Then the cloud API response status code should be 200
-    When I send an authenticated "DELETE" request to the APIP cloud path "/subscription-plans/${CTX:cloudSubscriptionPlanID}"
+    When I read the synthetic subscription plan
+    Then the cloud API response should report:
+      | displayName | Synthetic ${CTX:cloudSubscriptionPlanID} |
+      | description | Changed while subscribed |
+      | conditions  | [{"id":"requests","type":"request-count","params":{"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}}] |
+    When I try to delete the synthetic subscription plan
     Then the cloud API response status code should be 409
     And the cloud API error code should be "SUBSCRIPTION_PLAN_IN_USE"
+    When I read the synthetic subscription plan
+    Then the cloud API response should report:
+      | displayName | Synthetic ${CTX:cloudSubscriptionPlanID} |
+      | description | Changed while subscribed |
+      | conditions  | [{"id":"requests","type":"request-count","params":{"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}}] |
     When I deprecate the synthetic subscription plan
     Then the cloud API response status code should be 200
+    When I read the synthetic subscription plan
+    Then the cloud API response should report:
+      | deprecated  | true |
+      | conditions  | [{"id":"requests","type":"request-count","params":{"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}}] |
     When the consumer reads the synthetic subscription on the managed API Portal
     Then the cloud API response status code should be 200

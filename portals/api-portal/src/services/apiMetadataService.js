@@ -53,6 +53,7 @@ const billingConfigurationDao = require('../dao/billingConfigurationDao');
 const billingApiPlanDao = require('../dao/billingApiPlanDao');
 const userIdpReferenceDao = require("../dao/userIdpReferenceDao");
 const { logUserAction } = require('../middlewares/auditLogger');
+const agentIntake = require("./agentIntake");
 const { CustomError, ValidationError, NotFoundError, ConflictError } = require("../utils/errors/customErrors");
 const apiContentRules = require('../utils/apiContentRules');
 const LabelDTO = require("../dto/labelDto");
@@ -77,6 +78,20 @@ const removeDoc = async (doc, orgId, apiId, t) => {
         throw new ValidationError('docsToRemove entries must be a file name or { fileName, type }');
     }
     return apiFileDao.delete(doc.fileName, doc.type, orgId, apiId, t);
+};
+
+// The `metadata` form field sent as text: a JSON object, or a 400 naming the field (never a 500).
+const parseMetadataText = (text) => {
+    let parsed;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        throw new ValidationError("Field 'metadata' is not valid JSON");
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new ValidationError("Field 'metadata' must be a JSON object");
+    }
+    return parsed;
 };
 
 const createAPIMetadata = async (req, res) => {
@@ -115,7 +130,10 @@ const createAPIMetadata = async (req, res) => {
             if (!req.body.metadata) {
                 throw new ValidationError("Missing or invalid fields in the request payload");
             }
-            apiMetadata = JSON.parse(req.body.metadata);
+            apiMetadata = parseMetadataText(req.body.metadata);
+            if (req.__forceApiType === constants.API_TYPE.AGENT) {
+                apiMetadata = agentIntake.mapAgentJsonMetadata(apiMetadata, mapArtifactYamlToApiMetadata);
+            }
             // Type is resolved centrally below, using this raw (possibly omitted) value —
             // don't resolve here, or an omitted type on a /mcp-servers request can no
             // longer be told apart from an explicit REST.
@@ -135,19 +153,27 @@ const createAPIMetadata = async (req, res) => {
         // plus a definition file).
         const isMcp = apiMetadata.type === constants.API_TYPE.MCP;
         const isGraphQL = apiMetadata.type === constants.API_TYPE.GRAPHQL;
-        if (definitionUpload && !fullApiBundle && !isMcp && !isGraphQL) {
+        const isAgent = apiMetadata.type === constants.API_TYPE.AGENT;
+        if (definitionUpload && !fullApiBundle && !isMcp && !isGraphQL && !isAgent) {
             const preparedDefinition = prepareApiDefinitionForStorage(definitionUpload.originalname, definitionUpload.buffer);
             apiDefinitionFile = preparedDefinition.apiDefinitionFile;
             apiFileName = preparedDefinition.apiDefinitionFileName;
         }
-        const hasGraphQLSchema = isGraphQL && (definitionUpload || fullApiBundle?.apiDefinitionFile);
-        const hasMcpSchema = isMcp &&
-            (definitionUpload || fullApiBundle?.schemaDefinitionFile);
-        const hasContract = isMcp ? hasMcpSchema : (apiDefinitionFile || hasGraphQLSchema);
-        if (!apiMetadata.name || !hasContract || !apiMetadata.endPoints) {
-            throw new ValidationError(
-                "Missing or Invalid fields in the request payload"
-            );
+        let agentPrepared = null;
+        if (isAgent) {
+            agentPrepared = agentIntake.prepareAgentArtifact(
+                apiMetadata, agentIntake.collectAgentUploads(req.files, fullApiBundle), null);
+            agentIntake.assertAgentMarkdownSize([...artifactApiContent, ...(req.files?.docs || [])]);
+        } else {
+            const hasGraphQLSchema = isGraphQL && (definitionUpload || fullApiBundle?.apiDefinitionFile);
+            const hasMcpSchema = isMcp &&
+                (definitionUpload || fullApiBundle?.schemaDefinitionFile);
+            const hasContract = isMcp ? hasMcpSchema : (apiDefinitionFile || hasGraphQLSchema);
+            if (!apiMetadata.name || !hasContract || !apiMetadata.endPoints) {
+                throw new ValidationError(
+                    "Missing or Invalid fields in the request payload"
+                );
+            }
         }
         const thumbnailChange = apiContentRules.readThumbnailChange(req.files, apiMetadata, true);
         apiContentRules.assertMarkdownDocParts(req.files);
@@ -217,6 +243,9 @@ const createAPIMetadata = async (req, res) => {
             // field; and for MCP, whose contract is its tools schema — an MCP has no apiDefinition)
             if (apiDefinitionFile && !isMcp) {
                 await apiFileDao.store(apiDefinitionFile, apiFileName, apiId, constants.DOC_TYPES.API_DEFINITION, userId, t);
+            }
+            if (isAgent) {
+                await agentIntake.storeAgentDefinitions(agentPrepared, apiId, orgId, userId, t);
             }
             // store uploaded documentation files
             if (req.files?.docs) {
@@ -290,7 +319,11 @@ const createAPIMetadata = async (req, res) => {
             });
             audit = { createdAt: createdAPIRecord.created_at, updatedAt: createdAPIRecord.updated_at };
         }
-        res.status(201).send({ ...apiMetadata, ...audit });
+        const created = { ...apiMetadata, ...audit };
+        if (created.type === constants.API_TYPE.AGENT) {
+            created.agent = agentIntake.publicAgentView(created.agent);
+        }
+        res.status(201).send(created);
     } catch (error) {
         logger.error('API metadata creation failed', {
             error: error.message,
@@ -334,36 +367,37 @@ function normalizeGraphQLEndpoints(apiMetadata) {
 }
 
 /**
- * Resolves a handle to its uuid, scoped by whether the caller is operating on the
- * `/apis` family (excludes MCP-typed records) or the `/mcp-servers` family (only
- * MCP-typed records). `req.__forceApiType` is set by mcpServerService when it
- * delegates into these shared handlers so they can be reused for both resource
- * families without duplicating their logic.
+ * Resolves a handle to its uuid, scoped by the resource family the caller is on:
+ * `/apis` excludes every type with its own family (MCP servers, agents); `/mcp-servers`
+ * and `/agents` match only their own type. `req.__forceApiType` is set by the family's
+ * service when it delegates into these shared handlers so they can be reused without
+ * duplicating their logic.
  */
 async function resolveScopedApiId(req, orgId, apiHandle) {
-    return req.__forceApiType === constants.API_TYPE.MCP
-        ? apiDao.getIdByType(orgId, apiHandle, constants.API_TYPE.MCP)
-        : apiDao.getIdExcludingType(orgId, apiHandle, constants.API_TYPE.MCP);
+    return constants.DEDICATED_FAMILY_TYPES.includes(req.__forceApiType)
+        ? apiDao.getIdByType(orgId, apiHandle, req.__forceApiType)
+        : apiDao.getIdExcludingType(orgId, apiHandle, constants.DEDICATED_FAMILY_TYPES);
 }
+
+const kindNoun = (req) => (req?.__forceApiType === constants.API_TYPE.AGENT ? 'Agent' : 'API');
 
 /**
  * The type predicate resolveScopedApiId applies, in the form apiDao.getIdInView and
  * apiDao.getIdInAnyView take — for the lookups that also check view membership.
  */
 function scopedTypeFilter(req) {
-    return req.__forceApiType === constants.API_TYPE.MCP
-        ? { type: constants.API_TYPE.MCP }
-        : { excludeType: constants.API_TYPE.MCP };
+    return constants.DEDICATED_FAMILY_TYPES.includes(req.__forceApiType)
+        ? { type: req.__forceApiType }
+        : { excludeType: constants.DEDICATED_FAMILY_TYPES };
 }
 
 /**
  * Resolves a caller-supplied `type` against the resource family the request came in on,
  * requiring an explicit match rather than silently defaulting or coercing it — symmetric
  * with resolveScopedApiId's read-side scoping. `forceType` is `req.__forceApiType`:
- *  - /apis (forceType undefined): `type` is required; an explicit MCP type is rejected
- *    (MCP records must go through /mcp-servers).
- *  - /mcp-servers (forceType = 'MCP'): `type` is required and must resolve to MCP; any
- *    other type is rejected (non-MCP records must go through /apis).
+ *  - /apis (forceType undefined): `type` is required; MCP and Agent types are rejected.
+ *  - /mcp-servers and /agents (forceType set): `type` is required and must resolve to
+ *    forceType; any other type is rejected.
  *
  * Applies to the JSON `apiMetadata` field path only. YAML/ZIP uploads resolve `type`
  * via mapArtifactYamlToApiMetadata before this ever runs, defaulting a missing one to
@@ -388,6 +422,11 @@ function resolveTypeOrReject(rawType, forceType) {
             "MCP servers must be created via /api/v0.9/mcp-servers"
         );
     }
+    if (resolved === constants.API_TYPE.AGENT) {
+        throw new ValidationError(
+            "Agents must be created via /api/v0.9/agents"
+        );
+    }
     return resolved;
 }
 
@@ -402,7 +441,7 @@ const getAPIMetadata = async (req, res) => {
             // Create response object
             res.status(200).send(retrievedAPI);
         } else {
-            util.sendError(res, 404, 'API not found');
+            util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
     } catch (error) {
         logger.error('API metadata retrieval failed', {
@@ -436,7 +475,7 @@ const getAllAPIMetadata = async (req, res) => {
         const apiVersion = req.query.version;
         const tags = req.query.tags;
         const view = req.query.view;
-        const retrievedAPIs = await getMetadataListFromDB(orgId, searchTerm, tags, apiName, apiVersion, view, { exclude: constants.API_TYPE.MCP });
+        const retrievedAPIs = await getMetadataListFromDB(orgId, searchTerm, tags, apiName, apiVersion, view, { exclude: constants.DEDICATED_FAMILY_TYPES });
         res.status(200).json(util.toPaginatedList(retrievedAPIs, req));
     } catch (error) {
         logger.error('API metadata list retrieval failed', {
@@ -503,7 +542,7 @@ const updateAPIMetadata = async (req, res) => {
     try {
         apiId = await resolveScopedApiId(req, orgId, apiHandle);
         if (!apiId) {
-            return util.sendError(res, 404, 'API not found');
+            return util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
         // `type` is immutable after creation — resolveTypeOrReject below only enforces the
         // /apis-vs-/mcp-servers family boundary, not that the value matches this specific
@@ -517,6 +556,7 @@ const updateAPIMetadata = async (req, res) => {
             apiId
         });
         let artifactApiContent = [];
+        let existingAgent = null;
         if (apiArtifactFile?.buffer) {
             fullApiBundle = await extractFullApiBundleFromUploadedZip(apiArtifactFile, orgId, apiId);
             apiMetadata = fullApiBundle.apiMetadata;
@@ -538,7 +578,12 @@ const updateAPIMetadata = async (req, res) => {
             if (!req.body.metadata) {
                 throw new ValidationError("Missing or invalid fields in the request payload");
             }
-            apiMetadata = JSON.parse(req.body.metadata);
+            apiMetadata = parseMetadataText(req.body.metadata);
+            if (req.__forceApiType === constants.API_TYPE.AGENT) {
+                existingAgent = await agentIntake.loadExistingAgentState(orgId, apiId);
+                apiMetadata = agentIntake.mapAgentJsonMetadata(apiMetadata, mapArtifactYamlToApiMetadata,
+                    { id: existingRecord?.handle, stored: existingAgent, newCard: Boolean(req.files?.a2aDefinition?.[0]) });
+            }
             // Type is resolved centrally below, using this raw (possibly omitted) value —
             // don't resolve here, or an omitted type on a /mcp-servers request can no
             // longer be told apart from an explicit REST.
@@ -556,14 +601,48 @@ const updateAPIMetadata = async (req, res) => {
         // store one (not MCP, not GraphQL — those are handled by their branches below).
         const isMcp = apiMetadata.type === constants.API_TYPE.MCP;
         const isGraphQL = apiMetadata.type === constants.API_TYPE.GRAPHQL;
-        if (definitionUpload && !fullApiBundle && !isMcp && !isGraphQL) {
+        const isAgent = apiMetadata.type === constants.API_TYPE.AGENT;
+        if (definitionUpload && !fullApiBundle && !isMcp && !isGraphQL && !isAgent) {
             const preparedDefinition = prepareApiDefinitionForStorage(definitionUpload.originalname, definitionUpload.buffer);
             apiDefinitionFile = preparedDefinition.apiDefinitionFile;
             apiFileName = preparedDefinition.apiDefinitionFileName;
         }
 
-        // Validate input — spec file is optional on update (already stored from create)
-        if (!apiMetadata.name || !apiMetadata.endPoints) {
+        let agentPrepared = null;
+        if (isAgent) {
+            // The agent document has no field for docs to remove, so they come as a form field
+            // or, in the flat JSON form, as a field of the metadata.
+            let entries = apiMetadata.docsToRemove;
+            if (req.body?.docsToRemove !== undefined) {
+                try {
+                    entries = JSON.parse(req.body.docsToRemove);
+                } catch {
+                    entries = null;
+                }
+            }
+            if (entries !== undefined) {
+                const validName = (name) => typeof name === 'string' && name && name.length <= 255;
+                if (!Array.isArray(entries) || entries.some((entry) => !(validName(entry)
+                    || (entry && typeof entry === 'object' && validName(entry.fileName) && typeof entry.type === 'string')))) {
+                    throw new ValidationError("Field 'docsToRemove' must be a JSON list of document file names or { fileName, type } entries.");
+                }
+                apiMetadata.docsToRemove = entries;
+            }
+            if (req.body?.removeThumbnail !== undefined) {
+                if (!['true', 'false'].includes(req.body.removeThumbnail)) {
+                    throw new ValidationError("Field 'removeThumbnail' must be true or false.");
+                }
+                apiMetadata.removeThumbnail = req.body.removeThumbnail === 'true';
+            }
+            if (apiMetadata.handle !== undefined && existingRecord && apiMetadata.handle !== existingRecord.handle) {
+                throw new ValidationError(`Field '${apiMetadata.agentFlat ? 'id' : 'metadata.name'}' must match the agent being updated.`);
+            }
+            existingAgent = existingAgent || await agentIntake.loadExistingAgentState(orgId, apiId);
+            agentPrepared = agentIntake.prepareAgentArtifact(
+                apiMetadata, agentIntake.collectAgentUploads(req.files, fullApiBundle), existingAgent);
+            agentIntake.assertAgentMarkdownSize([...artifactApiContent, ...(req.files?.docs || [])]);
+        } else if (!apiMetadata.name || !apiMetadata.endPoints) {
+            // Validate input — spec file is optional on update (already stored from create)
             throw new ValidationError(
                 "Missing or Invalid fields in the request payload"
             );
@@ -680,6 +759,8 @@ const updateAPIMetadata = async (req, res) => {
             }
             // Tags are fully replaced on every update, matching the previous TAGS column's overwrite semantics
             await tagDao.replaceApiMapping(orgId, apiId, apiMetadata.tags || [], userId, t);
+            // Answer with the saved tags: a client that sends this response back must not clear them.
+            updatedAPI[0].tags = await tagDao.listByApi(apiId, t);
             if (apiMetadata.subscriptionPlans) {
                 // Fails (400) naming every unknown plan id; a non-array value is rejected here too.
                 const subscriptionPlans = await resolveApiSubscriptionPlans(orgId, apiId, apiMetadata.subscriptionPlans, t);
@@ -699,6 +780,9 @@ const updateAPIMetadata = async (req, res) => {
                 if (!updatedFileCount) {
                     throw new NotFoundError("No record found to update");
                 }
+            }
+            if (isAgent) {
+                await agentIntake.storeAgentDefinitions(agentPrepared, apiId, orgId, userId, t);
             }
             // remove docs the user deleted in the wizard
             if (Array.isArray(apiMetadata.docsToRemove)) {
@@ -816,15 +900,15 @@ const deleteAPIMetadata = async (req, res) => {
         try {
             apiId = await resolveScopedApiId(req, orgId, apiHandle);
             if (!apiId) {
-                return util.sendError(res, 404, 'API not found');
+                return util.sendError(res, 404, `${kindNoun(req)} not found`);
             }
             const subApis = await subDao.listByApi(orgId, apiId);
             if (subApis.length > 0) {
-                throw new CustomError(409, constants.ERROR_MESSAGE.ERR_SUB_EXIST, "API has subscriptions.");
+                throw new CustomError(409, constants.ERROR_MESSAGE.ERR_SUB_EXIST, `${kindNoun(req)} has subscriptions.`);
             }
             const activeKeys = await apiKeyDao.list(orgId, { apiId, status: 'ACTIVE' });
             if (activeKeys.length > 0) {
-                throw new CustomError(409, constants.ERROR_MESSAGE.ERR_KEY_EXIST, "API has active keys.");
+                throw new CustomError(409, constants.ERROR_MESSAGE.ERR_KEY_EXIST, `${kindNoun(req)} has active keys.`);
             }
             // Delete revoked/expired keys within the transaction before removing the API row
             await apiKeyDao.deleteByApi(orgId, apiId, t);
@@ -883,12 +967,16 @@ const createAPIContent = async (req, res) => {
         const { apiId: apiHandle } = req.params;
         const apiId = await resolveScopedApiId(req, orgId, apiHandle);
         if (!apiId) {
-            return util.sendError(res, 404, 'API not found');
+            return util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
         const userId = util.resolveActor(req);
         const apiContent = await readContentUpload(req, uploadedFile, orgId, apiId);
         if (apiContent.length === 0) {
             throw new ValidationError('The upload has no content to add');
+        }
+        // Agents are reached only through /agents, which sets the forced type.
+        if (req.__forceApiType === constants.API_TYPE.AGENT) {
+            agentIntake.assertAgentMarkdownSize(apiContent);
         }
         await db.withTransaction(async (t) => {
             const apiMetadata = await apiDao.get(orgId, apiId, t);
@@ -927,10 +1015,13 @@ const updateAPIContent = async (req, res) => {
         const { apiId: apiHandle } = req.params;
         const apiId = await resolveScopedApiId(req, orgId, apiHandle);
         if (!apiId) {
-            return util.sendError(res, 404, 'API not found');
+            return util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
         const userId = util.resolveActor(req);
         const apiContent = await readContentUpload(req, uploadedFile, orgId, apiId);
+        if (req.__forceApiType === constants.API_TYPE.AGENT) {
+            agentIntake.assertAgentMarkdownSize(apiContent);
+        }
         let removed = 0;
         await db.withTransaction(async (t) => {
             const apiMetadata = await apiDao.get(orgId, apiId, t);
@@ -1013,12 +1104,12 @@ const getAPIFile = async (req, res) => {
             ? await resolveScopedApiId(req, orgId, apiHandle)
             : await apiDao.getIdInAnyView(orgId, apiHandle, scopedTypeFilter(req));
         if (!apiId) {
-            return util.sendError(res, 404, 'API not found');
+            return util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
         const fileExtension = path.extname(apiFileName).toLowerCase();
         apiFileResponse = await apiFileDao.get(apiFileName, type, orgId, apiId);
         if (!apiFileResponse) {
-            return util.sendError(res, 404, 'API File not found');
+            return util.sendError(res, 404, kindNoun(req) === 'Agent' ? 'Agent file not found' : 'API File not found');
         }
         apiFile = apiFileResponse.file_content;
         //convert to text to check if link
@@ -1088,7 +1179,7 @@ const deleteAPIFile = async (req, res) => {
         }
         const apiId = await resolveScopedApiId(req, orgId, apiHandle);
         if (!apiId) {
-            return util.sendError(res, 404, 'API not found');
+            return util.sendError(res, 404, `${kindNoun(req)} not found`);
         }
         let apiFileResponse;
         if (apiFileName) {
@@ -1100,7 +1191,7 @@ const deleteAPIFile = async (req, res) => {
             res.status(204).send();
             logUserAction('API_CONTENT_DELETED', req, { orgId, apiId, fileName: apiFileName, fileType, resourceUuid: apiId, resourceType: 'api_content' });
         } else {
-            util.sendError(res, 404, 'API Content not found');
+            util.sendError(res, 404, kindNoun(req) === 'Agent' ? 'Agent content not found' : 'API Content not found');
         }
     } catch (error) {
         logger.error('API content deletion failed', {
@@ -1961,7 +2052,7 @@ async function readContentZip(zipFile, orgId, apiId, kind) {
         const folders = (await fs.readdir(extractPath, { recursive: true, withFileTypes: true }))
             .filter((entry) => entry.isDirectory())
             .map((entry) => toZipPath(path.join(entry.parentPath, entry.name)));
-        const { items, metadataPath, definitionPath, rejected } =
+        const { items, metadataPath, definitionPath, agentFiles, rejected } =
             apiContentRules.classifyContentZip(extracted.map(toZipPath), kind, folders);
         if (rejected.length) {
             throw new ValidationError('Content ZIP has entries the portal does not accept',
@@ -1976,7 +2067,16 @@ async function readContentZip(zipFile, orgId, apiId, kind) {
             const encoding = item.type === constants.DOC_TYPES.API_LANDING ? constants.CHARSET_UTF8 : undefined;
             content.push({ fileName: item.fileName, content: await read(item.path, encoding), type: item.type });
         }
-        return { content, metadata: await readNamed(metadataPath), definition: await readNamed(definitionPath) };
+        const agentDefinitionFiles = [];
+        for (const agentFilePath of agentFiles || []) {
+            agentDefinitionFiles.push(await readNamed(agentFilePath));
+        }
+        return {
+            content,
+            metadata: await readNamed(metadataPath),
+            definition: await readNamed(definitionPath),
+            agentFiles: agentDefinitionFiles,
+        };
     } finally {
         await fs.rm(tempBasePath, { recursive: true, force: true });
         // Multer may have saved the upload to disk (zipFile.path).
@@ -2006,6 +2106,20 @@ async function extractApiContentFromUploadedZip(zipFile, orgId, apiId) {
     }
 }
 
+function readAgentDefinitionsFromZip(agentFiles) {
+    const files = {};
+    for (const [field, names] of Object.entries(apiContentRules.AGENT_ZIP_FILES)) {
+        const found = agentFiles.filter((file) => names.includes(String(file.fileName).toLowerCase()));
+        if (found.length > 1) {
+            throw new ValidationError(`The agent ZIP has more than one file for '${field}'. Keep one of ${names.join(', ')}.`);
+        }
+        if (found.length) {
+            files[field] = found[0];
+        }
+    }
+    return files;
+}
+
 async function extractFullApiBundleFromUploadedZip(zipFile, orgId, apiId) {
     if (!zipFile?.buffer) {
         throw new ValidationError("Missing required multipart file field: 'artifact'");
@@ -2016,12 +2130,19 @@ async function extractFullApiBundleFromUploadedZip(zipFile, orgId, apiId) {
     }
 
     try {
-        const { content, metadata, definition } =
+        const { content, metadata, definition, agentFiles } =
             await readContentZip(zipFile, orgId, apiId, apiContentRules.ZIP_KIND.ARTIFACT);
         if (!metadata) {
-            throw new ValidationError("Invalid full API zip: missing metadata.yaml, metadata.yml, api.yaml or mcp.yaml");
+            throw new ValidationError("Invalid full API zip: missing metadata.yaml, metadata.yml, api.yaml, mcp.yaml or agent.yaml");
         }
         const apiMetadata = parseApiMetadataFromYamlFile(metadata.fileName, metadata.buffer);
+        if (apiMetadata.type === constants.API_TYPE.AGENT) {
+            return {
+                apiMetadata,
+                content,
+                agentDefinitions: readAgentDefinitionsFromZip(agentFiles),
+            };
+        }
         const isMcp = apiMetadata.type === constants.API_TYPE.MCP;
         if (!definition) {
             throw new ValidationError(isMcp
@@ -2048,29 +2169,56 @@ async function extractFullApiBundleFromUploadedZip(zipFile, orgId, apiId) {
     }
 }
 
+// The text items of an agent list. Other items are never turned into text here: an object can
+// throw, and nested lists can expand to a huge string.
+function agentTextList(value) {
+    if (!Array.isArray(value)) {
+        return [];
+    }
+    return value.filter((item) => typeof item === 'string' && item.trim() !== '').map((item) => item.trim());
+}
+
 function mapArtifactYamlToApiMetadata(parsedYaml) {
     if (!parsedYaml || typeof parsedYaml !== 'object') {
         throw new ValidationError('Invalid API YAML content');
     }
     const metadata = parsedYaml.metadata || {};
     const spec = parsedYaml.spec || {};
-    const apiType = util.resolveApiType(spec.type);
+    const isAgent = parsedYaml.kind === constants.API_TYPE.AGENT;
+    if (isAgent && parsedYaml.apiVersion !== constants.AGENT_API_VERSION) {
+        throw new ValidationError("Field 'apiVersion' is invalid.");
+    }
+    if (isAgent && (typeof metadata !== 'object' || typeof spec !== 'object' || Array.isArray(spec))) {
+        throw new ValidationError("Field 'spec' is invalid.");
+    }
+    const apiType = isAgent ? constants.API_TYPE.AGENT : util.resolveApiType(spec.type);
     // A missing status is left out: a create publishes the API, an update keeps its status.
     const apiStatus = spec.status;
-    if (apiStatus !== undefined && !Object.values(constants.API_STATUS).includes(apiStatus)) {
+    // The agent validator checks status and visibility without echoing the value.
+    if (!isAgent && apiStatus !== undefined && !Object.values(constants.API_STATUS).includes(apiStatus)) {
         throw new ValidationError(`Invalid API status '${apiStatus}'. Must be one of: ${Object.values(constants.API_STATUS).join(', ')}.`);
     }
-    const agentVisibility = (spec.agentVisibility || constants.AGENT_VISIBILITY.VISIBLE).toUpperCase();
-    if (!Object.values(constants.AGENT_VISIBILITY).includes(agentVisibility)) {
-        throw new ValidationError(`Invalid agentVisibility '${spec.agentVisibility}'. Must be one of: ${Object.values(constants.AGENT_VISIBILITY).join(', ')}.`);
+    let agentVisibility;
+    if (isAgent) {
+        // Any other value is refused by the agent validator, which runs later.
+        agentVisibility = typeof spec.agentVisibility === 'string' && spec.agentVisibility.trim()
+            ? spec.agentVisibility.toUpperCase()
+            : constants.AGENT_VISIBILITY.VISIBLE;
+    } else {
+        agentVisibility = (spec.agentVisibility || constants.AGENT_VISIBILITY.VISIBLE).toUpperCase();
+        if (!Object.values(constants.AGENT_VISIBILITY).includes(agentVisibility)) {
+            throw new ValidationError(`Invalid agentVisibility '${spec.agentVisibility}'. Must be one of: ${Object.values(constants.AGENT_VISIBILITY).join(', ')}.`);
+        }
     }
+    // An agent's lists keep only their text items here; the agent validator refuses any other item.
+    const stringList = isAgent ? agentTextList : util.normalizeStringArray;
     const endpoints = spec.endpoints || {};
     const businessInformation = spec.businessInformation || {};
 
-    const subscriptionPlans = util.normalizeStringArray(spec.subscriptionPlans)
+    const subscriptionPlans = stringList(spec.subscriptionPlans)
         .map(planName => ({ id: planName }));
 
-    return {
+    const mapped = {
         name: spec.displayName,
         version: spec.version,
         description: spec.description,
@@ -2079,7 +2227,7 @@ function mapArtifactYamlToApiMetadata(parsedYaml) {
         type: apiType,
         status: apiStatus,
         agentVisibility,
-        tags: util.normalizeStringArray(spec.tags),
+        tags: stringList(spec.tags),
         // Unlike tags (always fully replaced on update — apiMetadata.tags || [] runs
         // unconditionally), labels are add/remove-diffed against the record's current
         // labels, and that diff only runs when `labels` is an array at all — so this
@@ -2088,7 +2236,7 @@ function mapArtifactYamlToApiMetadata(parsedYaml) {
         // "remove everything currently attached" even when labels were never mentioned.
         // Matches the JSON apiMetadata field path, where an omitted `labels` key is
         // already `undefined` with no coercion.
-        labels: spec.labels !== undefined ? util.normalizeStringArray(spec.labels) : undefined,
+        labels: spec.labels !== undefined ? stringList(spec.labels) : undefined,
         owners: {
             businessOwner: businessInformation.businessOwner,
             businessOwnerEmail: businessInformation.businessOwnerEmail,
@@ -2101,15 +2249,21 @@ function mapArtifactYamlToApiMetadata(parsedYaml) {
         },
         subscriptionPlans,
     };
+    if (isAgent) {
+        // Non-enumerable so the raw document never reaches metadata_search or a response.
+        Object.defineProperty(mapped, 'agentSpec', { value: spec, enumerable: false });
+        Object.defineProperty(mapped, 'agentDocumentMetadata', { value: metadata, enumerable: false });
+    }
+    return mapped;
 }
 
 function parseApiMetadataFromYamlFile(fileName, fileBuffer) {
     const allowedMetadataFileNames = new Set([
         'metadata.yaml', 'metadata.yml', 'metadata.json',
-        'api.yaml', 'mcp.yaml',
+        'api.yaml', 'mcp.yaml', 'agent.yaml', 'agent.yml',
     ]);
     if (!allowedMetadataFileNames.has(String(fileName).toLowerCase())) {
-        throw new ValidationError("Invalid metadata file name. Expected 'metadata.yaml', 'metadata.yml', 'metadata.json', 'api.yaml' or 'mcp.yaml'");
+        throw new ValidationError("Invalid metadata file name. Expected 'metadata.yaml', 'metadata.yml', 'metadata.json', 'api.yaml', 'mcp.yaml' or 'agent.yaml'");
     }
 
     let parsedYaml;

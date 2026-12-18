@@ -40,6 +40,9 @@ blocks:
       - name: api-portal
         db: postgres
         dependsOn: [platform-api]
+        # Agents turned off (they are on by default): routing.feature checks /agents then
+        # answers 404. Agents are tested, on the defaults, in api-portal-agents.
+        overlay: tests/framework/core/catalog/overlays/api-portal-without-agents.toml
       - name: testbench
     runners:
       - name: security
@@ -140,6 +143,27 @@ blocks:
       - name: subscription-plan-upgrade
         features:
           - features/apiportal/subscriptions/subscription_plan_upgrade.feature
+
+  # Agents on the default artifact types, alone so their organization-wide manifest and
+  # listings hold only these scenarios' agents.
+  - name: api-portal-agents
+    parallel: 1
+    components:
+      - name: platform-api
+        db: postgres
+        # Adds the api-writer user, which manages APIs but only reads agents.
+        overlay: tests/framework/core/catalog/overlays/platform-api-auth-users.toml
+        stagedFiles:
+          role-to-scope-mapping.yaml: tests/framework/core/catalog/platformapi/resources/api-portal-auth-roles.yaml
+      - name: api-portal
+        db: postgres
+        dependsOn: [platform-api]
+      - name: testbench
+    runners:
+      - name: agents
+        features:
+          - features/apiportal/ai/agents.feature
+          - features/apiportal/ai/agent_pages.feature
 
   # Webhook subscribers are organization-wide. Keep their intentionally failing
   # delivery targets isolated from every other API Portal runner.

@@ -183,6 +183,7 @@ const ARTIFACT_TYPE_LABELS = {
     'apis': 'APIs',
     'mcp-servers': 'MCP servers',
     'api-workflows': 'workflows',
+    'agents': 'agents',
 };
 
 const artifactTypeEnabled = (type) => (config.artifacts?.enabledTypes || []).includes(type);
@@ -210,6 +211,7 @@ function artifactFlags() {
         showApisNav: artifactTypeEnabled('apis'),
         showMcpServersNav: artifactTypeEnabled('mcp-servers'),
         showApiWorkflowsNav: artifactTypeEnabled('api-workflows'),
+        showAgentsNav: artifactTypeEnabled('agents'),
         artifactTypesLabel,
     };
 }
@@ -384,7 +386,10 @@ async function renderTemplateFromAPI(templateContent, orgId, orgName, filePath, 
     const aiEnabled = await resolveAiEnabled(orgId, viewName);
     const billingEnabled = await resolveBillingEnabled(orgId);
     const access = await resolvePageAccess();
-    const enrichedContent = { ...flags, ...templateContent, aiEnabled, billingEnabled, access, slots };
+    // The organization's ARD manifest, linked from every page head (rel="ard").
+    const ardUrl = flags.showAgentsNav && orgName
+        ? `${constants.ROUTE.BASE_PATH}/${encodeURIComponent(orgName)}/.well-known/ard.json` : null;
+    const enrichedContent = { ...flags, ...templateContent, aiEnabled, billingEnabled, access, slots, ardUrl };
     return layout({
         ...enrichedContent,
         body: template(enrichedContent),
@@ -1053,6 +1058,14 @@ const validateRequestParameters = () => {
     return validations;
 }
 
+// validateRequestParameters HTML-escapes every route parameter. A document is looked up by
+// the name it was stored under, so its name is read back without that escaping.
+const PARAM_ESCAPES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#x27;': "'", '&#x2F;': '/', '&#x5C;': '\\', '&#96;': '`' };
+const docNameParam = (req) => {
+    const value = req.params?.docName;
+    return typeof value === 'string' ? value.replace(/&(?:amp|lt|gt|quot|#x27|#x2F|#x5C|#96);/g, (m) => PARAM_ESCAPES[m]) : value;
+};
+
 const rejectExtraProperties = (allowedKeys, payload) => {
 
     const extraKeys = Object.keys(payload).filter(
@@ -1215,6 +1228,7 @@ function validateScripts(strContent) {
             "<script src='/technical-scripts/mcp-landing.js' defer></script>",
             "<script src='/technical-scripts/api-subscription-plans.js' defer></script>",
             "<script src='/technical-scripts/mcp-subscription-plans.js' defer></script>",
+            "<script src='/technical-scripts/agent-landing.js' defer></script>",
             "<script src='/technical-scripts/dev-reload.js' defer></script>",
             '<script src="https://cdn.jsdelivr.net/npm/@jentic/arazzo-ui@1.0.0-alpha.30/dist/arazzo-ui.js" integrity="sha256-OYzURPQLK+lup5rGo+IQmVbjWOjVgjURBWDDtMHIOaw=" crossorigin="anonymous"></script>',
             '<script src="https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js" integrity="sha256-Rdw90D3AegZwWiwpibjH9wkBPwS9U4bjJ51ORH8H69c=" crossorigin="anonymous"></script>',
@@ -1237,6 +1251,8 @@ function validateScripts(strContent) {
             // AI agent data island, MCP variant (pages/mcp-landing/page.hbs) — same island
             // plus the resourcePath that points the prompt at /mcp/{handle}.md.
             "<script type=\"application/json\" id=\"apiAgentData\">{\"baseUrl\":\"{{baseUrl}}\",\"id\":\"{{apiMetadata.id}}\",\"resourcePath\":\"mcp\"}</script>",
+            // AI agent data island, agent variant (pages/agent-landing/page.hbs).
+            "<script type=\"application/json\" id=\"apiAgentData\">{\"baseUrl\":\"{{baseUrl}}\",\"id\":\"{{apiMetadata.id}}\",\"resourcePath\":\"agent\"}</script>",
             // Home discover data island (pages/home/page.hbs)
             "<script type=\"application/json\" id=\"homeDiscoverData\">{\"baseUrl\":\"{{baseUrl}}\"}</script>",
             // Existing-subs bootstrap (api-landing/partials/api-subscription-plans.hbs)
@@ -1408,7 +1424,9 @@ function validateTemplateExpressions(strContent) {
  * with no session — mirrors getOrgAsset.
  */
 function apiImageUrl(orgId, api, fileName) {
-    const base = api.type === constants.API_TYPE.MCP ? '/mcp-servers/' : constants.ROUTE.API_FILE_PATH;
+    const base = api.type === constants.API_TYPE.MCP ? '/mcp-servers/'
+        : api.type === constants.API_TYPE.AGENT ? '/agents/'
+            : constants.ROUTE.API_FILE_PATH;
     return `${constants.API_PORTAL_API.orgPath(orgId)}${base}${encodeURIComponent(api.id)}${constants.API_TEMPLATE_FILE_NAME}${encodeURIComponent(fileName)}${constants.ORG_ID_PARAM}${orgId}`;
 }
 
@@ -1535,15 +1553,18 @@ function resolveApiType(apiType) {
     const keyword = apiType.replace(/\s+/g, '').toUpperCase();
     if (!Object.prototype.hasOwnProperty.call(constants.API_TYPE, keyword)) {
         throw new ValidationError(
-            "Invalid api type. Supported values: REST, WS, GRAPHQL, SOAP, WEBSUB, MCP"
+            "Invalid api type. Supported values: REST, WS, GRAPHQL, SOAP, WEBSUB, MCP, AGENT"
         );
     }
     return constants.API_TYPE[keyword];
 }
 
-/** The path segment of an artifact's page in a view: "mcp" for an MCP server, "api" for any API. */
+/** The path segment of an artifact's page in a view: "mcp" for an MCP server, "agent" for an agent, "api" for any API. */
 function artifactPageSection(apiType) {
-    return apiType === constants.API_TYPE.MCP ? 'mcp' : 'api';
+    if (apiType === constants.API_TYPE.MCP) {
+        return 'mcp';
+    }
+    return apiType === constants.API_TYPE.AGENT ? 'agent' : 'api';
 }
 
 function filterAllowedAPIs(searchResults, allowedAPIs) {
@@ -1575,7 +1596,8 @@ function filterAllowedAPIs(searchResults, allowedAPIs) {
  */
 const resolveApiIdInView = async (orgId, apiHandle, viewName) => {
     const apiDao = require('../dao/apiDao');
-    const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName);
+    // Agents are never resolved as an API or MCP server.
+    const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName, { excludeType: constants.API_TYPE.AGENT });
     if (!apiId) {
         const err = new Error('API not found in this view');
         err.status = 404;
@@ -1605,6 +1627,22 @@ const requireArtifactType = (type) => (req, res, next) => {
     next(err);
 };
 
+/**
+ * Admin REST counterpart of requireArtifactType: answers 404 for a resource family
+ * whose artifact type is not in [api_portal.artifacts] enabled_types.
+ */
+const requireArtifactTypeForApi = (type) => (req, res, next) => {
+    if (type && artifactTypeEnabled(type)) {
+        return next();
+    }
+    return res.status(404).json({
+        status: 'error',
+        code: 'RESOURCE_NOT_FOUND',
+        message: 'Resource Not Found',
+        errors: [],
+    });
+};
+
 // Artifact type carried in the path (`/{apiType}/{handle}/...`) rather than fixed
 // by the route. The routes below reject anything outside this map before the guard
 // runs, so an unmapped value can't reach here — but requireArtifactType treats a
@@ -1627,6 +1665,7 @@ async function isAiDisabledForPortal(orgId, viewName) {
 }
 
 module.exports = {
+    artifactTypeEnabled,
     loadMarkdown,
     rewriteViewImages,
     rewriteViewStyleImports,
@@ -1650,6 +1689,7 @@ module.exports = {
     validateOrganization,
     getErrors,
     validateRequestParameters,
+    docNameParam,
     rejectExtraProperties,
     readFilesInDirectory,
     validateTemplateExpressions,
@@ -1662,6 +1702,8 @@ module.exports = {
     readDirTree,
     filterAllowedAPIs,
     requireArtifactType,
+    requireArtifactTypeForApi,
+    artifactFlags,
     requireArtifactTypeFromPath,
     isAiDisabledForPortal,
     resolveAiEnabled,

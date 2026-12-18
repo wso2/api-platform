@@ -285,7 +285,7 @@ scenarios:
       status: automated
       refs:
         - feature: suites/cloud/features/apip_portal.feature
-          scenario: "A subscription plan offered by a draft cannot be deleted"
+          scenario: "A subscription plan offered by a draft cannot be deleted, and deprecating it keeps it in the draft"
   - id: ID_APIP_PORTAL_034
     title: "A GraphQL draft is published only through its own route, and only with a GraphQL definition."
     priority: P2

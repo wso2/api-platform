@@ -39,3 +39,4 @@ Click on an API card to open the API detail page. From there you can:
 
 - [API Documentation](api-documentation.md) — reading API documentation and specs
 - [Subscribe to an API](../consume-an-api/subscriptions.md) — subscribe your application to an API
+- [Find and Use Agents](find-agents.md) — finding agents and reading how to use each one

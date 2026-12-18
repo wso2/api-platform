@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -82,8 +82,20 @@ const replaceApiMapping = async (orgId, apiId, tagNames, createdBy, t) => {
     return createApiMapping(orgId, apiId, tagNames || [], createdBy, t);
 };
 
+/** The API's tags as [{ name }], the shape apiDao's GET rows carry and APIDTO reads. */
+const listByApi = async (apiId, t) => {
+    const exec = t || db;
+    return exec.query(
+        `SELECT tg.name AS name
+         FROM ${API_TAGS_TABLE} atm JOIN ${TAGS_TABLE} tg ON atm.tag_uuid = tg.uuid AND atm.portal_id = tg.portal_id
+         WHERE atm.api_uuid = ? AND atm.portal_id = ?`,
+        [apiId, getPortalId()]
+    );
+};
+
 module.exports = {
     getOrCreateIds,
     createApiMapping,
     replaceApiMapping,
+    listByApi,
 };

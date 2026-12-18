@@ -45,7 +45,7 @@
     "ipaddr.js": "2.4.0",
     "jose": "6.2.3",
     "js-yaml": "5.4.3",
-    "marked": "18.0.6",
+    "marked": "18.4.2",
     "minimatch": "11.0.8",
     "mssql": "12.7.0",
     "multer": "2.5.0",

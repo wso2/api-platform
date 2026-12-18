@@ -20,6 +20,7 @@
 
     (function () {
       var _plansRoot = document.getElementById('subscriptionPlans');
+      var _kindLabel = (_plansRoot && _plansRoot.dataset.kindLabel) || 'MCP server';
       window.__subscriptionOrgId = window.__subscriptionOrgId || (_plansRoot && _plansRoot.dataset.orgId) || "";
 
       // The page's subscriptions, from the data the server rendered into it.
@@ -314,7 +315,7 @@
 
       var UNSUB_DEFAULTS = {
         title: function (planName) { return { before: 'Unsubscribe from ', name: planName, after: ' plan?', id: 'mcpUnsubPlanName' }; },
-        desc: 'You\'ll lose access to this MCP server, and its subscription token will stop working.',
+        desc: 'You\'ll lose access to this ' + _kindLabel + ', and its subscription token will stop working.',
         confirm: 'Unsubscribe',
       };
 
@@ -370,7 +371,7 @@
             + (_sub.periodEnd ? formatBillingDate(_sub.periodEnd) : 'the end of the period') + '.'
             + notOfferedNote(_sub.policyName || _sub.subscriptionPlanName);
         } else if (_sub.paid) {
-          desc = 'You\'ll lose access to this MCP server, and its subscription token will stop '
+          desc = 'You\'ll lose access to this ' + _kindLabel + ', and its subscription token will stop '
             + 'working. Usage up to now is billed on a final invoice. ' + resubscribeNote(_sub.policyName || _sub.subscriptionPlanName);
         }
         showUnsubDialog(
@@ -387,7 +388,7 @@
         showUnsubDialog(
           'End your subscription now?',
           'Your subscription ends immediately instead of on ' + formatBillingDate(_sub.endsAt)
-            + ', and you lose access to this MCP server. The rest of the paid period is not refunded.',
+            + ', and you lose access to this ' + _kindLabel + '. The rest of the paid period is not refunded.',
           'End now'
         );
       }
