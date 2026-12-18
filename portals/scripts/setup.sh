@@ -133,9 +133,9 @@ Usage: ./setup.sh [--force] [--certs-only] [--rotate-encryption-key] [--rotate-i
                              with the new sharedKey).
   --profiles=<a,b,...>      override the default COMPOSE_PROFILES value this
                              script writes to .env. Valid profiles:
-                             ai-workspace, api-portal, platform-api — e.g.
-                             --profiles=ai-workspace,api-portal,platform-api
-                             or --profiles=platform-api
+                             api-portal, platform-api, and in the AI
+                             Workspace pack also ai-workspace. Example:
+                             --profiles=api-portal,platform-api
 
 ADMIN_USERNAME / ADMIN_PASSWORD environment variables skip the interactive
 prompts and pin the credentials (used by CI).
@@ -310,6 +310,13 @@ detect_pack() {
     fi
 }
 PACK="$(detect_pack)"
+
+# The profiles in this pack's docker-compose.yaml, for the messages at the end.
+# The API Portal pack has no ai-workspace service.
+AVAILABLE_PROFILES="ai-workspace, api-portal, platform-api"
+if [[ "$PACK" == "api-portal" ]]; then
+    AVAILABLE_PROFILES="api-portal, platform-api"
+fi
 
 # --- Compose project name -------------------------------------------------------
 # Compose accepts ^[a-z0-9][a-z0-9_-]*$ only — no dots, no uppercase. $2 is an optional
@@ -708,10 +715,10 @@ echo
 # Which services that starts is decided entirely by COMPOSE_PROFILES in .env —
 # written above, so point at it rather than restating the value here.
 if [[ -n "$COMPOSE_PROFILES_VALUE" ]]; then
-    echo "  To run more components, add their profiles to COMPOSE_PROFILES in .env"
-    echo "  (ai-workspace, api-portal, platform-api)."
+    echo "  To change which components run, edit COMPOSE_PROFILES in .env"
+    echo "  (available: ${AVAILABLE_PROFILES})."
 else
     echo "  No components are set for this pack yet — add a COMPOSE_PROFILES line to"
-    echo "  .env (ai-workspace, api-portal, platform-api) before starting."
+    echo "  .env (${AVAILABLE_PROFILES}) before starting."
 fi
 echo
