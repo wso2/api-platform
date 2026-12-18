@@ -522,7 +522,7 @@ gateway:
 
       controller:
         image:
-          repository: ghcr.io/wso2/api-platform/ai-gateway-controller
+          repository: ghcr.io/wso2/api-platform/gateway-controller
           tag: "latest"
           pullPolicy: Always
         imagePullSecrets: []
@@ -678,7 +678,7 @@ gateway:
 
       gatewayRuntime:
         image:
-          repository: ghcr.io/wso2/api-platform/ai-gateway-runtime
+          repository: ghcr.io/wso2/api-platform/gateway-runtime
           tag: "latest"
           pullPolicy: Always
         imagePullSecrets: []

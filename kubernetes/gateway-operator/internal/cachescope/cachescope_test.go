@@ -102,16 +102,8 @@ func TestOptionsExcludesGatewayChartConfigMaps(t *testing.T) {
 		labels map[string]string
 		cached bool
 	}{
-		// Labels the gateway chart puts on gw-*-ai-gateway-llm-pricing and gw-*-ai-gateway-config.
+		// Labels the gateway chart puts on gw-*-gateway-llm-pricing and gw-*-gateway-config.
 		{"gateway chart ConfigMap", map[string]string{
-			"app.kubernetes.io/instance":   "gw-db18c288",
-			"app.kubernetes.io/managed-by": "Helm",
-			"app.kubernetes.io/name":       "ai-gateway",
-			"app.kubernetes.io/version":    "1.2.0",
-			"helm.sh/chart":                "ai-gateway-1.2.5",
-		}, false},
-		// Releases an earlier operator installed keep the old chart name until they are upgraded.
-		{"gateway chart ConfigMap of an earlier release", map[string]string{
 			"app.kubernetes.io/instance":   "gw-db18c288",
 			"app.kubernetes.io/managed-by": "Helm",
 			"app.kubernetes.io/name":       "gateway",

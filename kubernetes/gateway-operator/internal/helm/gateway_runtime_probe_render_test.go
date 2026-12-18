@@ -79,7 +79,7 @@ func renderGatewayRuntimeDeployment(t *testing.T, ro routerOverrides) map[string
 	}
 
 	rendered := renderGatewayChart(t, overrides)
-	return gatewayChartDeployment(t, rendered, "ai-gateway/templates/gateway/gateway-runtime/deployment.yaml")
+	return gatewayChartDeployment(t, rendered, "gateway/templates/gateway/gateway-runtime/deployment.yaml")
 }
 
 // renderGatewayChart coalesces overrides over the gateway chart's own defaults
@@ -272,8 +272,8 @@ func TestOperatorChartValues_ProbesHaveSingleHandler(t *testing.T) {
 
 	rendered := renderGatewayChart(t, overlay)
 	for _, templateName := range []string{
-		"ai-gateway/templates/gateway/gateway-runtime/deployment.yaml",
-		"ai-gateway/templates/gateway/controller/deployment.yaml",
+		"gateway/templates/gateway/gateway-runtime/deployment.yaml",
+		"gateway/templates/gateway/controller/deployment.yaml",
 	} {
 		deployment := gatewayChartDeployment(t, rendered, templateName)
 		containers, ok := navigate(t, deployment, "spec", "template", "spec", "containers").([]interface{})

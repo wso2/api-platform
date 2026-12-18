@@ -26,8 +26,7 @@
 //     gateway the operator installs, in a Secret labeled owner=helm. Each holds the
 //     gzipped chart, values and manifest (about 175 KB for a gateway release). The
 //     operator reads its releases through Helm's own client, never through this cache.
-//   - The gateway chart's rendered ConfigMaps, labeled app.kubernetes.io/name=ai-gateway
-//     (gateway on releases an earlier operator installed).
+//   - The gateway chart's rendered ConfigMaps, labeled app.kubernetes.io/name=gateway.
 //     The LLM pricing table alone is about 300 KB per gateway. The operator reads only
 //     the values ConfigMaps an APIGateway or Gateway references, which the chart does
 //     not render.
@@ -67,10 +66,7 @@ const (
 	// GatewayChartNameLabel is the label the gateway chart puts on every object it renders.
 	GatewayChartNameLabel = "app.kubernetes.io/name"
 	// GatewayChartNameValue is the value of GatewayChartNameLabel on those objects.
-	GatewayChartNameValue = "ai-gateway"
-	// LegacyGatewayChartNameValue is the value releases installed by earlier operators
-	// carry, until they are upgraded.
-	LegacyGatewayChartNameValue = "gateway"
+	GatewayChartNameValue = "gateway"
 
 	// GatewayChartComponentLabel is the label the gateway chart puts on its Services and
 	// Deployments to say which workload they belong to. Unlike app.kubernetes.io/name it
@@ -111,8 +107,7 @@ func Options(defaultNamespaces map[string]cache.Config, cfg *config.OperatorConf
 		}
 	}
 	if cfg.Cache.ExcludeGatewayChartConfigMaps {
-		if err := add(&corev1.ConfigMap{}, GatewayChartNameLabel, selection.NotIn,
-			GatewayChartNameValue, LegacyGatewayChartNameValue); err != nil {
+		if err := add(&corev1.ConfigMap{}, GatewayChartNameLabel, selection.NotEquals, GatewayChartNameValue); err != nil {
 			return cache.Options{}, err
 		}
 	}

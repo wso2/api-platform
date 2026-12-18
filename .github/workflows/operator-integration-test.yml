@@ -64,8 +64,8 @@ jobs:
 
       - name: Load images into Kind
         run: |
-          kind load docker-image ${{ env.DOCKER_REGISTRY }}/ai-gateway-controller:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
-          kind load docker-image ${{ env.DOCKER_REGISTRY }}/ai-gateway-runtime:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
+          kind load docker-image ${{ env.DOCKER_REGISTRY }}/gateway-controller:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
+          kind load docker-image ${{ env.DOCKER_REGISTRY }}/gateway-runtime:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
           kind load docker-image ${{ env.DOCKER_REGISTRY }}/gateway-operator:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
           kind load docker-image ${{ env.DOCKER_REGISTRY }}/mock-jwks:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
           kind load docker-image ${{ env.DOCKER_REGISTRY }}/a2a-trip-planner:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
@@ -124,7 +124,7 @@ jobs:
           sleep 5
 
           # Push chart to OCI registry (plain HTTP, use insecure flag)
-          helm push ai-gateway-0.0.0-test.tgz oci://localhost:5000/charts --plain-http
+          helm push gateway-0.0.0-test.tgz oci://localhost:5000/charts --plain-http
 
           # Kill port forward
           pkill -f "kubectl port-forward.*registry" || true
@@ -276,7 +276,7 @@ jobs:
             --set image.repository=${{ env.DOCKER_REGISTRY }}/gateway-operator \
             --set image.tag=${{ env.VERSION }} \
             --set image.pullPolicy=Never \
-            --set gateway.helm.chartName=oci://registry.registry.svc.cluster.local:5000/charts/ai-gateway \
+            --set gateway.helm.chartName=oci://registry.registry.svc.cluster.local:5000/charts/gateway \
             --set gateway.helm.chartVersion=0.0.0-test \
             --set gateway.helm.plainHTTP=true \
             --wait --timeout 5m
@@ -639,7 +639,7 @@ jobs:
 
                 controller:
                   image:
-                    repository: localhost/ai-gateway-controller
+                    repository: localhost/gateway-controller
                     tag: test
                     pullPolicy: Never
                   imagePullSecrets: []
@@ -774,7 +774,7 @@ jobs:
 
                 gatewayRuntime:
                   image:
-                    repository: localhost/ai-gateway-runtime
+                    repository: localhost/gateway-runtime
                     tag: "test"
                     pullPolicy: Never
                   imagePullSecrets: []
@@ -882,7 +882,7 @@ jobs:
         run: |
           # Port forward the router
           sleep 10
-          kubectl port-forward svc/test-gateway-gw-ai-gateway-gateway-runtime 8080:8080 &
+          kubectl port-forward svc/test-gateway-gw-gateway-runtime 8080:8080 &
           sleep 10
 
           echo "Testing API invocation..."
@@ -1130,7 +1130,7 @@ jobs:
           set -euo pipefail
           pkill -f "kubectl port-forward.*8085:8080" || true
           sleep 2
-          kubectl port-forward svc/test-gateway-gw-ai-gateway-gateway-runtime 8085:8080 &
+          kubectl port-forward svc/test-gateway-gw-gateway-runtime 8085:8080 &
           PF_PID=$!
           trap 'kill "${PF_PID}" >/dev/null 2>&1 || true' EXIT
           sleep 10
@@ -1279,7 +1279,7 @@ jobs:
 
           pkill -f "kubectl port-forward.*8085:8080" || true
           sleep 2
-          kubectl port-forward svc/test-gateway-gw-ai-gateway-gateway-runtime 8085:8080 &
+          kubectl port-forward svc/test-gateway-gw-gateway-runtime 8085:8080 &
           PF_PID=$!
           trap 'kill "${PF_PID}" >/dev/null 2>&1 || true' EXIT
           sleep 10
@@ -1357,7 +1357,7 @@ jobs:
 
           pkill -f "kubectl port-forward.*8085:8080" || true
           sleep 2
-          kubectl port-forward svc/test-gateway-gw-ai-gateway-gateway-runtime 8085:8080 &
+          kubectl port-forward svc/test-gateway-gw-gateway-runtime 8085:8080 &
           PF_PID=$!
           trap 'kill "${PF_PID}" >/dev/null 2>&1 || true' EXIT
           sleep 10
@@ -1470,7 +1470,7 @@ jobs:
           fi
 
           echo "Pre-check: waiting until management API can resolve rest-api handle hello-sub-api..."
-          kubectl port-forward svc/test-gateway-gw-ai-gateway-controller 9090:9090 >/tmp/subscription-precheck-port-forward.log 2>&1 &
+          kubectl port-forward svc/test-gateway-gw-controller 9090:9090 >/tmp/subscription-precheck-port-forward.log 2>&1 &
           PF_MGMT_PID=$!
           trap 'kill "${PF_MGMT_PID}" >/dev/null 2>&1 || true' EXIT
           sleep 5
@@ -1495,7 +1495,7 @@ jobs:
             echo "Last management response body:"
             cat /tmp/subscription-precheck-body.txt || true
             kubectl get restapi hello-sub-api -n apigateway-demo -o yaml || true
-            kubectl logs -n default deployment/test-gateway-gw-ai-gateway-controller --tail=200 || true
+            kubectl logs -n default deployment/test-gateway-gw-controller --tail=200 || true
             kubectl logs -n operator deployment/gateway-operator --tail=200 || true
             exit 1
           fi
@@ -1526,7 +1526,7 @@ jobs:
             kubectl get subscriptionplan demo-plan -n apigateway-demo -o yaml || true
             kubectl get events -n apigateway-demo --sort-by=.lastTimestamp | tail -n 40 || true
             kubectl logs -n operator deployment/gateway-operator --tail=300 || true
-            kubectl logs -n default deployment/test-gateway-gw-ai-gateway-controller --tail=300 || true
+            kubectl logs -n default deployment/test-gateway-gw-controller --tail=300 || true
             exit 1
           fi
           kubectl wait --for=condition=Programmed apikey/demo-restapi-apikey -n apigateway-demo --timeout=1000s
@@ -1541,7 +1541,7 @@ jobs:
           set -euo pipefail
           pkill -f "kubectl port-forward.*8080:8080" || true
           sleep 2
-          kubectl port-forward svc/test-gateway-gw-ai-gateway-gateway-runtime 8080:8080 &
+          kubectl port-forward svc/test-gateway-gw-gateway-runtime 8080:8080 &
           PF_PID=$!
           sleep 10
 
@@ -1670,13 +1670,13 @@ jobs:
           echo "Waiting for deployment update..."
           # Give the operator a moment to detect and start the upgrade
           sleep 5
-          kubectl wait --for=jsonpath='{.metadata.annotations.helm-upgrade-test}=true' deployment/test-gateway-gw-ai-gateway-gateway-runtime --timeout=180s
+          kubectl wait --for=jsonpath='{.metadata.annotations.helm-upgrade-test}=true' deployment/test-gateway-gw-gateway-runtime --timeout=180s
           
           echo "Deployment metadata updated. Waiting for rollout to complete..."
           
           # Wait for the deployments to finish rolling out to ensure stability
-          kubectl rollout status deployment/test-gateway-gw-ai-gateway-controller --timeout=300s
-          kubectl rollout status deployment/test-gateway-gw-ai-gateway-gateway-runtime --timeout=300s
+          kubectl rollout status deployment/test-gateway-gw-controller --timeout=300s
+          kubectl rollout status deployment/test-gateway-gw-gateway-runtime --timeout=300s
           
           echo "Waiting for Gateway CR to be Programmed..."
           kubectl wait --for=condition=Programmed apigateway/test-gateway --timeout=180s
@@ -1687,7 +1687,7 @@ jobs:
           # Use deploy/ (not svc/) because the admin port (9092) is no longer published on
           # the controller Service by default (gateway.controller.service.expose.admin=false);
           # the container still listens on 9092, so forward to the pod via the Deployment.
-          kubectl port-forward deploy/test-gateway-gw-ai-gateway-controller 9092:9092 &
+          kubectl port-forward deploy/test-gateway-gw-controller 9092:9092 &
           PF_PID=$!
           sleep 5
 
@@ -1708,7 +1708,7 @@ jobs:
           # Re-establish port-forward (previous one died during Helm upgrade rollout)
           pkill -f "kubectl port-forward.*8080:8080" || true
           sleep 2
-          kubectl port-forward svc/test-gateway-gw-ai-gateway-gateway-runtime 8080:8080 &
+          kubectl port-forward svc/test-gateway-gw-gateway-runtime 8080:8080 &
           sleep 5
 
           echo "Creating namespace test-ns..."
@@ -2262,7 +2262,7 @@ jobs:
             --set image.repository=${{ env.DOCKER_REGISTRY }}/gateway-operator \
             --set image.tag=${{ env.VERSION }} \
             --set image.pullPolicy=Never \
-            --set gateway.helm.chartName=oci://registry.registry.svc.cluster.local:5000/charts/ai-gateway \
+            --set gateway.helm.chartName=oci://registry.registry.svc.cluster.local:5000/charts/gateway \
             --set gateway.helm.chartVersion=0.0.0-test \
             --set gateway.helm.plainHTTP=true \
             --set watchNamespaces="{scoped-test}" \
@@ -2350,14 +2350,14 @@ jobs:
           
           # Wait for the router deployment to be fully ready
           echo "Waiting for scoped gateway router deployment rollout..."
-          kubectl rollout status deployment/scoped-gateway-gw-ai-gateway-gateway-runtime -n scoped-test --timeout=120s
+          kubectl rollout status deployment/scoped-gateway-gw-gateway-runtime -n scoped-test --timeout=120s
           
           # Additional wait for Envoy to initialize and start listening
           echo "Waiting for router to be ready to accept connections..."
           sleep 10
           
           # Port forward the scoped gateway router
-          kubectl port-forward svc/scoped-gateway-gw-ai-gateway-gateway-runtime -n scoped-test 9090:8080 &
+          kubectl port-forward svc/scoped-gateway-gw-gateway-runtime -n scoped-test 9090:8080 &
           PF_PID=$!
           sleep 5
           

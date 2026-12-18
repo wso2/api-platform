@@ -69,7 +69,7 @@ build() {
 
 push() {
   : "${REGISTRY:?set REGISTRY, e.g. REGISTRY=docker.io/<user>}"
-  local chart_reg comp plat arch refs repo dir name pkgdir
+  local chart_reg comp plat arch refs repo dir pkgdir
   chart_reg="${CHART_REGISTRY:-oci://${REGISTRY/#docker.io\//registry-1.docker.io/}}"
   # Test builds are not releases: keep them out of WSO2's own registries and namespaces.
   for target in "${REGISTRY}" "${chart_reg}"; do
@@ -94,12 +94,12 @@ push() {
   pkgdir="$(mktemp -d)"
   for chart in ${CHARTS}; do
     case "${chart}" in
-      gateway)          dir="${API}/kubernetes/helm/gateway-helm-chart"; name=ai-gateway ;;
-      gateway-operator) dir="${API}/kubernetes/helm/operator-helm-chart"; name=gateway-operator ;;
+      gateway)          dir="${API}/kubernetes/helm/gateway-helm-chart" ;;
+      gateway-operator) dir="${API}/kubernetes/helm/operator-helm-chart" ;;
       *) echo "unknown chart ${chart}" >&2; exit 1 ;;
     esac
     helm package "${dir}" --version "0.0.0-${TAG}" --app-version "${TAG}" -d "${pkgdir}" >/dev/null
-    helm push "${pkgdir}/${name}-0.0.0-${TAG}.tgz" "${chart_reg}"
+    helm push "${pkgdir}/${chart}-0.0.0-${TAG}.tgz" "${chart_reg}"
   done
   rm -rf "${pkgdir}"
   cat <<EOF
@@ -110,7 +110,7 @@ export WSO2_OPERATOR_IMAGE=${REGISTRY}/${IMAGE_PREFIX}gateway-operator:${TAG}
 export WSO2_GW_REGISTRY=${REGISTRY}
 export WSO2_GW_IMAGE_PREFIX=${IMAGE_PREFIX}
 export WSO2_GW_TAG=${TAG}
-export WSO2_GW_CHART=${chart_reg}/ai-gateway
+export WSO2_GW_CHART=${chart_reg}/gateway
 export WSO2_GW_CHART_VERSION=0.0.0-${TAG}
 EOF
 }

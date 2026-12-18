@@ -42,7 +42,7 @@ To test an unreleased operator and chart locally (the setup this demo was verifi
 
 - **Operator image.** Build it with `make -C kubernetes/gateway-operator docker-build IMG=gateway-operator:dev` and load it into the cluster. Then set `image.repository=gateway-operator`, `image.tag=dev` and `image.pullPolicy=IfNotPresent`.
 - **Gateway chart.** Package it with `helm package kubernetes/helm/gateway-helm-chart --version <version>` and push it to an OCI registry the operator can reach, for example a `registry:2` container on the kind network. Then set:
-  - `gateway.helm.chartName=oci://<registry>/charts/ai-gateway`
+  - `gateway.helm.chartName=oci://<registry>/charts/gateway`
   - `gateway.helm.chartVersion=<version>`
   - `gateway.helm.plainHTTP=true`, if the registry is plain HTTP
 
@@ -106,8 +106,8 @@ wait_port() {
   echo "port-forward on $1 not ready after 30 s" >&2; return 1
 }
 
-kubectl port-forward -n gw1 svc/gateway-1-gw-ai-gateway-controller 19091:9090 & PF1=$!
-kubectl port-forward -n gw2 svc/gateway-2-gw-ai-gateway-controller 19092:9090 & PF2=$!
+kubectl port-forward -n gw1 svc/gateway-1-gw-controller 19091:9090 & PF1=$!
+kubectl port-forward -n gw2 svc/gateway-2-gw-controller 19092:9090 & PF2=$!
 wait_port 19091 "$PF1" && wait_port 19092 "$PF2"
 PW1=$(kubectl get secret gateway-1-admin -n gw1 -o jsonpath='{.data.password}' | base64 -d)
 PW2=$(kubectl get secret gateway-2-admin -n gw2 -o jsonpath='{.data.password}' | base64 -d)
@@ -123,8 +123,8 @@ curl -s -o /dev/null -w '%{http_code}\n' -u "gw1-admin:$PW1" localhost:19092/api
 
 ```bash
 # A read-only Secret volume, no password env var, and the token in controller-secrets.toml
-kubectl get deploy gateway-1-gw-ai-gateway-controller -n gw1 -o jsonpath='{.spec.template.spec.volumes[?(@.name=="basic-auth-user-0")]}'
-kubectl get cm gateway-1-gw-ai-gateway-config -n gw1 -o jsonpath='{.data.controller-secrets\.toml}'
+kubectl get deploy gateway-1-gw-controller -n gw1 -o jsonpath='{.spec.template.spec.volumes[?(@.name=="basic-auth-user-0")]}'
+kubectl get cm gateway-1-gw-config -n gw1 -o jsonpath='{.data.controller-secrets\.toml}'
 #   password = '{{ file "/secrets/gateway-controller/basic-auth/user-0/password" }}'
 
 # Neither password is in a ConfigMap or the Helm release
@@ -135,8 +135,8 @@ helm get values gateway-1-gw -n gw1 -a | grep -cF -- "$PW1"       # 0
 **API traffic.**
 
 ```bash
-kubectl port-forward -n gw1 svc/gateway-1-gw-ai-gateway-gateway-runtime 18081:8080 & PF3=$!
-kubectl port-forward -n gw2 svc/gateway-2-gw-ai-gateway-gateway-runtime 18082:8080 & PF4=$!
+kubectl port-forward -n gw1 svc/gateway-1-gw-gateway-runtime 18081:8080 & PF3=$!
+kubectl port-forward -n gw2 svc/gateway-2-gw-gateway-runtime 18082:8080 & PF4=$!
 wait_port 18081 "$PF3" && wait_port 18082 "$PF4"
 curl -s -o /dev/null -w '%{http_code}\n' localhost:18081/api1/   # 200
 curl -s -o /dev/null -w '%{http_code}\n' localhost:18081/api2/   # 404
@@ -150,7 +150,7 @@ The operator redeploys gateway-1 and its controller pod rolls. The roll ends the
 
 ```bash
 OLD_PW1=$PW1
-GEN=$(kubectl get deploy gateway-1-gw-ai-gateway-controller -n gw1 -o jsonpath='{.metadata.generation}')
+GEN=$(kubectl get deploy gateway-1-gw-controller -n gw1 -o jsonpath='{.metadata.generation}')
 kubectl create secret generic gateway-1-admin -n gw1 \
   --from-literal=password="$(openssl rand -base64 24)" --dry-run=client -o yaml | kubectl apply -f -
 
@@ -158,11 +158,11 @@ kubectl create secret generic gateway-1-admin -n gw1 \
 # If it does not, show the gateway's conditions and Events, which name the reason.
 redeployed=
 for _ in $(seq 60); do
-  [ "$(kubectl get deploy gateway-1-gw-ai-gateway-controller -n gw1 -o jsonpath='{.metadata.generation}')" != "$GEN" ] && { redeployed=1; break; }
+  [ "$(kubectl get deploy gateway-1-gw-controller -n gw1 -o jsonpath='{.metadata.generation}')" != "$GEN" ] && { redeployed=1; break; }
   sleep 2
 done
 if [ -n "$redeployed" ]; then
-  kubectl rollout status deploy/gateway-1-gw-ai-gateway-controller -n gw1 --timeout=5m
+  kubectl rollout status deploy/gateway-1-gw-controller -n gw1 --timeout=5m
 else
   echo "gateway-1 was not redeployed within 2 minutes" >&2
   kubectl get apigateway gateway-1 -n gw1 -o jsonpath='{range .status.conditions[*]}{.type}={.status} {.reason}: {.message}{"\n"}{end}'
@@ -170,7 +170,7 @@ else
 fi
 
 kill "$PF1"
-kubectl port-forward -n gw1 svc/gateway-1-gw-ai-gateway-controller 19091:9090 & PF1=$!
+kubectl port-forward -n gw1 svc/gateway-1-gw-controller 19091:9090 & PF1=$!
 wait_port 19091 "$PF1"
 PW1=$(kubectl get secret gateway-1-admin -n gw1 -o jsonpath='{.data.password}' | base64 -d)
 

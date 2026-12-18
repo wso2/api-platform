@@ -27,7 +27,7 @@ LDFLAGS := -X $(VERSION_PKG).Version=$(VERSION) -X $(VERSION_PKG).FunctionalityT
 
 # Docker image configuration
 DOCKER_REGISTRY ?= ghcr.io/wso2/api-platform
-IMAGE_NAME := $(DOCKER_REGISTRY)/ai-gateway-controller
+IMAGE_NAME := $(DOCKER_REGISTRY)/gateway-controller
 
 # Extra ':latest' tag applied on multi-arch pushes. Set PUSH_LATEST=false to skip it,
 # so a side-branch release pipeline can publish a version tag without moving :latest.

@@ -356,7 +356,7 @@ data:
 
       controller:
         image:
-          repository: ghcr.io/wso2/api-platform/ai-gateway-controller
+          repository: ghcr.io/wso2/api-platform/gateway-controller
           tag: "latest"
           pullPolicy: Always
         imagePullSecrets: []
@@ -507,7 +507,7 @@ data:
       # Unified gateway-runtime (Envoy + policy-engine). Recommended for operator deploys.
       gatewayRuntime:
         image:
-          repository: ghcr.io/wso2/api-platform/ai-gateway-runtime
+          repository: ghcr.io/wso2/api-platform/gateway-runtime
           tag: "latest"
           pullPolicy: Always
         imagePullSecrets: []

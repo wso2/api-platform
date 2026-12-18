@@ -885,7 +885,7 @@ gateway:
 
   controller:
     image:
-      repository: ghcr.io/wso2/api-platform/ai-gateway-controller
+      repository: ghcr.io/wso2/api-platform/gateway-controller
       tag: "2026.09.24"
       pullPolicy: Always
     imagePullSecrets: []
@@ -1275,7 +1275,7 @@ gateway:
   # communicating via Unix domain socket (UDS)
   gatewayRuntime:
     image:
-      repository: ghcr.io/wso2/api-platform/ai-gateway-runtime
+      repository: ghcr.io/wso2/api-platform/gateway-runtime
       tag: "2026.09.24"
       pullPolicy: Always
     imagePullSecrets: []

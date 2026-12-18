@@ -477,12 +477,9 @@ func (c *Client) ReleaseValues(namespace, releaseName string) (map[string]interf
 	return rel.Config, true, nil
 }
 
-// IsGatewayChart reports whether chartName, as recorded on a release, is the
-// gateway chart: under its current name, or under the name earlier operators
-// installed it as.
-func IsGatewayChart(chartName string) bool {
-	return chartName == helmChartName || chartName == legacyHelmChartName
-}
+// ChartName is the gateway chart's own name, as recorded on any release installed
+// from it.
+func ChartName() string { return helmChartName }
 
 // newActionConfig creates a new Helm action configuration
 func (c *Client) newActionConfig(namespace string) (*action.Configuration, error) {
@@ -509,10 +506,7 @@ const (
 	maxDNS1123Label = 63
 	// helmChartName is the gateway chart's own name. Its fullname helper appends
 	// this to the release name unless the release name already contains it.
-	helmChartName = "ai-gateway"
-	// legacyHelmChartName is what earlier operators installed the chart as, so
-	// what releases they left behind record.
-	legacyHelmChartName = "gateway"
+	helmChartName = "gateway"
 	// runtimeServiceSuffix is the longest suffix the chart adds to that fullname
 	// to name a Service.
 	runtimeServiceSuffix    = "-gateway-runtime"
@@ -528,9 +522,9 @@ const (
 // chart derives from it overflow a DNS-1123 label.
 //
 // The chart names a Service "<fullname><suffix>", and fullname is the release
-// name plus "-ai-gateway" — except when the release name already contains
-// "ai-gateway", where the chart uses the release name unchanged. So the budget
-// depends on the name itself: 47 when it carries the chart name already, 36
+// name plus "-gateway" — except when the release name already contains
+// "gateway", where the chart uses the release name unchanged. So the budget
+// depends on the name itself: 47 when it carries the chart name already, 39
 // when the chart has to add it. Assuming the larger budget for every name is
 // what produced 71-character Service names for a hashed release.
 func maxReleaseNameLen(releaseName string) int {

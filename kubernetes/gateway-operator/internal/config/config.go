@@ -150,8 +150,7 @@ type CacheConfig struct {
 	ExcludeHelmReleaseSecrets bool `koanf:"exclude_helm_release_secrets"`
 
 	// ExcludeGatewayChartConfigMaps leaves ConfigMaps labeled
-	// app.kubernetes.io/name=ai-gateway, or gateway on releases an earlier operator
-	// installed (rendered by the gateway chart), out of the cache.
+	// app.kubernetes.io/name=gateway (rendered by the gateway chart) out of the cache.
 	ExcludeGatewayChartConfigMaps bool `koanf:"exclude_gateway_chart_config_maps"`
 }
 

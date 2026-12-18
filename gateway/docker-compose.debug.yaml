@@ -18,7 +18,7 @@
 
 services:
   gateway-controller:
-    image: ghcr.io/wso2/api-platform/ai-gateway-controller-debug:latest
+    image: ghcr.io/wso2/api-platform/gateway-controller-debug:latest
     command: ["-config", "/etc/gateway-controller/config.toml"]
     ports:
       - "9090:9090"   # REST API
@@ -47,7 +47,7 @@ services:
       - seccomp:unconfined   # dlv uses syscalls blocked by the default seccomp profile
 
   gateway-runtime:
-    image: ghcr.io/wso2/api-platform/ai-gateway-runtime-debug:latest
+    image: ghcr.io/wso2/api-platform/gateway-runtime-debug:latest
     command: ["--pol.config", "/etc/policy-engine/config.toml"]
     ports:
       # Router (Envoy)
