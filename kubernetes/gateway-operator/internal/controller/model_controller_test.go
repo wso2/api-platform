@@ -265,6 +265,57 @@ func TestModelDeploy_RetriesWhileADependencyIsMissing(t *testing.T) {
 	}
 }
 
+// TestModelApiKeyDeploy_RetriesWhileTheModelIsMissing asserts a key created
+// before its Model reaches the gateway is retried, since the two are applied
+// together, while other refusals, and a 404 for a key that already exists, stay
+// terminal.
+func TestModelApiKeyDeploy_RetriesWhileTheModelIsMissing(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		keyExists bool
+		status    int
+		message   string
+		retryable bool
+	}{
+		{"model missing on create", false, http.StatusNotFound, "Model 'demo-model' not found", true},
+		{"create refused", false, http.StatusBadRequest, "expiration time is in the past", false},
+		{"model missing on update", true, http.StatusNotFound, "Model 'demo-model' not found", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					if !tc.keyExists {
+						w.WriteHeader(http.StatusNotFound)
+						return
+					}
+					_, _ = w.Write([]byte(`{"apiKeys":[{"name":"demo-model-apikey"}]}`))
+					return
+				}
+				body, _ := json.Marshal(map[string]string{"status": "error", "message": tc.message})
+				w.WriteHeader(tc.status)
+				_, _ = w.Write(body)
+			}))
+			t.Cleanup(srv.Close)
+			cr := &apiv1.ApiKey{
+				ObjectMeta: metav1.ObjectMeta{Name: "demo-model-apikey", Namespace: "apigateway-demo"},
+				Spec:       apiv1.ApiKeySpec{ParentRef: apiv1.ApiKeyParentRef{Kind: "Model", Name: "demo-model"}},
+			}
+			k8sClient := fake.NewClientBuilder().WithScheme(agentTestScheme(t)).Build()
+
+			_, err := (&apiKeyAdapter{}).Deploy(context.Background(), k8sClient, srv.URL, cr, nil)
+			require.Error(t, err)
+			var retryable *gatewayclient.RetryableError
+			var terminal *gatewayclient.NonRetryableError
+			if tc.retryable {
+				require.True(t, errors.As(err, &retryable), "want a retryable error, got %T: %v", err, err)
+				require.Equal(t, tc.status, retryable.StatusCode)
+			} else {
+				require.True(t, errors.As(err, &terminal), "want a terminal error, got %T: %v", err, err)
+			}
+		})
+	}
+}
+
 // TestModelDelete_TargetsTheModelsPath asserts undeploy addresses the same path.
 func TestModelDelete_TargetsTheModelsPath(t *testing.T) {
 	cr := &apiv1.Model{ObjectMeta: metav1.ObjectMeta{Name: "claude-haiku", Namespace: "apigateway-demo"}}
