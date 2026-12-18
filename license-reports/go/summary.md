@@ -1,6 +1,6 @@
 # Third-party Go License Report
 
-- Generated at: 2026-12-18T07:00:37Z
+- Generated at: 2026-12-18T07:01:28Z
 - Components scanned: 4
 - Internal prefixes ignored: github.com/wso2/,github.com/policy-engine/,platform-api/
 
