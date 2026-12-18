@@ -480,6 +480,7 @@ func (h *McpHandler) graphQLAPIOps() *kindOps {
 		Delete: func(handle, correlationID, actor string, log *slog.Logger) error {
 			return h.graphQLAPIService.Delete(graphqlapi.DeleteParams{
 				Handle:        handle,
+				Actor:         actor,
 				CorrelationID: correlationID,
 				Logger:        log,
 			})

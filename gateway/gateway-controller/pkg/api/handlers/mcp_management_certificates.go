@@ -106,6 +106,7 @@ func (h *McpHandler) manageCertificates(ctx context.Context, _ *mcp.CallToolRequ
 			Match:         match,
 			PrivateKey:    in.PrivateKey,
 			FieldErrors:   matchErrors,
+			Actor:         mcpActor(ctx),
 			CorrelationID: correlationID,
 			Logger:        log,
 		})
@@ -140,6 +141,7 @@ func (h *McpHandler) manageCertificates(ctx context.Context, _ *mcp.CallToolRequ
 			Existing:      existing,
 			Certificate:   in.Certificate,
 			PrivateKey:    in.PrivateKey,
+			Actor:         mcpActor(ctx),
 			CorrelationID: correlationID,
 			Logger:        log,
 		})
@@ -159,6 +161,7 @@ func (h *McpHandler) manageCertificates(ctx context.Context, _ *mcp.CallToolRequ
 		}
 		if _, err := h.certificateService.Delete(certificate.DeleteParams{
 			ID:            in.ID,
+			Actor:         mcpActor(ctx),
 			CorrelationID: correlationID,
 			Logger:        log,
 		}); err != nil {

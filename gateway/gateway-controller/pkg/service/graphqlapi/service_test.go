@@ -19,11 +19,16 @@
 package graphqlapi
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +36,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/api-platform/common/eventhub"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
@@ -641,4 +647,79 @@ func TestErrorMessages(t *testing.T) {
 	assert.ErrorIs(t, &LoadError{Cause: cause}, cause)
 	assert.ErrorIs(t, &ParseError{Cause: cause}, cause)
 	assert.ErrorIs(t, &DeleteError{Cause: cause}, cause)
+}
+
+// recordAudit wires a file-backed audit service into the service and returns a
+// reader for its records: action, resource id, name and type, outcome, actor and
+// correlation ID. The file sink refuses a world-readable file, which every file
+// is on Windows, so this runs on Linux and macOS only, as the other audit tests do.
+func (e *testEnv) recordAudit(t *testing.T) func() [][]string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "audit.log")
+	auditService, err := audit.NewAuditService("test-gateway", config.AuditConfig{
+		Enabled: true,
+		Outputs: []string{config.AuditOutputFile},
+		File:    config.AuditFileConfig{Path: path},
+	}, testLogger())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auditService.Close(context.Background()) })
+	e.svc.SetAuditService(auditService)
+
+	return func() [][]string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		require.NoError(t, err)
+		var rows [][]string
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var record map[string]string
+			require.NoError(t, json.Unmarshal([]byte(line), &record))
+			rows = append(rows, []string{record["action"], record["resourceId"], record["resourceName"],
+				record["resourceType"], record["outcome"], record["performedBy"], record["correlationId"]})
+		}
+		return rows
+	}
+}
+
+// A GraphQL API delete is audited in the service, so REST and MCP record it
+// alike. A handle with nothing behind it is not a change and is not recorded.
+func TestDelete_IsAudited(t *testing.T) {
+	t.Run("succeeded", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.seed("gql-1", "orders", models.OriginGatewayAPI)
+		rows := env.recordAudit(t)
+
+		require.NoError(t, env.svc.Delete(DeleteParams{Handle: "orders", Actor: "alice", CorrelationID: "corr-3", Logger: testLogger()}))
+
+		assert.Equal(t, [][]string{
+			{"DELETE", "gql-1", "orders", "graphql_api", audit.OutcomeSucceeded, "alice", "corr-3"},
+		}, rows())
+	})
+
+	t.Run("failed", func(t *testing.T) {
+		env := newTestEnv(t)
+		env.seed("gql-1", "orders", models.OriginGatewayAPI)
+		env.store.deleteErr = errors.New("database is locked")
+		rows := env.recordAudit(t)
+
+		require.Error(t, env.svc.Delete(DeleteParams{Handle: "orders", Actor: "alice", CorrelationID: "corr-4", Logger: testLogger()}))
+
+		assert.Equal(t, [][]string{
+			{"DELETE", "gql-1", "orders", "graphql_api", audit.OutcomeFailed, "alice", "corr-4"},
+		}, rows())
+	})
+
+	t.Run("missing handle is not recorded", func(t *testing.T) {
+		env := newTestEnv(t)
+		rows := env.recordAudit(t)
+
+		require.ErrorIs(t, env.svc.Delete(DeleteParams{Handle: "nope", Actor: "alice", Logger: testLogger()}), ErrNotFound)
+
+		assert.Empty(t, rows())
+	})
 }

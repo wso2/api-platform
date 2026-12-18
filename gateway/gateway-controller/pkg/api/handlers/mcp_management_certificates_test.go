@@ -25,12 +25,16 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	commonmodels "github.com/wso2/api-platform/common/models"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/certificate"
@@ -308,6 +312,44 @@ func TestManageCertificatesLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, created.ID, resultMap(t, out)["id"])
 	assert.Empty(t, db.certs)
+}
+
+// The certificate tool passes the MCP caller to the service as the actor, so
+// its changes are audited as the user's, like REST's. The file sink refuses a
+// world-readable file, which every file is on Windows, so this runs on Linux and
+// macOS only, as the other audit tests do.
+func TestManageCertificatesRecordsTheCaller(t *testing.T) {
+	db := NewMockStorage()
+	h := certToolsHandler(db, &stubCertStore{}, &stubSnapshot{})
+	auditPath := filepath.Join(t.TempDir(), "audit.log")
+	auditService, err := audit.NewAuditService("test-gateway", config.AuditConfig{
+		Enabled: true,
+		Outputs: []string{config.AuditOutputFile},
+		File:    config.AuditFileConfig{Path: auditPath},
+	}, toolsDiscard)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auditService.Close(context.Background()) })
+	h.certificateService.SetAuditService(auditService)
+	// Authorization is skipped (this handler has no route map), but the caller
+	// is still known: the actor comes from the authenticated user either way.
+	asAlice := withMcpCaller(context.Background(), mcpCaller{
+		Skipped: true, Auth: commonmodels.AuthContext{UserID: "alice"},
+	})
+
+	_, out, err := h.manageCertificates(asAlice, nil, manageCertificatesInput{
+		Action: "apply", Name: "upstream-ca", Certificate: validTestCert,
+	})
+	require.NoError(t, err)
+	created := toolsAs[CertificateResponse](t, resultMap(t, out)["certificate"])
+	_, _, err = h.manageCertificates(asAlice, nil, manageCertificatesInput{
+		Action: "delete", ID: created.ID, Confirm: true,
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, [][]string{
+		{"CREATE", "upstream-ca", "certificate", audit.OutcomeSucceeded, "alice"},
+		{"DELETE", "upstream-ca", "certificate", audit.OutcomeSucceeded, "alice"},
+	}, planAuditRows(t, auditPath))
 }
 
 func TestManageCertificatesFailures(t *testing.T) {

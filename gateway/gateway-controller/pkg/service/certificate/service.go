@@ -36,6 +36,7 @@ import (
 	"time"
 
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/certmetrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/clientca"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
@@ -109,8 +110,16 @@ type Dependencies struct {
 // integrity on delete, persistence, and propagation to the router, the policy
 // engine and the other replicas.
 type CertificateService struct {
-	deps  Dependencies
-	ownMu sync.Mutex
+	deps         Dependencies
+	ownMu        sync.Mutex
+	auditService *audit.AuditService // nil: nothing is recorded
+}
+
+// SetAuditService records the certificate changes users make through this
+// gateway. It is set after construction because the audit service is built
+// after the API server.
+func (s *CertificateService) SetAuditService(auditService *audit.AuditService) {
+	s.auditService = auditService
 }
 
 // NewCertificateService creates a new CertificateService.
@@ -140,6 +149,8 @@ type UploadParams struct {
 	// the validation errors, after them.
 	FieldErrors []FieldError
 
+	// Actor is the authenticated user, recorded in the audit log only.
+	Actor         string
 	CorrelationID string
 	Logger        *slog.Logger
 }
@@ -288,6 +299,7 @@ func (s *CertificateService) Upload(params UploadParams) (*UploadResult, error) 
 
 	if err := s.deps.DB.SaveCertificate(cert); err != nil {
 		if !storage.IsConflictError(err) {
+			s.auditService.Record("CREATE", certID, cert.Name, "certificate", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 			log.Error("Failed to save certificate to database",
 				slog.String("name", params.Name),
 				slog.Any("error", err))
@@ -300,6 +312,7 @@ func (s *CertificateService) Upload(params UploadParams) (*UploadResult, error) 
 		slog.String("name", params.Name),
 		slog.Int("cert_count", count))
 	s.publishEvent("CREATE", certID, params.CorrelationID, log)
+	s.auditService.Record("CREATE", certID, cert.Name, "certificate", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	targets, err := s.xdsTargets()
 	if err != nil {
@@ -526,6 +539,8 @@ type UpdateParams struct {
 	// FieldErrors are request-shape problems the caller found while decoding.
 	FieldErrors []FieldError
 
+	// Actor is the authenticated user, recorded in the audit log only.
+	Actor         string
 	CorrelationID string
 	Logger        *slog.Logger
 }
@@ -622,10 +637,12 @@ func (s *CertificateService) Update(params UpdateParams) (*UpdateResult, error) 
 	}
 
 	if err := s.deps.DB.UpdateCertificate(updated); err != nil {
+		s.auditService.Record("UPDATE", updated.UUID, updated.Name, "certificate", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		log.Error("Failed to update certificate", slog.String("id", params.ID), slog.Any("error", err))
 		return nil, &PersistError{Op: OpUpdate, Cause: err}
 	}
 	s.publishEvent("UPDATE", updated.UUID, params.CorrelationID, log)
+	s.auditService.Record("UPDATE", updated.UUID, updated.Name, "certificate", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	// The SDS update rebuilds this identity's gateway_identity:<name> secret.
 	// Reload does nothing for identity rows but keeps parity with upload.
@@ -663,7 +680,9 @@ func (s *CertificateService) Update(params UpdateParams) (*UpdateResult, error) 
 
 // DeleteParams holds parameters for the Delete operation.
 type DeleteParams struct {
-	ID            string
+	ID string
+	// Actor is the authenticated user, recorded in the audit log only.
+	Actor         string
 	CorrelationID string
 	Logger        *slog.Logger
 }
@@ -723,7 +742,14 @@ func (s *CertificateService) Delete(params DeleteParams) (*DeleteResult, error) 
 		}
 	}
 
+	certName := ""
+	if preDeleteCert != nil {
+		certName = preDeleteCert.Name
+	}
 	if err := s.deps.DB.DeleteCertificate(params.ID); err != nil {
+		if !storage.IsNotFoundError(err) {
+			s.auditService.Record("DELETE", params.ID, certName, "certificate", audit.OutcomeFailed, params.Actor, params.CorrelationID)
+		}
 		log.Error("Failed to delete certificate",
 			slog.String("id", params.ID),
 			slog.Any("error", err))
@@ -732,6 +758,7 @@ func (s *CertificateService) Delete(params DeleteParams) (*DeleteResult, error) 
 
 	log.Info("Certificate deleted from database", slog.String("id", params.ID))
 	s.publishEvent("DELETE", params.ID, params.CorrelationID, log)
+	s.auditService.Record("DELETE", params.ID, certName, "certificate", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	if err := targets.Store.Reload(); err != nil {
 		log.Error("Failed to reload certificates", slog.Any("error", err))

@@ -24,6 +24,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +41,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/clientca"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption/aesgcm"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
@@ -64,6 +68,7 @@ type certStore struct {
 	calls   *[]string
 
 	saveErr    error
+	updateErr  error
 	getErr     error
 	listErr    error
 	deleteErr  error
@@ -90,6 +95,9 @@ func (s *certStore) SaveCertificate(cert *models.StoredCertificate) error {
 
 func (s *certStore) UpdateCertificate(cert *models.StoredCertificate) error {
 	*s.calls = append(*s.calls, "update_certificate")
+	if s.updateErr != nil {
+		return s.updateErr
+	}
 	stored := *cert
 	s.certs[cert.UUID] = &stored
 	return nil
@@ -939,4 +947,165 @@ func TestExtractMetadata_NoCertificate(t *testing.T) {
 	_, _, _, _, err := ExtractMetadata([]byte("not-a-pem"))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "no valid certificate found")
+}
+
+// recordAudit wires a file-backed audit service into the harness and returns a
+// reader for its records: action, resource id, name and type, outcome, actor and
+// correlation ID. The file sink refuses a world-readable file, which every file
+// is on Windows, so these tests run on Linux and macOS only, as the other audit
+// tests do.
+func (h *testHarness) recordAudit(t *testing.T) func() [][]string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "audit.log")
+	auditService, err := audit.NewAuditService("gateway-1", config.AuditConfig{
+		Enabled: true,
+		Outputs: []string{config.AuditOutputFile},
+		File:    config.AuditFileConfig{Path: path},
+	}, testLogger())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auditService.Close(context.Background()) })
+	h.svc.SetAuditService(auditService)
+
+	return func() [][]string {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		require.NoError(t, err)
+		var rows [][]string
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var record map[string]string
+			require.NoError(t, json.Unmarshal([]byte(line), &record))
+			rows = append(rows, []string{record["action"], record["resourceId"], record["resourceName"],
+				record["resourceType"], record["outcome"], record["performedBy"], record["correlationId"]})
+		}
+		return rows
+	}
+}
+
+// Certificate changes are audited in the service, so REST and MCP record them
+// alike, with the caller as actor. A name clash and a delete of a missing
+// certificate are not changes and are not recorded, as upstream's handlers did.
+func TestCertificateChangesAreAudited(t *testing.T) {
+	upload := func(t *testing.T, h *testHarness) (*UploadResult, error) {
+		t.Helper()
+		pemData := testCertPEM(t, "upstream.example.com", time.Now().Add(365*24*time.Hour))
+		return h.svc.Upload(UploadParams{
+			Name: "upstream", Certificate: string(pemData),
+			Actor: "alice", CorrelationID: "corr-1", Logger: testLogger(),
+		})
+	}
+
+	t.Run("upload succeeded", func(t *testing.T) {
+		h := newTestService(t)
+		rows := h.recordAudit(t)
+
+		result, err := upload(t, h)
+		require.NoError(t, err)
+
+		assert.Equal(t, [][]string{
+			{"CREATE", result.Certificate.UUID, "upstream", "certificate", audit.OutcomeSucceeded, "alice", "corr-1"},
+		}, rows())
+	})
+
+	t.Run("upload failed", func(t *testing.T) {
+		h := newTestService(t)
+		rows := h.recordAudit(t)
+		h.db.saveErr = errors.New("disk full")
+
+		_, err := upload(t, h)
+		require.Error(t, err)
+
+		got := rows()
+		require.Len(t, got, 1)
+		assert.NotEmpty(t, got[0][1], "the id generated for the certificate")
+		got[0][1] = ""
+		assert.Equal(t, []string{"CREATE", "", "upstream", "certificate", audit.OutcomeFailed, "alice", "corr-1"}, got[0])
+	})
+
+	t.Run("a name clash is not recorded", func(t *testing.T) {
+		h := newTestService(t)
+		rows := h.recordAudit(t)
+		h.db.saveErr = fmt.Errorf("%w: name taken", storage.ErrConflict)
+
+		_, err := upload(t, h)
+		require.Error(t, err)
+
+		assert.Empty(t, rows())
+	})
+
+	t.Run("update succeeded and failed", func(t *testing.T) {
+		h := newTestService(t)
+		mgr := testEncryptionManager(t)
+		h.svc.deps.EncryptionManager = func() *encryption.ProviderManager { return mgr }
+		certPEM, keyPEM := testIdentityPair(t, "gw.example.com")
+		created, err := h.svc.Upload(UploadParams{
+			Name: "gw-identity", Certificate: certPEM, Usage: models.CertificateUsageIdentity,
+			PrivateKey: keyPEM, Logger: testLogger(),
+		})
+		require.NoError(t, err)
+		id := created.Certificate.UUID
+		rows := h.recordAudit(t)
+
+		rotatedPEM, rotatedKey := testIdentityPair(t, "gw.example.com")
+		_, err = h.svc.Update(UpdateParams{
+			ID: id, Certificate: rotatedPEM, PrivateKey: rotatedKey,
+			Actor: "alice", CorrelationID: "corr-2", Logger: testLogger(),
+		})
+		require.NoError(t, err)
+
+		h.db.updateErr = errors.New("database is locked")
+		_, err = h.svc.Update(UpdateParams{
+			ID: id, Certificate: rotatedPEM, PrivateKey: rotatedKey,
+			Actor: "bob", CorrelationID: "corr-3", Logger: testLogger(),
+		})
+		require.Error(t, err)
+
+		assert.Equal(t, [][]string{
+			{"UPDATE", id, "gw-identity", "certificate", audit.OutcomeSucceeded, "alice", "corr-2"},
+			{"UPDATE", id, "gw-identity", "certificate", audit.OutcomeFailed, "bob", "corr-3"},
+		}, rows())
+	})
+
+	t.Run("delete succeeded, with the name read before the delete", func(t *testing.T) {
+		h := newTestService(t)
+		h.db.certs["cert-1"] = &models.StoredCertificate{UUID: "cert-1", Name: "upstream", Usage: models.CertificateUsageUpstream}
+		rows := h.recordAudit(t)
+
+		_, err := h.svc.Delete(DeleteParams{ID: "cert-1", Actor: "alice", CorrelationID: "corr-4", Logger: testLogger()})
+		require.NoError(t, err)
+
+		assert.Equal(t, [][]string{
+			{"DELETE", "cert-1", "upstream", "certificate", audit.OutcomeSucceeded, "alice", "corr-4"},
+		}, rows())
+	})
+
+	t.Run("delete failed", func(t *testing.T) {
+		h := newTestService(t)
+		h.db.certs["cert-1"] = &models.StoredCertificate{UUID: "cert-1", Name: "upstream", Usage: models.CertificateUsageUpstream}
+		h.db.deleteErr = errors.New("database is locked")
+		rows := h.recordAudit(t)
+
+		_, err := h.svc.Delete(DeleteParams{ID: "cert-1", Actor: "alice", CorrelationID: "corr-5", Logger: testLogger()})
+		require.Error(t, err)
+
+		assert.Equal(t, [][]string{
+			{"DELETE", "cert-1", "upstream", "certificate", audit.OutcomeFailed, "alice", "corr-5"},
+		}, rows())
+	})
+
+	t.Run("deleting a missing certificate is not recorded", func(t *testing.T) {
+		h := newTestService(t)
+		h.db.deleteErr = fmt.Errorf("%w: cert-1", storage.ErrNotFound)
+		rows := h.recordAudit(t)
+
+		_, err := h.svc.Delete(DeleteParams{ID: "cert-1", Actor: "alice", Logger: testLogger()})
+		require.Error(t, err)
+
+		assert.Empty(t, rows())
+	})
 }

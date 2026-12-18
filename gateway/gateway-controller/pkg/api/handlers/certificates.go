@@ -197,6 +197,7 @@ func (s *APIServer) UploadCertificate(w http.ResponseWriter, r *http.Request) {
 		Match:         req.Match,
 		PrivateKey:    req.PrivateKey,
 		FieldErrors:   shapeFieldErrors(shapeErrors),
+		Actor:         actorFromRequest(r),
 		CorrelationID: correlationID,
 		Logger:        log,
 	})
@@ -276,6 +277,7 @@ func (s *APIServer) DeleteCertificate(w http.ResponseWriter, r *http.Request, id
 
 	if _, err := s.getCertificateService().Delete(certificate.DeleteParams{
 		ID:            id,
+		Actor:         actorFromRequest(r),
 		CorrelationID: correlationID,
 		Logger:        log,
 	}); err != nil {
@@ -382,6 +384,7 @@ func (s *APIServer) UpdateCertificate(w http.ResponseWriter, r *http.Request, id
 		Certificate:   req.Certificate,
 		PrivateKey:    req.PrivateKey,
 		FieldErrors:   shapeFieldErrors(shapeErrors),
+		Actor:         actorFromRequest(r),
 		CorrelationID: correlationID,
 		Logger:        log,
 	})

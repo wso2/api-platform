@@ -24,6 +24,7 @@ import (
 
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/controlplane"
@@ -50,6 +51,13 @@ type GraphQLAPIService struct {
 	controlPlaneClient controlplane.ControlPlaneClient
 	systemConfig       *config.Config
 	store              *storage.ConfigStore
+	auditService       *audit.AuditService // nil: nothing is recorded
+}
+
+// SetAuditService records the GraphQL API deletions users make through this
+// gateway. Create and update are recorded by the shared APIDeploymentService.
+func (s *GraphQLAPIService) SetAuditService(auditService *audit.AuditService) {
+	s.auditService = auditService
 }
 
 // NewGraphQLAPIService creates a new GraphQLAPIService.
@@ -187,7 +195,9 @@ func (s *GraphQLAPIService) Update(params UpdateParams) (*models.StoredConfig, e
 
 // DeleteParams holds parameters for the Delete operation.
 type DeleteParams struct {
-	Handle        string
+	Handle string
+	// Actor is the authenticated user, recorded in the audit log only.
+	Actor         string
 	CorrelationID string
 	Logger        *slog.Logger
 }
@@ -201,10 +211,14 @@ func (s *GraphQLAPIService) Delete(params DeleteParams) error {
 	}
 
 	if err := s.db.DeleteConfig(cfg.UUID); err != nil {
+		if !storage.IsNotFoundError(err) {
+			s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "graphql_api", audit.OutcomeFailed, params.Actor, params.CorrelationID)
+		}
 		return &DeleteError{Cause: err}
 	}
 
 	s.publishGraphQLAPIEvent("DELETE", cfg.UUID, params.CorrelationID, params.Logger)
+	s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "graphql_api", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	// Notify the control plane (DP->CP) that this artifact was deleted; it keeps
 	// the artifact and marks it undeployed.

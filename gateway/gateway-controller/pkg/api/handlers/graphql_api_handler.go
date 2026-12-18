@@ -197,6 +197,7 @@ func (s *APIServer) DeleteGraphQLAPI(w http.ResponseWriter, r *http.Request, id 
 
 	if err := s.getGraphQLAPIService().Delete(graphqlapi.DeleteParams{
 		Handle:        id,
+		Actor:         actorFromRequest(r),
 		CorrelationID: correlationID,
 		Logger:        log,
 	}); err != nil {

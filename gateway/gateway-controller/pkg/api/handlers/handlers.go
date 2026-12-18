@@ -125,6 +125,15 @@ func (s *APIServer) SetAuditService(auditService *audit.AuditService) {
 	s.mcpDeploymentService.SetAuditService(auditService)
 	s.llmDeploymentService.SetAuditService(auditService)
 	s.getSubscriptionResourceService().SetAuditService(auditService)
+	// Not the lazy getters: building these services needs dependencies a
+	// hand-constructed server may lack. The getters pass s.auditService to a
+	// service they build later.
+	if s.certificateService != nil {
+		s.certificateService.SetAuditService(auditService)
+	}
+	if s.graphQLAPIService != nil {
+		s.graphQLAPIService.SetAuditService(auditService)
+	}
 	// Nil when budgets are off.
 	if s.budgetService != nil {
 		s.budgetService.SetAuditService(auditService)
@@ -281,6 +290,7 @@ func (s *APIServer) getGraphQLAPIService() *graphqlapi.GraphQLAPIService {
 
 	s.graphQLAPIService = graphqlapi.NewGraphQLAPIService(s.store, s.db, s.deploymentService, s.parser, s.eventHub,
 		s.gatewayID, s.controlPlaneClient, s.systemConfig)
+	s.graphQLAPIService.SetAuditService(s.auditService)
 
 	return s.graphQLAPIService
 }
@@ -318,6 +328,7 @@ func (s *APIServer) getCertificateService() *certificate.CertificateService {
 	}
 
 	s.certificateService = certificate.NewCertificateService(s.certificateDependencies())
+	s.certificateService.SetAuditService(s.auditService)
 
 	return s.certificateService
 }
