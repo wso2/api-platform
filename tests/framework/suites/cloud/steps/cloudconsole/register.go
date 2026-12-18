@@ -20,6 +20,7 @@ package cloudconsole
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -362,6 +363,9 @@ func (s *Steps) registerSecretSteps(sc stepRegistrar) {
 	for _, step := range s.publicationStepDefinitions() {
 		sc.Step(step.pattern, step.handler)
 	}
+	for _, step := range s.planStepDefinitions() {
+		sc.Step(step.pattern, step.handler)
+	}
 }
 
 // RegisterDeleters installs cloud-target cleanup handlers for a block containing cloud-console.
@@ -400,7 +404,7 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(kindGraphQLAPIKey, cloudRequestDeleter(topo, client, revokeGraphQLKeyRequest)); err != nil {
 		return err
 	}
-	if err := reg.RegisterDeleter(cleanup.KindSubscriptionPlan, cloudDeleter(topo, client, "/subscription-plans")); err != nil {
+	if err := reg.RegisterDeleter(cleanup.KindSubscriptionPlan, planDeleter(topo, client)); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(cloudPublicationKind, cloudRequestDeleter(topo, client, unpublishRequest)); err != nil {
@@ -519,6 +523,58 @@ func cloudDeleter(topo *frameworkruntime.Topology, client *httpx.Client, collect
 		}
 		return deleteCloudResource(ctx, client, base, bearer, collection, resource.ID)
 	}
+}
+
+// planDeleter deletes a synthetic plan. The platform deletes only a plan nothing uses: one still in use
+// (409 SUBSCRIPTION_PLAN_IN_USE, for example a subscription the portal hasn't released yet) is
+// deprecated instead, which is as far as the platform lets cleanup go.
+func planDeleter(topo *frameworkruntime.Topology, client *httpx.Client) cleanup.Deleter {
+	return func(ctx context.Context, resource cleanup.Resource) error {
+		base, err := topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+		if err != nil {
+			return err
+		}
+		bearer, err := bearerToken(ctx)
+		if err != nil {
+			return err
+		}
+		return deleteOrDeprecatePlan(ctx, client, base, bearer, resource.ID)
+	}
+}
+
+func deleteOrDeprecatePlan(ctx context.Context, client *httpx.Client, base, bearer, id string) error {
+	headers := map[string]string{"Authorization": "Bearer " + liveConsoleToken(bearer)}
+	resp, err := client.Do(ctx, httpx.Request{
+		Method: http.MethodDelete, URL: cloudResourceURL(base, "/subscription-plans", id), Headers: headers,
+	}, 0, 0)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.Succeeded() {
+		return nil
+	}
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if resp.StatusCode != http.StatusConflict || json.Unmarshal(resp.Body, &refusal) != nil ||
+		refusal.Code != "SUBSCRIPTION_PLAN_IN_USE" {
+		return responseError(resp)
+	}
+	body, err := json.Marshal(map[string]string{"id": id})
+	if err != nil {
+		return err
+	}
+	resp, err = client.Do(ctx, httpx.Request{
+		Method: http.MethodPost, URL: cloudAPIURL(base, "/subscription-plans/deprecate"), Headers: headers,
+		Body: body, ContentType: "application/json",
+	}, 0, 0)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.Succeeded() {
+		return nil
+	}
+	return responseError(resp)
 }
 
 // deleteCloudResource deletes one resource from a collection and treats an absent one as deleted.
