@@ -64,8 +64,8 @@ jobs:
 
       - name: Load images into Kind
         run: |
-          kind load docker-image ${{ env.DOCKER_REGISTRY }}/gateway-controller:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
-          kind load docker-image ${{ env.DOCKER_REGISTRY }}/gateway-runtime:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
+          kind load docker-image ${{ env.DOCKER_REGISTRY }}/ai-gateway-controller:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
+          kind load docker-image ${{ env.DOCKER_REGISTRY }}/ai-gateway-runtime:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
           kind load docker-image ${{ env.DOCKER_REGISTRY }}/gateway-operator:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
           kind load docker-image ${{ env.DOCKER_REGISTRY }}/mock-jwks:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
           kind load docker-image ${{ env.DOCKER_REGISTRY }}/a2a-trip-planner:${{ env.VERSION }} --name ${{ env.KIND_CLUSTER_NAME }}
@@ -124,7 +124,7 @@ jobs:
           sleep 5
 
           # Push chart to OCI registry (plain HTTP, use insecure flag)
-          helm push gateway-0.0.0-test.tgz oci://localhost:5000/charts --plain-http
+          helm push ai-gateway-0.0.0-test.tgz oci://localhost:5000/charts --plain-http
 
           # Kill port forward
           pkill -f "kubectl port-forward.*registry" || true
@@ -276,7 +276,7 @@ jobs:
             --set image.repository=${{ env.DOCKER_REGISTRY }}/gateway-operator \
             --set image.tag=${{ env.VERSION }} \
             --set image.pullPolicy=Never \
-            --set gateway.helm.chartName=oci://registry.registry.svc.cluster.local:5000/charts/gateway \
+            --set gateway.helm.chartName=oci://registry.registry.svc.cluster.local:5000/charts/ai-gateway \
             --set gateway.helm.chartVersion=0.0.0-test \
             --set gateway.helm.plainHTTP=true \
             --wait --timeout 5m
@@ -639,7 +639,7 @@ jobs:
 
                 controller:
                   image:
-                    repository: localhost/gateway-controller
+                    repository: localhost/ai-gateway-controller
                     tag: test
                     pullPolicy: Never
                   imagePullSecrets: []
@@ -774,7 +774,7 @@ jobs:
 
                 gatewayRuntime:
                   image:
-                    repository: localhost/gateway-runtime
+                    repository: localhost/ai-gateway-runtime
                     tag: "test"
                     pullPolicy: Never
                   imagePullSecrets: []
@@ -2262,7 +2262,7 @@ jobs:
             --set image.repository=${{ env.DOCKER_REGISTRY }}/gateway-operator \
             --set image.tag=${{ env.VERSION }} \
             --set image.pullPolicy=Never \
-            --set gateway.helm.chartName=oci://registry.registry.svc.cluster.local:5000/charts/gateway \
+            --set gateway.helm.chartName=oci://registry.registry.svc.cluster.local:5000/charts/ai-gateway \
             --set gateway.helm.chartVersion=0.0.0-test \
             --set gateway.helm.plainHTTP=true \
             --set watchNamespaces="{scoped-test}" \

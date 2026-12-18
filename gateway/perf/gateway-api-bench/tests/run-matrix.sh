@@ -43,7 +43,7 @@ export WSO2_OPERATOR_IMAGE="${WSO2_OPERATOR_IMAGE:-local/gwbench/gateway-operato
 export WSO2_GW_REGISTRY="${WSO2_GW_REGISTRY:-local/gwbench}"
 # Plain HTTP only for the local kind registry; any other registry is HTTPS.
 if [[ -z "${WSO2_GW_CHART:-}" ]]; then
-  export WSO2_GW_CHART=oci://kind-registry:5000/charts/gateway
+  export WSO2_GW_CHART=oci://kind-registry:5000/charts/ai-gateway
   export WSO2_GW_CHART_PLAIN_HTTP="${WSO2_GW_CHART_PLAIN_HTTP:-true}"
 fi
 SIZE_VALUES="$(mktemp)"

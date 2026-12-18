@@ -1,13 +1,18 @@
 {{/* vim: set filetype=mustache: */}}
+{{/*
+The chart is published as `ai-gateway`, but the names and selector labels of the objects it renders
+stay based on `gateway` so that releases installed from the earlier `gateway` chart upgrade in place
+(a Deployment's selector cannot change) and the gateway operator keeps finding them.
+*/}}
 {{- define "gateway-operator.name" -}}
-{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
+{{- default "gateway" .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{- define "gateway-operator.fullname" -}}
 {{- if .Values.fullnameOverride -}}
 {{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
 {{- else -}}
-{{- $name := default .Chart.Name .Values.nameOverride -}}
+{{- $name := default "gateway" .Values.nameOverride -}}
 {{- if contains $name .Release.Name -}}
 {{- .Release.Name | trunc 63 | trimSuffix "-" -}}
 {{- else -}}

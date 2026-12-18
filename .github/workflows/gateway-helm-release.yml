@@ -1,4 +1,4 @@
-name: Release Gateway Helm Chart
+name: Release AI Gateway Helm Chart
 
 on:
   workflow_dispatch:
@@ -13,7 +13,7 @@ on:
         type: string
 
 env:
-  CHART_NAME: gateway
+  CHART_NAME: ai-gateway
   CHART_PATH: kubernetes/helm/gateway-helm-chart
   REGISTRY: ghcr.io
   REGISTRY_USERNAME: api-platform-bot
@@ -46,7 +46,7 @@ jobs:
 
       - name: Check tag does not already exist
         run: |
-          TAG="helm-gateway-${CHART_VERSION}"
+          TAG="helm-ai-gateway-${CHART_VERSION}"
           if git ls-remote --tags origin "refs/tags/$TAG" | grep -q "$TAG"; then
             echo "::error::Tag '$TAG' already exists. Bump the version or delete the tag first."
             exit 1
@@ -117,7 +117,7 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add ${{ env.CHART_PATH }}/Chart.yaml
           if ! git diff --cached --quiet; then
-            git commit -m "chore: bump helm-gateway chart version to ${CHART_VERSION}"
+            git commit -m "chore: bump helm-ai-gateway chart version to ${CHART_VERSION}"
             git push
           else
             echo "No changes to commit"
@@ -125,23 +125,23 @@ jobs:
 
       - name: Create and push git tag
         run: |
-          TAG="helm-gateway-${CHART_VERSION}"
+          TAG="helm-ai-gateway-${CHART_VERSION}"
           git tag "$TAG"
           git push origin "refs/tags/$TAG"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: helm-gateway-${{ inputs.version }}
-          name: Gateway Helm Chart ${{ inputs.version }}
+          tag_name: helm-ai-gateway-${{ inputs.version }}
+          name: AI Gateway Helm Chart ${{ inputs.version }}
           body: |
-            ## Gateway Helm Chart Release ${{ inputs.version }}
+            ## AI Gateway Helm Chart Release ${{ inputs.version }}
 
             **App Version:** `${{ inputs.appVersion }}`
 
             ### Installation
             ```bash
-            helm install my-gateway oci://${{ env.REGISTRY }}/${{ env.ORGANIZATION }}/${{ env.REGISTRY_PATH }}/${{ env.CHART_NAME }} --version ${{ inputs.version }}
+            helm install my-ai-gateway oci://${{ env.REGISTRY }}/${{ env.ORGANIZATION }}/${{ env.REGISTRY_PATH }}/${{ env.CHART_NAME }} --version ${{ inputs.version }}
             ```
 
             ### OCI Registry
@@ -153,15 +153,15 @@ jobs:
 
       - name: Chart Summary
         run: |
-          echo "### Gateway Helm Chart Released :rocket:" >> $GITHUB_STEP_SUMMARY
+          echo "### AI Gateway Helm Chart Released :rocket:" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**Chart Name:** \`${CHART_NAME}\`" >> $GITHUB_STEP_SUMMARY
           echo "**Chart Version:** \`${CHART_VERSION}\`" >> $GITHUB_STEP_SUMMARY
           echo "**App Version:** \`${APP_VERSION}\`" >> $GITHUB_STEP_SUMMARY
-          echo "**Git Tag:** \`helm-gateway-${CHART_VERSION}\`" >> $GITHUB_STEP_SUMMARY
+          echo "**Git Tag:** \`helm-ai-gateway-${CHART_VERSION}\`" >> $GITHUB_STEP_SUMMARY
           echo "**Registry:** \`oci://${{ env.REGISTRY }}/${{ env.ORGANIZATION }}/${{ env.REGISTRY_PATH }}/${CHART_NAME}\`" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "#### Install Command" >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`bash" >> $GITHUB_STEP_SUMMARY
-          echo "helm install my-gateway oci://${{ env.REGISTRY }}/${{ env.ORGANIZATION }}/${{ env.REGISTRY_PATH }}/${CHART_NAME} --version ${CHART_VERSION}" >> $GITHUB_STEP_SUMMARY
+          echo "helm install my-ai-gateway oci://${{ env.REGISTRY }}/${{ env.ORGANIZATION }}/${{ env.REGISTRY_PATH }}/${CHART_NAME} --version ${CHART_VERSION}" >> $GITHUB_STEP_SUMMARY
           echo "\`\`\`" >> $GITHUB_STEP_SUMMARY

@@ -31,7 +31,7 @@ if [[ "${SKIP_BUILD:-false}" != "true" ]]; then
   fi
 fi
 
-images=("${REG}/gateway-controller:${TAG}" "${REG}/gateway-runtime:${TAG}")
+images=("${REG}/ai-gateway-controller:${TAG}" "${REG}/ai-gateway-runtime:${TAG}")
 [[ "${BUILD_OPERATOR:-true}" == "true" ]] && images+=("${REG}/gateway-operator:${TAG}")
 kind load docker-image --name "${CLUSTER_NAME}" "${images[@]}"
 
@@ -46,7 +46,7 @@ CHART_VERSION="0.0.0-${TAG}"
 pkgdir="$(mktemp -d)"
 helm package "${API}/kubernetes/helm/gateway-helm-chart" --version "${CHART_VERSION}" -d "${pkgdir}" >/dev/null
 for _ in $(seq 1 10); do
-  helm push "${pkgdir}/gateway-${CHART_VERSION}.tgz" "oci://localhost:${REGISTRY_PORT}/charts" --plain-http && break
+  helm push "${pkgdir}/ai-gateway-${CHART_VERSION}.tgz" "oci://localhost:${REGISTRY_PORT}/charts" --plain-http && break
   sleep 2
 done
 rm -rf "${pkgdir}"
@@ -57,7 +57,7 @@ export WSO2_OPERATOR_CHART=${API}/kubernetes/helm/operator-helm-chart
 export WSO2_OPERATOR_IMAGE=${REG}/gateway-operator:${TAG}
 export WSO2_GW_REGISTRY=${REG}
 export WSO2_GW_TAG=${TAG}
-export WSO2_GW_CHART=oci://${REGISTRY_NAME}:5000/charts/gateway
+export WSO2_GW_CHART=oci://${REGISTRY_NAME}:5000/charts/ai-gateway
 export WSO2_GW_CHART_VERSION=${CHART_VERSION}
 export WSO2_GW_CHART_PLAIN_HTTP=true
 EOF

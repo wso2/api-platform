@@ -42,7 +42,7 @@ To test an unreleased operator and chart locally (the setup this demo was verifi
 
 - **Operator image.** Build it with `make -C kubernetes/gateway-operator docker-build IMG=gateway-operator:dev` and load it into the cluster. Then set `image.repository=gateway-operator`, `image.tag=dev` and `image.pullPolicy=IfNotPresent`.
 - **Gateway chart.** Package it with `helm package kubernetes/helm/gateway-helm-chart --version <version>` and push it to an OCI registry the operator can reach, for example a `registry:2` container on the kind network. Then set:
-  - `gateway.helm.chartName=oci://<registry>/charts/gateway`
+  - `gateway.helm.chartName=oci://<registry>/charts/ai-gateway`
   - `gateway.helm.chartVersion=<version>`
   - `gateway.helm.plainHTTP=true`, if the registry is plain HTTP
 

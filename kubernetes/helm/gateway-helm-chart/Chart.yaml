@@ -1,5 +1,5 @@
 apiVersion: v2
-name: gateway
+name: ai-gateway
 kubeVersion: ">=1.24.0-0"
 description: Helm chart for deploying the Gateway Operator components
 version: 2026.11.29-r1

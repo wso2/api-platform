@@ -194,7 +194,7 @@ gateway:
 
   controller:
     image:
-      repository: ghcr.io/wso2/api-platform/gateway-controller
+      repository: ghcr.io/wso2/api-platform/ai-gateway-controller
       tag: "latest"
       pullPolicy: Always
     imagePullSecrets: []
@@ -350,7 +350,7 @@ gateway:
   # without this block, Helm's map merge drops the chart's own probe defaults.
   gatewayRuntime:
     image:
-      repository: ghcr.io/wso2/api-platform/gateway-runtime
+      repository: ghcr.io/wso2/api-platform/ai-gateway-runtime
       tag: "latest"
       pullPolicy: Always
     imagePullSecrets: []

@@ -73,16 +73,16 @@ elif [ "$COMPONENT" = "ai-workspace" ]; then
 elif [ "$COMPONENT" = "gateway" ]; then
     # Update all gateway component images in main docker-compose.yaml
     sed -i.bak \
-        -e "s|image: .*/gateway-controller:.*|image: ${DOCKER_REGISTRY}/gateway-controller:$VERSION|" \
-        -e "s|image: .*/gateway-runtime:.*|image: ${DOCKER_REGISTRY}/gateway-runtime:$VERSION|" \
+        -e "s|image: .*/ai-gateway-controller:.*|image: ${DOCKER_REGISTRY}/ai-gateway-controller:$VERSION|" \
+        -e "s|image: .*/ai-gateway-runtime:.*|image: ${DOCKER_REGISTRY}/ai-gateway-runtime:$VERSION|" \
         "$COMPOSE_FILE"
     rm -f "$COMPOSE_FILE.bak"
     echo "Updated $COMPOSE_FILE with gateway version $VERSION"
     # Mirror the same image-tag rewrite in the distribution compose template
     if [ -f "$DIST_COMPOSE_FILE" ]; then
         sed -i.bak \
-            -e "s|image: .*/gateway-controller:.*|image: ${DOCKER_REGISTRY}/gateway-controller:$VERSION|" \
-            -e "s|image: .*/gateway-runtime:.*|image: ${DOCKER_REGISTRY}/gateway-runtime:$VERSION|" \
+            -e "s|image: .*/ai-gateway-controller:.*|image: ${DOCKER_REGISTRY}/ai-gateway-controller:$VERSION|" \
+            -e "s|image: .*/ai-gateway-runtime:.*|image: ${DOCKER_REGISTRY}/ai-gateway-runtime:$VERSION|" \
             "$DIST_COMPOSE_FILE"
         rm -f "$DIST_COMPOSE_FILE.bak"
         echo "Updated $DIST_COMPOSE_FILE with gateway version $VERSION"

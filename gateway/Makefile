@@ -27,9 +27,9 @@ VERSION := $(shell cat VERSION 2>/dev/null || echo "0.0.1-SNAPSHOT")
 DOCKER_REGISTRY ?= ghcr.io/wso2/api-platform
 
 # Image names
-CONTROLLER_IMAGE := $(DOCKER_REGISTRY)/gateway-controller
-GATEWAY_BUILDER_IMAGE := $(DOCKER_REGISTRY)/gateway-builder
-GATEWAY_RUNTIME_IMAGE := $(DOCKER_REGISTRY)/gateway-runtime
+CONTROLLER_IMAGE := $(DOCKER_REGISTRY)/ai-gateway-controller
+GATEWAY_BUILDER_IMAGE := $(DOCKER_REGISTRY)/ai-gateway-builder
+GATEWAY_RUNTIME_IMAGE := $(DOCKER_REGISTRY)/ai-gateway-runtime
 
 .DEFAULT_GOAL := help
 
@@ -273,8 +273,8 @@ dist: clean-dist ## Build standalone gateway distribution zip
 	@cp scripts/setup.ps1 $(DIST_DIR)/scripts/setup.ps1
 	@cp distribution/README.md $(DIST_DIR)/README.md
 	@sed -i.bak \
-	    -e 's|/gateway-controller:[^[:space:]]*|/gateway-controller:$(DIST_VERSION)|g' \
-	    -e 's|/gateway-runtime:[^[:space:]]*|/gateway-runtime:$(DIST_VERSION)|g' \
+	    -e 's|/ai-gateway-controller:[^[:space:]]*|/ai-gateway-controller:$(DIST_VERSION)|g' \
+	    -e 's|/ai-gateway-runtime:[^[:space:]]*|/ai-gateway-runtime:$(DIST_VERSION)|g' \
 	    $(DIST_DIR)/docker-compose.yaml
 	@rm -f $(DIST_DIR)/docker-compose.yaml.bak
 	@sed -i.bak 's/^  version: .*/  version: $(DIST_VERSION)/' $(DIST_DIR)/build.yaml
