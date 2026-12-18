@@ -18,32 +18,29 @@ build runs the Go unit tests and code generation on the host, and the setup scri
 
 The policy engine pins `sdk/core v0.5.6-alpha`, which lacks the Backend SDK, until `sdk/core`
 v0.6.0 is tagged. Until then, point it at the local SDK for this build only, with a temporary
-replace. `go mod edit` sets it in place, so no backup file is needed, and running the step again
-leaves the same single replace. The step never changes a replace that was already there: if
-`go.mod` already points `sdk/core` at the local SDK, the build uses that replace as it is, and if
-it replaces `sdk/core` with anything else, the step stops. It reads the replaces through
-`go mod edit -json`, so commented-out lines don't count. Before it adds the replace itself, it
-leaves a marker file in the Git directory, and removes the marker again if the edit fails, so
-the cleanup removes only a replace the step added:
+replace. The step first saves a copy of `go.mod` in the Git directory, once: running the step
+again keeps the first copy and leaves the same single replace. The cleanup puts that copy back,
+so `go.mod` ends up exactly as it was, including any replace of your own. Both refuse, and keep
+the copy, if `go.mod` has changed in any other way since step 1. Go prefers a replace for an exact
+version, so if your `go.mod` replaces `sdk/core v0.5.6-alpha`, remove that replace before this
+step:
 
 ```bash
 cd gateway
 (cd gateway-runtime/policy-engine &&
-  marker=$(git rev-parse --git-path quickstart-sdk-core-replace) || exit 1
-  sdk='"Old":{"Path":"github.com/wso2/api-platform/sdk/core"'
-  replaces=$(go mod edit -json | tr -d ' \t\n' | grep -o "${sdk}[^}]*},\"New\":{[^}]*}")
-  other=$(printf '%s\n' "$replaces" |
-    grep -v -x -F "${sdk}},\"New\":{\"Path\":\"../../../sdk/core\"}")
-  if [ -n "$other" ]; then
-    echo "go.mod already replaces sdk/core: $other" >&2
-    echo "remove or comment out that replace, then run this step again" >&2
-    exit 1
+  saved=$(git rev-parse --git-path quickstart-policy-engine-go.mod) &&
+  if [ ! -f "$saved" ]; then cp go.mod "$saved.tmp" && mv "$saved.tmp" "$saved"; fi &&
+  expected=$(mktemp) || exit 1
+  ok=1
+  if cp "$saved" "$expected" &&
+     go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core "$expected"; then
+    if cmp -s go.mod "$saved" || cmp -s go.mod "$expected"; then
+      cp "$expected" go.mod && ok=0
+    else
+      echo "go.mod has changed since step 1 saved a copy at $saved; run the cleanup below first" >&2
+    fi
   fi
-  if [ -z "$replaces" ]; then
-    touch "$marker" &&
-      { go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core ||
-        { rm -f "$marker"; exit 1; }; }
-  fi) &&
+  rm -f "$expected"; exit $ok) &&
 make build        # tags ghcr.io/wso2/api-platform/gateway-*:$(cat VERSION), as docker-compose.yaml expects
 ```
 
@@ -56,18 +53,23 @@ make -C gateway-runtime build -o test VERSION=$(cat VERSION)
 make build-gateway-builder build-controller
 ```
 
-Once all three images are built, drop the temporary replace. This does nothing unless step 1
-added the replace, so `go.mod` ends up exactly as it was before step 1:
+Once all three images are built, put `go.mod` back as it was before step 1:
 
 ```bash
 (cd gateway-runtime/policy-engine &&
-  marker=$(git rev-parse --git-path quickstart-sdk-core-replace) &&
-  if [ -f "$marker" ]; then
-    if go mod edit -json | tr -d ' \t\n' | grep -q -F \
-        '"Old":{"Path":"github.com/wso2/api-platform/sdk/core"},"New":{"Path":"../../../sdk/core"}'; then
-      go mod edit -dropreplace=github.com/wso2/api-platform/sdk/core
-    fi && rm -f "$marker"
-  fi)
+  saved=$(git rev-parse --git-path quickstart-policy-engine-go.mod) || exit 1
+  [ -f "$saved" ] || exit 0
+  expected=$(mktemp) || exit 1
+  ok=1
+  if cp "$saved" "$expected" &&
+     go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core "$expected"; then
+    if cmp -s go.mod "$saved" || cmp -s go.mod "$expected"; then
+      cp "$saved" go.mod && rm -f "$saved" && ok=0
+    else
+      echo "go.mod has changed since step 1; left as is, with the saved copy at $saved" >&2
+    fi
+  fi
+  rm -f "$expected"; exit $ok)
 ```
 
 ## 2. Start the gateway
