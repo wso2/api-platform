@@ -442,12 +442,12 @@ func writeAPIIdentifierError(w http.ResponseWriter, handle string, log *slog.Log
 	var opErr *subscription.OpError
 	switch {
 	case errors.As(err, &notRestAPI):
-		log.Warn("Configuration is not a REST API",
+		log.Warn("Configuration is not a REST API or MCP proxy",
 			slog.String("id", handle),
 			slog.String("kind", notRestAPI.Kind))
 		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
 			Status:  "error",
-			Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST API", handle),
+			Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST API or MCP proxy", handle),
 		})
 	case errors.Is(err, subscription.ErrAPINotFound):
 		log.Warn("API configuration not found", slog.String("handle_or_id", handle))

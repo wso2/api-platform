@@ -313,9 +313,12 @@ func (s *SubscriptionService) Delete(id, correlationID, actor string, log *slog.
 	return nil
 }
 
-// ResolveAPIID resolves an API identifier (deployment ID or metadata.name
-// handle) to the internal deployment ID used for subscription persistence. It
-// tries a direct ID lookup first, then falls back to handle resolution.
+// ResolveAPIID resolves the identifier of an artifact that takes subscriptions, a
+// REST API or an MCP proxy, to the internal deployment ID used for subscription
+// persistence. It tries a direct ID lookup first, then falls back to handle
+// resolution. A REST API keeps its handle, as before MCP proxies took
+// subscriptions: an MCP proxy is resolved by handle only when no REST API has it,
+// and by ID always.
 func (s *SubscriptionService) ResolveAPIID(identifier string) (string, error) {
 	cfgByID, err := s.db.GetConfig(identifier)
 	if err != nil {
@@ -323,13 +326,16 @@ func (s *SubscriptionService) ResolveAPIID(identifier string) (string, error) {
 			return "", &OpError{Op: OpResolveByID, Cause: err}
 		}
 	} else if cfgByID != nil {
-		if cfgByID.Kind != string(api.RestAPIKindRestApi) {
+		if !models.TakesSubscriptions(cfgByID.Kind) {
 			return "", &NotRestAPIError{Identifier: identifier, Kind: cfgByID.Kind}
 		}
 		return cfgByID.UUID, nil
 	}
 
 	cfg, err := s.db.GetConfigByKindAndHandle(models.KindRestApi, identifier)
+	if storage.IsNotFoundError(err) {
+		cfg, err = s.db.GetConfigByKindAndHandle(models.KindMcp, identifier)
+	}
 	if err != nil {
 		if storage.IsNotFoundError(err) {
 			return "", fmt.Errorf("%w: %s", ErrAPINotFound, identifier)
@@ -343,7 +349,7 @@ func (s *SubscriptionService) ResolveAPIID(identifier string) (string, error) {
 	return cfg.UUID, nil
 }
 
-// validatePlanForAPI checks that the plan exists, is ACTIVE and is enabled for the API.
+// validatePlanForAPI checks that the plan exists, is ACTIVE and is enabled for the REST API or MCP proxy.
 func (s *SubscriptionService) validatePlanForAPI(planID, apiID string, log *slog.Logger) error {
 	plan, err := s.db.GetSubscriptionPlanByID(planID, "")
 	if err != nil || plan == nil {
@@ -361,21 +367,17 @@ func (s *SubscriptionService) validatePlanForAPI(planID, apiID string, log *slog
 			slog.String("api_id", apiID), slog.Any("error", err))
 		return &OpError{Op: OpValidate, Cause: err}
 	}
-	if cfg.Kind == string(api.RestAPIKindRestApi) {
-		if restAPI, ok := cfg.Configuration.(api.RestAPI); ok {
-			if restAPI.Spec.SubscriptionPlans != nil && len(*restAPI.Spec.SubscriptionPlans) > 0 {
-				enabled := false
-				for _, name := range *restAPI.Spec.SubscriptionPlans {
-					if strings.EqualFold(name, plan.PlanName) {
-						enabled = true
-						break
-					}
-				}
-				if !enabled {
-					return &ValidationError{
-						Message: fmt.Sprintf("Subscription plan %q is not enabled for this API", plan.PlanName),
-					}
-				}
+	if names := models.SubscriptionPlanNames(cfg); len(names) > 0 {
+		enabled := false
+		for _, name := range names {
+			if strings.EqualFold(name, plan.PlanName) {
+				enabled = true
+				break
+			}
+		}
+		if !enabled {
+			return &ValidationError{
+				Message: fmt.Sprintf("Subscription plan %q is not enabled for this API or MCP proxy", plan.PlanName),
 			}
 		}
 	}

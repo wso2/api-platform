@@ -484,13 +484,13 @@ func mcpSubscriptionError(op subAction, subject string, err error) error {
 	var notRestAPI *subscription.NotRestAPIError
 	if errors.As(err, &notRestAPI) {
 		return fmt.Errorf(
-			"%q is a %s, not a RestApi. Only REST APIs bear subscriptions",
+			"%q is a %s; only REST APIs (RestApi) and MCP proxies (Mcp) bear subscriptions",
 			notRestAPI.Identifier, notRestAPI.Kind)
 	}
 	if errors.Is(err, subscription.ErrAPINotFound) {
 		return fmt.Errorf(
-			"no RestApi with identifier %q on this Gateway; "+
-				"call "+toolListResources+" with kind=RestApi to see what is deployed", subject)
+			"no RestApi or Mcp with identifier %q on this Gateway; "+
+				"call "+toolListResources+" with kind=RestApi or kind=Mcp to see what is deployed", subject)
 	}
 	if errors.Is(err, subscription.ErrSubscriptionNotFound) || errors.Is(err, subscription.ErrPlanNotFound) {
 		return fmt.Errorf(

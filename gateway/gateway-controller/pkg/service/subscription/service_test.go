@@ -49,7 +49,7 @@ type fakeStore struct {
 	plans    map[string]*models.SubscriptionPlan
 	subs     map[string]*models.Subscription
 	configs  map[string]*models.StoredConfig
-	byHandle map[string]*models.StoredConfig
+	byHandle map[string]*models.StoredConfig // keyed by "<kind>/<handle>": the database looks handles up per kind
 	calls    *[]string
 
 	saveErr   error
@@ -89,12 +89,12 @@ func (s *fakeStore) GetConfig(id string) (*models.StoredConfig, error) {
 	return cfg, nil
 }
 
-func (s *fakeStore) GetConfigByKindAndHandle(_ string, handle string) (*models.StoredConfig, error) {
+func (s *fakeStore) GetConfigByKindAndHandle(kind string, handle string) (*models.StoredConfig, error) {
 	*s.calls = append(*s.calls, "get_config_by_handle")
 	if s.handleErr != nil {
 		return nil, s.handleErr
 	}
-	cfg, ok := s.byHandle[handle]
+	cfg, ok := s.byHandle[kind+"/"+handle]
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", storage.ErrNotFound, handle)
 	}
@@ -268,7 +268,22 @@ func seedRestAPI(store *fakeStore, uuid, handle string, plans *[]string) {
 		},
 	}
 	store.configs[uuid] = cfg
-	store.byHandle[handle] = cfg
+	store.byHandle[models.KindRestApi+"/"+handle] = cfg
+}
+
+// seedMCPProxy stores an MCP proxy. As in the database, its plans are in its
+// source configuration.
+func seedMCPProxy(store *fakeStore, uuid, handle string, plans *[]string) {
+	cfg := &models.StoredConfig{
+		UUID:   uuid,
+		Handle: handle,
+		Kind:   models.KindMcp,
+		SourceConfiguration: api.MCPProxyConfiguration{
+			Spec: api.MCPProxyConfigData{SubscriptionPlans: plans},
+		},
+	}
+	store.configs[uuid] = cfg
+	store.byHandle[models.KindMcp+"/"+handle] = cfg
 }
 
 // seedPlan stores a subscription plan with the given status.
@@ -506,7 +521,26 @@ func TestCreate_PlanValidation(t *testing.T) {
 
 		var validationErr *ValidationError
 		require.ErrorAs(t, err, &validationErr)
-		assert.Equal(t, `Subscription plan "Gold" is not enabled for this API`, validationErr.Message)
+		assert.Equal(t, `Subscription plan "Gold" is not enabled for this API or MCP proxy`, validationErr.Message)
+	})
+
+	t.Run("plan is not offered by this MCP proxy", func(t *testing.T) {
+		svc, store, _, _ := newTestService(t)
+		offered := []string{"Silver"}
+		seedMCPProxy(store, "mcp-uuid", "docs", &offered)
+		store.plans["plan-1"] = activePlan
+
+		planID := "plan-1"
+		_, err := svc.Create(CreateParams{
+			Request: api.SubscriptionCreateRequest{
+				ApiId: "mcp-uuid", SubscriptionToken: "tok", SubscriptionPlanId: &planID,
+			},
+			Logger: testLogger(),
+		})
+
+		var validationErr *ValidationError
+		require.ErrorAs(t, err, &validationErr)
+		assert.Equal(t, `Subscription plan "Gold" is not enabled for this API or MCP proxy`, validationErr.Message)
 	})
 
 	t.Run("plan match is case-insensitive", func(t *testing.T) {
@@ -826,7 +860,37 @@ func TestResolveAPIID(t *testing.T) {
 		assert.Equal(t, []string{"get_config", "get_config_by_handle"}, *calls)
 	})
 
-	t.Run("rejects a non-RestApi artifact", func(t *testing.T) {
+	t.Run("resolves an MCP proxy by deployment ID", func(t *testing.T) {
+		svc, store, _, _ := newTestService(t)
+		seedMCPProxy(store, "mcp-uuid", "docs", nil)
+
+		id, err := svc.ResolveAPIID("mcp-uuid")
+		require.NoError(t, err)
+		assert.Equal(t, "mcp-uuid", id)
+	})
+
+	t.Run("falls back to an MCP proxy's handle when no REST API has it", func(t *testing.T) {
+		svc, store, _, calls := newTestService(t)
+		seedMCPProxy(store, "mcp-uuid", "docs", nil)
+
+		id, err := svc.ResolveAPIID("docs")
+		require.NoError(t, err)
+		assert.Equal(t, "mcp-uuid", id)
+		// The REST API handle is tried first; the MCP proxy only after it is not found.
+		assert.Equal(t, []string{"get_config", "get_config_by_handle", "get_config_by_handle"}, *calls)
+	})
+
+	t.Run("a handle shared by a REST API and an MCP proxy means the REST API", func(t *testing.T) {
+		svc, store, _, _ := newTestService(t)
+		seedRestAPI(store, "api-uuid", "docs", nil)
+		seedMCPProxy(store, "mcp-uuid", "docs", nil)
+
+		id, err := svc.ResolveAPIID("docs")
+		require.NoError(t, err)
+		assert.Equal(t, "api-uuid", id)
+	})
+
+	t.Run("rejects an artifact that does not take subscriptions", func(t *testing.T) {
 		svc, store, _, _ := newTestService(t)
 		store.configs["secret-uuid"] = &models.StoredConfig{
 			UUID: "secret-uuid",

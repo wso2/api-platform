@@ -489,7 +489,7 @@ func TestManageSubscriptionLifecycle(t *testing.T) {
 
 func TestManageSubscriptionFailures(t *testing.T) {
 	db := NewMockStorage()
-	require.NoError(t, db.SaveConfig(&models.StoredConfig{UUID: "mcp-uuid-1", Kind: models.KindMcp, Handle: "tools"}))
+	require.NoError(t, db.SaveConfig(&models.StoredConfig{UUID: "llm-uuid-1", Kind: models.KindLlmProvider, Handle: "openai"}))
 	h := subscriptionToolsHandler(db)
 	call := func(in manageSubscriptionsInput) error {
 		in.Type = "Subscription"
@@ -499,15 +499,15 @@ func TestManageSubscriptionFailures(t *testing.T) {
 
 	err := call(manageSubscriptionsInput{Action: "apply", Spec: &subscriptionSpec{ApiId: ptr("nope"), SubscriptionToken: ptr("t")}})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `no RestApi with identifier "nope" on this Gateway`)
+	assert.Contains(t, err.Error(), `no RestApi or Mcp with identifier "nope" on this Gateway`)
 
-	err = call(manageSubscriptionsInput{Action: "apply", Spec: &subscriptionSpec{ApiId: ptr("mcp-uuid-1"), SubscriptionToken: ptr("t")}})
+	err = call(manageSubscriptionsInput{Action: "apply", Spec: &subscriptionSpec{ApiId: ptr("llm-uuid-1"), SubscriptionToken: ptr("t")}})
 	require.Error(t, err)
-	assert.Equal(t, `"mcp-uuid-1" is a Mcp, not a RestApi. Only REST APIs bear subscriptions`, err.Error())
+	assert.Equal(t, `"llm-uuid-1" is a LlmProvider; only REST APIs (RestApi) and MCP proxies (Mcp) bear subscriptions`, err.Error())
 
 	err = call(manageSubscriptionsInput{Action: "list", Spec: &subscriptionSpec{ApiId: ptr("nope")}})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), `no RestApi with identifier "nope"`)
+	assert.Contains(t, err.Error(), `no RestApi or Mcp with identifier "nope"`)
 
 	// As PUT /subscriptions/{id}, the stored subscription is read first, so an
 	// unknown id is reported whatever the spec contains.
@@ -734,10 +734,10 @@ func TestMcpSubscriptionError(t *testing.T) {
 	}{
 		{"validation detail is echoed", subOp, &subscription.ValidationError{Message: "Subscription plan is not active"},
 			"Subscription plan is not active"},
-		{"not a REST API", subOp, &subscription.NotRestAPIError{Identifier: "tools", Kind: "Mcp"},
-			`"tools" is a Mcp, not a RestApi. Only REST APIs bear subscriptions`},
+		{"does not take subscriptions", subOp, &subscription.NotRestAPIError{Identifier: "openai", Kind: "LlmProvider"},
+			`"openai" is a LlmProvider; only REST APIs (RestApi) and MCP proxies (Mcp) bear subscriptions`},
 		{"API not found", subOp, fmt.Errorf("%w: petstore", subscription.ErrAPINotFound),
-			`no RestApi with identifier "petstore" on this Gateway; call wso2_apip_gw_list_resources with kind=RestApi to see what is deployed`},
+			`no RestApi or Mcp with identifier "petstore" on this Gateway; call wso2_apip_gw_list_resources with kind=RestApi or kind=Mcp to see what is deployed`},
 		{"subscription not found", subOp, subscription.ErrSubscriptionNotFound,
 			`no Subscription with id "petstore"; call this tool with action=list to see what exists`},
 		{"plan not found", planOp, subscription.ErrPlanNotFound,

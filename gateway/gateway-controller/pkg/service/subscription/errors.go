@@ -60,14 +60,14 @@ func (e *ValidationError) Error() string {
 }
 
 // NotRestAPIError is returned when an identifier resolves to a stored artifact
-// that is not a RestApi. Only REST APIs bear subscriptions.
+// that does not take subscriptions. Only REST APIs and MCP proxies do.
 type NotRestAPIError struct {
 	Identifier string
 	Kind       string
 }
 
 func (e *NotRestAPIError) Error() string {
-	return fmt.Sprintf("configuration with identifier '%s' is not a REST API", e.Identifier)
+	return fmt.Sprintf("configuration with identifier '%s' is not a REST API or MCP proxy", e.Identifier)
 }
 
 // OpError wraps an unexpected storage failure and names the stage that failed.

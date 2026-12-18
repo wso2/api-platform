@@ -145,11 +145,11 @@ type manageSubscriptionsInput struct {
 // depends on "type" — stated per field so the model does not have to infer it.
 type subscriptionSpec struct {
 	// Subscription fields.
-	ApiId                 *string `json:"apiId,omitempty" jsonschema:"Subscription only: the API this subscription is against, as a deployment id or a handle (metadata.name). Required when creating, and cannot be changed later. On the list action, narrows the result to one API"`
+	ApiId                 *string `json:"apiId,omitempty" jsonschema:"Subscription only: the REST API or MCP proxy this subscription is against, as a deployment id or a handle (metadata.name). Required when creating, and cannot be changed later. On the list action, narrows the result to one API"`
 	ExternalRefId         *string `json:"externalRefId,omitempty" jsonschema:"Subscription only, create only: an id of the caller's own to use as the subscription's id instead of a generated UUID, e.g. the id the subscription has in another system. 1-64 letters, digits, '.', '_' or '-', starting with a letter or digit. Leave it out unless the user gave one"`
 	ApplicationId         *string `json:"applicationId,omitempty" jsonschema:"Subscription only: application identifier. Set when creating, and cannot be changed later. On the list action, narrows the result to one application"`
 	SubscriptionToken     *string `json:"subscriptionToken,omitempty" jsonschema:"Subscription only: the opaque token the client will present. Required when creating; on update, a new token that replaces the current one. This is a credential: ask the user for it, never invent one, and never repeat it back"`
-	SubscriptionPlanId    *string `json:"subscriptionPlanId,omitempty" jsonschema:"Subscription only: the plan's UUID. Unlike apiId, a plan name is NOT accepted. If you have the name rather than the UUID, call this tool with type=SubscriptionPlan and action=list, find the entry whose planName matches, and pass its id field. A RestApi manifest's spec.subscriptionPlans lists plans by name, so any value taken from there needs that lookup first. The plan must be ACTIVE, and if the API declares spec.subscriptionPlans its name must appear there. On update, moves the subscription to this plan; null or an empty string removes its plan"`
+	SubscriptionPlanId    *string `json:"subscriptionPlanId,omitempty" jsonschema:"Subscription only: the plan's UUID. Unlike apiId, a plan name is NOT accepted. If you have the name rather than the UUID, call this tool with type=SubscriptionPlan and action=list, find the entry whose planName matches, and pass its id field. A RestApi or Mcp manifest's spec.subscriptionPlans lists plans by name, so any value taken from there needs that lookup first. The plan must be ACTIVE, and if the API declares spec.subscriptionPlans its name must appear there. On update, moves the subscription to this plan; null or an empty string removes its plan"`
 	BillingCustomerId     *string `json:"billingCustomerId,omitempty" jsonschema:"Subscription only: billing customer identifier, for analytics. Set when creating, and cannot be changed later"`
 	BillingSubscriptionId *string `json:"billingSubscriptionId,omitempty" jsonschema:"Subscription only: billing subscription identifier, for analytics. Set when creating, and cannot be changed later"`
 
@@ -477,7 +477,7 @@ for is refused at the HTTP layer with a step-up challenge, not by this tool.`,
 
 Pick the resource with "type" and the operation with "action":
 
-  type: Subscription       an application's access to one REST API
+  type: Subscription       an application's access to one REST API or MCP proxy
   type: SubscriptionPlan   the rate-limit and billing template a subscription uses
 
   - list    Every resource of that type. For Subscription, apiId, applicationId
@@ -486,8 +486,10 @@ Pick the resource with "type" and the operation with "action":
   - apply   Omit "id" to create, pass it to update. Fields go in "spec".
   - delete  Remove one resource by "id". Requires confirm=true.
 
-Only REST APIs bear subscriptions. spec.apiId accepts either a deployment id or
-the API's handle (metadata.name), so the handle you already know is enough.
+REST APIs and MCP proxies bear subscriptions. spec.apiId accepts either a
+deployment id or the handle (metadata.name), so the handle you already know is
+enough. If a REST API and an MCP proxy share a handle, the handle means the REST
+API; use the MCP proxy's deployment id to subscribe to it.
 
 Creating a Subscription requires spec.apiId and spec.subscriptionToken. The
 token is the credential the client will present; only its hash is stored. Ask
