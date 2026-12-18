@@ -40,6 +40,8 @@ func TestParseTracingHeaders(t *testing.T) {
 		"bad name":             {"bad name=v,Authorization=Bearer x", bearer},
 		"bad escape":           {"x-bad=%zz,Authorization=Bearer x", bearer},
 		"newline in name":      {"x-\nbad=v,Authorization=Bearer x", bearer},
+		"empty name":           {"=v,Authorization=Bearer x", bearer},
+		"non-ASCII name":       {"x-tenänt=v,Authorization=Bearer x", bearer},
 		"value with equals":    {"Authorization=Bearer a=b", []TracingHeader{{"authorization", "Bearer a=b"}}},
 		"later duplicate wins": {"Authorization=Bearer old,authorization=Bearer x", bearer},
 	}

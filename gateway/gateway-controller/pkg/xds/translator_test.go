@@ -4889,6 +4889,19 @@ func TestTranslator_CreateTracingConfig_Headers(t *testing.T) {
 	}
 }
 
+// A collector host that cannot be marshalled fails the cluster instead of leaving it plaintext.
+func TestTranslator_CreateOTELCollectorCluster_TLSMarshalError(t *testing.T) {
+	cfg := testConfig()
+	cfg.TracingConfig.Enabled = true
+	cfg.TracingConfig.Endpoint = "obs\xff.example.com:4319"
+	translator, err := NewTranslator(createTestLogger(), testRouterConfig(), nil, cfg)
+	require.NoError(t, err)
+
+	c, err := translator.createOTELCollectorCluster()
+	require.Error(t, err)
+	assert.Nil(t, c)
+}
+
 // The collector cluster's own transport socket references the CA bundle, so a snapshot
 // with only that cluster still carries the secret.
 func TestSnapshotReferencesSDSSecret_OTELCollectorCluster(t *testing.T) {
