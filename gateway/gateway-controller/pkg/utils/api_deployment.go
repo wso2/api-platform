@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -58,6 +58,16 @@ type APIDeploymentParams struct {
 var auditResourceTypes = map[models.ArtifactKind]string{
 	models.KindRestApi:    "rest_api",
 	models.KindGraphQLApi: "graphql_api",
+}
+
+// RestAPIDesiredState returns the state a RestApi asks for in spec.deploymentState:
+// undeployed when it says so, otherwise deployed, the field's default. Create and
+// update both store this state.
+func RestAPIDesiredState(cfg api.RestAPI) models.DesiredState {
+	if cfg.Spec.DeploymentState != nil && *cfg.Spec.DeploymentState == api.APIConfigDataDeploymentStateUndeployed {
+		return models.StateUndeployed
+	}
+	return models.StateDeployed
 }
 
 // APIDeploymentResult contains the result of API deployment
@@ -229,6 +239,7 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		kind                 string
 		handle               string
 		annotationArtifactID string
+		desiredState         = models.StateDeployed
 	)
 
 	// If Kind is not provided, infer it from the payload
@@ -260,6 +271,7 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		kind = string(restConfig.Kind)
 		parsedConfig = restConfig
 		annotationArtifactID = AnnotationValue(restConfig.Metadata.Annotations, commonconstants.AnnotationArtifactID)
+		desiredState = RestAPIDesiredState(restConfig)
 	default:
 		if fn, ok := kindDeployParsers[resolvedKind]; ok {
 			var err error
@@ -316,7 +328,7 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		Handle:              handle,
 		Configuration:       parsedConfig,
 		SourceConfiguration: parsedConfig,
-		DesiredState:        models.StateDeployed,
+		DesiredState:        desiredState,
 		DeploymentID:        params.DeploymentID,
 		Origin:              params.Origin,
 		CPSyncStatus:        cpSyncStatusForOrigin(params.Origin),
