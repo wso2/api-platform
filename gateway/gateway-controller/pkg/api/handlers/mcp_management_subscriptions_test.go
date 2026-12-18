@@ -398,6 +398,46 @@ func TestManageSubscriptionPlanUpdateKeepsWhatItDoesNotSet(t *testing.T) {
 	assert.Equal(t, "gold", *updated.PlanName)
 }
 
+// The plan rules live in the service, so an MCP update to a plan with conditions
+// merges into them exactly as PUT /subscription-plans/{id} does: the throttle
+// limit replaces only the request-count condition, and stopOnQuotaReach alone
+// sets only its onExceed.
+func TestManageSubscriptionPlanUpdateKeepsTheConditions(t *testing.T) {
+	db := NewMockStorage()
+	require.NoError(t, db.SaveSubscriptionPlan(&models.SubscriptionPlan{
+		ID: "p1", PlanName: "Agents", Status: models.SubscriptionPlanStatusActive, StopOnQuotaReach: true,
+		Conditions: []models.SubscriptionPlanCondition{
+			{ID: "promo", Type: models.ConditionTypeCustom, Params: json.RawMessage(`{}`)},
+		},
+	}))
+	h := subscriptionToolsHandler(db)
+	apply := func(spec *subscriptionSpec) {
+		t.Helper()
+		_, _, err := h.manageSubscriptions(toolsSkippedCtx, nil, manageSubscriptionsInput{
+			Type: "SubscriptionPlan", Action: "apply", ID: "p1", Spec: spec,
+		})
+		require.NoError(t, err)
+	}
+
+	apply(&subscriptionSpec{ThrottleLimitCount: ptr(5), ThrottleLimitUnit: ptr("Min")})
+	stored, err := db.GetSubscriptionPlanByID("p1", "")
+	require.NoError(t, err)
+	ids := []string{}
+	for _, c := range stored.Conditions {
+		ids = append(ids, c.ID)
+	}
+	assert.ElementsMatch(t, []string{"requests", "promo"}, ids, "the custom condition is kept")
+
+	apply(&subscriptionSpec{StopOnQuotaReach: ptr(false)})
+	stored, err = db.GetSubscriptionPlanByID("p1", "")
+	require.NoError(t, err)
+	for _, c := range stored.Conditions {
+		if c.ID == "requests" {
+			assert.Contains(t, string(c.Params), `"onExceed":"allow"`)
+		}
+	}
+}
+
 // A whitespace-only id carries no id, so apply creates: the same decision the
 // authorization gate made when it authorized POST on the collection.
 func TestManageSubscriptionPlanBlankIDCreates(t *testing.T) {

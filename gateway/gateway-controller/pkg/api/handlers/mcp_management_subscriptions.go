@@ -311,7 +311,7 @@ func (h *McpHandler) manageSubscriptionPlan(op subAction, in manageSubscriptions
 		return nil, nil, errSubscriptionRequestTooLarge(op)
 	}
 	result, err := svc.CreatePlan(subscription.CreatePlanParams{
-		Request: req, CorrelationID: correlationID, Actor: actor, Logger: log,
+		Request: req, Fields: spec.sentFields(), CorrelationID: correlationID, Actor: actor, Logger: log,
 	})
 	if err != nil {
 		log.Error("MCP subscription plan creation failed", slog.Any("error", err))

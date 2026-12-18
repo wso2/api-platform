@@ -22,6 +22,7 @@
 package subscription
 
 import (
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -436,6 +437,12 @@ func (s *SubscriptionService) CreatePlan(params CreatePlanParams) (*PlanResult, 
 		log = slog.Default()
 	}
 	req := params.Request
+	fields := params.Fields
+
+	// As on update, an explicit null isn't read as "no conditions".
+	if _, sent := fields["conditions"]; sent && req.Conditions == nil {
+		return nil, &ValidationError{Message: "conditions must be an array; send [] for a plan with no conditions"}
+	}
 
 	planName := strings.TrimSpace(req.PlanName)
 	if planName == "" {
@@ -449,6 +456,22 @@ func (s *SubscriptionService) CreatePlan(params CreatePlanParams) (*PlanResult, 
 	}
 	if err := validateThrottleLimits(req.ThrottleLimitCount, unitStr); err != nil {
 		return nil, &ValidationError{Message: err.Error()}
+	}
+	var conditions []models.SubscriptionPlanCondition
+	if req.Conditions != nil {
+		// As on update, by which fields were sent: an empty or null throttle field still counts.
+		_, countSent := fields["throttleLimitCount"]
+		_, unitSent := fields["throttleLimitUnit"]
+		if countSent || unitSent {
+			return nil, &ValidationError{Message: "send conditions or throttleLimitCount and throttleLimitUnit, not both"}
+		}
+		if _, stopSent := fields["stopOnQuotaReach"]; stopSent {
+			return nil, &ValidationError{Message: stopOnQuotaReachWithConditions}
+		}
+		var err error
+		if conditions, err = requestConditions(*req.Conditions); err != nil {
+			return nil, &ValidationError{Message: err.Error()}
+		}
 	}
 
 	status := models.SubscriptionPlanStatusActive
@@ -480,6 +503,10 @@ func (s *SubscriptionService) CreatePlan(params CreatePlanParams) (*PlanResult, 
 	if req.ExpiryTime != nil {
 		plan.ExpiryTime = req.ExpiryTime
 	}
+	if conditions != nil {
+		plan.Conditions = conditions
+		plan.SetThrottleLimitFromConditions()
+	}
 
 	if err := s.resources.SaveSubscriptionPlan(plan, params.CorrelationID, params.Actor, log); err != nil {
 		return nil, &OpError{Op: OpCreate, Cause: err}
@@ -505,7 +532,9 @@ type UpdatePlanParams struct {
 
 // UpdatePlan applies a partial update to an existing subscription plan.
 // Omitted fields are left unchanged; an explicit null removes billingPlan,
-// expiryTime or, sent for both throttle fields, the throttle limit.
+// expiryTime or, sent for both throttle fields, the throttle limit. Conditions
+// replace all of a plan's conditions; the throttle limit alone changes only its
+// request-count condition, and stopOnQuotaReach alone only that condition's onExceed.
 func (s *SubscriptionService) UpdatePlan(params UpdatePlanParams) (*PlanResult, error) {
 	log := params.Logger
 	if log == nil {
@@ -543,6 +572,24 @@ func (s *SubscriptionService) UpdatePlan(params UpdatePlanParams) (*PlanResult, 
 	// plan unlimited.
 	_, countSent := fields["throttleLimitCount"]
 	_, unitSent := fields["throttleLimitUnit"]
+	_, conditionsSent := fields["conditions"]
+	if conditionsSent && (countSent || unitSent) {
+		return nil, &ValidationError{Message: "send conditions or throttleLimitCount and throttleLimitUnit, not both"}
+	}
+	if _, stopSent := fields["stopOnQuotaReach"]; conditionsSent && stopSent {
+		return nil, &ValidationError{Message: stopOnQuotaReachWithConditions}
+	}
+	if conditionsSent {
+		if req.Conditions == nil {
+			return nil, &ValidationError{Message: "conditions must be an array; send [] for a plan with no conditions"}
+		}
+		conditions, err := requestConditions(*req.Conditions)
+		if err != nil {
+			return nil, &ValidationError{Message: err.Error()}
+		}
+		updated.Conditions = conditions
+		updated.SetThrottleLimitFromConditions()
+	}
 	if countSent || unitSent {
 		countCleared := countSent && req.ThrottleLimitCount == nil
 		unitCleared := unitSent && (req.ThrottleLimitUnit == nil || *req.ThrottleLimitUnit == "")
@@ -565,6 +612,28 @@ func (s *SubscriptionService) UpdatePlan(params UpdatePlanParams) (*PlanResult, 
 			updated.ThrottleLimitCount = &count
 			updated.ThrottleLimitUnit = unitStr
 		}
+		// A plan with conditions keeps them: the throttle limit replaces only its request-count condition.
+		if updated.Conditions != nil {
+			unit := ""
+			if updated.ThrottleLimitUnit != nil {
+				unit = *updated.ThrottleLimitUnit
+			}
+			stop := updated.StopOnQuotaReach
+			if req.StopOnQuotaReach != nil {
+				stop = *req.StopOnQuotaReach
+			}
+			// Checked again: adding the request-count condition can take a plan past 20 conditions.
+			merged, err := models.NormalizeConditions(models.WithThrottleLimit(updated.Conditions, updated.ThrottleLimitCount, unit, stop))
+			if err != nil {
+				return nil, &ValidationError{Message: err.Error()}
+			}
+			updated.Conditions = merged
+		}
+	}
+
+	// stopOnQuotaReach alone also sets the request-count condition's onExceed, keeping its windows.
+	if req.StopOnQuotaReach != nil && !conditionsSent && !countSent && !unitSent && updated.Conditions != nil {
+		updated.Conditions = models.WithOnExceed(updated.Conditions, *req.StopOnQuotaReach)
 	}
 
 	// Omitted expiryTime stays unchanged; an explicit null removes it.
@@ -678,3 +747,25 @@ func validateThrottleLimits(count *int, unit *string) error {
 		return fmt.Errorf("throttleLimitUnit must be one of: Day, Hour, Min, Month")
 	}
 }
+
+// requestConditions converts conditions from a request body and validates them.
+func requestConditions(in []api.SubscriptionPlanCondition) ([]models.SubscriptionPlanCondition, error) {
+	conditions := make([]models.SubscriptionPlanCondition, 0, len(in))
+	for _, c := range in {
+		params, err := json.Marshal(c.Params)
+		if err != nil {
+			return nil, fmt.Errorf("invalid condition params: %w", err)
+		}
+		id := ""
+		if c.Id != nil {
+			id = *c.Id
+		}
+		conditions = append(conditions, models.SubscriptionPlanCondition{ID: id, Type: string(c.Type), Params: params})
+	}
+	return models.NormalizeConditions(conditions)
+}
+
+// stopOnQuotaReachWithConditions refuses stopOnQuotaReach next to conditions: with conditions, whether
+// requests over the limit are rejected is the request-count condition's onExceed, which would
+// silently replace it.
+const stopOnQuotaReachWithConditions = "send stopOnQuotaReach with throttleLimitCount, not with conditions; with conditions, set onExceed on the request-count condition"
