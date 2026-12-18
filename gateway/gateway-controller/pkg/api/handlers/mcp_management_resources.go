@@ -29,6 +29,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
 // Tool handlers
@@ -142,6 +143,12 @@ func (h *McpHandler) remove(ctx context.Context, class kindClass, tool string, i
 	recordAPIMetrics(ops, "delete", start, err)
 	if err != nil {
 		log.Error("MCP delete failed", slog.String("id", in.ID), slog.Any("error", err))
+		// Mirrors APIServer.DeleteLLMProviderTemplate's 409: a template from the
+		// control plane is not deletable here, and saying so stops the model
+		// retrying a delete that can never succeed.
+		if errors.Is(err, utils.ErrLLMTemplateReadOnly) {
+			return nil, nil, fmt.Errorf("failed to delete %s %q: %s", ops.Kind, in.ID, utils.ErrLLMTemplateReadOnly.Error())
+		}
 		// Deliberately generic: a delete failure is usually "not found", and
 		// echoing the storage error would confirm what does and does not exist.
 		return nil, nil, fmt.Errorf("failed to delete %s %q", ops.Kind, in.ID)

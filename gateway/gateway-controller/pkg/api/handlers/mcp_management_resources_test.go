@@ -273,6 +273,19 @@ func TestRemoveFailureDoesNotEchoTheStorageError(t *testing.T) {
 	assert.Equal(t, `failed to delete RestApi "orders"`, err.Error())
 }
 
+// A read-only template is the one delete failure that is named: REST returns it
+// as 409, and without it the model would retry a delete that cannot succeed.
+// The stub kind returns the service's sentinel, which is all remove() checks.
+func TestRemoveNamesAReadOnlyTemplate(t *testing.T) {
+	f := newToolsHandler(false)
+	f.secrets.deleteErr = fmt.Errorf("%w: handle=db-pass", utils.ErrLLMTemplateReadOnly)
+
+	_, _, err := f.h.deleteConfig(toolsCtx("admin"), nil, deleteInput{Kind: "Secret", ID: "db-pass", Confirm: true})
+
+	require.Error(t, err)
+	assert.Equal(t, `failed to delete Secret "db-pass": the LLM provider template comes from the control plane and is read-only here`, err.Error())
+}
+
 func TestGetResourceReturnsTheManifest(t *testing.T) {
 	f := newToolsHandler(false)
 

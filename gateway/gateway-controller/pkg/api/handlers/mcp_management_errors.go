@@ -439,6 +439,9 @@ func mcpLLMTemplateUpdateError(handle string, err error) string {
 	if errors.Is(err, utils.ErrLLMTemplateNotFound) {
 		return fmt.Sprintf("Template with id '%s' not found", handle)
 	}
+	if errors.Is(err, utils.ErrLLMTemplateReadOnly) {
+		return utils.ErrLLMTemplateReadOnly.Error()
+	}
 	if errors.Is(err, utils.ErrLLMTemplateValidation) {
 		return err.Error()
 	}
