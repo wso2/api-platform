@@ -419,7 +419,7 @@ func buildAnalyticsStruct(analyticsData map[string]any, execCtx *PolicyExecution
 	// from the engine's own copy (execCtx.requestID), not SharedContext.RequestID,
 	// which is an exported field every policy can reassign.
 	if execCtx != nil {
-		addClientFields(fields, execCtx.requestID, execCtx.clientPath)
+		addClientFields(fields, execCtx.arrivedRequestID, execCtx.clientPath)
 	}
 
 	return &structpb.Struct{Fields: fields}, nil

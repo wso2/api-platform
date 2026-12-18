@@ -101,6 +101,11 @@ type PolicyExecutionContext struct {
 	// Request ID for correlation
 	requestID string
 
+	// arrivedRequestID is the x-request-id the request carried when it reached the
+	// engine, empty when it carried none. Unlike requestID it is never generated, so
+	// the traffic log never reports an ID that Envoy and the client did not see.
+	arrivedRequestID string
+
 	// correlationToken keys this stream's correlation-store entry. It is unique
 	// per ext_proc stream (see newCorrelationToken) rather than the request id,
 	// which a client can supply and repeat. Empty until the store accepts the
@@ -2021,6 +2026,7 @@ func (ec *PolicyExecutionContext) buildRequestContexts(headers *extprocv3.HttpHe
 		}
 	}
 
+	arrivedRequestID := requestID
 	if requestID == "" {
 		requestID = uuid.New().String()
 	}
@@ -2046,6 +2052,7 @@ func (ec *PolicyExecutionContext) buildRequestContexts(headers *extprocv3.HttpHe
 	}
 
 	ec.sharedCtx = sharedCtx
+	ec.arrivedRequestID = arrivedRequestID
 	ec.requestID = requestID
 
 	wrappedHeaders := policy.NewHeaders(headersMap)

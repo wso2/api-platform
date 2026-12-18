@@ -35,9 +35,9 @@ import (
 // analytics struct must carry them, with the query string removed from the path.
 func TestBuildAnalyticsStruct_CarriesClientRequestIDAndPath(t *testing.T) {
 	execCtx := &PolicyExecutionContext{
-		requestID:  "req-1",
-		sharedCtx:  &policy.SharedContext{APIName: "TestAPI"},
-		clientPath: "/orders/v1/items?token=dummy-secret",
+		arrivedRequestID: "req-1",
+		sharedCtx:        &policy.SharedContext{APIName: "TestAPI"},
+		clientPath:       "/orders/v1/items?token=dummy-secret",
 	}
 
 	st, err := buildAnalyticsStruct(map[string]any{}, execCtx)
@@ -51,9 +51,9 @@ func TestBuildAnalyticsStruct_CarriesClientRequestIDAndPath(t *testing.T) {
 // Both keys are reserved: a policy-supplied value must be ignored, never forwarded.
 func TestBuildAnalyticsStruct_DropsPolicySuppliedClientKeys(t *testing.T) {
 	execCtx := &PolicyExecutionContext{
-		requestID:  "req-1",
-		sharedCtx:  &policy.SharedContext{},
-		clientPath: "/orders/v1/items",
+		arrivedRequestID: "req-1",
+		sharedCtx:        &policy.SharedContext{},
+		clientPath:       "/orders/v1/items",
 	}
 
 	st, err := buildAnalyticsStruct(map[string]any{
@@ -86,7 +86,7 @@ func TestBuildAnalyticsStruct_NoClientKeysWithoutCapture(t *testing.T) {
 // A path that is only a query string, or empty, has nothing to log.
 func TestBuildAnalyticsStruct_EmptyClientPathEmitsNoKey(t *testing.T) {
 	for _, p := range []string{"", "?a=1"} {
-		execCtx := &PolicyExecutionContext{requestID: "req-1", sharedCtx: &policy.SharedContext{}, clientPath: p}
+		execCtx := &PolicyExecutionContext{arrivedRequestID: "req-1", sharedCtx: &policy.SharedContext{}, clientPath: p}
 		st, err := buildAnalyticsStruct(map[string]any{}, execCtx)
 		require.NoError(t, err)
 		assert.NotContains(t, st.GetFields(), analytics.ClientPathKey, "clientPath %q", p)
@@ -122,7 +122,7 @@ func TestBuildAnalyticsStruct_OtherPolicyKeysStillForwarded(t *testing.T) {
 // A policy can reassign the exported SharedContext.RequestID; the logged client
 // request ID must still be the one the engine captured before any policy ran.
 func TestBuildAnalyticsStruct_ClientRequestIDIgnoresSharedContextMutation(t *testing.T) {
-	execCtx := &PolicyExecutionContext{requestID: "req-1", sharedCtx: &policy.SharedContext{RequestID: "req-1"}}
+	execCtx := &PolicyExecutionContext{arrivedRequestID: "req-1", sharedCtx: &policy.SharedContext{RequestID: "req-1"}}
 	execCtx.sharedCtx.RequestID = "tampered"
 
 	st, err := buildAnalyticsStruct(nil, execCtx)
@@ -134,7 +134,7 @@ func TestBuildAnalyticsStruct_ClientRequestIDIgnoresSharedContextMutation(t *tes
 // string field must be valid UTF-8, so storing them as sent would make the ext_proc response
 // unmarshalable and fail the request.
 func TestBuildAnalyticsStruct_ClientFieldsWithInvalidUTF8StillMarshal(t *testing.T) {
-	execCtx := &PolicyExecutionContext{requestID: "id-\xff-1", clientPath: "/p\xfe/x?q=\xff"}
+	execCtx := &PolicyExecutionContext{arrivedRequestID: "id-\xff-1", clientPath: "/p\xfe/x?q=\xff"}
 
 	st, err := buildAnalyticsStruct(nil, execCtx)
 	require.NoError(t, err)
@@ -166,4 +166,22 @@ func TestBuildDynamicMetadata_DropsPolicySuppliedClientFields(t *testing.T) {
 	assert.NotContains(t, ns.GetFields(), analytics.ClientRequestIDKey)
 	assert.NotContains(t, ns.GetFields(), analytics.ClientPathKey)
 	assert.Equal(t, "kept", ns.GetFields()["policy-key"].GetStringValue())
+}
+
+// Only an x-request-id the request really carried is reported as the client's request ID.
+// One the engine invents for its own logs was never seen by Envoy or the client, so it must
+// not reach the traffic log.
+func TestBuildRequestContexts_ArrivedRequestIDIsNeverGenerated(t *testing.T) {
+	withHeader := newDownstreamTestExecCtx()
+	withHeader.buildRequestContexts(httpHeaders([2]string{":path", "/p"}, [2]string{"x-request-id", "req-9"}), RouteMetadata{})
+	assert.Equal(t, "req-9", withHeader.arrivedRequestID)
+
+	without := newDownstreamTestExecCtx()
+	without.buildRequestContexts(httpHeaders([2]string{":path", "/p"}), RouteMetadata{})
+	assert.Empty(t, without.arrivedRequestID)
+	assert.NotEmpty(t, without.requestID, "the engine still needs an ID for its own log lines")
+
+	st, err := buildAnalyticsStruct(nil, without)
+	require.NoError(t, err)
+	assert.NotContains(t, st.GetFields(), analytics.ClientRequestIDKey)
 }
