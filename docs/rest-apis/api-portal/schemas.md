@@ -1324,7 +1324,8 @@ xor
 ```json
 {
   "artifactId": "weather-api-v1",
-  "subscriptionPlanId": "Gold"
+  "subscriptionPlanId": "Gold",
+  "name": "Mobile app"
 }
 
 ```
@@ -1335,6 +1336,7 @@ xor
 |---|---|---|---|---|
 |artifactId|string|true|none|API ID.|
 |subscriptionPlanId|string|true|none|API Portal subscription plan ID.|
+|name|string¦null|false|none|Optional name that tells the subscriber's subscriptions apart, such as the application that uses it. At most 255 characters, and need not be unique. Surrounding spaces are removed; a name of only spaces is refused with `400`. Omitted or null, the subscription has no name.|
 
 ## SubscriptionUpdateRequest
 
@@ -1345,16 +1347,20 @@ xor
 
 ```json
 {
-  "status": "ACTIVE"
+  "status": "ACTIVE",
+  "name": "Mobile app (production)"
 }
 
 ```
+
+Give `status`, `name`, or both.
 
 #### Properties
 
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
-|status|string|true|none|none|
+|status|string|false|none|none|
+|name|string¦null|false|none|The subscription's new name. At most 255 characters, and need not be unique. Surrounding spaces are removed; a name of only spaces is refused with `400`. Null removes the name.|
 
 ##### Enumerated Values
 
@@ -1397,8 +1403,11 @@ xor
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
   "subscriptionPlanName": "Gold",
   "subscriptionPlanId": "gold",
+  "artifactName": "Weather API",
+  "artifactType": "RestApi",
   "subscriptionPlanDeprecated": false,
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -1418,8 +1427,11 @@ Subscription payload.
 |subscriptionId|string|false|none|none|
 |artifactId|string|false|none|API ID.|
 |subscriptionToken|string¦null|false|none|Plaintext subscription token, decrypted on every read (not just on create). Null if decryption fails (e.g. the encryption key changed since the token was stored).|
-|subscriptionPlanName|string|false|none|none|
+|name|string¦null|false|none|The subscriber's name for the subscription, or null when it has none.|
+|subscriptionPlanName|string|false|none|Display name of the subscription plan.|
 |subscriptionPlanId|string¦null|false|none|Handle of the subscription's plan.|
+|artifactName|string¦null|false|none|Name of the subscribed API or MCP server.|
+|artifactType|string¦null|false|none|Type of the subscribed artifact, such as `RestApi` or `Mcp`.|
 |subscriptionPlanDeprecated|boolean|false|none|Whether the plan is deprecated; the subscription keeps working on it.|
 |status|string|false|none|none|
 |createdBy|string|false|none|Identity of the user who created the subscription, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses and list items.|

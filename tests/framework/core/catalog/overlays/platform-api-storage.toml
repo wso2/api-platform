@@ -37,6 +37,12 @@ username      = '{{ env "APIP_CP_DEVELOPER_USERNAME" "developer" }}'
 password_hash = '{{ env "APIP_CP_DEVELOPER_PASSWORD_HASH" }}'
 roles         = ["ap_subscriber"]
 
+# A second subscriber, for checks that one developer cannot reach another's subscriptions.
+[[platform_api.auth.file.users]]
+username      = '{{ env "APIP_CP_DEVELOPER2_USERNAME" "developer2" }}'
+password_hash = '{{ env "APIP_CP_DEVELOPER2_PASSWORD_HASH" }}'
+roles         = ["ap_subscriber"]
+
 [[platform_api.auth.file.users]]
 username      = '{{ env "APIP_CP_PUBLISHER_USERNAME" "publisher" }}'
 password_hash = '{{ env "APIP_CP_PUBLISHER_PASSWORD_HASH" }}'

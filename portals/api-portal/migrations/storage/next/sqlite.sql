@@ -35,3 +35,6 @@ CREATE TABLE IF NOT EXISTS subscription_plan_conditions (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_conditions
     ON subscription_plan_conditions(plan_uuid, condition_id, portal_id);
+
+-- subscriptions.display_name: the optional name a subscriber gives a subscription.
+ALTER TABLE subscriptions ADD COLUMN display_name VARCHAR(255);

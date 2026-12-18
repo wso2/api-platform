@@ -175,3 +175,32 @@ func TestAddOwnerSubscriptionTokens_RecordsEachDisclosedToken(t *testing.T) {
 		t.Error("another subscriber's token was added to the list item")
 	}
 }
+
+// A subscription the API Portal webhook created shows "api-portal" as its creator on a read and
+// on a list, rather than the deleted-user label an unknown user gets.
+func TestSubscriptionResponses_ShowTheAPIPortalAsCreator(t *testing.T) {
+	h := newTokenContractHandler()
+	sub := subscriptionWithToken()
+	sub.CreatedBy = model.SubscriptionCreatedByAPIPortal
+	sub.UpdatedBy = model.SubscriptionCreatedByAPIPortal
+
+	resp, err := h.toSubscriptionResponse(sub, "")
+	if err != nil {
+		t.Fatalf("toSubscriptionResponse: %v", err)
+	}
+	if resp["createdBy"] != "api-portal" || resp["updatedBy"] != "api-portal" {
+		t.Fatalf("read: createdBy %v, updatedBy %v, want api-portal for both", resp["createdBy"], resp["updatedBy"])
+	}
+
+	item := h.toSubscriptionResponseWithMaps(sub, "", nil, nil, map[string]string{})
+	if item["createdBy"] != "api-portal" {
+		t.Fatalf("list: createdBy %v, want api-portal", item["createdBy"])
+	}
+
+	// Positive control: a creator the identity lookup did not resolve still shows as deleted.
+	sub.CreatedBy = "unknown-user-uuid"
+	item = h.toSubscriptionResponseWithMaps(sub, "", nil, nil, map[string]string{})
+	if item["createdBy"] != constants.DeletedUser {
+		t.Fatalf("list: createdBy %v for an unresolved user, want %s", item["createdBy"], constants.DeletedUser)
+	}
+}

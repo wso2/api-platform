@@ -341,6 +341,7 @@ dist: clean-dist ## Build standalone API Portal distribution zip
 	@mkdir -p $(DIST_DIR)/configs
 	@mkdir -p $(DIST_DIR)/resources/api-portal/db-scripts
 	@cp -R database/* $(DIST_DIR)/resources/api-portal/db-scripts
+	@cp -R migrations $(DIST_DIR)/resources/api-portal/db-scripts/migrations
 # Both components ship a role-to-scope-mapping.yaml, so each goes under its own
 # resources/<component>/ dir (matching db-scripts) rather than colliding on one
 # resources/role-to-scope-mapping.yaml. The in-container mount paths are unchanged.

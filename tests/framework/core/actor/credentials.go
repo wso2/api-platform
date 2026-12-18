@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -37,6 +37,13 @@ func Consumer() Credentials {
 // Developer returns the suite developer's credentials.
 func Developer() Credentials {
 	return Credentials{Username: "developer", Password: "developer"}
+}
+
+// SecondDeveloper returns a second subscriber, for checks that one developer cannot reach
+// another's resources. The administrator can't stand in for that user: it manages every
+// subscription in the organization.
+func SecondDeveloper() Credentials {
+	return Credentials{Username: "developer2", Password: "developer2"}
 }
 
 // Publisher returns the suite publisher's credentials.

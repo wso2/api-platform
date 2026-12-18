@@ -35,3 +35,7 @@ CREATE TABLE dbo.subscription_plan_conditions (
 );
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_subscription_plan_conditions' AND object_id = OBJECT_ID(N'dbo.subscription_plan_conditions'))
 CREATE UNIQUE INDEX uq_subscription_plan_conditions ON dbo.subscription_plan_conditions(plan_uuid, condition_id, portal_id);
+
+-- subscriptions.display_name: the optional name a subscriber gives a subscription.
+IF COL_LENGTH(N'dbo.subscriptions', N'display_name') IS NULL
+ALTER TABLE dbo.subscriptions ADD display_name NVARCHAR(255) NULL;
