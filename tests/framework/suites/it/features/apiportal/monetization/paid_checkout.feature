@@ -101,12 +101,20 @@ Feature: Buying a flat rate plan in the API Portal
     And the JSON response field "endsAt" should be null
     And the JSON response field "currentPeriod.end" should not equal "null"
 
-    # One subscription per API: a second checkout is refused.
+    # A developer may hold several subscriptions to one API: a second checkout starts a new one.
     When I send an authenticated API Portal "POST" request to "/checkout-sessions" as "developer" with JSON body:
       """
       {"artifactId":"${CTX:apiHandle}","subscriptionPlanId":"${CTX:planHandle}"}
       """
-    Then the response status code should be 409
+    Then the response status code should be 201
+    And the JSON response field "status" should be "OPEN"
+    And the JSON response field "id" should not equal "${CTX:checkoutId}"
+    And I store the JSON response field "id" as "secondCheckoutId"
+    # Unpaid, it subscribes to nothing.
+    When I send an authenticated API Portal "GET" request to "/checkout-sessions/${CTX:secondCheckoutId}" as "developer"
+    Then the response status code should be 200
+    And the JSON response field "status" should be "OPEN"
+    And the JSON response field "subscriptionId" should be null
     # The first invoice is the developer's.
     When I send an authenticated API Portal "GET" request to "/billing/invoices" as "developer"
     Then the response status code should be 200
@@ -212,13 +220,15 @@ Feature: Buying a flat rate plan in the API Portal
     When I send an authenticated API Portal "GET" request to "/subscriptions/${CTX:subscriptionId}/billing" as "developer"
     Then the JSON response should have field "endsAt"
     And the JSON response field "endsAt" should not equal "null"
-    # The plan runs until then, so the API can't be bought again yet.
+    # The plan runs until then, and the API can still be bought again meanwhile.
     When I send an authenticated API Portal "POST" request to "/checkout-sessions" as "developer" with JSON body:
       """
       {"artifactId":"${CTX:apiHandle}","subscriptionPlanId":"${CTX:planHandle}"}
       """
-    Then the response status code should be 409
-    And the JSON response field "message" should contain "You can subscribe again after that."
+    Then the response status code should be 201
+    And the JSON response field "status" should be "OPEN"
+    And the JSON response field "id" should not equal "${CTX:checkoutId}"
+    And I store the JSON response field "id" as "nextCheckoutId"
 
     # The period ends: Stripe ends the subscription and the portal removes it.
     When I send a "POST" request to the "stripe" service at "/test/subscriptions/${CTX:checkoutId}/period-end"
@@ -227,11 +237,13 @@ Feature: Buying a flat rate plan in the API Portal
     Then the response status code should be 404
 
     # Ending a flat rate subscription now cancels it in Stripe at once, with no refund
+    # Starting the checkout again shows the one already open.
     Given I send an authenticated API Portal "POST" request to "/checkout-sessions" as "developer" with JSON body:
       """
       {"artifactId":"${CTX:apiHandle}","subscriptionPlanId":"${CTX:planHandle}"}
       """
     And the response status code should be 201
+    And the JSON response field "id" should be "${CTX:nextCheckoutId}"
     And I store the JSON response field "id" as "checkoutId"
     And the checkout "${CTX:checkoutId}" is paid in Stripe by "developer" and the subscription is stored as "subscriptionId"
     When I send an authenticated API Portal "DELETE" request to "/subscriptions/${CTX:subscriptionId}?immediate=true" as "developer"

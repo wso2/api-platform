@@ -43,6 +43,10 @@ Feature: A paid subscription's billing state decides its access at the gateway
     When I generate a unique resource name from "paid-access-app" and store it as "appHandle"
     And I create an application "${CTX:appHandle}" via the control plane in project "${CTX:projectHandle}"
     And I create a subscription for REST API "${CTX:apiHandle}" application "${CTX:appHandle}" plan "${CTX:planHandle}" via the control plane and store the subscription token as "subscriptionToken"
+    # Billing events name the subscription by its ID, as the API Portal does.
+    And I send a "GET" request to the control plane at "/subscriptions?artifactId=${CTX:apiHandle}&subscriberId=e2e-subscriber"
+    And the response status code should be 200
+    And I store the JSON response field "list[0].id" as "subscriptionId"
     And I generate a unique value from "paid-access-key-api-key-0123456789" and store it as "apiKeyValue"
     And I issue an API key "${CTX:apiKeyValue}" for REST API "${CTX:apiHandle}" via the control plane
     And I generate a unique resource name from "cus" and store it as "customerId"
@@ -54,7 +58,7 @@ Feature: A paid subscription's billing state decides its access at the gateway
     When I clear all headers
     And the API Portal sends the "subscription.billing_updated" event to the control plane with data:
       """
-      {"subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"ACTIVE","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
+      {"subscription_id":"${CTX:subscriptionId}","subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"ACTIVE","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
       """
     Then the response status code should be 200
     When I send a "GET" request to the control plane at "/subscriptions?artifactId=${CTX:apiHandle}&subscriberId=e2e-subscriber"
@@ -66,7 +70,7 @@ Feature: A paid subscription's billing state decides its access at the gateway
     # A renewal fails: past due is still served while the payment is retried.
     When the API Portal sends the "subscription.billing_updated" event to the control plane with data:
       """
-      {"subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"PAST_DUE","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
+      {"subscription_id":"${CTX:subscriptionId}","subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"PAST_DUE","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
       """
     Then the response status code should be 200
     When I set header "API-Key" to "${CTX:apiKeyValue}"
@@ -78,7 +82,7 @@ Feature: A paid subscription's billing state decides its access at the gateway
     When I clear all headers
     And the API Portal sends the "subscription.billing_updated" event to the control plane with data:
       """
-      {"subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"UNPAID","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
+      {"subscription_id":"${CTX:subscriptionId}","subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"UNPAID","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
       """
     Then the response status code should be 200
     When I set header "API-Key" to "${CTX:apiKeyValue}"
@@ -89,7 +93,7 @@ Feature: A paid subscription's billing state decides its access at the gateway
     When I clear all headers
     And the API Portal sends the "subscription.billing_updated" event dated "2020-01-01T00:00:00Z" to the control plane with data:
       """
-      {"subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"ACTIVE","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
+      {"subscription_id":"${CTX:subscriptionId}","subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"ACTIVE","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
       """
     Then the response status code should be 200
     When I send a "GET" request to the control plane at "/subscriptions?artifactId=${CTX:apiHandle}&subscriberId=e2e-subscriber"
@@ -98,7 +102,7 @@ Feature: A paid subscription's billing state decides its access at the gateway
     # The customer pays: served again.
     When the API Portal sends the "subscription.billing_updated" event to the control plane with data:
       """
-      {"subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"ACTIVE","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
+      {"subscription_id":"${CTX:subscriptionId}","subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"ACTIVE","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
       """
     Then the response status code should be 200
     When I set header "API-Key" to "${CTX:apiKeyValue}"
@@ -109,7 +113,7 @@ Feature: A paid subscription's billing state decides its access at the gateway
     When I clear all headers
     And the API Portal sends the "subscription.billing_updated" event to the control plane with data:
       """
-      {"subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"CANCELLED","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
+      {"subscription_id":"${CTX:subscriptionId}","subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"CANCELLED","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
       """
     Then the response status code should be 200
     When I set header "API-Key" to "${CTX:apiKeyValue}"
@@ -120,7 +124,7 @@ Feature: A paid subscription's billing state decides its access at the gateway
     Given I generate a unique resource name from "no-such-api" and store it as "apiHandle"
     When the API Portal sends the "subscription.billing_updated" event to the control plane with data:
       """
-      {"subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"ACTIVE","customer_id":"cus-x","subscription_id":"sub-x"}}
+      {"subscription_id":"missing-subscription","subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"ACTIVE","customer_id":"cus-x","subscription_id":"sub-x"}}
       """
     # The webhook receiver answers every delivery failure alike (see receiver.go's
     # rejectUniformly), so an unknown API looks the same as any other rejected delivery.
@@ -146,9 +150,13 @@ Feature: A paid subscription's billing state decides its access at the gateway
     And I generate a unique resource name from "paid-pull-app" and store it as "appHandle"
     And I create an application "${CTX:appHandle}" via the control plane in project "${CTX:projectHandle}"
     And I create a subscription for REST API "${CTX:apiHandle}" application "${CTX:appHandle}" plan "${CTX:planHandle}" via the control plane and store the subscription token as "subscriptionToken"
+    # Billing events name the subscription by its ID, as the API Portal does.
+    And I send a "GET" request to the control plane at "/subscriptions?artifactId=${CTX:apiHandle}&subscriberId=e2e-subscriber"
+    And the response status code should be 200
+    And I store the JSON response field "list[0].id" as "subscriptionId"
     And the API Portal sends the "subscription.billing_updated" event to the control plane with data:
       """
-      {"subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"ACTIVE","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
+      {"subscription_id":"${CTX:subscriptionId}","subscriber_id":"e2e-subscriber","api":{"ref_id":"${CTX:apiHandle}","type":"RestApi"},"billing":{"status":"ACTIVE","customer_id":"${CTX:customerId}","subscription_id":"sub-${CTX:customerId}"}}
       """
     Then the response status code should be 200
     When I deploy the "RestApi" "${CTX:apiHandle}" to the gateway via the control plane

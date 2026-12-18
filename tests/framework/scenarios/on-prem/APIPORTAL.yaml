@@ -884,3 +884,13 @@ scenarios:
       refs:
         - feature: suites/it/features/apiportal/ai/agents.feature
           scenario: "Agents and APIs never resolve through each other's endpoints, and a user without agent write scopes cannot change agents"
+  - id: APIP-082
+    title: "Several named subscriptions per API and plan: each has its own token, and its name can be changed or cleared"
+    priority: P1
+    ui:
+      status: planned
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/apiportal/subscriptions/subscriptions.feature
+          scenario: "A developer holds several named subscriptions to one API and plan, and renames them"
