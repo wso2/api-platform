@@ -14819,3 +14819,59 @@ func TestPortalAnswerHeaderChecksEveryValue(t *testing.T) {
 	require.NoError(t, steps.assertPortalAnswerHeader(ctx, "Link", "/UNDEFINED/b"))
 	require.NoError(t, steps.assertPortalAnswerHeaderOmits(ctx, "Link", "/c"))
 }
+
+// TestDeleteOrDeprecatePlan checks the plan cleanup: an unused plan is deleted, a plan in use is
+// deprecated instead, and any other refusal is an error.
+func TestDeleteOrDeprecatePlan(t *testing.T) {
+	cases := []struct {
+		name       string
+		deleteCode int
+		deleteBody string
+		want       []string
+		wantErr    bool
+	}{
+		{name: "unused plan is deleted", deleteCode: http.StatusNoContent, want: []string{"DELETE /subscription-plans/p1"}},
+		{name: "absent plan counts as deleted", deleteCode: http.StatusNotFound, want: []string{"DELETE /subscription-plans/p1"}},
+		{name: "plan in use is deprecated", deleteCode: http.StatusConflict, deleteBody: `{"code":"SUBSCRIPTION_PLAN_IN_USE"}`,
+			want: []string{"DELETE /subscription-plans/p1", `POST /subscription-plans/deprecate {"id":"p1"}`}},
+		{name: "another conflict is an error", deleteCode: http.StatusConflict, deleteBody: `{"code":"SOMETHING_ELSE"}`,
+			want: []string{"DELETE /subscription-plans/p1"}, wantErr: true},
+		{name: "a server error is an error", deleteCode: http.StatusInternalServerError, deleteBody: `{"code":"internal_error"}`,
+			want: []string{"DELETE /subscription-plans/p1"}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				entry := r.Method + " " + r.URL.Path
+				if len(body) > 0 {
+					entry += " " + string(body)
+				}
+				got = append(got, entry)
+				if r.Method == http.MethodDelete {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.deleteCode)
+					_, _ = io.WriteString(w, tc.deleteBody)
+					return
+				}
+				var req map[string]string
+				if json.Unmarshal(body, &req) != nil || req["id"] != "p1" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+
+			client := httpx.NewClient(httpx.Options{Timeout: 5 * time.Second})
+			err := deleteOrDeprecatePlan(context.Background(), client, server.URL, "token", "p1")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error = %v, want error %v", err, tc.wantErr)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("requests = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
