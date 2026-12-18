@@ -387,7 +387,7 @@ Updates the subscription's status, its name, or both. `status` accepts only `ACT
 
 ```json
 {
-  "status": "INACTIVE"
+  "name": "Mobile app"
 }
 ```
 

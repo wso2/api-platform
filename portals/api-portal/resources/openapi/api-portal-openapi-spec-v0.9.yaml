@@ -4813,14 +4813,14 @@ components:
           schema:
             $ref: "#/components/schemas/SubscriptionUpdateRequest"
           examples:
+            rename:
+              summary: Rename the subscription
+              value:
+                name: Mobile app
             suspend:
               summary: Suspend the subscription
               value:
                 status: INACTIVE
-            rename:
-              summary: Rename the subscription
-              value:
-                name: Mobile app (production)
     SubscriptionChangePlanBody:
       required: true
       description: Subscription plan change payload. `planId` is the API Portal subscription plan ID.

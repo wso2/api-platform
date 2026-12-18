@@ -392,6 +392,37 @@ func TestARawSubscriptionCreateIsRegisteredForCleanupAsItsSender(t *testing.T) {
 		&httpx.Response{StatusCode: http.StatusCreated, Body: []byte(`{}`)}), "a create without an id cannot be cleaned up")
 }
 
+func TestACreatedSubscriptionIsRegisteredForCleanupBeforeItsTokenIsChecked(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	reg := cleanup.NewRegistry(slog.Default())
+	require.NoError(t, cleanup.Install(ctx, reg))
+	s := &Steps{}
+
+	// No id: nothing can be cleaned up, and nothing is stored.
+	require.Error(t, s.recordCreatedDeveloperSubscription(ctx,
+		&httpx.Response{StatusCode: http.StatusCreated, Body: []byte(`{"subscriptionToken":"tok"}`)}, "subscriptionId"))
+	require.Empty(t, reg.Pending())
+
+	// An id without a token fails the step, but the subscription is still registered.
+	require.Error(t, s.recordCreatedDeveloperSubscription(ctx,
+		&httpx.Response{StatusCode: http.StatusCreated, Body: []byte(`{"subscriptionId":"sub-1"}`)}, "subscriptionId"))
+	pending := reg.Pending()
+	require.Len(t, pending, 1)
+	require.Equal(t, "sub-1", pending[0].ID)
+	require.Equal(t, "developer", pending[0].Actor)
+
+	// A complete response is registered and stored.
+	require.NoError(t, s.recordCreatedDeveloperSubscription(ctx,
+		&httpx.Response{StatusCode: http.StatusCreated, Body: []byte(`{"subscriptionId":"sub-2","subscriptionToken":"tok-2"}`)}, "subscriptionId"))
+	require.Len(t, reg.Pending(), 2)
+	id, err := stepscommon.Expand(ctx, "${CTX:subscriptionId}")
+	require.NoError(t, err)
+	require.Equal(t, "sub-2", id)
+	token, err := stepscommon.Expand(ctx, "${CTX:subscriptionToken}")
+	require.NoError(t, err)
+	require.Equal(t, "tok-2", token)
+}
+
 func TestPortalProberTrustsOnlyThePortalCertificateAndFollowsRedirects(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/signin", http.StatusFound) })

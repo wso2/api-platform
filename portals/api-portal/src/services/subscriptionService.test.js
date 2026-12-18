@@ -119,7 +119,10 @@ function loadService({ createError, subscriptionNames = true, paidSubscriptions 
         '../utils/util': {
             resolveActor: () => state.actor,
             sendError: (res, status, message, opts) => res.status(status).json({ message, ...opts }),
-            handleError: (res, err) => res.status(500).json({ message: err.message }),
+            // As util.handleError does: a duplicate key is 409, anything else 500.
+            handleError: (res, err) => (err.duplicate
+                ? res.status(409).json({ code: 'CONFLICT' })
+                : res.status(500).json({ message: err.message })),
             toPaginatedList: (list) => ({ list, count: list.length }),
         },
         '../config/logger': { error: () => {}, warn: () => {}, info: () => {} },
@@ -210,7 +213,8 @@ test('a duplicate key on create is an error, not an existing subscription', asyn
     const err = Object.assign(new Error('UNIQUE constraint failed: subscriptions.token'), { duplicate: true });
     const { service, calls } = loadService({ createError: err });
     const res = await create(service, {});
-    assert.strictEqual(res.statusCode, 500);
+    assert.strictEqual(res.statusCode, 409);
+    assert.strictEqual(res.body.code, 'CONFLICT');
     assert.strictEqual(calls.published.length, 0);
 });
 

@@ -2774,10 +2774,6 @@ func (s *Steps) createNamedSubscription(ctx context.Context, apiID, plan, name, 
 	if err != nil {
 		return err
 	}
-	var created struct {
-		ID    string `json:"subscriptionId"`
-		Token string `json:"subscriptionToken"`
-	}
 	body := map[string]any{"artifactId": apiID, "subscriptionPlanId": plan}
 	if name != "" {
 		body["name"] = name
@@ -2792,15 +2788,29 @@ func (s *Steps) createNamedSubscription(ctx context.Context, apiID, plan, name, 
 	if !response.Succeeded() {
 		return fmt.Errorf("POST /subscriptions failed: %s", response.Describe())
 	}
+	return s.recordCreatedDeveloperSubscription(ctx, response, storeAs)
+}
+
+// recordCreatedDeveloperSubscription registers the developer's new subscription for cleanup and
+// stores its ID as storeAs and its token as subscriptionToken. It registers the subscription
+// before checking the token, so one created with an incomplete response is still deleted.
+func (s *Steps) recordCreatedDeveloperSubscription(ctx context.Context, response *httpx.Response, storeAs string) error {
+	var created struct {
+		ID    string `json:"subscriptionId"`
+		Token string `json:"subscriptionToken"`
+	}
 	if err := decodeJSON(response, "/subscriptions", &created); err != nil {
 		return err
 	}
-	if created.ID == "" || created.Token == "" {
-		return fmt.Errorf("API Portal subscription response was incomplete")
+	if created.ID == "" {
+		return fmt.Errorf("API Portal subscription response has no subscriptionId")
 	}
 	if err := s.registerPortalResource(ctx, portalSubscriptionKind, created.ID, cleanup.ScenarioScope,
 		portalCleanupRequest{method: http.MethodDelete, path: "/subscriptions", role: "developer"}); err != nil {
 		return err
+	}
+	if created.Token == "" {
+		return fmt.Errorf("API Portal subscription response has no subscriptionToken")
 	}
 	if err := tcontext.Set(ctx, storeAs, created.ID); err != nil {
 		return err
