@@ -3753,6 +3753,10 @@ func (t *Translator) createTracingConfig() (*hcm.HttpConnectionManager_Tracing, 
 				Timeout:          durationpb.New(5 * time.Second),
 			},
 		}
+		for _, h := range t.config.TracingConfig.Headers {
+			otelConfig.HttpService.RequestHeadersToAdd = append(otelConfig.HttpService.RequestHeadersToAdd,
+				&core.HeaderValueOption{Header: &core.HeaderValue{Key: h.Name, Value: h.Value}})
+		}
 	} else {
 		otelConfig.GrpcService = &core.GrpcService{
 			TargetSpecifier: &core.GrpcService_EnvoyGrpc_{
@@ -3760,6 +3764,10 @@ func (t *Translator) createTracingConfig() (*hcm.HttpConnectionManager_Tracing, 
 					ClusterName: OTELCollectorClusterName,
 				},
 			},
+		}
+		for _, h := range t.config.TracingConfig.Headers {
+			otelConfig.GrpcService.InitialMetadata = append(otelConfig.GrpcService.InitialMetadata,
+				&core.HeaderValue{Key: h.Name, Value: h.Value})
 		}
 	}
 
@@ -3790,9 +3798,19 @@ func (t *Translator) createTracingConfig() (*hcm.HttpConnectionManager_Tracing, 
 		slog.String("service_name", serviceName),
 		slog.Float64("sampling_rate", samplingRate),
 		slog.String("protocol", t.config.TracingConfig.Protocol),
-		slog.String("collector_cluster", OTELCollectorClusterName))
+		slog.String("collector_cluster", OTELCollectorClusterName),
+		slog.Any("export_headers", tracingHeaderNames(t.config.TracingConfig.Headers)))
 
 	return tracingConfig, nil
+}
+
+// tracingHeaderNames lists the export header names, never their values.
+func tracingHeaderNames(headers []config.TracingHeader) []string {
+	names := make([]string, 0, len(headers))
+	for _, h := range headers {
+		names = append(names, h.Name)
+	}
+	return names
 }
 
 // createOTelResourceDetectors builds the resource detectors attached to Envoy's

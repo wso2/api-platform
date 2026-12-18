@@ -4826,6 +4826,40 @@ func TestTranslator_OTELCollectorTLS(t *testing.T) {
 	}
 }
 
+// Export headers go to gRPC initial metadata or to the HTTP request headers.
+func TestTranslator_CreateTracingConfig_Headers(t *testing.T) {
+	headers := []config.TracingHeader{{Name: "authorization", Value: "Bearer x"}, {Name: "x-tenant", Value: "acme"}}
+	for _, protocol := range []string{config.TracingProtocolGRPC, config.TracingProtocolHTTP} {
+		t.Run(protocol, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.TracingConfig.Enabled = true
+			cfg.TracingConfig.Protocol = protocol
+			cfg.TracingConfig.Endpoint = "collector:4319"
+			cfg.TracingConfig.Headers = headers
+			translator, err := NewTranslator(createTestLogger(), testRouterConfig(), nil, cfg)
+			require.NoError(t, err)
+
+			tracingCfg, err := translator.createTracingConfig()
+			require.NoError(t, err)
+			otelConfig := &tracev3.OpenTelemetryConfig{}
+			require.NoError(t, tracingCfg.GetProvider().GetTypedConfig().UnmarshalTo(otelConfig))
+
+			var got []config.TracingHeader
+			if protocol == config.TracingProtocolGRPC {
+				assert.Empty(t, otelConfig.GetHttpService().GetRequestHeadersToAdd())
+				for _, h := range otelConfig.GetGrpcService().GetInitialMetadata() {
+					got = append(got, config.TracingHeader{Name: h.GetKey(), Value: h.GetValue()})
+				}
+			} else {
+				for _, h := range otelConfig.GetHttpService().GetRequestHeadersToAdd() {
+					got = append(got, config.TracingHeader{Name: h.GetHeader().GetKey(), Value: h.GetHeader().GetValue()})
+				}
+			}
+			assert.Equal(t, headers, got)
+		})
+	}
+}
+
 // The collector cluster's own transport socket references the CA bundle, so a snapshot
 // with only that cluster still carries the secret.
 func TestSnapshotReferencesSDSSecret_OTELCollectorCluster(t *testing.T) {
