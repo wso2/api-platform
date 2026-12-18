@@ -29,6 +29,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
@@ -148,6 +150,12 @@ func (h *McpHandler) remove(ctx context.Context, class kindClass, tool string, i
 		// retrying a delete that can never succeed.
 		if errors.Is(err, utils.ErrLLMTemplateReadOnly) {
 			return nil, nil, fmt.Errorf("failed to delete %s %q: %s", ops.Kind, in.ID, utils.ErrLLMTemplateReadOnly.Error())
+		}
+		// Mirrors APIServer.DeleteLLMProvider's 409: a provider that Models target
+		// cannot be deleted, and the message names those Models so the model can
+		// tell the user what to remove first.
+		if ops.Kind == models.KindLlmProvider && storage.IsConflictError(err) {
+			return nil, nil, fmt.Errorf("failed to delete %s %q: %s", ops.Kind, in.ID, err.Error())
 		}
 		// Deliberately generic: a delete failure is usually "not found", and
 		// echoing the storage error would confirm what does and does not exist.

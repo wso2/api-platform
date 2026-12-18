@@ -38,6 +38,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
@@ -542,4 +543,35 @@ func createGraphQLAPIViaHandler(t *testing.T, server *APIServer, manifest []byte
 	w, r := createTestContextWithHeader(http.MethodPost, "/graphql-apis", manifest, yamlHeaders())
 	server.CreateGraphQLAPI(w, r)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+}
+
+// Mirrors TestMapRenderError_EnvAccessIsGeneric400 (helpers_test.go): a refused
+// environment variable is reported with the fixed message only, never the
+// variable's name or the config handle.
+func TestMcpRenderErrorMessage_EnvAccessIsGeneric(t *testing.T) {
+	cause := fmt.Errorf("failed to render config %q (kind=RestApi): %w", "exfil-api",
+		fmt.Errorf(`executing <env "APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN">: %w`, &funcs.EnvAccessError{}))
+
+	msg, ok := mcpRenderErrorMessage(&templateengine.RenderError{Cause: cause})
+
+	require.True(t, ok)
+	assert.Equal(t, (&funcs.EnvAccessError{}).Error(), msg)
+	assert.NotContains(t, msg, "APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN")
+	assert.NotContains(t, msg, "exfil-api")
+}
+
+// Mirrors TestMapRenderError_AccessControlRefusalIs400WithFieldOnly
+// (helpers_test.go): a refused URL is reported with the fixed message and the
+// refused field only, never the URL, its addresses or the config handle.
+func TestMcpRenderErrorMessage_AccessControlRefusalNamesTheFieldOnly(t *testing.T) {
+	refused := &upstreamguard.RefusedError{FieldPath: "spec.upstream.main.url"}
+	cause := fmt.Errorf("config %q (kind=RestApi) was refused: %w", "metadata-api", refused)
+
+	msg, ok := mcpRenderErrorMessage(&templateengine.RenderError{Cause: cause})
+
+	require.True(t, ok)
+	assert.Equal(t, "An upstream or policy URL is not permitted by the gateway's network access control.\n"+
+		"  1. spec.upstream.main.url: This URL is not permitted.", msg)
+	assert.NotContains(t, msg, "metadata-api")
+	assert.NotContains(t, msg, "169.254")
 }

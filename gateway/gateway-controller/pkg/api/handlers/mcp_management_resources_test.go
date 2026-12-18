@@ -29,6 +29,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/restapi"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
@@ -284,6 +285,29 @@ func TestRemoveNamesAReadOnlyTemplate(t *testing.T) {
 
 	require.Error(t, err)
 	assert.Equal(t, `failed to delete Secret "db-pass": the LLM provider template comes from the control plane and is read-only here`, err.Error())
+}
+
+// A provider that Models target is the other named delete failure: REST returns
+// its message with a 409, and it tells the model what to remove first. The same
+// conflict on another kind stays generic, as on REST.
+func TestRemoveNamesAProviderThatModelsTarget(t *testing.T) {
+	f := newToolsHandler(false)
+	provider := &toolsCalls{}
+	f.h.kinds[models.KindLlmProvider] = toolsStubKind(models.KindLlmProvider, "/llm-providers", true, true, provider)
+	refused := fmt.Errorf("%w: cannot delete provider 'openai': it is a target of Model(s) gpt-4o; remove those targets first",
+		storage.ErrConflict)
+	provider.deleteErr = refused
+
+	_, _, err := f.h.undeployAPI(toolsSkippedCtx, nil, deleteInput{Kind: "LlmProvider", ID: "openai", Confirm: true})
+
+	require.Error(t, err)
+	assert.Equal(t, `failed to delete LlmProvider "openai": `+refused.Error(), err.Error())
+
+	f.rest.deleteErr = refused
+	_, _, err = f.h.undeployAPI(toolsSkippedCtx, nil, deleteInput{Kind: "RestApi", ID: "orders", Confirm: true})
+
+	require.Error(t, err)
+	assert.Equal(t, `failed to delete RestApi "orders"`, err.Error())
 }
 
 func TestGetResourceReturnsTheManifest(t *testing.T) {

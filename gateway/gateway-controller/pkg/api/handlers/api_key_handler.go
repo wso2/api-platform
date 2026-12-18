@@ -413,7 +413,7 @@ func (s *APIServer) ListAPIKeys(w http.ResponseWriter, r *http.Request, id strin
 	httputil.WriteJSON(w, http.StatusOK, result.Response)
 }
 
-// resolveAPIIDByHandle resolves an API identifier (deployment ID or handle) to the internal deployment ID.
+// resolveAPIIDByHandle resolves a REST API or MCP proxy ID or handle to its internal deployment ID.
 // Returns (apiID, nil) on success; on failure writes the HTTP response and returns ("", err).
 //
 // The resolution itself lives in the subscription service so a caller without an

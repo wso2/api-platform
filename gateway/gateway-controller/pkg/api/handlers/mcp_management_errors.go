@@ -32,6 +32,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
@@ -182,6 +183,18 @@ func mcpRenderErrorMessage(err error) (string, bool) {
 	var secretErr *funcs.SecretError
 	if errors.As(renderErr, &secretErr) {
 		return secretErr.Error(), true
+	}
+	if upstreamguard.IsRefused(renderErr) {
+		// Fixed message plus the refused field only: never the URL, its host's
+		// addresses, or which rule refused it.
+		return "An upstream or policy URL is not permitted by the gateway's network access control.\n  1. " +
+			upstreamguard.RefusedFieldPath(renderErr) + ": This URL is not permitted.", true
+	}
+	var envErr *funcs.EnvAccessError
+	if errors.As(renderErr, &envErr) {
+		// Fixed message only: renderErr.Cause carries the config handle and
+		// template text, and the requested variable name is not echoed back.
+		return envErr.Error(), true
 	}
 	var tmplParseErr *templateengine.TemplateParseError
 	if errors.As(renderErr, &tmplParseErr) {
