@@ -122,6 +122,14 @@ func mcpCallerFromContext(ctx context.Context) (mcpCaller, bool) {
 	return c, ok
 }
 
+// mcpActor returns the authenticated caller's user ID, recorded in the audit log as
+// the actor: the same value actorFromRequest gives a REST handler. It is empty when
+// no authenticator ran; the audit log then records no user, as REST does.
+func mcpActor(ctx context.Context) string {
+	c, _ := mcpCallerFromContext(ctx)
+	return c.Auth.UserID
+}
+
 // rolesFor returns the roles allowed on a route key. ok=false means the route
 // is absent or has no roles; both deny.
 func (a *mcpAuthz) rolesFor(key string) ([]string, bool) {

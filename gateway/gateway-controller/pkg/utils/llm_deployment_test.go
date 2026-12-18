@@ -1246,7 +1246,7 @@ func newUndeployPushTestProvider(origin models.Origin) *models.StoredConfig {
 				Upstream: api.LLMProviderConfigData_Upstream{
 					Url: stringPtr("https://example.com"),
 				},
-				AccessControl: api.LLMAccessControl{Mode: api.AllowAll},
+				AccessControl: &api.LLMAccessControl{Mode: api.AllowAll},
 			},
 		},
 		Origin:       origin,
@@ -1293,7 +1293,7 @@ func TestLLMDeploymentService_DeleteLLMProvider_UndeployPush(t *testing.T) {
 			require.NoError(t, db.SaveConfig(cfg))
 			require.NoError(t, store.Add(cfg))
 
-			deleted, err := service.DeleteLLMProvider(cfg.Handle, "corr-undeploy-push", logger)
+			deleted, err := service.DeleteLLMProvider(cfg.Handle, "corr-undeploy-push", "", logger)
 			require.NoError(t, err)
 			require.NotNil(t, deleted)
 			assert.Equal(t, models.StateDeployed, deleted.DesiredState,
@@ -1324,7 +1324,7 @@ func TestLLMDeploymentService_DeleteLLMProvider_FailedDeleteDoesNotPush(t *testi
 	service.SetControlPlanePusher(pusher, true)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	_, err := service.DeleteLLMProvider("0000-non-existent-0000-000000000000", "corr-id", logger)
+	_, err := service.DeleteLLMProvider("0000-non-existent-0000-000000000000", "corr-id", "", logger)
 	require.Error(t, err)
 	assert.Empty(t, pusher.submitted)
 	assert.Empty(t, pusher.pushed)

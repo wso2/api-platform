@@ -303,13 +303,13 @@ type kindsCase struct {
 func kindsCases(t *testing.T) []kindsCase {
 	withTemplate := func(t *testing.T, f *kindsFixture) {
 		_, err := f.h.kinds[models.KindLlmProviderTemplate].Create(
-			createLLMTemplateBody(t, "base-template", "Base Template"), "setup", kindsDiscard)
+			createLLMTemplateBody(t, "base-template", "Base Template"), "setup", "", kindsDiscard)
 		require.NoError(t, err)
 	}
 	withProvider := func(t *testing.T, f *kindsFixture) {
 		withTemplate(t, f)
 		_, err := f.h.kinds[models.KindLlmProvider].Create(
-			kindsLLMProviderYAML("base-provider", "base-template", "Base Provider", ""), "setup", kindsDiscard)
+			kindsLLMProviderYAML("base-provider", "base-template", "Base Provider", ""), "setup", "", kindsDiscard)
 		require.NoError(t, err)
 	}
 
@@ -361,7 +361,7 @@ func TestEveryKindCreatesReadsListsUpdatesAndDeletes(t *testing.T) {
 			ops := f.h.kinds[tc.kind]
 			require.NotNil(t, ops)
 
-			created, err := ops.Create(tc.create, "corr-create", kindsDiscard)
+			created, err := ops.Create(tc.create, "corr-create", "", kindsDiscard)
 			require.NoError(t, err)
 			body := kindsJSON(t, created)
 			assert.Equal(t, tc.kind, body["kind"])
@@ -391,12 +391,12 @@ func TestEveryKindCreatesReadsListsUpdatesAndDeletes(t *testing.T) {
 				assert.Empty(t, row.State, "supporting configuration has no deployment state")
 			}
 
-			updated, err := ops.Update(tc.handle, tc.update, "corr-update", kindsDiscard)
+			updated, err := ops.Update(tc.handle, tc.update, "corr-update", "", kindsDiscard)
 			require.NoError(t, err)
 			body = kindsJSON(t, updated)
 			assert.Equal(t, tc.renamed, kindsDig(t, body, "spec", "displayName"))
 
-			require.NoError(t, ops.Delete(tc.handle, "corr-delete", kindsDiscard))
+			require.NoError(t, ops.Delete(tc.handle, "corr-delete", "", kindsDiscard))
 			_, err = ops.Get(tc.handle)
 			assert.Errorf(t, err, "%s %q must be gone after delete", tc.kind, tc.handle)
 		})
@@ -411,16 +411,16 @@ func TestEveryKindReturnsServiceErrors(t *testing.T) {
 			f := newKindsFixture(t)
 			ops := f.h.kinds[tc.kind]
 
-			_, err := ops.Create([]byte("kind: Nonsense\n"), "c", kindsDiscard)
+			_, err := ops.Create([]byte("kind: Nonsense\n"), "c", "", kindsDiscard)
 			assert.Error(t, err, "an invalid manifest is rejected")
 
 			_, err = ops.Get("does-not-exist")
 			assert.Error(t, err)
 
-			_, err = ops.Update("does-not-exist", tc.create, "c", kindsDiscard)
+			_, err = ops.Update("does-not-exist", tc.create, "c", "", kindsDiscard)
 			assert.Error(t, err)
 
-			assert.Error(t, ops.Delete("does-not-exist", "c", kindsDiscard))
+			assert.Error(t, ops.Delete("does-not-exist", "c", "", kindsDiscard))
 		})
 	}
 }
@@ -430,13 +430,13 @@ func TestEveryKindReturnsServiceErrors(t *testing.T) {
 func TestLLMProviderNeverEchoesItsUpstreamCredential(t *testing.T) {
 	f := newKindsFixture(t)
 	_, err := f.h.kinds[models.KindLlmProviderTemplate].Create(
-		createLLMTemplateBody(t, "base-template", "Base"), "c", kindsDiscard)
+		createLLMTemplateBody(t, "base-template", "Base"), "c", "", kindsDiscard)
 	require.NoError(t, err)
 	const credential = "sk-must-never-come-back-0123456789"
 	auth := "    auth:\n      type: api-key\n      header: Authorization\n      value: " + credential + "\n"
 
 	created, err := f.h.kinds[models.KindLlmProvider].Create(
-		kindsLLMProviderYAML("openai", "base-template", "OpenAI", auth), "c", kindsDiscard)
+		kindsLLMProviderYAML("openai", "base-template", "OpenAI", auth), "c", "", kindsDiscard)
 	require.NoError(t, err)
 	got, err := f.h.kinds[models.KindLlmProvider].Get("openai")
 	require.NoError(t, err)
@@ -457,7 +457,7 @@ func TestLLMProviderNeverEchoesItsUpstreamCredential(t *testing.T) {
 func TestAgentBodyResolvesTheContext(t *testing.T) {
 	f := newKindsFixture(t)
 
-	created, err := f.h.kinds[models.KindAgent].Create(kindsAgentYAML("Trip Planner"), "c", kindsDiscard)
+	created, err := f.h.kinds[models.KindAgent].Create(kindsAgentYAML("Trip Planner"), "c", "", kindsDiscard)
 	require.NoError(t, err)
 	assert.Equal(t, "/trip-planner/v1.0", kindsDig(t, kindsJSON(t, created), "spec", "context"))
 
@@ -472,7 +472,7 @@ func TestSecretValueIsReturnedOnlyByGet(t *testing.T) {
 	f := newKindsFixture(t)
 	ops := f.h.kinds[models.KindSecret]
 
-	created, err := ops.Create(kindsSecretYAML("s3cret-one"), "c", kindsDiscard)
+	created, err := ops.Create(kindsSecretYAML("s3cret-one"), "c", "", kindsDiscard)
 	require.NoError(t, err)
 	assert.NotContains(t, kindsDig(t, kindsJSON(t, created), "spec"), "value")
 
@@ -491,7 +491,7 @@ func TestSecretValueIsReturnedOnlyByGet(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "s3cret-one", "a list row must never carry the value")
 
-	updated, err := ops.Update("db-pass", kindsSecretYAML("s3cret-two"), "c", kindsDiscard)
+	updated, err := ops.Update("db-pass", kindsSecretYAML("s3cret-two"), "c", "", kindsDiscard)
 	require.NoError(t, err)
 	assert.NotContains(t, kindsDig(t, kindsJSON(t, updated), "spec"), "value")
 
@@ -581,7 +581,7 @@ func TestDerefString(t *testing.T) {
 func TestAPIKeyOpsRunTheWholeKeyLifecycle(t *testing.T) {
 	f := newKindsFixture(t)
 	_, err := f.h.kinds[models.KindRestApi].Create(
-		createTestRestAPIRequestBody(t, "orders", "Orders", "v1.0", "/orders"), "c", kindsDiscard)
+		createTestRestAPIRequestBody(t, "orders", "Orders", "v1.0", "/orders"), "c", "", kindsDiscard)
 	require.NoError(t, err)
 	keys := f.h.kinds[models.KindRestApi].Keys
 	name := func(s string) *string { return &s }
@@ -628,7 +628,7 @@ func TestAPIKeyOpsRunTheWholeKeyLifecycle(t *testing.T) {
 func TestAPIKeyOpsEnforceTheCreatorCheck(t *testing.T) {
 	f := newKindsFixture(t)
 	_, err := f.h.kinds[models.KindRestApi].Create(
-		createTestRestAPIRequestBody(t, "orders", "Orders", "v1.0", "/orders"), "c", kindsDiscard)
+		createTestRestAPIRequestBody(t, "orders", "Orders", "v1.0", "/orders"), "c", "", kindsDiscard)
 	require.NoError(t, err)
 	keys := f.h.kinds[models.KindRestApi].Keys
 	generatedName, suppliedName := "alice-key", "alice-ext-key"
@@ -687,10 +687,10 @@ func TestAPIKeyOpsReportAMissingParent(t *testing.T) {
 func TestAPIKeyOpsPassTheKindExplicitly(t *testing.T) {
 	f := newKindsFixture(t)
 	_, err := f.h.kinds[models.KindLlmProviderTemplate].Create(
-		createLLMTemplateBody(t, "base-template", "Base"), "c", kindsDiscard)
+		createLLMTemplateBody(t, "base-template", "Base"), "c", "", kindsDiscard)
 	require.NoError(t, err)
 	_, err = f.h.kinds[models.KindLlmProvider].Create(
-		kindsLLMProviderYAML("openai", "base-template", "OpenAI", ""), "c", kindsDiscard)
+		kindsLLMProviderYAML("openai", "base-template", "OpenAI", ""), "c", "", kindsDiscard)
 	require.NoError(t, err)
 	keyName := "llm-key"
 
@@ -714,7 +714,7 @@ func TestAPIKeyOpsPassTheKindExplicitly(t *testing.T) {
 func TestAPIKeyOpsForAGraphQLAPI(t *testing.T) {
 	f := newKindsFixture(t)
 	_, err := f.h.kinds[models.KindGraphQLApi].Create(
-		graphQLManifest("orders-graphql", "Orders", "v1.0", "/orders-graphql"), "c", kindsDiscard)
+		graphQLManifest("orders-graphql", "Orders", "v1.0", "/orders-graphql"), "c", "", kindsDiscard)
 	require.NoError(t, err)
 	keyName := "graphql-key"
 

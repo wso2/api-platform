@@ -71,7 +71,7 @@ func toolsStubKind(kind, collection string, routable, withKeys bool, c *toolsCal
 		Kind:       kind,
 		Routable:   routable,
 		Collection: collection,
-		Create: func(manifest []byte, _ string, _ *slog.Logger) (any, error) {
+		Create: func(manifest []byte, _, _ string, _ *slog.Logger) (any, error) {
 			c.create++
 			c.manifest = string(manifest)
 			if c.createErr != nil {
@@ -79,7 +79,7 @@ func toolsStubKind(kind, collection string, routable, withKeys bool, c *toolsCal
 			}
 			return map[string]any{"created": kind}, nil
 		},
-		Update: func(handle string, manifest []byte, _ string, _ *slog.Logger) (any, error) {
+		Update: func(handle string, manifest []byte, _, _ string, _ *slog.Logger) (any, error) {
 			c.update++
 			c.handle, c.manifest = handle, string(manifest)
 			if c.updateErr != nil {
@@ -87,7 +87,7 @@ func toolsStubKind(kind, collection string, routable, withKeys bool, c *toolsCal
 			}
 			return map[string]any{"updated": handle}, nil
 		},
-		Delete: func(handle, _ string, _ *slog.Logger) error {
+		Delete: func(handle, _, _ string, _ *slog.Logger) error {
 			c.delete++
 			c.handle = handle
 			return c.deleteErr
@@ -346,7 +346,7 @@ func TestNewMcpHandlerReturnsToolRefusalsAsToolErrors(t *testing.T) {
 	})
 	// No RestAPIService is wired, so record calls to Create instead of reaching a nil service.
 	var createCalled bool
-	h.kinds[models.KindRestApi].Create = func([]byte, string, *slog.Logger) (any, error) {
+	h.kinds[models.KindRestApi].Create = func([]byte, string, string, *slog.Logger) (any, error) {
 		createCalled = true
 		return nil, errors.New("create reached")
 	}

@@ -169,11 +169,16 @@ func (p *recordingPusher) PushArtifact(_ string, cfg *models.StoredConfig, _ str
 	p.pushed = append(p.pushed, *cfg)
 	return nil
 }
-func (p *recordingPusher) SyncArtifactsToOnPremAPIM(*utils.APIMConfig) error { return nil }
-func (p *recordingPusher) GetAPIMConfig() *utils.APIMConfig                  { return nil }
-func (p *recordingPusher) SubmitAPIMSync(func())                             {}
-func (p *recordingPusher) SubmitAPIMSyncAndWait(func())                      {}
-func (p *recordingPusher) SubmitArtifactPush(task func())                    { p.submitted = append(p.submitted, task) }
+func (p *recordingPusher) SyncArtifactsToOnPremAPIM(*utils.APIMConfig) error   { return nil }
+func (p *recordingPusher) GetAPIMConfig() *utils.APIMConfig                    { return nil }
+func (p *recordingPusher) SubmitAPIMSync(func())                               {}
+func (p *recordingPusher) SubmitAPIMSyncAndWait(func())                        {}
+func (p *recordingPusher) SubmitArtifactPush(task func())                      { p.submitted = append(p.submitted, task) }
+func (p *recordingPusher) SetBudgetApplier(utils.ControlPlaneBudgetApplier)    {}
+func (p *recordingPusher) SyncAPIToOnPremAPIM(*utils.APIMConfig, string) error { return nil }
+func (p *recordingPusher) UndeployFromOnPremAPIM(*utils.APIMConfig, *models.StoredConfig, time.Duration) bool {
+	return false
+}
 
 type testEnv struct {
 	svc    *GraphQLAPIService

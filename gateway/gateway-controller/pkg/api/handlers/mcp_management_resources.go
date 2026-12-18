@@ -76,7 +76,7 @@ func (h *McpHandler) write(ctx context.Context, class kindClass, tool string, in
 
 	start := time.Now()
 	if in.ID != "" {
-		resource, err := ops.Update(in.ID, []byte(in.Yaml), correlationID, log)
+		resource, err := ops.Update(in.ID, []byte(in.Yaml), correlationID, mcpActor(ctx), log)
 		recordAPIMetrics(ops, "update", start, err)
 		if err != nil {
 			log.Error("MCP update failed", slog.String("id", in.ID), slog.Any("error", err))
@@ -91,7 +91,7 @@ func (h *McpHandler) write(ctx context.Context, class kindClass, tool string, in
 		}, nil
 	}
 
-	resource, err := ops.Create([]byte(in.Yaml), correlationID, log)
+	resource, err := ops.Create([]byte(in.Yaml), correlationID, mcpActor(ctx), log)
 	recordAPIMetrics(ops, "create", start, err)
 	if err != nil {
 		log.Error("MCP create failed", slog.Any("error", err))
@@ -138,7 +138,7 @@ func (h *McpHandler) remove(ctx context.Context, class kindClass, tool string, i
 		slog.String("kind", ops.Kind))
 
 	start := time.Now()
-	err = ops.Delete(in.ID, correlationID, log)
+	err = ops.Delete(in.ID, correlationID, mcpActor(ctx), log)
 	recordAPIMetrics(ops, "delete", start, err)
 	if err != nil {
 		log.Error("MCP delete failed", slog.String("id", in.ID), slog.Any("error", err))

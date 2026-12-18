@@ -786,7 +786,7 @@ func TestDelete(t *testing.T) {
 		svc, store, hub, calls := newTestService(t)
 		store.subs["sub-1"] = &models.Subscription{ID: "sub-1"}
 
-		require.NoError(t, svc.Delete("sub-1", "corr-3", testLogger()))
+		require.NoError(t, svc.Delete("sub-1", "corr-3", "", testLogger()))
 
 		assert.NotContains(t, store.subs, "sub-1")
 		assert.Equal(t, []string{"get_subscription", "delete_subscription", "publish_event"}, *calls)
@@ -797,7 +797,7 @@ func TestDelete(t *testing.T) {
 	t.Run("missing subscription is rejected before the delete", func(t *testing.T) {
 		svc, _, _, calls := newTestService(t)
 
-		err := svc.Delete("missing", "", testLogger())
+		err := svc.Delete("missing", "", "", testLogger())
 
 		assert.ErrorIs(t, err, ErrSubscriptionNotFound)
 		assert.Equal(t, []string{"get_subscription"}, *calls)
@@ -1194,7 +1194,7 @@ func TestDeletePlan(t *testing.T) {
 		svc, store, hub, calls := newTestService(t)
 		store.plans["plan-1"] = &models.SubscriptionPlan{ID: "plan-1"}
 
-		require.NoError(t, svc.DeletePlan("plan-1", "corr-3", testLogger()))
+		require.NoError(t, svc.DeletePlan("plan-1", "corr-3", "", testLogger()))
 
 		assert.NotContains(t, store.plans, "plan-1")
 		assert.Equal(t, []string{"delete_plan", "publish_event"}, *calls)
@@ -1206,7 +1206,7 @@ func TestDeletePlan(t *testing.T) {
 		svc, store, _, _ := newTestService(t)
 		store.deleteErr = fmt.Errorf("%w: subscription plan not found", storage.ErrNotFound)
 
-		err := svc.DeletePlan("missing", "", testLogger())
+		err := svc.DeletePlan("missing", "", "", testLogger())
 		assert.ErrorIs(t, err, ErrPlanNotFound)
 	})
 }

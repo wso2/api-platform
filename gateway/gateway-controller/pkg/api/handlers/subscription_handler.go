@@ -61,6 +61,7 @@ func (s *APIServer) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 	result, err := s.getSubscriptionService().Create(subscription.CreateParams{
 		Request:       req,
 		CorrelationID: correlationID,
+		Actor:         actorFromRequest(r),
 		Logger:        log,
 	})
 	if err != nil {
@@ -165,6 +166,7 @@ func (s *APIServer) UpdateSubscription(w http.ResponseWriter, r *http.Request, s
 		Request:       req,
 		Fields:        fields,
 		CorrelationID: correlationID,
+		Actor:         actorFromRequest(r),
 		Logger:        log,
 	})
 	if err != nil {
@@ -197,7 +199,7 @@ func (s *APIServer) DeleteSubscription(w http.ResponseWriter, r *http.Request, s
 		log = log.With(slog.String("correlation_id", correlationID))
 	}
 
-	if err := s.getSubscriptionService().Delete(subscriptionId, correlationID, log); err != nil {
+	if err := s.getSubscriptionService().Delete(subscriptionId, correlationID, actorFromRequest(r), log); err != nil {
 		var opErr *subscription.OpError
 		switch {
 		case errors.Is(err, subscription.ErrSubscriptionNotFound):

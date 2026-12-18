@@ -54,6 +54,7 @@ func (s *APIServer) CreateSubscriptionPlan(w http.ResponseWriter, r *http.Reques
 		Request:       req,
 		Fields:        fields,
 		CorrelationID: correlationID,
+		Actor:         actorFromRequest(r),
 		Logger:        log,
 	})
 	if err != nil {
@@ -131,6 +132,7 @@ func (s *APIServer) UpdateSubscriptionPlan(w http.ResponseWriter, r *http.Reques
 		Request:       req,
 		Fields:        fields,
 		CorrelationID: correlationID,
+		Actor:         actorFromRequest(r),
 		Logger:        log,
 	})
 	if err != nil {
@@ -160,7 +162,7 @@ func (s *APIServer) DeleteSubscriptionPlan(w http.ResponseWriter, r *http.Reques
 		log = log.With(slog.String("correlation_id", correlationID))
 	}
 
-	if err := s.getSubscriptionService().DeletePlan(planId, correlationID, log); err != nil {
+	if err := s.getSubscriptionService().DeletePlan(planId, correlationID, actorFromRequest(r), log); err != nil {
 		switch {
 		case errors.Is(err, subscription.ErrPlanNotFound):
 			writeSubscriptionError(w, http.StatusNotFound, "Subscription plan not found")

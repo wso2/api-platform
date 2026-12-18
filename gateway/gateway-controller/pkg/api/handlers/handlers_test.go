@@ -3666,7 +3666,7 @@ func TestMcpDeleteMCPProxyPushesUndeployExactlyOnce(t *testing.T) {
 	require.NoError(t, server.store.Add(cfg))
 
 	h := &McpHandler{mcpDeploymentService: server.mcpDeploymentService, logger: server.logger}
-	require.NoError(t, h.mcpProxyOps().Delete("test-mcp", "corr-id-mcp-tool-delete", server.logger))
+	require.NoError(t, h.mcpProxyOps().Delete("test-mcp", "corr-id-mcp-tool-delete", "", server.logger))
 
 	// Wait for at least one push, then check no second one arrives (see
 	// TestDeleteRestAPIPushesUndeployExactlyOnce for why not "exactly 1" here).
@@ -4542,7 +4542,8 @@ func TestNewAPIServerBuildsSubscriptionAndCertificateServices(t *testing.T) {
 	sm, err := xds.NewSnapshotManager(store, logger, &systemCfg.Router, db, systemCfg)
 	require.NoError(t, err)
 
-	server, err := NewAPIServer(store, db, sm, nil, nil, testClientAuthorityPublisher(db), logger, nil, nil, nil,
+	server, err := NewAPIServer(store, db, sm, nil, nil, testClientAuthorityPublisher(db),
+		utils.NewBudgetPublisher(nil, newTestLazyResourceManager()), logger, nil, nil, nil,
 		config.NewAPIValidator(), nil, systemCfg, &mockEventHub{}, nil, nil, nil, http.DefaultClient, nil)
 	require.NoError(t, err)
 

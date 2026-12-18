@@ -77,9 +77,10 @@ type kindOps struct {
 	// surfaces. See mcp_management_routes.go.
 	Collection string
 
-	Create func(manifest []byte, correlationID string, log *slog.Logger) (any, error)
-	Update func(handle string, manifest []byte, correlationID string, log *slog.Logger) (any, error)
-	Delete func(handle, correlationID string, log *slog.Logger) error
+	// actor is the caller's user ID, recorded in the audit log (see mcpActor).
+	Create func(manifest []byte, correlationID, actor string, log *slog.Logger) (any, error)
+	Update func(handle string, manifest []byte, correlationID, actor string, log *slog.Logger) (any, error)
+	Delete func(handle, correlationID, actor string, log *slog.Logger) error
 	Get    func(handle string) (any, error)
 
 	// GetRedacted is set only for kinds whose Get returns a credential
@@ -376,13 +377,14 @@ func (h *McpHandler) restAPIOps() *kindOps {
 		Collection:  "/rest-apis",
 		Keys:        h.apiKeyOps(models.KindRestApi),
 
-		Create: func(manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Create: func(manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			result, err := h.restAPIService.Create(restapi.CreateParams{
 				Body:          manifest,
 				ContentType:   mcpManifestContentType,
 				Kind:          models.KindRestApi,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -390,13 +392,14 @@ func (h *McpHandler) restAPIOps() *kindOps {
 			return buildResourceResponseFromStored(result.StoredConfig.SourceConfiguration, result.StoredConfig), nil
 		},
 
-		Update: func(handle string, manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Update: func(handle string, manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			result, err := h.restAPIService.Update(restapi.UpdateParams{
 				Handle:        handle,
 				Body:          manifest,
 				ContentType:   mcpManifestContentType,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -404,11 +407,12 @@ func (h *McpHandler) restAPIOps() *kindOps {
 			return buildResourceResponseFromStored(result.Config.SourceConfiguration, result.Config), nil
 		},
 
-		Delete: func(handle, correlationID string, log *slog.Logger) error {
+		Delete: func(handle, correlationID, actor string, log *slog.Logger) error {
 			_, err := h.restAPIService.Delete(restapi.DeleteParams{
 				Handle:        handle,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			return err
 		},
@@ -444,12 +448,13 @@ func (h *McpHandler) graphQLAPIOps() *kindOps {
 		Collection: "/graphql-apis",
 		Keys:       h.apiKeyOps(models.KindGraphQLApi),
 
-		Create: func(manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Create: func(manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			stored, err := h.graphQLAPIService.Create(graphqlapi.CreateParams{
 				Body:          manifest,
 				ContentType:   mcpManifestContentType,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -457,13 +462,14 @@ func (h *McpHandler) graphQLAPIOps() *kindOps {
 			return buildResourceResponseFromStored(stored.SourceConfiguration, stored), nil
 		},
 
-		Update: func(handle string, manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Update: func(handle string, manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			stored, err := h.graphQLAPIService.Update(graphqlapi.UpdateParams{
 				Handle:        handle,
 				Body:          manifest,
 				ContentType:   mcpManifestContentType,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -471,7 +477,7 @@ func (h *McpHandler) graphQLAPIOps() *kindOps {
 			return buildResourceResponseFromStored(stored.SourceConfiguration, stored), nil
 		},
 
-		Delete: func(handle, correlationID string, log *slog.Logger) error {
+		Delete: func(handle, correlationID, actor string, log *slog.Logger) error {
 			return h.graphQLAPIService.Delete(graphqlapi.DeleteParams{
 				Handle:        handle,
 				CorrelationID: correlationID,
@@ -508,13 +514,14 @@ func (h *McpHandler) mcpProxyOps() *kindOps {
 		Routable:   true,
 		Collection: "/mcp-proxies",
 
-		Create: func(manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Create: func(manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			result, err := h.mcpDeploymentService.CreateMCPProxy(utils.MCPDeploymentParams{
 				Data:          manifest,
 				ContentType:   mcpManifestContentType,
 				Origin:        models.OriginGatewayAPI,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -522,13 +529,14 @@ func (h *McpHandler) mcpProxyOps() *kindOps {
 			return h.mcpProxyBody(log, result.StoredConfig)
 		},
 
-		Update: func(handle string, manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Update: func(handle string, manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			updated, err := h.mcpDeploymentService.UpdateMCPProxy(handle, utils.MCPDeploymentParams{
 				Data:          manifest,
 				ContentType:   mcpManifestContentType,
 				Origin:        models.OriginGatewayAPI,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			}, log)
 			if err != nil {
 				return nil, err
@@ -536,8 +544,8 @@ func (h *McpHandler) mcpProxyOps() *kindOps {
 			return h.mcpProxyBody(log, updated)
 		},
 
-		Delete: func(handle, correlationID string, log *slog.Logger) error {
-			_, err := h.mcpDeploymentService.DeleteMCPProxy(handle, correlationID, log)
+		Delete: func(handle, correlationID, actor string, log *slog.Logger) error {
+			_, err := h.mcpDeploymentService.DeleteMCPProxy(handle, correlationID, actor, log)
 			return err
 		},
 
@@ -574,13 +582,14 @@ func (h *McpHandler) llmProxyOps() *kindOps {
 		Collection: "/llm-proxies",
 		Keys:       h.apiKeyOps(models.KindLlmProxy),
 
-		Create: func(manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Create: func(manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			result, err := h.llmDeploymentService.CreateLLMProxy(utils.LLMDeploymentParams{
 				Data:          manifest,
 				ContentType:   mcpManifestContentType,
 				Origin:        models.OriginGatewayAPI,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -588,13 +597,14 @@ func (h *McpHandler) llmProxyOps() *kindOps {
 			return h.llmProxyBody(log, result.StoredConfig)
 		},
 
-		Update: func(handle string, manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Update: func(handle string, manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			result, err := h.llmDeploymentService.UpdateLLMProxy(handle, utils.LLMDeploymentParams{
 				Data:          manifest,
 				ContentType:   mcpManifestContentType,
 				Origin:        models.OriginGatewayAPI,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -602,8 +612,8 @@ func (h *McpHandler) llmProxyOps() *kindOps {
 			return h.llmProxyBody(log, result.StoredConfig)
 		},
 
-		Delete: func(handle, correlationID string, log *slog.Logger) error {
-			_, err := h.llmDeploymentService.DeleteLLMProxy(handle, correlationID, log)
+		Delete: func(handle, correlationID, actor string, log *slog.Logger) error {
+			_, err := h.llmDeploymentService.DeleteLLMProxy(handle, correlationID, actor, log)
 			return err
 		},
 
@@ -637,13 +647,14 @@ func (h *McpHandler) llmProviderOps() *kindOps {
 		Collection: "/llm-providers",
 		Keys:       h.apiKeyOps(models.KindLlmProvider),
 
-		Create: func(manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Create: func(manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			result, err := h.llmDeploymentService.CreateLLMProvider(utils.LLMDeploymentParams{
 				Data:          manifest,
 				ContentType:   mcpManifestContentType,
 				Origin:        models.OriginGatewayAPI,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -651,13 +662,14 @@ func (h *McpHandler) llmProviderOps() *kindOps {
 			return h.llmProviderBody(log, result.StoredConfig)
 		},
 
-		Update: func(handle string, manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Update: func(handle string, manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			result, err := h.llmDeploymentService.UpdateLLMProvider(handle, utils.LLMDeploymentParams{
 				Data:          manifest,
 				ContentType:   mcpManifestContentType,
 				Origin:        models.OriginGatewayAPI,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -665,8 +677,8 @@ func (h *McpHandler) llmProviderOps() *kindOps {
 			return h.llmProviderBody(log, result.StoredConfig)
 		},
 
-		Delete: func(handle, correlationID string, log *slog.Logger) error {
-			_, err := h.llmDeploymentService.DeleteLLMProvider(handle, correlationID, log)
+		Delete: func(handle, correlationID, actor string, log *slog.Logger) error {
+			_, err := h.llmDeploymentService.DeleteLLMProvider(handle, correlationID, actor, log)
 			return err
 		},
 
@@ -703,12 +715,13 @@ func (h *McpHandler) llmProviderTemplateOps() *kindOps {
 		Routable:   false,
 		Collection: "/llm-provider-templates",
 
-		Create: func(manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Create: func(manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			stored, err := h.llmDeploymentService.CreateLLMProviderTemplate(utils.LLMTemplateParams{
 				Spec:          manifest,
 				ContentType:   mcpManifestContentType,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -716,12 +729,13 @@ func (h *McpHandler) llmProviderTemplateOps() *kindOps {
 			return buildTemplateResourceResponse(stored), nil
 		},
 
-		Update: func(handle string, manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Update: func(handle string, manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			updated, err := h.llmDeploymentService.UpdateLLMProviderTemplate(handle, utils.LLMTemplateParams{
 				Spec:          manifest,
 				ContentType:   mcpManifestContentType,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -729,8 +743,8 @@ func (h *McpHandler) llmProviderTemplateOps() *kindOps {
 			return buildTemplateResourceResponse(updated), nil
 		},
 
-		Delete: func(handle, correlationID string, log *slog.Logger) error {
-			_, err := h.llmDeploymentService.DeleteLLMProviderTemplate(handle, correlationID, log)
+		Delete: func(handle, correlationID, actor string, log *slog.Logger) error {
+			_, err := h.llmDeploymentService.DeleteLLMProviderTemplate(handle, correlationID, actor, log)
 			return err
 		},
 
@@ -768,13 +782,14 @@ func (h *McpHandler) agentOps() *kindOps {
 		Collection:  "/agents",
 		Keys:        h.apiKeyOps(models.KindAgent),
 
-		Create: func(manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Create: func(manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			result, err := h.agentService.Create(agent.CreateParams{
 				Body:          manifest,
 				ContentType:   mcpManifestContentType,
 				Origin:        models.OriginGatewayAPI,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -782,13 +797,14 @@ func (h *McpHandler) agentOps() *kindOps {
 			return h.agentBody(log, result.StoredConfig)
 		},
 
-		Update: func(handle string, manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Update: func(handle string, manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			result, err := h.agentService.Update(agent.UpdateParams{
 				Handle:        handle,
 				Body:          manifest,
 				ContentType:   mcpManifestContentType,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return nil, err
@@ -796,11 +812,12 @@ func (h *McpHandler) agentOps() *kindOps {
 			return h.agentBody(log, result.Config)
 		},
 
-		Delete: func(handle, correlationID string, log *slog.Logger) error {
+		Delete: func(handle, correlationID, actor string, log *slog.Logger) error {
 			_, err := h.agentService.Delete(agent.DeleteParams{
 				Handle:        handle,
 				CorrelationID: correlationID,
 				Logger:        log,
+				Actor:         actor,
 			})
 			if err != nil {
 				return err
@@ -849,7 +866,7 @@ func (h *McpHandler) secretOps() *kindOps {
 		Routable:   false,
 		Collection: "/secrets",
 
-		Create: func(manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Create: func(manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			// No handle argument: CreateSecret takes the handle from the
 			// manifest's metadata.name, the same way the REST handler does.
 			secret, err := h.secretService.CreateSecret(secrets.SecretParams{
@@ -864,7 +881,7 @@ func (h *McpHandler) secretOps() *kindOps {
 			return buildSecretResourceResponse(secret, false), nil
 		},
 
-		Update: func(handle string, manifest []byte, correlationID string, log *slog.Logger) (any, error) {
+		Update: func(handle string, manifest []byte, correlationID, actor string, log *slog.Logger) (any, error) {
 			secret, err := h.secretService.UpdateSecret(handle, secrets.SecretParams{
 				Data:          manifest,
 				ContentType:   mcpManifestContentType,
@@ -879,7 +896,7 @@ func (h *McpHandler) secretOps() *kindOps {
 
 		// SecretService.Delete takes no logger; the correlation ID is the only
 		// context it records.
-		Delete: func(handle, correlationID string, _ *slog.Logger) error {
+		Delete: func(handle, correlationID, _ string, _ *slog.Logger) error {
 			return h.secretService.Delete(handle, correlationID)
 		},
 

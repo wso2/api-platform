@@ -104,13 +104,14 @@ func (h *McpHandler) manageSubscriptions(ctx context.Context, _ *mcp.CallToolReq
 		slog.String("type", op.Type),
 		slog.String("action", op.Action))
 
+	actor := mcpActor(ctx)
 	if op.Type == subTypePlan {
-		return h.manageSubscriptionPlan(op, in, correlationID, log)
+		return h.manageSubscriptionPlan(op, in, correlationID, actor, log)
 	}
-	return h.manageSubscription(op, in, correlationID, log)
+	return h.manageSubscription(op, in, correlationID, actor, log)
 }
 
-func (h *McpHandler) manageSubscription(op subAction, in manageSubscriptionsInput, correlationID string, log *slog.Logger) (*mcp.CallToolResult, any, error) {
+func (h *McpHandler) manageSubscription(op subAction, in manageSubscriptionsInput, correlationID, actor string, log *slog.Logger) (*mcp.CallToolResult, any, error) {
 	svc := h.subscriptionService
 
 	switch op.Action {
@@ -158,7 +159,7 @@ func (h *McpHandler) manageSubscription(op subAction, in manageSubscriptionsInpu
 		}, nil
 
 	case subActionDelete:
-		if err := svc.Delete(in.ID, correlationID, log); err != nil {
+		if err := svc.Delete(in.ID, correlationID, actor, log); err != nil {
 			log.Error("MCP subscription deletion failed", slog.String("id", in.ID), slog.Any("error", err))
 			return nil, nil, mcpSubscriptionError(op, in.ID, err)
 		}
@@ -188,7 +189,7 @@ func (h *McpHandler) manageSubscription(op subAction, in manageSubscriptionsInpu
 		}
 		result, err := svc.Update(subscription.UpdateParams{
 			Existing: existing.Subscription, Request: req, Fields: spec.sentFields(),
-			CorrelationID: correlationID, Logger: log,
+			CorrelationID: correlationID, Actor: actor, Logger: log,
 		})
 		if err != nil {
 			log.Error("MCP subscription update failed", slog.String("id", in.ID), slog.Any("error", err))
@@ -211,7 +212,7 @@ func (h *McpHandler) manageSubscription(op subAction, in manageSubscriptionsInpu
 		return nil, nil, errSubscriptionRequestTooLarge(op)
 	}
 	result, err := svc.Create(subscription.CreateParams{
-		Request: req, CorrelationID: correlationID, Logger: log,
+		Request: req, CorrelationID: correlationID, Actor: actor, Logger: log,
 	})
 	if err != nil {
 		log.Error("MCP subscription creation failed", slog.Any("error", err))
@@ -228,7 +229,7 @@ func (h *McpHandler) manageSubscription(op subAction, in manageSubscriptionsInpu
 	}, nil
 }
 
-func (h *McpHandler) manageSubscriptionPlan(op subAction, in manageSubscriptionsInput, correlationID string, log *slog.Logger) (*mcp.CallToolResult, any, error) {
+func (h *McpHandler) manageSubscriptionPlan(op subAction, in manageSubscriptionsInput, correlationID, actor string, log *slog.Logger) (*mcp.CallToolResult, any, error) {
 	svc := h.subscriptionService
 
 	switch op.Action {
@@ -240,7 +241,7 @@ func (h *McpHandler) manageSubscriptionPlan(op subAction, in manageSubscriptions
 		}
 		items := make([]api.SubscriptionPlanResponse, 0, len(result.Plans))
 		for _, plan := range result.Plans {
-			items = append(items, subscriptionPlanToResponse(plan))
+			items = append(items, subscriptionPlanToResponse(plan, log))
 		}
 		return nil, map[string]any{
 			"type": op.Type, "count": len(items), "items": items,
@@ -253,11 +254,11 @@ func (h *McpHandler) manageSubscriptionPlan(op subAction, in manageSubscriptions
 			return nil, nil, mcpSubscriptionError(op, in.ID, err)
 		}
 		return nil, map[string]any{
-			"type": op.Type, "id": in.ID, "resource": subscriptionPlanToResponse(result.Plan),
+			"type": op.Type, "id": in.ID, "resource": subscriptionPlanToResponse(result.Plan, log),
 		}, nil
 
 	case subActionDelete:
-		if err := svc.DeletePlan(in.ID, correlationID, log); err != nil {
+		if err := svc.DeletePlan(in.ID, correlationID, actor, log); err != nil {
 			log.Error("MCP subscription plan deletion failed", slog.String("id", in.ID), slog.Any("error", err))
 			return nil, nil, mcpSubscriptionError(op, in.ID, err)
 		}
@@ -290,7 +291,7 @@ func (h *McpHandler) manageSubscriptionPlan(op subAction, in manageSubscriptions
 		}
 		result, err := svc.UpdatePlan(subscription.UpdatePlanParams{
 			Existing: existing.Plan, Request: req, Fields: spec.sentFields(),
-			CorrelationID: correlationID, Logger: log,
+			CorrelationID: correlationID, Actor: actor, Logger: log,
 		})
 		if err != nil {
 			log.Error("MCP subscription plan update failed", slog.String("id", in.ID), slog.Any("error", err))
@@ -298,7 +299,7 @@ func (h *McpHandler) manageSubscriptionPlan(op subAction, in manageSubscriptions
 		}
 		return nil, map[string]any{
 			"status": "success", "operation": "update", "type": op.Type, "id": in.ID,
-			"resource": subscriptionPlanToResponse(result.Plan),
+			"resource": subscriptionPlanToResponse(result.Plan, log),
 		}, nil
 	}
 
@@ -310,7 +311,7 @@ func (h *McpHandler) manageSubscriptionPlan(op subAction, in manageSubscriptions
 		return nil, nil, errSubscriptionRequestTooLarge(op)
 	}
 	result, err := svc.CreatePlan(subscription.CreatePlanParams{
-		Request: req, CorrelationID: correlationID, Logger: log,
+		Request: req, CorrelationID: correlationID, Actor: actor, Logger: log,
 	})
 	if err != nil {
 		log.Error("MCP subscription plan creation failed", slog.Any("error", err))
@@ -318,7 +319,7 @@ func (h *McpHandler) manageSubscriptionPlan(op subAction, in manageSubscriptions
 	}
 	return nil, map[string]any{
 		"status": "success", "operation": "create", "type": op.Type,
-		"resource": subscriptionPlanToResponse(result.Plan),
+		"resource": subscriptionPlanToResponse(result.Plan, log),
 	}, nil
 }
 

@@ -101,7 +101,9 @@ type ListFilter struct {
 type CreateParams struct {
 	Request       api.SubscriptionCreateRequest
 	CorrelationID string
-	Logger        *slog.Logger
+	// Actor is the authenticated user, recorded in the audit log.
+	Actor  string
+	Logger *slog.Logger
 }
 
 // Create validates and stores a new subscription.
@@ -178,7 +180,7 @@ func (s *SubscriptionService) Create(params CreateParams) (*Result, error) {
 		SubscriptionToken:     strings.TrimSpace(req.SubscriptionToken),
 	}
 
-	if err := s.resources.SaveSubscription(sub, params.CorrelationID, log); err != nil {
+	if err := s.resources.SaveSubscription(sub, params.CorrelationID, params.Actor, log); err != nil {
 		return nil, &OpError{Op: OpCreate, Cause: err}
 	}
 
@@ -198,7 +200,9 @@ type UpdateParams struct {
 	// two mean different things.
 	Fields        map[string]interface{}
 	CorrelationID string
-	Logger        *slog.Logger
+	// Actor is the authenticated user, recorded in the audit log.
+	Actor  string
+	Logger *slog.Logger
 }
 
 // Update applies a partial update to an existing subscription: its status, its
@@ -255,7 +259,7 @@ func (s *SubscriptionService) Update(params UpdateParams) (*Result, error) {
 		sub.SubscriptionToken = newToken
 	}
 
-	if err := s.resources.UpdateSubscription(sub, params.CorrelationID, log); err != nil {
+	if err := s.resources.UpdateSubscription(sub, params.CorrelationID, params.Actor, log); err != nil {
 		if storage.IsNotFoundError(err) {
 			return nil, ErrSubscriptionNotFound
 		}
@@ -290,7 +294,7 @@ func (s *SubscriptionService) List(filter ListFilter) (*ListResult, error) {
 // Delete removes a subscription, reporting ErrSubscriptionNotFound when it does
 // not exist. The existence check is explicit rather than inferred from the
 // delete result, matching what the REST handler did.
-func (s *SubscriptionService) Delete(id, correlationID string, log *slog.Logger) error {
+func (s *SubscriptionService) Delete(id, correlationID, actor string, log *slog.Logger) error {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -299,7 +303,7 @@ func (s *SubscriptionService) Delete(id, correlationID string, log *slog.Logger)
 		return err
 	}
 
-	if err := s.resources.DeleteSubscription(id, correlationID, log); err != nil {
+	if err := s.resources.DeleteSubscription(id, correlationID, actor, log); err != nil {
 		if storage.IsNotFoundError(err) {
 			return ErrSubscriptionNotFound
 		}
@@ -418,7 +422,9 @@ type CreatePlanParams struct {
 	// apart from an omitted field (conditions and the throttle limit need this).
 	Fields        map[string]interface{}
 	CorrelationID string
-	Logger        *slog.Logger
+	// Actor is the authenticated user, recorded in the audit log.
+	Actor  string
+	Logger *slog.Logger
 }
 
 // CreatePlan validates and stores a new subscription plan.
@@ -473,7 +479,7 @@ func (s *SubscriptionService) CreatePlan(params CreatePlanParams) (*PlanResult, 
 		plan.ExpiryTime = req.ExpiryTime
 	}
 
-	if err := s.resources.SaveSubscriptionPlan(plan, params.CorrelationID, log); err != nil {
+	if err := s.resources.SaveSubscriptionPlan(plan, params.CorrelationID, params.Actor, log); err != nil {
 		return nil, &OpError{Op: OpCreate, Cause: err}
 	}
 
@@ -490,7 +496,9 @@ type UpdatePlanParams struct {
 	// told apart from an omitted field.
 	Fields        map[string]interface{}
 	CorrelationID string
-	Logger        *slog.Logger
+	// Actor is the authenticated user, recorded in the audit log.
+	Actor  string
+	Logger *slog.Logger
 }
 
 // UpdatePlan applies a partial update to an existing subscription plan.
@@ -570,7 +578,7 @@ func (s *SubscriptionService) UpdatePlan(params UpdatePlanParams) (*PlanResult, 
 		updated.Status = parsed
 	}
 
-	if err := s.resources.UpdateSubscriptionPlan(&updated, params.CorrelationID, log); err != nil {
+	if err := s.resources.UpdateSubscriptionPlan(&updated, params.CorrelationID, params.Actor, log); err != nil {
 		if storage.IsNotFoundError(err) {
 			return nil, ErrPlanNotFound
 		}
@@ -601,12 +609,12 @@ func (s *SubscriptionService) ListPlans() (*PlanListResult, error) {
 }
 
 // DeletePlan removes a subscription plan.
-func (s *SubscriptionService) DeletePlan(id, correlationID string, log *slog.Logger) error {
+func (s *SubscriptionService) DeletePlan(id, correlationID, actor string, log *slog.Logger) error {
 	if log == nil {
 		log = slog.Default()
 	}
 
-	if err := s.resources.DeleteSubscriptionPlan(id, correlationID, log); err != nil {
+	if err := s.resources.DeleteSubscriptionPlan(id, correlationID, actor, log); err != nil {
 		if storage.IsNotFoundError(err) {
 			return ErrPlanNotFound
 		}
