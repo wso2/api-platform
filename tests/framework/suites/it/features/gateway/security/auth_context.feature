@@ -19,7 +19,7 @@
 # The AuthContext is read from the traffic log, whose properties the block's overlay binds to the
 # auth.* fields, and from the user id of the analytics event. Both read the latest AuthContext
 # layer that is authenticated and has a subject, walking back through Previous. A traffic log line
-# is found by its API's context, which a refused request's line carries without an operation path,
+# is found by its API's context, which a refused request's line carries as well,
 # and it lands about a second after its request, so each request's line is awaited before the next.
 # An analytics event is matched to its request by the correlation id of the line found last.
 @ACTX @auth-context

@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package analytics
@@ -381,7 +382,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 									}
 								}
 							}
-						} else if key == CorrelationTokenKey {
+						} else if key == CorrelationTokenKey || key == ClientRequestIDKey || key == ClientPathKey {
 							// Reserved for analytics_data: a top-level key of this name
 							// comes from a policy and must not select a stored entry.
 							continue
@@ -525,7 +526,10 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 
 	// prepare metaInfo
 	metaInfo := dto.MetaInfo{}
-	if logEntry.GetCommonProperties().GetStreamId() != "" {
+	if clientRequestID := keyValuePairsFromMetadata[ClientRequestIDKey]; clientRequestID != "" {
+		// Captured before any policy ran, so it survives x-request-id being removed.
+		metaInfo.CorrelationID = clientRequestID
+	} else if logEntry.GetCommonProperties().GetStreamId() != "" {
 		metaInfo.CorrelationID = logEntry.GetCommonProperties().GetStreamId()
 	} else {
 		metaInfo.CorrelationID = logEntry.GetRequest().GetRequestId()
@@ -582,9 +586,23 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 		dto.PropKeyAuthType, dto.PropKeyAuthIssuer, dto.PropKeyAuthCredentialID,
 		dto.PropKeyAuthTokenID, dto.PropKeyAuthAudience, dto.PropKeyAuthScopes, dto.PropKeyAuthProperties,
 		dto.PropKeyAuthAuthorized, dto.PropKeyMetadata, dto.PropKeyOperationPath,
+		dto.PropKeyClientPath,
 	} {
 		if v, exists := keyValuePairsFromMetadata[key]; exists && v != "" {
 			event.Properties[key] = v
+		}
+	}
+
+	// A request the policy engine never captured (a router 404, an undefined operation, a
+	// response the engine gave before routing) has no client path property. Such a request
+	// was never rewritten, so the path Envoy logged is the one the client sent. This relies
+	// on the policy engine running for every route that rewrites the path, which holds
+	// because the collector system policy is injected whenever traffic logging is on.
+	// Envoy's original path is not used here: it is only set by a rewrite, and a value a
+	// client sent in x-envoy-original-path must not be trusted.
+	if _, captured := event.Properties[dto.PropKeyClientPath]; !captured {
+		if clientPath, _, _ := strings.Cut(requestPath, "#"); clientPath != "" {
+			event.Properties[dto.PropKeyClientPath] = clientPath
 		}
 	}
 

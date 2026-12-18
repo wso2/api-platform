@@ -1628,7 +1628,7 @@ func TestObservabilityHelpers(t *testing.T) {
 	require.Equal(t, "fail", outcome(wrong))
 	require.ErrorContains(t, wrong, "does not show tls")
 
-	// A refused request's traffic log line has no operation path, only its API's context.
+	// A traffic log line without an operation path is still found by its API's context.
 	refused := `{"status":401,"correlationId":"c-1","api":{"context":"/actx-fail"},"operation":{"method":"GET"},"properties":{"authSubject":""}}`
 	empty := []logExpectation{{describe: "empty subject", shownIn: func(s string) bool { return strings.Contains(s, `"authSubject":""`) }}}
 	matched, err := observeLogLineWith("noise\n"+refused, `"context":"/actx-fail"`, "/actx-fail", empty)

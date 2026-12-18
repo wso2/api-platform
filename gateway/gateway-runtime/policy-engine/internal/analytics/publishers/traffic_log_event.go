@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package publishers
@@ -82,10 +83,27 @@ type TrafficLogAPI struct {
 // TrafficLogOperation describes the matched operation within the API.
 type TrafficLogOperation struct {
 	Method string `json:"method,omitempty"`
-	Path   string `json:"path,omitempty"`
+	// Path is the request path the client sent (query string removed, and as Envoy
+	// normalised it), not the path after a policy such as request-rewrite changed it.
+	// It comes from the policy engine's capture, or from the logged request path for a
+	// request the engine never saw. Only an event with neither keeps the access log's
+	// original path.
+	Path string `json:"path,omitempty"`
 	// PathTemplate is the matched operation path template as configured on the API,
 	// relative to the API context (e.g. "/student/{ID}"). Absent when no operation matched.
 	PathTemplate string `json:"pathTemplate,omitempty"`
+}
+
+// requestPath returns the request path to report for an event that has an operation: the
+// client path property (set from the engine's capture, or from the logged request path
+// when the engine never saw the request), otherwise the access log's original path. The
+// traffic log's operation.path and the "$ctx:request.path" global property both use it,
+// so they always agree.
+func requestPath(event *dto.Event) string {
+	if clientPath, ok := event.Properties[dto.PropKeyClientPath].(string); ok && clientPath != "" {
+		return clientPath
+	}
+	return event.Operation.APIResourceTemplate
 }
 
 // TrafficLogTarget holds upstream response information.
@@ -143,7 +161,7 @@ func (l *Log) toTrafficLogEvent(event *dto.Event, dir *dto.TrafficLogDirective) 
 	if event.Operation != nil {
 		op := TrafficLogOperation{
 			Method: event.Operation.APIMethod,
-			Path:   event.Operation.APIResourceTemplate,
+			Path:   requestPath(event),
 		}
 		if tmpl, ok := event.Properties[dto.PropKeyOperationPath].(string); ok {
 			op.PathTemplate = tmpl
