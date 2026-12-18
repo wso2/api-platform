@@ -4963,6 +4963,10 @@ func (c *Client) recordArtifactSyncStatus(cfg *models.StoredConfig, cpArtifactID
 	if c.db == nil || cfg == nil || cfg.Origin != models.OriginGatewayAPI || cfg.DesiredState == models.StateUndeployed {
 		return
 	}
+	// Budgets live in their own table, which has no sync status columns.
+	if cfg.Kind == models.KindBudget {
+		return
+	}
 	if pushErr != nil {
 		if dbErr := c.db.UpdateCPSyncStatus(cfg.UUID, cfg.CPArtifactID, models.CPSyncStatusFailed, pushErr.Error()); dbErr != nil {
 			c.logger.Debug("Failed to record artifact CP sync failure",

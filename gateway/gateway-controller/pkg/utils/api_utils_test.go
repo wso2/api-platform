@@ -946,3 +946,36 @@ func TestFetchBudgets_HonoursTheResponseLimit(t *testing.T) {
 	_, err := svc.FetchBudgets()
 	assert.Error(t, err)
 }
+
+// A budget is organization-level: it is pushed without a project, last, and its update time
+// is the revision the control plane compares.
+func TestBudgetIsOrgLevel(t *testing.T) {
+	assert.True(t, projectIsOptional(models.KindBudget))
+
+	updated := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	cr := map[string]interface{}{
+		"apiVersion": "gateway.api-platform.wso2.com/v1alpha1",
+		"kind":       "Budget",
+		"metadata":   map[string]interface{}{"name": "team-a"},
+		"spec":       map[string]interface{}{"amount": 500},
+	}
+	svc := NewAPIUtilsService(PlatformAPIConfig{BaseURL: "http://localhost", Token: "t"}, testHTTPClient(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	req, err := svc.buildImportArtifactRequest(&models.StoredConfig{
+		UUID:                "budget-1",
+		Kind:                models.KindBudget,
+		Handle:              "team-a",
+		DesiredState:        models.StateDeployed,
+		UpdatedAt:           updated,
+		SourceConfiguration: cr,
+	})
+	assert.NoError(t, err)
+	assert.Equal(t, "deployed", req.Status)
+	assert.Nil(t, req.DeployedAt)
+	assert.Equal(t, updated, req.UpdatedAt)
+}
+
+func TestBudgetPushesLast(t *testing.T) {
+	assert.Greater(t, artifactPushRank(models.KindBudget), artifactPushRank(models.KindLlmProvider))
+	assert.Greater(t, artifactPushRank(models.KindBudget), artifactPushRank(models.KindAgent))
+	assert.Less(t, artifactPushRank(models.KindBudget), artifactPushRank("NotAKind"))
+}

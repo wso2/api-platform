@@ -24,8 +24,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -36,9 +34,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
@@ -479,32 +474,4 @@ func TestSyncBudgets_QueuedSyncDoesNotFetchAfterStop(t *testing.T) {
 	<-queued
 
 	assert.Zero(t, fetches.Load())
-}
-
-// A budget is a row in the artifacts table but not an artifact: the upward artifact push lists
-// every gateway-made row and must leave budgets out.
-func TestPushGatewayArtifacts_LeavesBudgetsOut(t *testing.T) {
-	client := createTestClient(t)
-	budget := api.BudgetRequest{
-		ApiVersion: api.BudgetRequestApiVersionGatewayChoreolabsComv1, Kind: api.BudgetRequestKindBudget,
-		Metadata: api.BudgetMetadata{Name: "team-a"},
-	}
-	db, err := storage.NewStorage(storage.BackendConfig{
-		Type: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "gateway.db"), GatewayID: "test-gateway",
-	}, slog.Default())
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-	client.db = db
-	require.NoError(t, db.(storage.BudgetStore).SaveBudget(&models.StoredConfig{
-		UUID: "budget-a", Kind: models.KindBudget, Handle: "team-a",
-		Configuration: budget, SourceConfiguration: budget, Origin: models.OriginGatewayAPI,
-	}))
-	var requests atomic.Int32
-	cp := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
-	defer cp.Close()
-	client.apiUtilsService.SetBaseURL(cp.URL)
-
-	client.pushGatewayArtifacts()
-
-	assert.Zero(t, requests.Load(), "nothing was sent for the budget")
 }

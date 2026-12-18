@@ -1323,6 +1323,7 @@ var artifactPushOrder = map[string]int{
 	models.KindWebSubApi:           7,
 	models.KindWebBrokerApi:        8,
 	models.KindAgent:               9,
+	models.KindBudget:              10,
 }
 
 // artifactPushRank returns the push-order rank for a kind; unknown kinds sort last.
@@ -1337,7 +1338,7 @@ func artifactPushRank(kind string) int {
 // does not belong to a project (the control plane ignores the project for these).
 func isOrgLevelKind(kind string) bool {
 	switch kind {
-	case models.KindLlmProvider, models.KindLlmProviderTemplate, models.KindModel, models.KindModelEndpoint:
+	case models.KindLlmProvider, models.KindLlmProviderTemplate, models.KindModel, models.KindModelEndpoint, models.KindBudget:
 		return true
 	}
 	return false

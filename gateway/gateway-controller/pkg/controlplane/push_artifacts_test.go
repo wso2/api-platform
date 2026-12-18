@@ -22,6 +22,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"io"
 	"net/http"
@@ -34,6 +35,7 @@ import (
 
 	commonconstants "github.com/wso2/api-platform/common/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 )
 
 // decodePushedArtifactDPIDs parses a bulk import request (multipart "artifacts" zip whose
@@ -501,5 +503,128 @@ func TestPushGatewayArtifactsToControlPlane_GatedOff(t *testing.T) {
 
 	if hit {
 		t.Error("control plane was called despite deployment_sync_enabled=false")
+	}
+}
+
+// budgetTestDB adds a budget table to the test storage and records every sync status write.
+type budgetTestDB struct {
+	storage.Storage
+	budgets []*models.StoredConfig
+
+	mu          sync.Mutex
+	statusUUIDs []string
+}
+
+func (d *budgetTestDB) SaveBudget(*models.StoredConfig) error   { return nil }
+func (d *budgetTestDB) UpdateBudget(*models.StoredConfig) error { return nil }
+func (d *budgetTestDB) DeleteBudget(string) error               { return nil }
+func (d *budgetTestDB) GetBudget(string) (*models.StoredConfig, error) {
+	return nil, storage.ErrNotFound
+}
+func (d *budgetTestDB) GetBudgetByHandle(string) (*models.StoredConfig, error) {
+	return nil, storage.ErrNotFound
+}
+func (d *budgetTestDB) GetAllBudgets() ([]*models.StoredConfig, error) { return d.budgets, nil }
+
+func (d *budgetTestDB) UpdateCPSyncStatus(uuid, cpArtifactID string, status models.CPSyncStatus, reason string) error {
+	d.mu.Lock()
+	d.statusUUIDs = append(d.statusUUIDs, uuid)
+	d.mu.Unlock()
+	return d.Storage.UpdateCPSyncStatus(uuid, cpArtifactID, status, reason)
+}
+
+func budgetTestConfig(uuid, handle string, origin models.Origin) *models.StoredConfig {
+	cr := map[string]any{
+		"apiVersion": "gateway.api-platform.wso2.com/v1alpha1",
+		"kind":       models.KindBudget,
+		"metadata":   map[string]any{"name": handle},
+		"spec":       map[string]any{"amount": 500},
+	}
+	return &models.StoredConfig{
+		UUID: uuid, Kind: models.KindBudget, Handle: handle, DisplayName: handle,
+		Origin: origin, DesiredState: models.StateDeployed,
+		Configuration: cr, SourceConfiguration: cr,
+	}
+}
+
+func newBudgetPushClient(t *testing.T, budgets ...*models.StoredConfig) (*Client, *budgetTestDB, func() []string, func(failID string)) {
+	t.Helper()
+	client := createTestClient(t)
+	db := &budgetTestDB{Storage: client.db, budgets: budgets}
+	client.db = db
+
+	var (
+		mu     sync.Mutex
+		pushed []string
+		fail   string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dpids := decodePushedArtifactDPIDs(t, r)
+		mu.Lock()
+		pushed = append(pushed, dpids...)
+		failID := fail
+		mu.Unlock()
+		if failID == "" {
+			writeImportArtifactsResponse(w, dpids)
+			return
+		}
+		artifacts := map[string]map[string]string{}
+		for _, id := range dpids {
+			if id == failID {
+				artifacts[id] = map[string]string{"status": "failed", "error": "rejected"}
+			} else {
+				artifacts[id] = map[string]string{"id": "cp-" + id, "status": "deployed"}
+			}
+		}
+		body, _ := json.Marshal(map[string]any{"total": len(dpids), "success": len(dpids) - 1, "failed": 1, "artifacts": artifacts})
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	client.apiUtilsService.SetBaseURL(server.URL)
+	return client, db,
+		func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), pushed...) },
+		func(id string) { mu.Lock(); fail = id; mu.Unlock() }
+}
+
+func TestReconnectPushIncludesGatewayBudgets(t *testing.T) {
+	client, _, pushed, _ := newBudgetPushClient(t,
+		budgetTestConfig("gw-budget", "team-a", models.OriginGatewayAPI),
+		budgetTestConfig("cp-budget", "team-b", models.OriginControlPlane))
+	if err := client.db.SaveConfig(retryTestRestConfig()); err != nil {
+		t.Fatalf("seed artifact: %v", err)
+	}
+
+	client.pushGatewayArtifacts()
+
+	want := []string{"gw-retry-1", "gw-budget"}
+	if got := pushed(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("pushed %v, want %v", got, want)
+	}
+}
+
+func TestReconnectPushWithOnlyBudgets(t *testing.T) {
+	client, _, pushed, _ := newBudgetPushClient(t, budgetTestConfig("gw-budget", "team-a", models.OriginGatewayAPI))
+
+	client.pushGatewayArtifacts()
+
+	if got := pushed(); len(got) != 1 || got[0] != "gw-budget" {
+		t.Fatalf("pushed %v, want [gw-budget]", got)
+	}
+}
+
+func TestBudgetPushRecordsNoSyncStatus(t *testing.T) {
+	budget := budgetTestConfig("gw-budget", "team-a", models.OriginGatewayAPI)
+	client, db, _, failWith := newBudgetPushClient(t, budget)
+
+	client.pushGatewayArtifacts()
+	failWith("gw-budget")
+	client.pushGatewayArtifacts()
+	client.recordArtifactSyncStatus(budget, "cp-gw-budget", nil)
+	client.recordArtifactSyncStatus(budget, "", fmt.Errorf("push failed"))
+
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if len(db.statusUUIDs) != 0 {
+		t.Fatalf("UpdateCPSyncStatus called for %v, want no calls for a budget", db.statusUUIDs)
 	}
 }
