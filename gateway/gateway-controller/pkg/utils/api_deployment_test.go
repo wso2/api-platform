@@ -1056,6 +1056,7 @@ func TestDeployAPIConfiguration_CreateStoresRequestedDeploymentState(t *testing.
 		{name: "field absent defaults to deployed", field: "", want: models.StateDeployed},
 		{name: "deployed", field: "  deploymentState: deployed\n", want: models.StateDeployed},
 		{name: "undeployed", field: "  deploymentState: undeployed\n", want: models.StateUndeployed},
+		{name: "undeployed from a template expression", field: "  deploymentState: '{{ \"undeployed\" }}'\n", want: models.StateUndeployed},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

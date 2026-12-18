@@ -62,7 +62,8 @@ var auditResourceTypes = map[models.ArtifactKind]string{
 
 // RestAPIDesiredState returns the state a RestApi asks for in spec.deploymentState:
 // undeployed when it says so, otherwise deployed, the field's default. Create and
-// update both store this state.
+// update both store this state. Pass the rendered configuration: like any spec
+// value, the field may be a template expression.
 func RestAPIDesiredState(cfg api.RestAPI) models.DesiredState {
 	if cfg.Spec.DeploymentState != nil && *cfg.Spec.DeploymentState == api.APIConfigDataDeploymentStateUndeployed {
 		return models.StateUndeployed
@@ -239,7 +240,6 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		kind                 string
 		handle               string
 		annotationArtifactID string
-		desiredState         = models.StateDeployed
 	)
 
 	// If Kind is not provided, infer it from the payload
@@ -271,7 +271,6 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		kind = string(restConfig.Kind)
 		parsedConfig = restConfig
 		annotationArtifactID = AnnotationValue(restConfig.Metadata.Annotations, commonconstants.AnnotationArtifactID)
-		desiredState = RestAPIDesiredState(restConfig)
 	default:
 		if fn, ok := kindDeployParsers[resolvedKind]; ok {
 			var err error
@@ -328,7 +327,7 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		Handle:              handle,
 		Configuration:       parsedConfig,
 		SourceConfiguration: parsedConfig,
-		DesiredState:        desiredState,
+		DesiredState:        models.StateDeployed,
 		DeploymentID:        params.DeploymentID,
 		Origin:              params.Origin,
 		CPSyncStatus:        cpSyncStatusForOrigin(params.Origin),
@@ -369,6 +368,8 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		// switch above copies c from storedCfg.Configuration, and Validate(&c) mutates
 		// through the pointer, so the mutations stay in c but not in storedCfg yet.
 		storedCfg.Configuration = c
+		// Read from the rendered spec: deploymentState may be a template expression.
+		storedCfg.DesiredState = RestAPIDesiredState(c)
 	default:
 		if fn, ok := kindConfigValidators[kind]; ok {
 			var validationErrors []config.ValidationError

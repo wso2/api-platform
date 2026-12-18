@@ -4125,6 +4125,36 @@ func TestUpdateRestAPISyncsDisplayNameAndVersion(t *testing.T) {
 	assert.Len(t, mockHub.publishedEvents, 1)
 }
 
+// An update stores the deploymentState the rendered spec asks for, so a template
+// expression that renders to "undeployed" undeploys the API.
+func TestUpdateRestAPIStoresTheRenderedDeploymentState(t *testing.T) {
+	server := createTestAPIServer()
+	mockDB := server.db.(*MockStorage)
+	attachTestEventHub(server, &mockEventHub{}, "test-gateway")
+
+	existing := createTestStoredConfig("0000-test-id-0000-000000000000", "templated-state", "v1.0.0", "/templated")
+	existing.Handle = "test-handle"
+	existing.DesiredState = models.StateDeployed
+	require.NoError(t, mockDB.SaveConfig(existing))
+
+	var apiConfig api.RestAPI
+	require.NoError(t, json.Unmarshal(createTestRestAPIRequestBody(t, "test-handle", "templated-state", "v1.0.0", "/templated"), &apiConfig))
+	templated := api.APIConfigDataDeploymentState(`{{ "undeployed" }}`)
+	apiConfig.Spec.DeploymentState = &templated
+	body, err := json.Marshal(apiConfig)
+	require.NoError(t, err)
+
+	w, r := createTestContextWithHeader("PUT", "/rest-apis/test-handle", body, map[string]string{
+		"Content-Type": "application/json",
+	})
+	server.UpdateRestAPI(w, r, "test-handle")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	stored, err := mockDB.GetConfig(existing.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, models.StateUndeployed, stored.DesiredState)
+}
+
 // TestGetMCPProxyByIdDBUnavailable tests GetMCPProxyById with DB unavailable
 // Note: This test requires full deployment service setup
 func TestGetMCPProxyByIdDBUnavailable(t *testing.T) {
