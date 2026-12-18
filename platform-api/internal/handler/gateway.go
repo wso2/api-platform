@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package handler
@@ -63,7 +64,34 @@ func NewGatewayHandler(gatewayService *service.GatewayService, identity *service
 
 // manifestSyncResponse is the response body for manifest-sync endpoints
 type manifestSyncResponse struct {
-	Policies json.RawMessage `json:"policies,omitempty"`
+	Policies any `json:"policies,omitempty"`
+}
+
+// manifestPolicyResponse is a stored manifest entry with the isCustomPolicy flag the API spec declares.
+type manifestPolicyResponse struct {
+	service.GatewayPolicyDefinition
+	IsCustomPolicy bool `json:"isCustomPolicy"`
+}
+
+// manifestPoliciesForResponse adds isCustomPolicy to each stored entry.
+// A manifest that does not decode is returned unchanged.
+func manifestPoliciesForResponse(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var stored []service.GatewayPolicyDefinition
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return raw
+	}
+	policies := make([]manifestPolicyResponse, 0, len(stored))
+	for _, policy := range stored {
+		policies = append(policies, manifestPolicyResponse{
+			GatewayPolicyDefinition: policy,
+			IsCustomPolicy: policy.ManagedBy == constants.PolicyManagedByOrganization ||
+				policy.ManagedBy == constants.PolicyManagedByLegacyCustomer,
+		})
+	}
+	return policies
 }
 
 // CreateGateway handles POST /api/v0.9/gateways
@@ -390,7 +418,7 @@ func (h *GatewayHandler) GetGatewayManifest(w http.ResponseWriter, r *http.Reque
 	}
 
 	httputil.WriteJSON(w, http.StatusOK, manifestSyncResponse{
-		Policies: dataFromDb.Policies,
+		Policies: manifestPoliciesForResponse(dataFromDb.Policies),
 	})
 	return nil
 }
@@ -468,7 +496,12 @@ func (h *GatewayHandler) DeleteCustomPolicy(w http.ResponseWriter, r *http.Reque
 		return apperror.ValidationFailed.New("customPolicyUuid and version are required")
 	}
 
-	if err := h.gatewayService.DeleteCustomPolicyByUUID(orgId, policyUUID, version); err != nil {
+	deletedBy, err := resolveActorErr(r, h.identity, "delete custom policy")
+	if err != nil {
+		return err
+	}
+
+	if err := h.gatewayService.DeleteCustomPolicyByUUID(orgId, policyUUID, version, deletedBy); err != nil {
 		var appErr *apperror.Error
 		if errors.As(err, &appErr) {
 			return err

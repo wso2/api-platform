@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -61,6 +61,16 @@ roles:
       - dp:mcp_server_key:update
       - dp:mcp_server_key:manage
       - dp:mcp_server_key:revoke
+      - dp:agent:read
+      - dp:agent:create
+      - dp:agent:update
+      - dp:agent:delete
+      - dp:agent:manage
+      - dp:agent_content:read
+      - dp:agent_content:create
+      - dp:agent_content:update
+      - dp:agent_content:manage
+      - dp:agent_content:delete
       - dp:application:create
       - dp:application:read
       - dp:application:update
@@ -96,6 +106,8 @@ roles:
       - dp:key_manager:update
       - dp:key_manager:manage
       - dp:key_manager:delete
+      - dp:key_manager:metadata_read
+      - dp:oauth2_key:manage
       - dp:view:create
       - dp:view:read
       - dp:view:update
@@ -111,6 +123,7 @@ roles:
       - dp:webhook_subscriber:update
       - dp:webhook_subscriber:delete
       - dp:webhook_subscriber:manage
+      - dp:access_key:manage
       - dp:event:read
 
   # API publisher — manages catalogue content while retaining read-only access
@@ -126,6 +139,8 @@ roles:
       - dp:view:manage
       - dp:api_key:manage
       - dp:mcp_server_key:manage
+      - dp:agent:manage
+      - dp:agent_content:manage
       - dp:organization:read
       - dp:organization_content:read
       - dp:application:read
@@ -142,6 +157,8 @@ roles:
       - dp:api_content:read
       - dp:mcp_server:read
       - dp:mcp_server_content:read
+      - dp:agent:read
+      - dp:agent_content:read
       - dp:api_key:create
       - dp:api_key:read
       - dp:api_key:update
@@ -158,6 +175,8 @@ roles:
       - dp:application_key_mapping:read
       - dp:application_key_mapping:create
       - dp:application_key_mapping:manage
+      - dp:key_manager:metadata_read
+      - dp:oauth2_key:manage
       - dp:subscription:create
       - dp:subscription:read
       - dp:subscription:update
@@ -178,3 +197,28 @@ roles:
       - dp:subscription_plan:read
       - dp:view:read
       - dp:label:read
+
+  # Manages APIs but only reads agents: agent writes must need agent scopes, not API ones.
+  - name: dp_api_writer_it
+    scopes:
+      - dp:api:manage
+      - dp:api_content:manage
+      - dp:agent:read
+      - dp:agent_content:read
+      - dp:organization:read
+      - dp:view:read
+      - dp:label:read
+
+  # The role shared keys are authorized as: the instance's own key and Access Keys. It has
+  # the scopes the portal ships it with.
+  - name: platform-api-system
+    scopes:
+      - dp:api:manage
+      - dp:api_content:manage
+      - dp:mcp_server:manage
+      - dp:mcp_server_content:manage
+      - dp:agent:manage
+      - dp:agent_content:manage
+      - dp:subscription_plan:manage
+      - dp:webhook_subscriber:manage
+      - dp:meter:manage

@@ -11,6 +11,9 @@ gateway_host = "*"
 [router.access_logs]
 enabled = true
 
+[router.health]
+allowed_clients = '{{ env "APIP_GW_ROUTER_HEALTH_ALLOWED_CLIENTS" "*" }}'
+
 [controller.server]
 gateway_id = '{{ env "APIP_GW_CONTROLLER_SERVER_GATEWAY_ID" "platform-gateway-id" }}'
 
@@ -25,6 +28,9 @@ level = "info"
 
 [controller.logging]
 level = '{{ env "APIP_GW_CONTROLLER_LOGGING_LEVEL" "info" }}'
+
+[controller.health]
+allowed_clients = '{{ env "APIP_GW_CONTROLLER_HEALTH_ALLOWED_CLIENTS" "*" }}'
 
 [controller.controlplane]
 host = '{{ env "APIP_GW_CONTROLLER_CONTROLPLANE_HOST" "" }}'

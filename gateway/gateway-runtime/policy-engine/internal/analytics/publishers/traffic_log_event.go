@@ -83,6 +83,9 @@ type TrafficLogAPI struct {
 type TrafficLogOperation struct {
 	Method string `json:"method,omitempty"`
 	Path   string `json:"path,omitempty"`
+	// PathTemplate is the matched operation path template as configured on the API,
+	// relative to the API context (e.g. "/student/{ID}"). Absent when no operation matched.
+	PathTemplate string `json:"pathTemplate,omitempty"`
 }
 
 // TrafficLogTarget holds upstream response information.
@@ -142,6 +145,9 @@ func (l *Log) toTrafficLogEvent(event *dto.Event, dir *dto.TrafficLogDirective) 
 			Method: event.Operation.APIMethod,
 			Path:   event.Operation.APIResourceTemplate,
 		}
+		if tmpl, ok := event.Properties[dto.PropKeyOperationPath].(string); ok {
+			op.PathTemplate = tmpl
+		}
 		if op != (TrafficLogOperation{}) {
 			tl.Operation = &op
 		}
@@ -192,7 +198,7 @@ func (l *Log) toTrafficLogEvent(event *dto.Event, dir *dto.TrafficLogDirective) 
 		}
 	}
 	if p, ok := event.Properties[dto.PropKeyRequestPayload].(string); ok && p != "" && dir.Request != nil && dir.Request.Payload {
-		tl.RequestBody = l.truncatePayload(p)
+		tl.RequestBody = truncatePayload(p, l.maxPayloadSize)
 	}
 
 	// Response flow
@@ -202,7 +208,7 @@ func (l *Log) toTrafficLogEvent(event *dto.Event, dir *dto.TrafficLogDirective) 
 		}
 	}
 	if p, ok := event.Properties[dto.PropKeyResponsePayload].(string); ok && p != "" && dir.Response != nil && dir.Response.Payload {
-		tl.ResponseBody = l.truncatePayload(p)
+		tl.ResponseBody = truncatePayload(p, l.maxPayloadSize)
 	}
 
 	if len(dir.Properties) > 0 {

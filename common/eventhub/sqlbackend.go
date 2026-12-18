@@ -438,7 +438,9 @@ func (b *SQLBackend) UnsubscribeAll(gatewayID string) error {
 	return nil
 }
 
-// pollLoop periodically checks for new events
+// pollLoop periodically checks for new events. Its queries run under the backend's
+// context, so Close, which waits for this loop, never waits on a query blocked in the
+// database.
 func (b *SQLBackend) pollLoop() {
 	defer b.wg.Done()
 
@@ -520,7 +522,7 @@ func (b *SQLBackend) getGatewayStatesPage(cursor string, limit int) ([]GatewaySt
 	// TODO: (VirajSalaka) We can even optimize this by only selecting gateways that have had updates since the last poll time,
 	// but that would require tracking last poll time per gateway which adds complexity. For now, we can rely on the fact that
 	// gateways with no changes will be quickly skipped in pollGatewayWithState.
-	rows, err := b.getGatewayStatesPageStmt.Query(cursor, limit)
+	rows, err := b.getGatewayStatesPageStmt.QueryContext(b.ctx, cursor, limit)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to query gateway states page: %w", err)
 	}
@@ -572,7 +574,7 @@ func (b *SQLBackend) pollGatewayWithState(gw *gateway, state GatewayState) error
 		lastPolledTime = time.Now().Add(-initialPollSkewWindow)
 	}
 
-	rows, err := b.getEventsStmt.Query(gw.id, lastPolledTime)
+	rows, err := b.getEventsStmt.QueryContext(b.ctx, gw.id, lastPolledTime)
 	if err != nil {
 		return fmt.Errorf("failed to query events: %w", err)
 	}
@@ -699,10 +701,11 @@ func (b *SQLBackend) cleanupLoop() {
 	}
 }
 
-// Cleanup removes events older than the retention period
+// Cleanup removes events older than the retention period. It runs under the backend's
+// context, so Close cancels a DELETE that is waiting on a lock instead of waiting for it.
 func (b *SQLBackend) Cleanup(retentionPeriod time.Duration) error {
 	cutoff := time.Now().Add(-retentionPeriod)
-	result, err := b.cleanupEventsStmt.Exec(cutoff)
+	result, err := b.cleanupEventsStmt.ExecContext(b.ctx, cutoff)
 	if err != nil {
 		return fmt.Errorf("failed to clean up events: %w", err)
 	}

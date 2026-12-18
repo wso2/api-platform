@@ -33,12 +33,13 @@ import (
 // ==== GatewayRuntimeGenerator tests ====
 
 func TestNewGatewayRuntimeGenerator(t *testing.T) {
-	gen := NewGatewayRuntimeGenerator("/output", "/bin/policy-engine", "runtime:base", "v1.0.0")
+	gen := NewGatewayRuntimeGenerator("/output", "/bin/policy-engine", "runtime:base", "v1.0.0", false)
 
 	assert.Equal(t, "/output", gen.outputDir)
 	assert.Equal(t, "/bin/policy-engine", gen.policyEngineBin)
 	assert.Equal(t, "runtime:base", gen.baseImage)
 	assert.Equal(t, "v1.0.0", gen.builderVersion)
+	assert.False(t, gen.hasPythonPolicies)
 }
 
 func TestGatewayRuntimeGenerator_Generate_Success(t *testing.T) {
@@ -50,7 +51,7 @@ func TestGatewayRuntimeGenerator_Generate_Success(t *testing.T) {
 
 	outputDir := filepath.Join(tmpDir, "output")
 
-	gen := NewGatewayRuntimeGenerator(outputDir, binPath, "ghcr.io/wso2/api-platform/gateway-runtime:v1.0.0", "v1.0.0")
+	gen := NewGatewayRuntimeGenerator(outputDir, binPath, "ghcr.io/wso2/api-platform/gateway-runtime:v1.0.0", "v1.0.0", false)
 
 	dockerfilePath, err := gen.Generate()
 
@@ -87,6 +88,7 @@ func TestGatewayRuntimeGenerator_Generate_MissingBinary(t *testing.T) {
 		"/nonexistent/binary",
 		"runtime:base",
 		"v1.0.0",
+		false,
 	)
 
 	_, err := gen.Generate()
@@ -110,6 +112,7 @@ func TestGatewayRuntimeGenerator_Generate_OutputDirCreationFails(t *testing.T) {
 		binPath,
 		"runtime:base",
 		"v1.0.0",
+		false,
 	)
 
 	_, err := gen.Generate()
@@ -127,7 +130,7 @@ func TestGatewayRuntimeGenerator_Generate_DirectoryCreationSuccess(t *testing.T)
 	// Use nested directory to exercise directory creation
 	outputDir := filepath.Join(tmpDir, "deep", "nested", "output")
 
-	gen := NewGatewayRuntimeGenerator(outputDir, binPath, "runtime:base", "v1.0.0")
+	gen := NewGatewayRuntimeGenerator(outputDir, binPath, "runtime:base", "v1.0.0", false)
 
 	dockerfilePath, err := gen.Generate()
 
@@ -298,6 +301,127 @@ func TestGatewayControllerGenerator_Generate_MultiplePolicies(t *testing.T) {
 	copiedPolicy2 := filepath.Join(outputDir, "gateway-controller", "policies", "jwt-auth-v0.1.0.yaml")
 	assert.FileExists(t, copiedPolicy1)
 	assert.FileExists(t, copiedPolicy2)
+}
+
+// A build with no Python policies must not emit the APT/PyPI dependency step:
+// the base image already ships the merged requirements in /app/python-libs, and
+// the step would otherwise make every Go-only build require network access to
+// the Ubuntu archive and PyPI. See wso2/api-platform#4349.
+func TestGatewayRuntimeGenerator_Generate_NoPythonPolicies_OmitsPythonDependencyStep(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	binPath := filepath.Join(tmpDir, "policy-engine-bin")
+	testutils.WriteFile(t, binPath, "#!/bin/bash\necho hello")
+
+	outputDir := filepath.Join(tmpDir, "output")
+
+	gen := NewGatewayRuntimeGenerator(outputDir, binPath, "runtime:base", "v1.0.0", false)
+
+	dockerfilePath, err := gen.Generate()
+	require.NoError(t, err)
+
+	content, err := os.ReadFile(dockerfilePath)
+	require.NoError(t, err)
+	dockerfile := string(content)
+
+	assert.NotContains(t, dockerfile, "apt-get")
+	assert.NotContains(t, dockerfile, "pip3")
+
+	// The executor itself is still replaced — that needs no network.
+	assert.Contains(t, dockerfile, "COPY python-executor/ /app/python-executor/")
+	assert.Contains(t, dockerfile, "USER wso2")
+}
+
+func TestGatewayRuntimeGenerator_Generate_WithPythonPolicies_KeepsPythonDependencyStep(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	binPath := filepath.Join(tmpDir, "policy-engine-bin")
+	testutils.WriteFile(t, binPath, "#!/bin/bash\necho hello")
+
+	outputDir := filepath.Join(tmpDir, "output")
+
+	gen := NewGatewayRuntimeGenerator(outputDir, binPath, "runtime:base", "v1.0.0", true)
+
+	dockerfilePath, err := gen.Generate()
+	require.NoError(t, err)
+
+	content, err := os.ReadFile(dockerfilePath)
+	require.NoError(t, err)
+	dockerfile := string(content)
+
+	assert.Contains(t, dockerfile, "apt-get install -y --no-install-recommends git python3-pip")
+	assert.Contains(t, dockerfile,
+		"pip3 install --no-cache-dir --target /app/python-libs -r /app/python-executor/requirements.txt")
+	assert.Contains(t, dockerfile, "USER wso2")
+}
+
+// The orchestrator must derive the flag from the discovered policies, so a
+// Go-only build produces a Dockerfile with no APT/PyPI step end to end.
+func TestDockerfileGenerator_GenerateAll_GoOnlyBuild_OmitsPythonDependencyStep(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	binPath := filepath.Join(tmpDir, "policy-engine-bin")
+	testutils.WriteFile(t, binPath, "#!/bin/bash\necho hello")
+
+	policyDir := filepath.Join(tmpDir, "policies", "test-policy")
+	testutils.CreateDir(t, policyDir)
+	policyYAMLPath := filepath.Join(policyDir, "policy.yaml")
+	testutils.CreatePolicyYAML(t, policyDir, "test-policy", "v1.0.0")
+
+	outputDir := filepath.Join(tmpDir, "output")
+
+	gen := &DockerfileGenerator{
+		PolicyEngineBin: binPath,
+		Policies: []*types.DiscoveredPolicy{
+			{Name: "test-policy", Version: "v1.0.0", YAMLPath: policyYAMLPath, Runtime: "go"},
+		},
+		OutputDir:                  outputDir,
+		GatewayControllerBaseImage: "gc:base",
+		GatewayRuntimeBaseImage:    "runtime:base",
+		BuilderVersion:             "v1.0.0",
+	}
+
+	result, err := gen.GenerateAll()
+	require.NoError(t, err)
+	require.True(t, result.Success)
+
+	content, err := os.ReadFile(result.GatewayRuntimeDockerfile)
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), "apt-get")
+	assert.NotContains(t, string(content), "pip3")
+}
+
+func TestDockerfileGenerator_GenerateAll_PythonBuild_KeepsPythonDependencyStep(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	binPath := filepath.Join(tmpDir, "policy-engine-bin")
+	testutils.WriteFile(t, binPath, "#!/bin/bash\necho hello")
+
+	policyDir := filepath.Join(tmpDir, "policies", "test-policy")
+	testutils.CreateDir(t, policyDir)
+	policyYAMLPath := filepath.Join(policyDir, "policy.yaml")
+	testutils.CreatePolicyYAML(t, policyDir, "test-policy", "v1.0.0")
+
+	outputDir := filepath.Join(tmpDir, "output")
+
+	gen := &DockerfileGenerator{
+		PolicyEngineBin: binPath,
+		Policies: []*types.DiscoveredPolicy{
+			{Name: "test-policy", Version: "v1.0.0", YAMLPath: policyYAMLPath, Runtime: "python"},
+		},
+		OutputDir:                  outputDir,
+		GatewayControllerBaseImage: "gc:base",
+		GatewayRuntimeBaseImage:    "runtime:base",
+		BuilderVersion:             "v1.0.0",
+	}
+
+	result, err := gen.GenerateAll()
+	require.NoError(t, err)
+	require.True(t, result.Success)
+
+	content, err := os.ReadFile(result.GatewayRuntimeDockerfile)
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "apt-get install -y --no-install-recommends git python3-pip")
 }
 
 // ==== DockerfileGenerator tests ====

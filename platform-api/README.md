@@ -88,6 +88,18 @@ password = '{{ env "DB_PASSWORD" }}'   # or '{{ file "/secrets/platform-api/db_p
 ssl_mode = "disable"
 ```
 
+SQLite databases are created and upgraded on startup. A PostgreSQL or SQL Server database is not:
+
+- For a new database, run the matching schema script (`internal/database/schema.postgres.sql` or
+  `internal/database/schema.sqlserver.sql`) before the first start.
+- On an upgrade, apply the release's migration step (`migrations/storage/next/postgres.sql` or
+  `migrations/storage/next/sqlserver.sql`) before starting the new release. The schema script alone
+  is not enough: it only creates what is missing, so it never adds a column to an existing table.
+  Every statement in a step is guarded, so it is safe to run again.
+
+Until the step is applied, the release can't store what the old schema has no place for, such as a
+subscription plan's conditions.
+
 ```bash
 cd platform-api
 go run ./cmd/main.go -config config/config.toml
@@ -312,6 +324,9 @@ All settings live under `[platform_api]` / `[platform_api.*]`. The main sections
 |---|---|
 | `[platform_api]` | resource paths |
 | `[platform_api.logging]` | `level`, `format` |
+| `[platform_api.audit]` | `enabled` (default `false`): `true` records audit events in the `audit` table; `false` records nothing. `mask_sensitive_fields` (default `false`): `true` writes `****` instead of the sensitive fields (`actorId`, the user who made the change) in the output lines; the table is unchanged. `outputs` (default `[]`): also write each record as a JSON line to any of `"stdout"`, `"file"` and `"http"`; an output that cannot be built fails startup, and a failed write never fails the request. A line carries `"msg":"AUDIT"`, `"logger":"audit"`, `time`, `eventId`, `action`, `status` (`success` for a change), `actorId` (the identity provider's subject; the username for file-based users), `orgId` (the identity provider's organization id; with file-based auth, the organization's own id; left out when unknown), `resourceType` and `resourceId`. A request the scope check refuses (the route's required scopes are missing) is written to the outputs only (no table row) with action `ACCESS_DENIED`, status `denied`, `method` and `route` (the route pattern); a 403 a handler returns from its own checks is not recorded |
+| `[platform_api.audit.file]` | `path` (absolute, required for `"file"`; created `0600` in a `0700` directory), `max_size_mb` (default `100`; the live file is renamed to `<path>.1` at this size, `0` disables rotation). One writer per file: give each replica its own volume |
+| `[platform_api.audit.http]` | `endpoint` (required for `"http"`; `https://` unless `allow_insecure_transport`), `content_type` (default `application/x-ndjson`; Fluent Bit's http input needs `application/json`), batching (`batch_max_events`, `batch_max_bytes`, `flush_interval`), `queue_capacity`, `request_timeout`, `max_retries`, `retry_backoff`; `.auth` (`type` = `none`/`bearer`/`basic`/`header` with its sub-table) and `.tls` (`ca_file`, `cert_file`, `key_file`, `insecure_skip_verify`). Records go as NDJSON from an in-memory queue, so a long receiver outage loses records from this output; the table keeps them. Under Helm, set these through `configToml` and supply credentials with `{{ env }}` / `{{ file }}`, since `configToml` lands in a ConfigMap |
 | `[platform_api.security]` | `encryption_key` (**required** — at-rest AES-256 key, 32 bytes as hex or base64, never auto-generated) |
 | `[platform_api.security.api_key]` | `hashing_algorithms` accepted for API key verification |
 | `[platform_api.database]` | `driver` (`sqlite3` / `postgres` / `sqlserver`), connection fields, pool sizing |
@@ -331,6 +346,24 @@ All settings live under `[platform_api]` / `[platform_api.*]`. The main sections
 | `[platform_api.webhook]` | API Portal webhook receiver: `enabled`, `secret` (required when enabled), signature/body limits |
 | `[platform_api.read_only]` | **Temporary** (`TEMP-READ-ONLY-MODE`): freeze every organization except an allowlist during the v1 → v2 migration — see [Read-only mode](#read-only-maintenance-mode--temporary) |
 | `[platform_api.mcp_server]` | MCP server at `/api/v0.9/mcp`, off by default: `enabled`, `max_request_bytes`, `public_url` (**required in `idp` mode**, for login discovery), `auth.audience` (**required in `idp` mode**; when `auth.idp.audience` is set, it must list this audience too, so REST routes then accept tokens meant for `/mcp`). `/mcp` signs in like every route; when `auth.authorization` is enabled, each tool checks the scopes of the REST routes it stands for. In read-only mode a frozen organization gets 503 on every `/mcp` call, reads included. Startup fails if a plugin overrides a route a tool uses. A reverse proxy on the same host must connect on a non-loopback address or send a loopback `Host`, or `/mcp` answers 403 |
+
+#### Audit actions
+
+Each audit record names an action, the changed resource's id and type, the organization and the user who acted. A change that arrives from a gateway push or an API Portal webhook carries no user, so its record has an empty `performedBy`. Machine reads of the gateway API (`/api/internal/v1`) are not recorded.
+
+| Action | Recorded when |
+|---|---|
+| `CREATE`, `UPDATE`, `DELETE` | A resource is created, changed or removed. A gateway push that creates an artifact records `CREATE` |
+| `REVOKE` | An API key or gateway token is revoked |
+| `DEPLOY`, `UNDEPLOY`, `RESTORE` | A deployment of any artifact kind is created, taken off its gateway or put back (`DELETE` removes the deployment record) |
+| `UPDATE_STATUS` | An API Portal changes provisioning status, or is reopened |
+| `ENABLE`, `DISABLE` | An LLM provider template version or a service account is turned on or off |
+| `REGENERATE_SECRET` | A service account's client secret is regenerated |
+| `ROTATE`, `DELETE_VERSION` | A webhook secret gets a new version, or one of its versions is removed |
+| `PUBLISH`, `UNPUBLISH`, `DEPRECATE` | An API is published to, removed from or deprecated on an API Portal. Saving the publication draft records `UPDATE` |
+| `CHANGE_PLAN` | A subscription moves to another plan |
+| `LINK`, `UNLINK` | An API key is linked to or unlinked from an application (type `api_key`), an artifact is linked to or unlinked from an application (type `application`), or gateways are linked to an API |
+| `SUBSCRIPTION_TOKEN_READ`, `SUBSCRIPTION_TOKEN_READ_DENIED` | A subscription token is returned to its subscriber, or withheld from another caller on a single read |
 
 #### Authentication modes
 
@@ -473,8 +506,10 @@ kind under `kinds/`, every gateway version literal in `gwversion/versions.go`, a
 This covers the LTS gateway releases `1.0.0`, `1.1.0` and `1.2.0`, which use semver. STS releases
 are named after their release date (e.g. `2026.05.13`) and do not share the LTS version line, so
 they are not compared against LTS releases: a gateway reporting a date is treated as a current build
-and receives artifacts unchanged, as before. Per-channel handling is tracked in
-[#3681](https://github.com/wso2/api-platform/issues/3681).
+and receives artifacts unchanged, as before. The event gateway is a separate product on its own
+`0.x` line (`event-gateway/VERSION`) and reports that version through the same manifest field, so it
+is not compared either — a `0.x` is a different line, not an early `1.x`. Per-channel handling is
+tracked in [#3681](https://github.com/wso2/api-platform/issues/3681).
 
 | Gateway release | What changes for it |
 |---|---|

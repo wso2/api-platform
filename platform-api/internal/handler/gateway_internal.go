@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package handler
@@ -44,7 +45,7 @@ import (
 // service. Defined as a local interface so the handler does not import the
 // concrete implementation (which lives in the event-gateway plugin).
 type hmacSecretDecrypter interface {
-	ListByArtifactUUID(artifactUUID string) ([]*model.WebSubAPIHmacSecret, error)
+	ListByArtifactUUID(artifactUUID, orgUUID string) ([]*model.WebSubAPIHmacSecret, error)
 	DecryptSecret(s *model.WebSubAPIHmacSecret) (string, error)
 }
 
@@ -529,12 +530,12 @@ func (h *GatewayInternalAPIHandler) GetSubscriptions(w http.ResponseWriter, r *h
 
 // GetSubscriptionPlans handles GET /api/internal/v1/subscription-plans
 func (h *GatewayInternalAPIHandler) GetSubscriptionPlans(w http.ResponseWriter, r *http.Request) {
-	orgID, _, ok := h.authenticateRequest(w, r)
+	orgID, gatewayID, ok := h.authenticateRequest(w, r)
 	if !ok {
 		return
 	}
 
-	plans, err := h.gatewayInternalService.ListSubscriptionPlansForOrg(orgID)
+	plans, err := h.gatewayInternalService.ListSubscriptionPlansForOrg(orgID, gatewayID)
 	if err != nil {
 		h.slogger.Error("Failed to list subscription plans",
 			"organizationId", orgID,
@@ -1027,8 +1028,14 @@ func (h *GatewayInternalAPIHandler) CheckArtifactsExist(w http.ResponseWriter, r
 
 // GetWebSubAPIHmacSecrets handles GET /api/internal/v1/websub-apis/:apiId/secrets
 // Returns decrypted plaintext HMAC secrets for the gateway-controller to load into its webhook secret store.
+//
+// The API is resolved under the calling gateway's organization, as every other
+// artifact read on this handler does (see GetWebSubAPI). An apiId that does not
+// resolve under that organization answers 404 — the same answer an unknown
+// apiId gets, so the response does not distinguish the two. So does an API
+// that has no current deployment on the calling gateway.
 func (h *GatewayInternalAPIHandler) GetWebSubAPIHmacSecrets(w http.ResponseWriter, r *http.Request) {
-	_, _, ok := h.authenticateRequest(w, r)
+	orgID, gatewayID, ok := h.authenticateRequest(w, r)
 	if !ok {
 		return
 	}
@@ -1045,9 +1052,31 @@ func (h *GatewayInternalAPIHandler) GetWebSubAPIHmacSecrets(w http.ResponseWrite
 		return
 	}
 
-	secrets, err := h.hmacSecretService.ListByArtifactUUID(apiID)
+	// Only a gateway the API is deployed to may read its secrets. The gateway
+	// fetches them while applying the deployment, after the deployment row is
+	// written, so a legitimate caller always has one.
+	deployed, err := h.gatewayInternalService.HasCurrentDeploymentOnGateway(apiID, gatewayID, orgID)
 	if err != nil {
-		h.slogger.Error("Failed to list HMAC secrets for WebSub API", "apiID", apiID, "error", err)
+		h.slogger.Error("Failed to check WebSub API deployment for HMAC secret fetch", "apiID", apiID, "orgID", orgID, "gatewayID", gatewayID, "error", err)
+		httputil.WriteJSON(w, http.StatusInternalServerError, dto.NewInternalErrorResponse(500, "Internal Server Error", "Failed to get HMAC secrets"))
+		return
+	}
+	if !deployed {
+		h.slogger.Warn("HMAC secret fetch for a WebSub API not deployed on this gateway",
+			"apiID", apiID, "orgID", orgID, "gatewayID", gatewayID)
+		httputil.WriteJSON(w, http.StatusNotFound, dto.NewInternalErrorResponse(404, "Not Found", "WebSub API not found"))
+		return
+	}
+
+	secrets, err := h.hmacSecretService.ListByArtifactUUID(apiID, orgID)
+	if err != nil {
+		if apperror.WebSubAPINotFound.Is(err) {
+			h.slogger.Warn("HMAC secret fetch for a WebSub API that does not resolve for this gateway",
+				"apiID", apiID, "orgID", orgID, "gatewayID", gatewayID)
+			httputil.WriteJSON(w, http.StatusNotFound, dto.NewInternalErrorResponse(404, "Not Found", "WebSub API not found"))
+			return
+		}
+		h.slogger.Error("Failed to list HMAC secrets for WebSub API", "apiID", apiID, "orgID", orgID, "gatewayID", gatewayID, "error", err)
 		httputil.WriteJSON(w, http.StatusInternalServerError, dto.NewInternalErrorResponse(500, "Internal Server Error", "Failed to get HMAC secrets"))
 		return
 	}
@@ -1056,7 +1085,7 @@ func (h *GatewayInternalAPIHandler) GetWebSubAPIHmacSecrets(w http.ResponseWrite
 	for _, s := range secrets {
 		plaintext, err := h.hmacSecretService.DecryptSecret(s)
 		if err != nil {
-			h.slogger.Error("Failed to decrypt HMAC secret", "apiID", apiID, "secretName", s.Handle, "error", err)
+			h.slogger.Error("Failed to decrypt HMAC secret", "apiID", apiID, "orgID", orgID, "secretName", s.Handle, "error", err)
 			httputil.WriteJSON(w, http.StatusInternalServerError, dto.NewInternalErrorResponse(500, "Internal Server Error", "Failed to decrypt HMAC secret"))
 			return
 		}

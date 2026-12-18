@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -43,6 +44,8 @@ const (
 	webhookSecretBytes   = 32
 	webhookSecretMaxLen  = 40
 	webhookSecretMaskLen = 4
+
+	auditResourceWebhookSecret = "webhook_secret"
 )
 
 // WebhookSecretService manages org-level secrets that are rotated through a
@@ -52,16 +55,23 @@ type WebhookSecretService struct {
 	repo        repository.WebhookSecretRepository
 	vault       vault.SecretVault
 	identity    *IdentityService
+	auditRepo   repository.AuditRepository
 	maxVersions int
 	readOnly    readOnlyMode // TEMP-READ-ONLY-MODE: remove with webhook_secret_readonly.go
 }
 
-func NewWebhookSecretService(repo repository.WebhookSecretRepository, v vault.SecretVault, identity *IdentityService, maxVersions int) *WebhookSecretService {
+func NewWebhookSecretService(repo repository.WebhookSecretRepository, v vault.SecretVault, identity *IdentityService, auditRepo repository.AuditRepository, maxVersions int) *WebhookSecretService {
 	// A limit of 1 could never rotate (the last version cannot be deleted to make room).
 	if maxVersions < 2 {
 		maxVersions = DefaultWebhookSecretMaxVersions
 	}
-	return &WebhookSecretService{repo: repo, vault: v, identity: identity, maxVersions: maxVersions}
+	return &WebhookSecretService{repo: repo, vault: v, identity: identity, auditRepo: auditRepo, maxVersions: maxVersions}
+}
+
+func (s *WebhookSecretService) recordAudit(action, secretUUID, orgID, actor string) {
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record(action, secretUUID, auditResourceWebhookSecret, orgID, actor)
+	}
 }
 
 // Create registers a new secret with its first version.
@@ -102,6 +112,7 @@ func (s *WebhookSecretService) Create(ctx context.Context, orgID, actor string, 
 	if err := s.repo.Create(info, version); err != nil {
 		return nil, err
 	}
+	s.recordAudit("CREATE", info.UUID, orgID, actor)
 	return s.withValue(info, version, plaintext, names), nil
 }
 
@@ -126,6 +137,7 @@ func (s *WebhookSecretService) Rotate(ctx context.Context, orgID, handle, actor 
 	if err := s.repo.AddVersion(info.UUID, s.maxVersions, version); err != nil {
 		return nil, err
 	}
+	s.recordAudit("ROTATE", info.UUID, orgID, actor)
 	return s.withValue(info, version, plaintext, names), nil
 }
 
@@ -169,12 +181,27 @@ func (s *WebhookSecretService) DeleteVersion(orgID, handle, actor string, versio
 	if err != nil {
 		return err
 	}
-	return s.repo.DeleteVersion(info.UUID, version, actor)
+	if err := s.repo.DeleteVersion(info.UUID, version, actor); err != nil {
+		return err
+	}
+	s.recordAudit("DELETE_VERSION", info.UUID, orgID, actor)
+	return nil
 }
 
 // Delete removes the secret and all of its versions.
-func (s *WebhookSecretService) Delete(orgID, handle string) error {
-	return s.repo.Delete(orgID, handle)
+func (s *WebhookSecretService) Delete(orgID, handle, actor string) error {
+	if actor == "" {
+		return apperror.Unauthorized.New()
+	}
+	info, err := s.repo.GetMetadata(orgID, handle)
+	if err != nil {
+		return err
+	}
+	if err := s.repo.Delete(orgID, handle); err != nil {
+		return err
+	}
+	s.recordAudit("DELETE", info.UUID, orgID, actor)
+	return nil
 }
 
 // Plaintexts decrypts every retained version of a secret, newest first, for
@@ -287,6 +314,21 @@ func (s *WebhookSecretService) PortalSecretByHash(ctx context.Context, orgID, ha
 		return "", fmt.Errorf("failed to decrypt webhook secret version: %w", err)
 	}
 	return plaintext, nil
+}
+
+// PortalSecretOwner returns the PORTAL secret whose hash a delivery names, and the UUID of the
+// organization that owns it: the organization the delivery is for. It returns "" for both when no
+// retained version has that hash, and model.ErrWebhookSecretHashAmbiguous when more than one has.
+func (s *WebhookSecretService) PortalSecretOwner(ctx context.Context, hash string) (string, string, error) {
+	version, orgID, err := s.repo.GetVersionOwnerByHash(model.WebhookSecretMetadataTypePortal, hash)
+	if err != nil || version == nil {
+		return "", "", err
+	}
+	plaintext, err := s.vault.Decrypt(ctx, version.SecretEnc)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to decrypt webhook secret version: %w", err)
+	}
+	return plaintext, orgID, nil
 }
 
 // PortalSecrets decrypts every retained version of every PORTAL secret in an organization,

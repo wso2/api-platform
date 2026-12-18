@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -34,6 +34,7 @@ import {
 import { isApiError, isErrorCode } from '@/api/core/errors';
 import { AppPage } from '@/components/AppPage';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { useTrackFeature } from '@/featureUsage';
 import { useFillScrollArea } from '@/hooks/useFillScrollArea';
 import { useFrozenWhile } from '@/hooks/useFrozenWhile';
 import { useObjectUrl } from '@/api/core/objectUrl';
@@ -45,12 +46,16 @@ import { LoadingState } from '@/components/StateViews';
 import { useConsoleScope } from '@/scope/ConsoleScopeProvider';
 import { useCan } from '@/permissions';
 import { parseGraphQLSdl } from '../apis/create/utils/graphqlSchema';
+import { attachedPlanIdsOf, isExpired } from '../develop/usagePlans/usagePlans';
 import { parseSpecText } from '../apis/create/utils/specText';
 import { ApiDetailsTab } from './components/ApiDetailsTab';
 import { DocumentsTab } from './components/DocumentsTab';
 import { LandingPageTab } from './components/LandingPageTab';
 import { PublicationLoadError } from './components/PublicationLoadError';
-import { PublicationVersionCard, type PublicationVersionTone } from './components/PublicationVersionCard';
+import {
+  PublicationVersionCard,
+  type PublicationVersionTone,
+} from './components/PublicationVersionCard';
 import { PublicationVersionToggle } from './components/PublicationVersionToggle';
 import { PublishActionsBar, PublishedActionsBar } from './components/PublishActionsBar';
 import { PublishedSpecificationTab } from './components/PublishedSpecificationTab';
@@ -163,7 +168,8 @@ const messages = defineMessages({
   deprecatedBannerMeta: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.deprecatedBannerMeta',
     defaultMessage: 'Deprecated {time}',
-    description: 'Banner byline when the live listing is flagged as deprecated. {time} is a relative time such as "2 days ago".',
+    description:
+      'Banner byline when the live listing is flagged as deprecated. {time} is a relative time such as "2 days ago".',
   },
   draftMissing: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.draftMissing',
@@ -180,6 +186,12 @@ const messages = defineMessages({
   published: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.published',
     defaultMessage: 'Published to {portalName}.',
+  },
+  unpublishablePlansSelected: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublishablePlansSelected',
+    defaultMessage:
+      '{count, plural, one {{names} is deprecated, inactive or expired. Clear it in Subscription Plans to publish.} other {{names} are deprecated, inactive or expired. Clear them in Subscription Plans to publish.}}',
+    description: 'Publish refused. {names} is a comma-separated list of plan names.',
   },
   unpublished: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublished',
@@ -202,7 +214,8 @@ const messages = defineMessages({
   confirmInputLabel: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.confirmInputLabel',
     defaultMessage: 'Type "{name}" to confirm',
-    description: 'Label for the type-to-confirm field. {name} is the API name; do not translate it.',
+    description:
+      'Label for the type-to-confirm field. {name} is the API name; do not translate it.',
   },
   deprecated: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.deprecated',
@@ -220,7 +233,8 @@ const messages = defineMessages({
   apiThumbnailFailed: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.apiThumbnailFailed',
     defaultMessage: 'The API\u2019s thumbnail could not be loaded.',
-    description: 'Shown when the publisher asks for the API\u2019s own thumbnail and reading it failed, so nothing changed.',
+    description:
+      'Shown when the publisher asks for the API\u2019s own thumbnail and reading it failed, so nothing changed.',
   },
 });
 
@@ -267,15 +281,25 @@ const rethrowUnreported = (error: unknown): void => {
 /** Takes out of one selection the ids the draft cannot offer: ones the server no longer knows, or plans that are not active. */
 const withoutUnusableIds =
   (field: 'docIds' | 'subscriptionPlanIds', isUsable: (id: string) => boolean) =>
-  (current: DraftFormValues): DraftFormValues => ({ ...current, [field]: current[field].filter(isUsable) });
+  (current: DraftFormValues): DraftFormValues => ({
+    ...current,
+    [field]: current[field].filter(isUsable),
+  });
 
 /** The fields that show a validation message. */
 const FORM_FIELDS: DraftFormField[] = ['displayName', 'version', 'productionUrl', 'sandboxUrl'];
 
-type PublishTab = 'details' | 'specification' | 'subscriptionPlans' | 'documentations' | 'landingPage';
+type PublishTab =
+  'details' | 'specification' | 'subscriptionPlans' | 'documentations' | 'landingPage';
 
 /** Which action is currently in flight, so the right button (and only that one) shows busy. */
 type PendingAction = 'idle' | 'saving' | 'publishing' | 'unpublishing' | 'deprecating';
+
+/** A part of the publication draft, saved by its own request. */
+type DraftPart = 'metadata' | 'definition' | 'thumbnail' | 'landing-page';
+
+/** Told about each part of the draft just before it is sent. */
+type ReportDraftPart = (part: DraftPart) => void;
 
 /**
  * The publish/unpublish/deprecate flow for one API on one API Portal. Publish takes no body and
@@ -318,6 +342,7 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
   // or opening the editor never moves the header or the action buttons.
   const fill = useFillScrollArea<HTMLDivElement>(MIN_PAGE_HEIGHT);
   const { notify } = useNotifications();
+  const trackFeature = useTrackFeature();
   const { apiHandle: apiHandler, apiType } = target;
   const isGraphQL = target.definitionKind === 'graphql';
   const defaultFormat: DefinitionFormat = isGraphQL ? 'graphql' : 'json';
@@ -337,7 +362,11 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
   const [tab, setTab] = useState<PublishTab>('details');
   // Which version the user picked; until they pick, the live version if there is one, else the draft.
   const [chosenView, setChosenView] = useState<PublicationVersionTone>();
-  const data = usePublishPageData(apiPortalId, target, chosenView !== 'draft' && tab === 'specification');
+  const data = usePublishPageData(
+    apiPortalId,
+    target,
+    chosenView !== 'draft' && tab === 'specification',
+  );
 
   const plansQuery = useAllSubscriptionPlans();
 
@@ -397,7 +426,10 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
     setStoredLandingPage(data.seed.landingPage?.inDraft ? data.seed.landingPage.text : undefined);
     setLandingPageFailed(data.seed.landingPageFailed);
     setSaved({
-      definition: { format: data.seed.definition?.format ?? defaultFormat, text: data.seed.definition?.text ?? '' },
+      definition: {
+        format: data.seed.definition?.format ?? defaultFormat,
+        text: data.seed.definition?.text ?? '',
+      },
       landingPage: data.seed.landingPage?.text,
       thumbnail: data.seed.thumbnail?.blob,
       values: data.seed.values,
@@ -409,36 +441,96 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
   }, [initialized, data.seed, defaultFormat]);
 
   // Not an edit to save: the draft never shows a dropped id, and the next save or publish leaves it out.
-  const dropFromSelection = useCallback((field: 'docIds' | 'subscriptionPlanIds', isUsable: (id: string) => boolean) => {
-    const without = withoutUnusableIds(field, isUsable);
-    setValues(without);
-    setSaved((current) => ({ ...current, values: without(current.values) }));
-  }, []);
-
-  // The draft offers active plans only, so a plan deleted or deactivated elsewhere is dropped quietly
-  // rather than submitted (the server refuses an inactive one).
-  // Not while it is being read again (an older cached list may predate a plan activated since), nor when it was cut short.
-  const plansCutShort = plansQuery.isSuccess && plansQuery.data.list.length < plansQuery.data.pagination.total;
-  const activePlanIds = useMemo(
-    () =>
-      plansQuery.isSuccess && !plansQuery.isFetching && !plansCutShort
-        ? new Set(plansQuery.data.list.filter((plan) => plan.status === 'ACTIVE').map((plan) => plan.id))
-        : undefined,
-    [plansCutShort, plansQuery.data, plansQuery.isFetching, plansQuery.isSuccess],
+  const dropFromSelection = useCallback(
+    (field: 'docIds' | 'subscriptionPlanIds', isUsable: (id: string) => boolean) => {
+      const without = withoutUnusableIds(field, isUsable);
+      setValues(without);
+      setSaved((current) => ({ ...current, values: without(current.values) }));
+    },
+    [],
   );
+
+  // The selection holds only plans the server takes, so the others are dropped quietly rather than submitted:
+  // - a plan attached to the API (when it has Usage Plans): a draft offers only what the API has;
+  // - an active, non-deprecated plan, or an inactive or deprecated one the live listing offers or, once the
+  //   API is published there, the draft already selects: it stays ticked until it is cleared (the server
+  //   keeps those and refuses the rest).
+  // A first publish therefore starts with the API's available plans ticked.
+  // Not while the plans are being read again (an older cached list may predate a plan activated since),
+  // nor when the list was cut short.
+  const plansCutShort =
+    plansQuery.isSuccess && plansQuery.data.list.length < plansQuery.data.pagination.total;
+  const plansListed = plansQuery.isSuccess && !plansQuery.isFetching && !plansCutShort;
+  const availablePlanIds = useMemo(
+    () =>
+      plansListed
+        ? new Set(
+            plansQuery.data.list
+              .filter((plan) => plan.status === 'ACTIVE' && !plan.deprecated && !isExpired(plan))
+              .map((plan) => plan.id),
+          )
+        : undefined,
+    [plansListed, plansQuery.data],
+  );
+  const knownPlanIds = useMemo(
+    () => new Set(plansListed ? plansQuery.data.list.map((plan) => plan.id) : []),
+    [plansListed, plansQuery.data],
+  );
+  const attachedIds = useMemo(
+    () => (target.usagePlansPath && data.api ? new Set(attachedPlanIdsOf(data.api)) : undefined),
+    [data.api, target.usagePlansPath],
+  );
+  const livePlanIds = useMemo(
+    () => new Set((publication?.subscriptionPlans ?? []).flatMap((plan) => (plan.id ? [plan.id] : []))),
+    [publication],
+  );
+  // Once the API is published on the portal, the draft keeps what it selects; a first draft keeps nothing.
+  const draftPlanIds = useMemo(
+    () =>
+      new Set(
+        publication
+          ? (draft?.subscriptionPlans ?? []).flatMap((plan) => (plan.id ? [plan.id] : []))
+          : [],
+      ),
+    [draft, publication],
+  );
+  const isOfferablePlan = useCallback(
+    (id: string) =>
+      (!attachedIds || attachedIds.has(id)) &&
+      (availablePlanIds === undefined ||
+        availablePlanIds.has(id) ||
+        livePlanIds.has(id) ||
+        (draftPlanIds.has(id) && knownPlanIds.has(id))),
+    [attachedIds, availablePlanIds, draftPlanIds, knownPlanIds, livePlanIds],
+  );
+  // A deprecated plan, or an inactive one the live listing doesn't offer, may stay ticked in the draft, but
+  // the listing can't be published with it (the server refuses it too).
+  const unpublishableSelectedNames = (plansQuery.data?.list ?? [])
+    .filter(
+      (plan) =>
+        plan.id &&
+        values.subscriptionPlanIds.includes(plan.id) &&
+        (plan.deprecated ||
+          ((plan.status !== 'ACTIVE' || isExpired(plan)) && !livePlanIds.has(plan.id))),
+    )
+    .map((plan) => plan.displayName);
   const unusablePlanSelected =
-    activePlanIds !== undefined && values.subscriptionPlanIds.some((id) => !activePlanIds.has(id));
+    availablePlanIds !== undefined && values.subscriptionPlanIds.some((id) => !isOfferablePlan(id));
   useEffect(() => {
-    if (!initialized || !activePlanIds || !unusablePlanSelected) return;
-    dropFromSelection('subscriptionPlanIds', (id) => activePlanIds.has(id));
-  }, [activePlanIds, dropFromSelection, initialized, unusablePlanSelected]);
+    if (!initialized || !availablePlanIds || !unusablePlanSelected) return;
+    dropFromSelection('subscriptionPlanIds', isOfferablePlan);
+  }, [availablePlanIds, dropFromSelection, initialized, isOfferablePlan, unusablePlanSelected]);
 
   // A document deleted elsewhere is not listed but would still be submitted, so drop it quietly.
   // Read only while a selection is held; the Documentation tab shares this query.
-  const documentsQuery = useAllApiDocuments(apiType, values.docIds.length > 0 ? apiHandler : undefined);
+  const documentsQuery = useAllApiDocuments(
+    apiType,
+    values.docIds.length > 0 ? apiHandler : undefined,
+  );
   // A list cut short can't be trusted to hold every document, nor tell a deleted one from one it never loaded.
   const documentsCutShort =
-    documentsQuery.isSuccess && documentsQuery.data.list.length < documentsQuery.data.pagination.total;
+    documentsQuery.isSuccess &&
+    documentsQuery.data.list.length < documentsQuery.data.pagination.total;
   // Not while it is being read again: an older cached list may predate a document added since.
   const knownDocIds = useMemo(
     () =>
@@ -447,7 +539,8 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
         : undefined,
     [documentsCutShort, documentsQuery.data, documentsQuery.isFetching, documentsQuery.isSuccess],
   );
-  const unknownDocumentSelected = knownDocIds !== undefined && values.docIds.some((id) => !knownDocIds.has(id));
+  const unknownDocumentSelected =
+    knownDocIds !== undefined && values.docIds.some((id) => !knownDocIds.has(id));
   useEffect(() => {
     if (!initialized || !knownDocIds || !unknownDocumentSelected) return;
     dropFromSelection('docIds', (id) => knownDocIds.has(id));
@@ -506,12 +599,16 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
   const markTouched = (field: DraftFormField) =>
     setTouched((current) => ({ ...current, [field]: true }));
 
-  const touchAllFields = () => setTouched(Object.fromEntries(FORM_FIELDS.map((field) => [field, true])));
+  const touchAllFields = () =>
+    setTouched(Object.fromEntries(FORM_FIELDS.map((field) => [field, true])));
 
   /** An edited field's message waits for its next blur, so it never flashes while the user is still typing. */
   const handleChange = (next: DraftFormValues) => {
     const edited = FORM_FIELDS.filter((field) => next[field] !== values[field]);
-    setTouched((current) => ({ ...current, ...Object.fromEntries(edited.map((field) => [field, false])) }));
+    setTouched((current) => ({
+      ...current,
+      ...Object.fromEntries(edited.map((field) => [field, false])),
+    }));
     setValues(next);
   };
 
@@ -532,7 +629,9 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
     const result = parseSpecText(definitionText, definitionFormat);
     if (result.status !== 'parsed') {
       setDefinitionParseError(
-        result.status === 'malformed' ? result.reason : intl.formatMessage(messages.definitionNotAnObject),
+        result.status === 'malformed'
+          ? result.reason
+          : intl.formatMessage(messages.definitionNotAnObject),
       );
       setChosenView('draft');
       setTab('specification');
@@ -555,14 +654,18 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
     }
   };
 
-  /** Saves the API Details fields alone. False, untouched, when the form itself is invalid. */
-  const saveDetails = async (): Promise<boolean> => {
-    if (formInvalid) {
-      touchAllFields();
-      setChosenView('draft');
-      setTab('details');
-      return false;
-    }
+  /** Whether the API Details fields can be saved. If not, shows every message and takes the user to them. */
+  const detailsValid = (): boolean => {
+    if (!formInvalid) return true;
+    touchAllFields();
+    setChosenView('draft');
+    setTab('details');
+    return false;
+  };
+
+  /** Saves the API Details fields alone; `detailsValid()` is checked first. */
+  const saveDetails = async (report?: ReportDraftPart) => {
+    report?.('metadata');
     await saveDraftMutation.mutateAsync({
       apiPortalId,
       apiType,
@@ -570,13 +673,13 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
       body: draftFormValuesToInput(values),
     });
     setSaved((current) => ({ ...current, values }));
-    return true;
   };
 
   /** Saves the Specification definition alone. False, untouched, when the buffer doesn't parse. */
-  const saveDefinition = async (): Promise<boolean> => {
+  const saveDefinition = async (report?: ReportDraftPart): Promise<boolean> => {
     const definitionDocument = parseDefinition();
     if (!definitionDocument) return false;
+    report?.('definition');
     await reportingMissingDraft(
       saveDefinitionMutation.mutateAsync({
         apiPortalId,
@@ -585,20 +688,30 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
         body: definitionDocument,
       }),
     );
-    setSaved((current) => ({ ...current, definition: { format: definitionFormat, text: definitionText } }));
+    setSaved((current) => ({
+      ...current,
+      definition: { format: definitionFormat, text: definitionText },
+    }));
     setSpecBaseline({ format: definitionFormat, text: definitionText });
     return true;
   };
 
   /** Saves the thumbnail unless the draft already stores it. A refused image reverts to the last saved one so it can't fail every later save; any other failure keeps it for retry. */
-  const saveThumbnail = async () => {
+  const saveThumbnail = async (report?: ReportDraftPart) => {
     if (!thumbnail || thumbnail === storedThumbnail) return;
+    report?.('thumbnail');
     try {
       await reportingMissingDraft(
-        saveThumbnailMutation.mutateAsync({ apiPortalId, apiType, apiId: apiHandler, file: thumbnail }),
+        saveThumbnailMutation.mutateAsync({
+          apiPortalId,
+          apiType,
+          apiId: apiHandler,
+          file: thumbnail,
+        }),
       );
     } catch (error) {
-      if (isApiError(error) && (error.isValidation || error.status === 413)) setThumbnail(saved.thumbnail);
+      if (isApiError(error) && (error.isValidation || error.status === 413))
+        setThumbnail(saved.thumbnail);
       throw error;
     }
     setStoredThumbnail(thumbnail);
@@ -606,10 +719,16 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
   };
 
   /** Saves the landing page unless the draft already stores it. */
-  const saveLandingPage = async () => {
+  const saveLandingPage = async (report?: ReportDraftPart) => {
     if (landingPage === undefined || landingPage === storedLandingPage) return;
+    report?.('landing-page');
     await reportingMissingDraft(
-      saveLandingPageMutation.mutateAsync({ apiPortalId, apiType, apiId: apiHandler, markdown: landingPage }),
+      saveLandingPageMutation.mutateAsync({
+        apiPortalId,
+        apiType,
+        apiId: apiHandler,
+        markdown: landingPage,
+      }),
     );
     setStoredLandingPage(landingPage);
     setSaved((current) => ({ ...current, landingPage }));
@@ -619,9 +738,11 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
    * Saves the thumbnail and the landing page, each on its own: one failing must not leave the other unsaved.
    * The first failure is rethrown once both have been tried, so the caller still stops.
    */
-  const saveAssets = async () => {
-    const results = await Promise.allSettled([saveThumbnail(), saveLandingPage()]);
-    const failed = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  const saveAssets = async (report?: ReportDraftPart) => {
+    const results = await Promise.allSettled([saveThumbnail(report), saveLandingPage(report)]);
+    const failed = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
     if (failed) throw failed.reason;
   };
 
@@ -651,7 +772,10 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
   };
   // Offered once something is saved, unless the API turned out to have no thumbnail.
   const offerThumbnailReload =
-    hasSaved && (data.apiThumbnail.isPending || Boolean(data.apiThumbnail.blob) || Boolean(data.apiThumbnail.error));
+    hasSaved &&
+    (data.apiThumbnail.isPending ||
+      Boolean(data.apiThumbnail.blob) ||
+      Boolean(data.apiThumbnail.error));
 
   /** Takes an image as the thumbnail, unless the server would refuse it. */
   const pickThumbnail = (file: Blob) => {
@@ -675,15 +799,34 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
     }
   };
 
+  // One Save Draft click is one action, reported once with the parts it sent
+  // (the details are always sent). Reported when the save ends, even on a
+  // failure, since which parts go out is only known as each one is decided.
+  // Publish's own saves on the way to publishing report nothing.
   const handleSaveDraft = () =>
     runAction('saving', async () => {
-      if (!(await saveDetails())) return;
-      const definitionSaved = await saveDefinition();
-      await saveAssets();
-      notify(
-        intl.formatMessage(definitionSaved ? messages.draftSaved : messages.draftSavedDetailsOnly),
-        definitionSaved ? 'success' : 'warning',
-      );
+      if (!detailsValid()) return;
+      const sent = new Set<DraftPart>();
+      const recordPart: ReportDraftPart = (part) => sent.add(part);
+      const flag = (part: DraftPart) => (sent.has(part) ? 'yes' : 'no');
+      try {
+        await saveDetails(recordPart);
+        const definitionSaved = await saveDefinition(recordPart);
+        await saveAssets(recordPart);
+        notify(
+          intl.formatMessage(
+            definitionSaved ? messages.draftSaved : messages.draftSavedDetailsOnly,
+          ),
+          definitionSaved ? 'success' : 'warning',
+        );
+      } finally {
+        trackFeature('apip.lifecycle.publication-draft-save-click', {
+          api_type: apiType,
+          definition_saved: flag('definition'),
+          landing_page_changed: flag('landing-page'),
+          thumbnail_changed: flag('thumbnail'),
+        });
+      }
     });
 
   // Each terminal action leaves this one portal's page behind for the listing,
@@ -693,12 +836,27 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
 
   const handlePublish = () =>
     runAction('publishing', async () => {
-      if (!(await saveDetails())) return;
+      if (!detailsValid()) return;
+      trackFeature('apip.lifecycle.api-publish-click', { api_type: apiType });
+      await saveDetails();
       // Publish requires a saved, parseable definition — never proceed on a
       // partial save, which would publish whatever definition was already
       // there rather than what the user is looking at.
       if (!(await saveDefinition())) return;
       await saveAssets();
+      // Saved, but not published: the selection holds a plan a listing can't offer.
+      if (unpublishableSelectedNames.length > 0) {
+        setChosenView('draft');
+        setTab('subscriptionPlans');
+        notify(
+          intl.formatMessage(messages.unpublishablePlansSelected, {
+            count: unpublishableSelectedNames.length,
+            names: intl.formatList(unpublishableSelectedNames),
+          }),
+          'error',
+        );
+        return;
+      }
       try {
         await publishMutation.mutateAsync({ apiPortalId, apiType, apiId: apiHandler });
       } catch (error) {
@@ -716,6 +874,7 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
 
   const confirmUnpublish = () => {
     setConfirmingUnpublish(false);
+    trackFeature('apip.lifecycle.api-unpublish-click', { api_type: apiType });
     return runAction('unpublishing', async () => {
       await unpublishMutation.mutateAsync({ apiPortalId, apiType, apiId: apiHandler });
       notify(intl.formatMessage(messages.unpublished, { portalName }), 'success');
@@ -725,6 +884,7 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
 
   const confirmDeprecate = () => {
     setConfirmingDeprecate(false);
+    trackFeature('apip.lifecycle.api-deprecate-click', { api_type: apiType });
     return runAction('deprecating', async () => {
       await deprecateMutation.mutateAsync({ apiPortalId, apiType, apiId: apiHandler });
       notify(intl.formatMessage(messages.deprecated, { portalName }), 'success');
@@ -735,9 +895,16 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
   const publishedValues = resolveDraftFormValues(undefined, publication, undefined);
   // Only when it last changed: the switch already says which version this is, and the form shows its number.
   const draftBannerMeta = (() => {
-    if (!hasUnsavedChanges) return draft && intl.formatMessage(messages.draftBannerMeta, { time: relativeTime(draft.updatedAt) });
+    if (!hasUnsavedChanges)
+      return (
+        draft &&
+        intl.formatMessage(messages.draftBannerMeta, { time: relativeTime(draft.updatedAt) })
+      );
     return draft
-      ? intl.formatMessage(messages.draftBannerMetaUnsaved, { time: relativeTime(draft.updatedAt), unsaved })
+      ? intl.formatMessage(messages.draftBannerMetaUnsaved, {
+          time: relativeTime(draft.updatedAt),
+          unsaved,
+        })
       : intl.formatMessage(messages.unsavedBannerMeta, { unsaved });
   })();
   const savedPlanIds = resolveDraftFormValues(draft, publication, undefined).subscriptionPlanIds;
@@ -747,9 +914,12 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
   const publishedEditedDocIds = editedDocIdsOf(publication);
   const banner = showingPublished
     ? {
-        meta: intl.formatMessage(canDeprecate ? messages.publishedBannerMeta : messages.deprecatedBannerMeta, {
-          time: relativeTime(publication?.updatedAt),
-        }),
+        meta: intl.formatMessage(
+          canDeprecate ? messages.publishedBannerMeta : messages.deprecatedBannerMeta,
+          {
+            time: relativeTime(publication?.updatedAt),
+          },
+        ),
       }
     : draftBannerMeta
       ? { meta: draftBannerMeta }
@@ -759,7 +929,9 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
   const renderPublishedContent = () => {
     switch (tab) {
       case 'details':
-        return <ApiDetailsTab readOnly thumbnailUrl={publishedThumbnailUrl} values={publishedValues} />;
+        return (
+          <ApiDetailsTab readOnly thumbnailUrl={publishedThumbnailUrl} values={publishedValues} />
+        );
       case 'subscriptionPlans':
         return (
           <SubscriptionPlansTab
@@ -828,9 +1000,13 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
       case 'subscriptionPlans':
         return (
           <SubscriptionPlansTab
+            // An API offers the plans attached in its Develop › Usage Plans.
+            attachedPlanIds={target.usagePlansPath ? attachedPlanIdsOf(api) : undefined}
             disabled={busy}
             onChange={handleChange}
+            publishedPlanIds={publishedValues.subscriptionPlanIds}
             savedPlanIds={savedPlanIds}
+            usagePlansPath={target.usagePlansPath}
             values={values}
           />
         );
@@ -875,13 +1051,19 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
 
   return (
     <>
-      <Box ref={fill.ref} sx={{ display: 'flex', flexDirection: 'column', height: fill.height, minHeight: 0 }}>
+      <Box
+        ref={fill.ref}
+        sx={{ display: 'flex', flexDirection: 'column', height: fill.height, minHeight: 0 }}
+      >
         <PageTitle sx={{ mb: 3 }}>
           <PageTitle.BackButton component={<Link to={target.portalsPath} />}>
             <FormattedMessage {...messages.back} />
           </PageTitle.BackButton>
           <PageTitle.Header>
-            <FormattedMessage {...messages.title} values={{ apiName: api.displayName, name: bold }} />
+            <FormattedMessage
+              {...messages.title}
+              values={{ apiName: api.displayName, name: bold }}
+            />
           </PageTitle.Header>
           <PageTitle.SubHeader>
             <FormattedMessage {...messages.subtitle} values={{ name: bold, portalName }} />
@@ -906,7 +1088,10 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
             >
               <Tab label={intl.formatMessage(messages.tabDetails)} value="details" />
               <Tab label={intl.formatMessage(messages.tabSpecification)} value="specification" />
-              <Tab label={intl.formatMessage(messages.tabSubscriptionPlans)} value="subscriptionPlans" />
+              <Tab
+                label={intl.formatMessage(messages.tabSubscriptionPlans)}
+                value="subscriptionPlans"
+              />
               <Tab label={intl.formatMessage(messages.tabDocumentations)} value="documentations" />
               <Tab label={intl.formatMessage(messages.tabLandingPage)} value="landingPage" />
             </Tabs>
@@ -953,12 +1138,17 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
       </Box>
 
       <ConfirmDialog
-        confirmInputLabel={intl.formatMessage(messages.confirmInputLabel, { name: api.displayName })}
+        confirmInputLabel={intl.formatMessage(messages.confirmInputLabel, {
+          name: api.displayName,
+        })}
         confirmLabel={intl.formatMessage(messages.confirmAction)}
         confirmPhrase={api.displayName}
         destructive
         loading={pendingAction === 'unpublishing'}
-        message={intl.formatMessage(messages.unpublishConfirmMessage, { name: api.displayName, portalName })}
+        message={intl.formatMessage(messages.unpublishConfirmMessage, {
+          name: api.displayName,
+          portalName,
+        })}
         onCancel={() => setConfirmingUnpublish(false)}
         onConfirm={confirmUnpublish}
         open={confirmingUnpublish}
@@ -967,11 +1157,16 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
 
       <ConfirmDialog
         confirmColor="warning"
-        confirmInputLabel={intl.formatMessage(messages.confirmInputLabel, { name: api.displayName })}
+        confirmInputLabel={intl.formatMessage(messages.confirmInputLabel, {
+          name: api.displayName,
+        })}
         confirmLabel={intl.formatMessage(messages.confirmAction)}
         confirmPhrase={api.displayName}
         loading={pendingAction === 'deprecating'}
-        message={intl.formatMessage(messages.deprecateConfirmMessage, { name: api.displayName, portalName })}
+        message={intl.formatMessage(messages.deprecateConfirmMessage, {
+          name: api.displayName,
+          portalName,
+        })}
         onCancel={() => setConfirmingDeprecate(false)}
         onConfirm={confirmDeprecate}
         open={confirmingDeprecate}

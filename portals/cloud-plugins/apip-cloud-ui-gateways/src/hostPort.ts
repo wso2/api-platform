@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -91,6 +91,13 @@ export type AIWorkspaceHostPort = {
    */
   controlPlaneHost?: string;
   /**
+   * Moesif analytics for self-hosted gateways, when the organization has it: a read of an
+   * environment's collector key. `collectorKey` must keep its identity across renders.
+   */
+  moesifAnalytics?: {
+    collectorKey: (environment: string) => Promise<string>;
+  };
+  /**
    * Quota, when the mounting console tracks any. `refresh` after a create or
    * delete; `canCreate`/`limitMessage` gate this feature's own create button.
    * Optional: a host without entitlements omits it and nothing is capped.
@@ -129,4 +136,11 @@ export type AIWorkspaceHostPort = {
    * in `permissions.ts`.
    */
   permissions?: PermissionsPort;
+  /**
+   * Reports one use of an API Platform console feature, by its taxonomy code
+   * (`apip.lifecycle.api-deploy-click`) and declared dimensions, so this page
+   * reports what the built-in page it replaces would. Optional: a host that
+   * reports no feature usage omits it, and nothing is reported.
+   */
+  trackFeature?: (code: string, dimensions?: Readonly<Record<string, string>>) => void;
 };

@@ -56,6 +56,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption/aesgcm"
 	coreeventlistener "github.com/wso2/api-platform/gateway/gateway-controller/pkg/eventlistener"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/immutable"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/logger"
@@ -66,6 +67,7 @@ import (
 	agentservice "github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/agent"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/restapi"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/subscriptionxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
@@ -182,6 +184,13 @@ func main() {
 		slog.Bool("event_gateway_enabled", eventGatewayCfg.Enabled),
 	)
 
+	// Install the {{ env }} access policy for artifact specs before anything
+	// renders an artifact; the shared deployment code refuses every read until then.
+	if err := cfg.InstallArtifactEnvAccessPolicy(log); err != nil {
+		log.Error("Invalid artifact env access configuration", slog.Any("error", err))
+		os.Exit(1)
+	}
+
 	if !cfg.Controller.Auth.Basic.Enabled && !cfg.Controller.Auth.IDP.Enabled {
 		log.Warn("No authentication configured: both basic auth and IDP are disabled. Event-Gateway-Controller API will allow all requests without authentication")
 	}
@@ -193,8 +202,14 @@ func main() {
 		}
 	}
 
+	// One window records the outcome of every database operation of the controller, on
+	// the main pool and on the EventHub pool, so the database health check judges the
+	// database from all of its traffic.
+	dbWindow := observe.NewWindow(cfg.Controller.Health.Database.FailureWindow, nil)
+	backendCfg := toBackendConfig(cfg)
+	backendCfg.Window = dbWindow
 	var db storage.Storage
-	db, err = storage.NewStorage(toBackendConfig(cfg), log)
+	db, err = storage.NewStorage(backendCfg, log)
 	if err != nil {
 		if strings.EqualFold(cfg.Controller.Storage.Type, "sqlite") && errors.Is(err, storage.ErrDatabaseLocked) {
 			log.Error("Database is locked by another process", slog.Any("error", err))
@@ -226,6 +241,7 @@ func main() {
 	var eventHubInstance eventhub.EventHub
 	var eventHubStorage storage.Storage
 	ehBackendCfg := toBackendConfig(cfg)
+	ehBackendCfg.Window = dbWindow
 	ehBackendCfg.Postgres.MaxOpenConns = cfg.Controller.EventHub.Database.MaxOpenConns
 	ehBackendCfg.Postgres.MaxIdleConns = cfg.Controller.EventHub.Database.MaxIdleConns
 	ehBackendCfg.Postgres.ConnMaxLifetime = cfg.Controller.EventHub.Database.ConnMaxLifetime
@@ -502,9 +518,27 @@ func main() {
 	policyManager.SetTransformers(transformerRegistry)
 
 	loadedAPIs := configStore.GetAll()
-	if _, err := loadRuntimeConfigsFromExistingAPIConfigurations(loadedAPIs, runtimeStore, secretsService, transformerRegistry, log, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup); err != nil {
+	persistEnvRefusedUndeploy := utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log)
+	envRefusedUndeployed := 0
+	onEnvRefused := func(c *models.StoredConfig) error {
+		envRefusedUndeployed++
+		return persistEnvRefusedUndeploy(c)
+	}
+	if _, err := loadRuntimeConfigsFromExistingAPIConfigurations(loadedAPIs, runtimeStore, secretsService, transformerRegistry, log, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup, onEnvRefused); err != nil {
 		log.Error("Failed to load runtime configs from API configurations", slog.Any("error", err))
 		os.Exit(1)
+	}
+	// The initial router snapshot above was built before the loader undeployed
+	// artifacts that read a refused environment variable; rebuild it so their
+	// routes are dropped along with their policy chains.
+	if envRefusedUndeployed > 0 {
+		log.Info("Refreshing xDS snapshot after undeploying artifacts that read refused environment variables",
+			slog.Int("undeployed", envRefusedUndeployed))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := snapshotManager.UpdateSnapshot(ctx, ""); err != nil {
+			log.Warn("Failed to refresh xDS snapshot after startup undeploys", slog.Any("error", err))
+		}
+		cancel()
 	}
 
 	ctx, cancel = context.WithTimeout(context.Background(), 10*time.Second)
@@ -617,10 +651,14 @@ func main() {
 		authMiddleWare,
 	}
 
+	// Budgets are an AI gateway feature: the event gateway keeps none, so its publisher
+	// only ever publishes an empty set. The shared listener and API server require one.
+	budgets := utils.NewBudgetPublisher(db.(storage.BudgetStore), lazyResourceXDSManager)
+
 	// Event listener — multi-replica sync, with this binary's own webhook-secret handler wired in.
 	evtListener := coreeventlistener.NewEventListener(
 		eventHubInstance, configStore, db, snapshotManager, subscriptionSnapshotManager,
-		apiKeyXDSManager, lazyResourceXDSManager, clientAuthorities, policyManager, &cfg.Router, log, cfg,
+		apiKeyXDSManager, lazyResourceXDSManager, clientAuthorities, budgets, policyManager, &cfg.Router, log, cfg,
 		policyDefinitions, secretsService, policyVersionResolver,
 	)
 	if webhookSecretService != nil {
@@ -632,7 +670,7 @@ func main() {
 	}
 
 	apiServer, err := handlers.NewAPIServer(
-		configStore, db, snapshotManager, policyManager, lazyResourceXDSManager, clientAuthorities, log, cpClient,
+		configStore, db, snapshotManager, policyManager, lazyResourceXDSManager, clientAuthorities, budgets, log, cpClient,
 		policyDefinitions, templateDefinitions, validator, apiKeyXDSManager, cfg, eventHubInstance,
 		subscriptionSnapshotManager, secretsService, restAPIService, httpClient, agentSvc,
 	)
@@ -718,13 +756,28 @@ func main() {
 
 	// Start controller admin server for debug endpoints if enabled.
 	var controllerAdminServer *adminserver.Server
+	// healthChecker answers the admin server's health probes; nil when the admin server
+	// is disabled, since nothing else reads it.
+	var healthChecker *health.Checker
 	if cfg.Controller.AdminServer.Enabled {
 		adminAuthz := authenticators.AuthorizationMiddleware(
 			commonmodels.AuthConfig{ResourceRoles: adminResourceRoles(), HTTPClient: httpClient}, log)
 		adminProtect := func(next http.Handler) http.Handler {
 			return authMiddleWare(adminAuthz(next))
 		}
-		controllerAdminServer = adminserver.NewServer(&cfg.Controller.AdminServer, apiServer, adminProtect, log)
+		healthChecker, err = newHealthChecker(cfg, db.GetDB(), dbWindow, log)
+		if err != nil {
+			log.Error("Invalid health configuration", slog.Any("error", err))
+			os.Exit(1)
+		}
+		// The checks run on the checker's own goroutine, once per cache_ttl, and probes
+		// are answered from its latest result, so a probe never waits on the database.
+		if err := healthChecker.Start(context.Background(), cfg.Controller.Health.CacheTTL); err != nil {
+			log.Error("Failed to start health checks", slog.Any("error", err))
+			os.Exit(1)
+		}
+		controllerAdminServer = adminserver.NewServer(&cfg.Controller.AdminServer, healthChecker.Handler(), adminProtect, log)
+		controllerAdminServer.SetAPIServer(apiServer)
 		go func() {
 			if err := controllerAdminServer.Start(); err != nil {
 				log.Error("Controller admin server failed", slog.Any("error", err))
@@ -786,6 +839,11 @@ func main() {
 	evtListener.Stop()
 	if err := eventHubInstance.Close(); err != nil {
 		log.Warn("Failed to close EventHub cleanly", slog.Any("error", err))
+	}
+	// The health checks stop before any database pool closes, so a last run never pings a
+	// closed pool and reports the database down.
+	if healthChecker != nil {
+		healthChecker.Stop()
 	}
 	if eventHubStorage != nil {
 		if err := eventHubStorage.Close(); err != nil {

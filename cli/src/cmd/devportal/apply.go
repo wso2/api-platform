@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -36,10 +37,10 @@ import (
 
 const (
 	ApplyCmdLiteral = "apply"
-	ApplyCmdExample = `# Apply subscription plan(s) from a YAML CR file (kind: SubscriptionPolicy / SubscriptionPolicyList)
+	ApplyCmdExample = `# Apply subscription plan(s) from a YAML CR file (kind: SubscriptionPlan / SubscriptionPlanList)
 ap devportal apply -f sub_plan.yaml
 
-# Apply a REST API from a built artifact zip (devportal.yaml -> kind: RestApi)
+# Apply a REST API from a built artifact zip (metadata.yaml -> kind: RestApi)
 ap devportal apply -f build/devportal.zip
 
 # Apply using a specific devportal without relying on the active devportal
@@ -47,11 +48,18 @@ ap devportal apply -f build/devportal.zip --display-name my-portal --platform eu
 )
 
 // DevPortal CR kinds that `apply` routes. The kind (read from the YAML CR or from
-// the artifact zip's devportal.yaml) selects the create/update endpoint.
+// the artifact zip's metadata.yaml) selects the create/update endpoint.
 const (
-	kindSubscriptionPolicy     = "SubscriptionPolicy"
-	kindSubscriptionPolicyList = "SubscriptionPolicyList"
-	kindRestAPI                = "RestApi"
+	kindSubscriptionPlan     = "SubscriptionPlan"
+	kindSubscriptionPlanList = "SubscriptionPlanList"
+	kindRestAPI              = "RestApi"
+
+	// Kinds the API Portal dropped when policies became plans.
+	legacyKindSubscriptionPolicy     = "SubscriptionPolicy"
+	legacyKindSubscriptionPolicyList = "SubscriptionPolicyList"
+
+	// Multipart part the API Portal reads a plan YAML from.
+	subscriptionPlanMultipartField = "subscriptionPlan"
 )
 
 var (
@@ -65,10 +73,10 @@ var applyCmd = &cobra.Command{
 	Use:   ApplyCmdLiteral,
 	Short: "Apply a resource to the DevPortal",
 	Long: "Create or update a DevPortal resource from a single file. The file is either a YAML CR " +
-		"(kind: SubscriptionPolicy or SubscriptionPolicyList) or a built REST API artifact " +
-		"zip (whose devportal.yaml declares kind: RestApi). The kind selects the target endpoint, and — for " +
-		"kinds that support it (RestApi) — apply checks whether the resource already exists and " +
-		"updates it (PUT) or creates it (POST) accordingly. The target organization is resolved from the " +
+		"(kind: SubscriptionPlan or SubscriptionPlanList) or a built REST API artifact " +
+		"zip (whose metadata.yaml declares kind: RestApi). The kind selects the target endpoint, and — for " +
+		"RestApi, apply checks whether the API already exists and updates it (PUT) or creates it (POST); " +
+		"subscription plans are upserted (PUT). The target organization is resolved from the " +
 		"DevPortal credentials; a DevPortal serves exactly one, so there is no Organization kind to apply.",
 	Example: ApplyCmdExample,
 	Run: func(cmd *cobra.Command, args []string) {
@@ -96,10 +104,12 @@ type applyTarget struct {
 	multipartField string
 	// supportsUpdate is true for resources addressable by handle with a PUT
 	// endpoint (RestApi): apply probes existence and PUTs an update
-	// or POSTs a create. Subscription plans have no per-plan PUT — their publish
-	// endpoint upserts — so they are always POSTed.
+	// or POSTs a create.
 	supportsUpdate bool
-	collection     string
+	// upsert PUTs the file to the collection, which creates or updates
+	// (subscription plans).
+	upsert     bool
+	collection string
 }
 
 func runApplyCommand() error {
@@ -150,10 +160,20 @@ func runApplyCommand() error {
 
 // applyResource creates or updates the resource. For kinds that support update
 // it probes existence by handle (GET {collection}/{handle}) and PUTs an update
-// or POSTs a create, mirroring `ap gateway apply`; other kinds are always POSTed
-// to the collection. It returns the response and the past-tense action verb
+// or POSTs a create, mirroring `ap gateway apply`; upsert kinds are PUT to the
+// collection. It returns the response and the past-tense action verb
 // ("applied" for create, "updated" for update).
 func applyResource(client *internaldevportal.Client, target applyTarget, collection, handle, filePath, kind string) (*http.Response, string, error) {
+	if target.upsert {
+		resp, err := client.PutMultipartFile(collection, target.multipartField, filePath)
+		if err != nil {
+			return nil, "", internaldevportal.WrapRequestError(fmt.Sprintf("apply %s", kind), err, applyInsecure)
+		}
+		if resp.StatusCode == http.StatusCreated {
+			return resp, "applied", nil
+		}
+		return resp, "updated", nil
+	}
 	if target.supportsUpdate {
 		exists, err := resourceExists(client, collection+"/"+url.PathEscape(handle))
 		if err != nil {
@@ -190,12 +210,11 @@ func resourceExists(client *internaldevportal.Client, endpoint string) (bool, er
 // resolveApplyTarget maps a CR kind to its DevPortal endpoint.
 func resolveApplyTarget(kind string) (applyTarget, error) {
 	switch kind {
-	case kindSubscriptionPolicy, kindSubscriptionPolicyList:
-		// Subscription plans have no per-plan PUT; the publish endpoint upserts
-		// (and SubscriptionPolicyList is a bulk upload), so always POST.
+	case kindSubscriptionPlan, kindSubscriptionPlanList:
+		// PUT /subscription-plans upserts one plan or a list.
 		return applyTarget{
-			multipartField: "subscriptionPolicy",
-			supportsUpdate: false,
+			multipartField: subscriptionPlanMultipartField,
+			upsert:         true,
 			collection:     internaldevportal.ResourcePath("subscription-plans"),
 		}, nil
 	case kindRestAPI:
@@ -207,13 +226,13 @@ func resolveApplyTarget(kind string) (applyTarget, error) {
 		}, nil
 	default:
 		return applyTarget{}, fmt.Errorf("unsupported kind %q (supported: %s, %s, %s)",
-			kind, kindSubscriptionPolicy, kindSubscriptionPolicyList, kindRestAPI)
+			kind, kindSubscriptionPlan, kindSubscriptionPlanList, kindRestAPI)
 	}
 }
 
 // detectApplyResource resolves the CR kind and its handle (metadata.name) from
 // the input file. A .zip is a built REST API artifact whose kind/handle are read
-// from its devportal.yaml; a .yaml/.yml is a CR read directly. It guards the
+// from its metadata file; a .yaml/.yml is a CR read directly. It guards the
 // file-type ⇄ kind pairing so a REST API is supplied as a zip and CRs as YAML.
 func detectApplyResource(filePath string) (kind, handle string, err error) {
 	switch strings.ToLower(filepath.Ext(filePath)) {
@@ -226,7 +245,7 @@ func detectApplyResource(filePath string) (kind, handle string, err error) {
 			return "", "", fmt.Errorf("artifact zip declares unsupported kind %q; expected %s", kind, kindRestAPI)
 		}
 		if handle == "" {
-			return "", "", fmt.Errorf("%s in artifact is missing metadata.name", archiveMetadataFileName)
+			return "", "", fmt.Errorf("metadata file in artifact is missing metadata.name")
 		}
 		return kind, handle, nil
 	case ".yaml", ".yml":
@@ -258,7 +277,7 @@ type yamlCR struct {
 }
 
 // resourceFromYAMLCR reads and lightly validates a YAML CR, returning its kind
-// and handle (metadata.name; empty for a SubscriptionPolicyList, which is bulk).
+// and handle (metadata.name; empty for a SubscriptionPlanList, which is bulk).
 func resourceFromYAMLCR(filePath string) (kind, handle string, err error) {
 	content, err := os.ReadFile(filePath)
 	if err != nil {
@@ -276,7 +295,10 @@ func resourceFromYAMLCR(filePath string) (kind, handle string, err error) {
 	}
 
 	switch kind {
-	case kindSubscriptionPolicyList:
+	case legacyKindSubscriptionPolicy, legacyKindSubscriptionPolicyList:
+		return "", "", fmt.Errorf("kind %s is no longer supported; rename it to %s",
+			kind, strings.Replace(kind, "Policy", "Plan", 1))
+	case kindSubscriptionPlanList:
 		if len(cr.Items) == 0 {
 			return "", "", fmt.Errorf("invalid %s: items must contain at least one entry", kind)
 		}
@@ -296,7 +318,7 @@ func resourceFromYAMLCR(filePath string) (kind, handle string, err error) {
 }
 
 // resourceFromArtifactZip reads the kind and handle (metadata.name) declared in
-// the artifact zip's devportal.yaml.
+// the artifact zip's metadata file.
 func resourceFromArtifactZip(zipPath string) (kind, handle string, err error) {
 	reader, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -304,37 +326,57 @@ func resourceFromArtifactZip(zipPath string) (kind, handle string, err error) {
 	}
 	defer reader.Close()
 
-	for _, file := range reader.File {
-		if filepath.Base(file.Name) != archiveMetadataFileName {
-			continue
-		}
-		rc, err := file.Open()
-		if err != nil {
-			return "", "", fmt.Errorf("failed to open %s in artifact: %w", archiveMetadataFileName, err)
-		}
-		data, readErr := io.ReadAll(rc)
-		_ = rc.Close()
-		if readErr != nil {
-			return "", "", fmt.Errorf("failed to read %s in artifact: %w", archiveMetadataFileName, readErr)
-		}
-
-		var doc struct {
-			Kind     string `yaml:"kind"`
-			Metadata struct {
-				Name string `yaml:"name"`
-			} `yaml:"metadata"`
-		}
-		if err := yaml.Unmarshal(data, &doc); err != nil {
-			return "", "", fmt.Errorf("failed to parse %s in artifact: %w", archiveMetadataFileName, err)
-		}
-		kind = strings.TrimSpace(doc.Kind)
-		if kind == "" {
-			return "", "", fmt.Errorf("%s in artifact is missing the 'kind' field", archiveMetadataFileName)
-		}
-		return kind, strings.TrimSpace(doc.Metadata.Name), nil
+	file := findArtifactMetadataFile(reader.File)
+	if file == nil {
+		return "", "", fmt.Errorf("artifact zip %s does not contain %s at its top level", zipPath, archiveMetadataFileName)
+	}
+	name := path.Base(file.Name)
+	rc, err := file.Open()
+	if err != nil {
+		return "", "", fmt.Errorf("failed to open %s in artifact: %w", name, err)
+	}
+	data, readErr := io.ReadAll(rc)
+	_ = rc.Close()
+	if readErr != nil {
+		return "", "", fmt.Errorf("failed to read %s in artifact: %w", name, readErr)
 	}
 
-	return "", "", fmt.Errorf("artifact zip %s does not contain %s", zipPath, archiveMetadataFileName)
+	var doc struct {
+		Kind     string `yaml:"kind"`
+		Metadata struct {
+			Name string `yaml:"name"`
+		} `yaml:"metadata"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return "", "", fmt.Errorf("failed to parse %s in artifact: %w", name, err)
+	}
+	kind = strings.TrimSpace(doc.Kind)
+	if kind == "" {
+		return "", "", fmt.Errorf("%s in artifact is missing the 'kind' field", name)
+	}
+	return kind, strings.TrimSpace(doc.Metadata.Name), nil
+}
+
+// findArtifactMetadataFile returns the metadata file the API Portal reads: a
+// top-level metadata.yaml/.yml, api.yaml or mcp.yaml, or one under a single
+// wrapping folder.
+func findArtifactMetadataFile(files []*zip.File) *zip.File {
+	var wrapped *zip.File
+	for _, file := range files {
+		segments := strings.Split(strings.TrimPrefix(file.Name, "./"), "/")
+		if !archiveMetadataNames[strings.ToLower(segments[len(segments)-1])] {
+			continue
+		}
+		switch len(segments) {
+		case 1:
+			return file
+		case 2:
+			if segments[0] != archiveDocsDirName && segments[0] != archiveContentDirName && wrapped == nil {
+				wrapped = file
+			}
+		}
+	}
+	return wrapped
 }
 
 // resolveApplyFilePath validates that filePath points to an existing regular file.

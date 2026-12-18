@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -278,6 +279,11 @@ func (s *LLMProviderTemplateService) Create(orgUUID, createdBy string, req *api.
 	if err := utils.ValidateExternalURL(context.Background(), strings.TrimSpace(utils.ValueOrEmpty(req.Metadata.EndpointUrl))); err != nil {
 		return nil, apperror.ValidationFailed.New("The metadata endpointUrl must be a valid, publicly reachable URL.")
 	}
+	// Apply server.network_security.access_control to the URLs in the request,
+	// metadata.openapiSpecUrl included (see CheckRequestURLs).
+	if err := CheckRequestURLs(context.Background(), orgUUID, req); err != nil {
+		return nil, err
+	}
 
 	baseHandle, err := utils.GenerateHandle(req.DisplayName, nil)
 	if err != nil || baseHandle == "" {
@@ -423,6 +429,11 @@ func (s *LLMProviderTemplateService) Update(orgUUID, handle, updatedBy string, r
 				return nil, apperror.ValidationFailed.New("The metadata endpointUrl must be a valid, publicly reachable URL.")
 			}
 		}
+	}
+	// Apply server.network_security.access_control to the URLs in the request,
+	// metadata.openapiSpecUrl included (see CheckRequestURLs).
+	if err := CheckRequestURLs(context.Background(), orgUUID, req); err != nil {
+		return nil, err
 	}
 
 	managedBy := existing.ManagedBy
@@ -580,6 +591,11 @@ func (s *LLMProviderTemplateService) CreateVersion(orgUUID, groupID, createdBy s
 	if !ok || !templateVersionCreatable(version) {
 		return nil, apperror.ValidationFailed.New("The version must match the v<major>.<minor> pattern starting from v1.0 (e.g. v1.0).")
 	}
+	// Apply server.network_security.access_control to the URLs in the request
+	// (see CheckRequestURLs).
+	if err := CheckRequestURLs(context.Background(), orgUUID, req); err != nil {
+		return nil, err
+	}
 
 	managedBy := defaultTemplateManagedBy(req.ManagedBy)
 	if managedBy == constants.PolicyManagedByWSO2 {
@@ -643,6 +659,10 @@ func (s *LLMProviderTemplateService) CreateVersion(orgUUID, groupID, createdBy s
 		}
 	}
 
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("CREATE", m.UUID, "llm_provider_template", orgUUID, createdBy)
+	}
+
 	return s.toTemplateAPI(m)
 }
 
@@ -654,6 +674,11 @@ func (s *LLMProviderTemplateService) CopyVersion(orgUUID, fromTemplateID, toTemp
 	version, ok := normalizeTemplateVersion(toVersion)
 	if !ok || !templateVersionCreatable(version) {
 		return nil, apperror.ValidationFailed.New("The target version must match the v<major>.<minor> pattern starting from v1.0 (e.g. v1.0).")
+	}
+	// Apply server.network_security.access_control to the URLs in the request
+	// (see CheckRequestURLs).
+	if err := CheckRequestURLs(context.Background(), orgUUID, req); err != nil {
+		return nil, err
 	}
 
 	source, err := s.repo.GetByID(fromTemplateID, orgUUID)
@@ -779,7 +804,7 @@ func (s *LLMProviderTemplateService) GetVersion(orgUUID, groupID, version string
 	return s.toTemplateAPI(m)
 }
 
-func (s *LLMProviderTemplateService) SetVersionEnabled(orgUUID, groupID, version string, enabled bool) (*api.LLMProviderTemplate, error) {
+func (s *LLMProviderTemplateService) SetVersionEnabled(orgUUID, groupID, version, actor string, enabled bool) (*api.LLMProviderTemplate, error) {
 	v := strings.TrimSpace(version)
 	if groupID == "" || v == "" {
 		return nil, apperror.ValidationFailed.New("The template group id and version are required.")
@@ -812,6 +837,13 @@ func (s *LLMProviderTemplateService) SetVersionEnabled(orgUUID, groupID, version
 		}
 		return nil, fmt.Errorf("failed to set template version enabled: %w", err)
 	}
+	if s.auditRepo != nil {
+		action := "DISABLE"
+		if enabled {
+			action = "ENABLE"
+		}
+		_ = s.auditRepo.Record(action, target.UUID, "llm_provider_template", orgUUID, actor)
+	}
 	m, err := s.repo.GetByVersion(groupID, orgUUID, v)
 	if err != nil {
 		return nil, fmt.Errorf("failed to reload template version: %w", err)
@@ -822,7 +854,7 @@ func (s *LLMProviderTemplateService) SetVersionEnabled(orgUUID, groupID, version
 	return s.toTemplateAPI(m)
 }
 
-func (s *LLMProviderTemplateService) DeleteVersion(orgUUID, groupID, version string) error {
+func (s *LLMProviderTemplateService) DeleteVersion(orgUUID, groupID, version, actor string) error {
 	v := strings.TrimSpace(version)
 	if groupID == "" || v == "" {
 		return apperror.ValidationFailed.New("The template group id and version are required.")
@@ -856,12 +888,15 @@ func (s *LLMProviderTemplateService) DeleteVersion(orgUUID, groupID, version str
 		}
 		return fmt.Errorf("failed to delete template version: %w", err)
 	}
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DELETE", target.UUID, "llm_provider_template", orgUUID, actor)
+	}
 	return nil
 }
 
 // SetEnabledByHandle enables or disables the single template version identified by its unique handle.
 // The handle is resolved to its (groupId, version) and the existing version-level rules apply (built-ins are read-only).
-func (s *LLMProviderTemplateService) SetEnabledByHandle(orgUUID, handle string, enabled bool) (*api.LLMProviderTemplate, error) {
+func (s *LLMProviderTemplateService) SetEnabledByHandle(orgUUID, handle, actor string, enabled bool) (*api.LLMProviderTemplate, error) {
 	if strings.TrimSpace(handle) == "" {
 		return nil, apperror.ValidationFailed.New("The template id is required.")
 	}
@@ -872,10 +907,10 @@ func (s *LLMProviderTemplateService) SetEnabledByHandle(orgUUID, handle string, 
 	if target == nil {
 		return nil, apperror.LLMProviderTemplateNotFound.New()
 	}
-	return s.SetVersionEnabled(orgUUID, target.GroupID, target.Version, enabled)
+	return s.SetVersionEnabled(orgUUID, target.GroupID, target.Version, actor, enabled)
 }
 
-func (s *LLMProviderTemplateService) DeleteByHandle(orgUUID, handle string) error {
+func (s *LLMProviderTemplateService) DeleteByHandle(orgUUID, handle, actor string) error {
 	if strings.TrimSpace(handle) == "" {
 		return apperror.ValidationFailed.New("The template id is required.")
 	}
@@ -886,7 +921,7 @@ func (s *LLMProviderTemplateService) DeleteByHandle(orgUUID, handle string) erro
 	if target == nil {
 		return apperror.LLMProviderTemplateNotFound.New()
 	}
-	return s.DeleteVersion(orgUUID, target.GroupID, target.Version)
+	return s.DeleteVersion(orgUUID, target.GroupID, target.Version, actor)
 }
 
 func (s *LLMProviderService) Create(orgUUID, createdBy string, req *api.LLMProvider) (*api.LLMProvider, error) {
@@ -986,6 +1021,12 @@ func (s *LLMProviderService) Create(orgUUID, createdBy string, req *api.LLMProvi
 		if err := s.secretService.ValidateSecretRefs(orgUUID, configJSON); err != nil {
 			return nil, err
 		}
+	}
+
+	// Apply server.network_security.access_control to the URLs in the request
+	// (see CheckRequestURLs).
+	if err := CheckRequestURLs(context.Background(), orgUUID, req); err != nil {
+		return nil, err
 	}
 
 	openapiSpec := utils.ValueOrEmpty(req.Openapi)
@@ -1205,6 +1246,12 @@ func (s *LLMProviderService) Update(orgUUID, handle, updatedBy string, req *api.
 		if err := s.secretService.ValidateSecretRefs(orgUUID, configJSON); err != nil {
 			return nil, err
 		}
+	}
+
+	// Apply server.network_security.access_control to the URLs in the request
+	// (see CheckRequestURLsForUpdate).
+	if err := CheckRequestURLsForUpdate(context.Background(), orgUUID, existing.Origin, req); err != nil {
+		return nil, err
 	}
 
 	contextValue := strings.TrimSpace(utils.DefaultStringPtr(req.Context, "/"))
@@ -1877,6 +1924,12 @@ func (s *LLMProxyService) Create(orgUUID, createdBy string, req *api.LLMProxy) (
 		}
 	}
 
+	// Apply server.network_security.access_control to the URLs in the request
+	// (see CheckRequestURLs).
+	if err := CheckRequestURLs(context.Background(), orgUUID, req); err != nil {
+		return nil, err
+	}
+
 	// Resolve any associated gateways up-front so they can be persisted within the
 	// same transaction as the proxy create.
 	associatedGateways, err := resolveAssociatedGateways(s.gatewayRepo, orgUUID, req.AssociatedGateways)
@@ -2197,6 +2250,12 @@ func (s *LLMProxyService) Update(orgUUID, handle, updatedBy string, req *api.LLM
 		if err := s.secretService.ValidateSecretRefs(orgUUID, configJSON); err != nil {
 			return nil, err
 		}
+	}
+
+	// Apply server.network_security.access_control to the URLs in the request
+	// (see CheckRequestURLsForUpdate).
+	if err := CheckRequestURLsForUpdate(context.Background(), orgUUID, existing.Origin, req); err != nil {
+		return nil, err
 	}
 
 	// Validate every attachment exists and has a unique, well-formed upstream name

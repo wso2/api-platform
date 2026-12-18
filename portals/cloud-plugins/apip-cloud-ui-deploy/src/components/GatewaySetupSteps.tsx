@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -34,7 +34,7 @@
  * env names, and start with `docker compose --env-file configs/keys.env up`.
  */
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Alert, Box, Button, Typography } from '@wso2/oxygen-ui';
 import { Check, Copy } from '@wso2/oxygen-ui-icons-react';
 
@@ -64,7 +64,19 @@ export type GatewaySetupStepsProps = {
   hasJustRegeneratedToken: boolean;
   isRegeneratingToken: boolean;
   onRegenerateToken: () => void;
+  /** Called after a step's command reaches the clipboard, with the step it belongs to. */
+  onCommandCopied?: (step: SetupCommandStep) => void;
+  /** Adds the analytics key to the commands; absent for an organization without analytics. */
+  moesif?: MoesifSetup | null;
+  /** The analytics settings are still loading; the command waits for them. */
+  moesifLoading?: boolean;
 };
+
+/**
+ * The step a copied setup command belongs to, in the console's feature-usage
+ * terms (`setup_step` of `apip.gateway.gateway-setup-command-copy`).
+ */
+export type SetupCommandStep = 'download' | 'setup' | 'configure' | 'start' | 'install';
 
 const ACCENT = '#f7882f';
 
@@ -73,6 +85,70 @@ const ACCENT = '#f7882f';
  * address, such as this page's own host, would send a remote gateway to the wrong place.
  */
 export const CONTROL_PLANE_HOST_PLACEHOLDER = '<control-plane-host:port>';
+
+/** The Moesif collector key a self-hosted gateway publishes analytics with. */
+export type MoesifSetup = {
+  key: string;
+};
+
+/** Where a host's Moesif collector keys come from. */
+export type MoesifAnalyticsSource = {
+  collectorKey: (environment: string) => Promise<string>;
+};
+
+const MOESIF_KEY_PLACEHOLDER = '<your-moesif-key>';
+
+const SHELL_SAFE_MOESIF_KEY = /^[A-Za-z0-9._+/=-]+$/;
+
+/** Whether a collector key can be pasted into a heredoc or a Helm `--set` value as is. */
+export const isShellSafeMoesifKey = (key: string): boolean => SHELL_SAFE_MOESIF_KEY.test(key);
+
+/** The `MOESIF_KEY` line of an env file, or nothing without Moesif. */
+const moesifKeyLine = (moesif: MoesifSetup | null | undefined, key: string): string =>
+  moesif ? `\nMOESIF_KEY=${key}` : '';
+
+const MoesifLoadingNote = () => <StepText>Loading analytics settings…</StepText>;
+
+/**
+ * Reads the analytics settings for a self-hosted gateway's setup commands. Reads nothing
+ * without a source or an environment. `collectorKey` must keep its identity across renders.
+ */
+export function useMoesifSetup(
+  source: MoesifAnalyticsSource | undefined,
+  environment: string | undefined,
+): { moesif: MoesifSetup | null; moesifLoading: boolean; moesifUnavailable: boolean } {
+  const [moesif, setMoesif] = useState<MoesifSetup | null>(null);
+  const [moesifUnavailable, setMoesifUnavailable] = useState(false);
+  const collectorKey = source?.collectorKey;
+
+  useEffect(() => {
+    if (!collectorKey || !environment) return undefined;
+    let cancelled = false;
+    collectorKey(environment).then(
+      (key) => {
+        if (cancelled) return;
+        if (isShellSafeMoesifKey(key)) setMoesif({ key });
+        else setMoesifUnavailable(true);
+      },
+      () => {
+        if (!cancelled) setMoesifUnavailable(true);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [collectorKey, environment]);
+
+  const reads = Boolean(collectorKey && environment);
+  return { moesif, moesifLoading: reads && !moesif && !moesifUnavailable, moesifUnavailable };
+}
+
+/** Says the commands set the gateway up without analytics because the settings could not be read. */
+export const MoesifUnavailableNote = () => (
+  <Alert severity="info" sx={{ mb: 3 }}>
+    Analytics settings could not be loaded, so these commands set up the gateway without analytics.
+  </Alert>
+);
 
 type GatewayKind = 'ai' | 'regular' | 'event';
 
@@ -95,11 +171,14 @@ export function CommandField({
   value,
   copyValue,
   copyLabel,
+  onCopied,
 }: {
   value: string;
   /** Text placed on the clipboard when copied; defaults to `value`. */
   copyValue?: string;
   copyLabel: string;
+  /** Called once the text is on the clipboard; a write the browser refused is not a copy. */
+  onCopied?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const lines = value.split('\n');
@@ -108,7 +187,8 @@ export function CommandField({
     void navigator.clipboard.writeText(copyValue ?? value).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
-    });
+      onCopied?.();
+    }, () => undefined); // No clipboard permission: nothing was copied, so nothing to confirm.
   };
 
   return (
@@ -218,17 +298,19 @@ function DownloadStep({
   gatewayVersion,
   gatewayZipName,
   releaseChannel,
+  onCopied,
 }: {
   gatewayVersion: string;
   gatewayZipName: string;
   releaseChannel: string;
+  onCopied?: () => void;
 }) {
   const downloadCommand = `curl -sLO https://github.com/wso2/api-platform/releases/download/${releaseChannel}/${gatewayVersion}/${gatewayZipName}.zip && \\
 unzip ${gatewayZipName}.zip`;
   return (
     <>
       <StepText>Run this command in your terminal to download the gateway:</StepText>
-      <CommandField value={downloadCommand} copyLabel="Download command" />
+      <CommandField value={downloadCommand} copyLabel="Download command" onCopied={onCopied} />
     </>
   );
 }
@@ -275,20 +357,28 @@ export function GatewaySetupStepsV1_2Plus({
   hasJustRegeneratedToken,
   isRegeneratingToken,
   onRegenerateToken,
+  onCommandCopied,
+  moesif,
+  moesifLoading,
 }: GatewaySetupStepsProps): ReactNode {
   const envFile = 'api-platform.env';
   const setupCommand = `cd ${gatewayFolderName} && ./scripts/setup.sh`;
-  const buildConfigureCommand = (token: string) =>
+  const buildConfigureCommand = (token: string, moesifKey: string) =>
     `cat >> ${envFile} << 'ENVFILE'
 APIP_GW_CONTROLLER_CONTROLPLANE_HOST=${controlPlaneHost}
-APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN=${token}
+APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN=${token}${moesifKeyLine(moesif, moesifKey)}
 ENVFILE`;
   const startCommand = 'docker compose up';
 
   return (
     <Box>
       <Step number={1} title="Download the Gateway">
-        <DownloadStep gatewayVersion={gatewayVersion} gatewayZipName={gatewayZipName} releaseChannel={releaseChannel} />
+        <DownloadStep
+          gatewayVersion={gatewayVersion}
+          gatewayZipName={gatewayZipName}
+          releaseChannel={releaseChannel}
+          onCopied={() => onCommandCopied?.('download')}
+        />
       </Step>
 
       <Step number={2} title="Set up the Gateway">
@@ -296,7 +386,7 @@ ENVFILE`;
           Navigate into the gateway folder and run the setup script. It provisions the listener TLS certificate, the
           AES-256 at-rest encryption key, and the {envFile} file:
         </StepText>
-        <CommandField value={setupCommand} copyLabel="Setup command" />
+        <CommandField value={setupCommand} copyLabel="Setup command" onCopied={() => onCommandCopied?.('setup')} />
       </Step>
 
       <Step number={3} title="Configure the Gateway">
@@ -304,11 +394,16 @@ ENVFILE`;
           <>
             {hasJustRegeneratedToken && <RegeneratedNote />}
             <StepText>Run this command to add the control plane connection settings to {envFile}:</StepText>
-            <CommandField
-              value={buildConfigureCommand('<your-gateway-token>')}
-              copyValue={buildConfigureCommand(registrationToken)}
-              copyLabel="Configure command"
-            />
+            {moesifLoading ? (
+              <MoesifLoadingNote />
+            ) : (
+              <CommandField
+                value={buildConfigureCommand('<your-gateway-token>', MOESIF_KEY_PLACEHOLDER)}
+                copyValue={buildConfigureCommand(registrationToken, moesif?.key ?? '')}
+                copyLabel="Configure command"
+                onCopied={() => onCommandCopied?.('configure')}
+              />
+            )}
           </>
         ) : (
           <ReconfigurePrompt isRegeneratingToken={isRegeneratingToken} onRegenerateToken={onRegenerateToken} />
@@ -317,7 +412,7 @@ ENVFILE`;
 
       <Step number={4} title="Start the Gateway" last>
         <StepText>From the gateway folder, run this command to start the gateway using the {envFile} file:</StepText>
-        <CommandField value={startCommand} copyLabel="Start command" />
+        <CommandField value={startCommand} copyLabel="Start command" onCopied={() => onCommandCopied?.('start')} />
       </Step>
     </Box>
   );
@@ -337,12 +432,15 @@ export function GatewaySetupStepsPreV1_2({
   hasJustRegeneratedToken,
   isRegeneratingToken,
   onRegenerateToken,
+  onCommandCopied,
+  moesif,
+  moesifLoading,
 }: GatewaySetupStepsProps): ReactNode {
   const envFile = `${gatewayFolderName}/configs/keys.env`;
-  const buildConfigureCommand = (token: string) =>
+  const buildConfigureCommand = (token: string, moesifKey: string) =>
     `cat > ${envFile} << 'ENVFILE'
 GATEWAY_CONTROLPLANE_HOST=${controlPlaneHost}
-GATEWAY_REGISTRATION_TOKEN=${token}
+GATEWAY_REGISTRATION_TOKEN=${token}${moesifKeyLine(moesif, moesifKey)}
 ENVFILE`;
   const navigateCommand = `cd ${gatewayFolderName}`;
   const startCommand = 'docker compose --env-file configs/keys.env up';
@@ -350,7 +448,12 @@ ENVFILE`;
   return (
     <Box>
       <Step number={1} title="Download the Gateway">
-        <DownloadStep gatewayVersion={gatewayVersion} gatewayZipName={gatewayZipName} releaseChannel={releaseChannel} />
+        <DownloadStep
+          gatewayVersion={gatewayVersion}
+          gatewayZipName={gatewayZipName}
+          releaseChannel={releaseChannel}
+          onCopied={() => onCommandCopied?.('download')}
+        />
       </Step>
 
       <Step number={2} title="Configure the Gateway">
@@ -358,11 +461,16 @@ ENVFILE`;
           <>
             {hasJustRegeneratedToken && <RegeneratedNote />}
             <StepText>Run this command to create {envFile} with the required environment variables:</StepText>
-            <CommandField
-              value={buildConfigureCommand('<your-gateway-token>')}
-              copyValue={buildConfigureCommand(registrationToken)}
-              copyLabel="Configure command"
-            />
+            {moesifLoading ? (
+              <MoesifLoadingNote />
+            ) : (
+              <CommandField
+                value={buildConfigureCommand('<your-gateway-token>', MOESIF_KEY_PLACEHOLDER)}
+                copyValue={buildConfigureCommand(registrationToken, moesif?.key ?? '')}
+                copyLabel="Configure command"
+                onCopied={() => onCommandCopied?.('configure')}
+              />
+            )}
           </>
         ) : (
           <ReconfigurePrompt isRegeneratingToken={isRegeneratingToken} onRegenerateToken={onRegenerateToken} />
@@ -371,13 +479,13 @@ ENVFILE`;
 
       <Step number={3} title="Start the Gateway" last>
         <StepText>1. Navigate to the gateway folder.</StepText>
-        <CommandField value={navigateCommand} copyLabel="Navigate command" />
+        <CommandField value={navigateCommand} copyLabel="Navigate command" onCopied={() => onCommandCopied?.('start')} />
         <Box sx={{ mt: 2 }}>
           <StepText>
             2. Run this command to start the gateway using the configs/keys.env file created in Step 2:
           </StepText>
         </Box>
-        <CommandField value={startCommand} copyLabel="Start command" />
+        <CommandField value={startCommand} copyLabel="Start command" onCopied={() => onCommandCopied?.('start')} />
       </Step>
     </Box>
   );
@@ -393,7 +501,21 @@ export type GatewaySetupStepsKubernetesProps = {
   hasJustRegeneratedToken: boolean;
   isRegeneratingToken: boolean;
   onRegenerateToken: () => void;
+  /** Called after the install command reaches the clipboard. */
+  onCommandCopied?: (step: SetupCommandStep) => void;
+  /** Adds the analytics key to the install; absent for an organization without analytics. */
+  moesif?: MoesifSetup | null;
+  /** The analytics settings are still loading; the command waits for them. */
+  moesifLoading?: boolean;
 };
+
+/** The `--set` lines that turn on Moesif analytics, or nothing without Moesif. */
+const helmMoesifValues = (moesif: MoesifSetup | null | undefined, key: string): string =>
+  moesif
+    ? ` \\
+  --set gateway.config.analytics.enabled=true \\
+  --set gateway.config.analytics.publishers.moesif.application_id="${key}"`
+    : '';
 
 const HELM_CHART_REF = 'oci://ghcr.io/wso2/api-platform/helm-charts/gateway';
 
@@ -406,12 +528,15 @@ export function GatewaySetupStepsKubernetes({
   hasJustRegeneratedToken,
   isRegeneratingToken,
   onRegenerateToken,
+  onCommandCopied,
+  moesif,
+  moesifLoading,
 }: GatewaySetupStepsKubernetesProps): ReactNode {
-  const buildInstallCommand = (token: string) =>
+  const buildInstallCommand = (token: string, moesifKey: string) =>
     `helm install ${releaseName} ${HELM_CHART_REF} --version ${gatewayVersionHelm} \\
   --set gateway.controller.controlPlane.host="${controlPlaneHost}" \\
   --set gateway.controller.controlPlane.port=443 \\
-  --set gateway.controller.controlPlane.token.value="${token}"`;
+  --set gateway.controller.controlPlane.token.value="${token}"${helmMoesifValues(moesif, moesifKey)}`;
 
   return (
     <Box>
@@ -420,11 +545,16 @@ export function GatewaySetupStepsKubernetes({
           <>
             {hasJustRegeneratedToken && <RegeneratedNote />}
             <StepText>Run this command to install the gateway chart with control plane configurations:</StepText>
-            <CommandField
-              value={buildInstallCommand('your-gateway-token')}
-              copyValue={buildInstallCommand(registrationToken)}
-              copyLabel="Helm install command"
-            />
+            {moesifLoading ? (
+              <MoesifLoadingNote />
+            ) : (
+              <CommandField
+                value={buildInstallCommand('your-gateway-token', 'your-moesif-key')}
+                copyValue={buildInstallCommand(registrationToken, moesif?.key ?? '')}
+                copyLabel="Helm install command"
+                onCopied={() => onCommandCopied?.('install')}
+              />
+            )}
           </>
         ) : (
           <ReconfigurePrompt isRegeneratingToken={isRegeneratingToken} onRegenerateToken={onRegenerateToken} />

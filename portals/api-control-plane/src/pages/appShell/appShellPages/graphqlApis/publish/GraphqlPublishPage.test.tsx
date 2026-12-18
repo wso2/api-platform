@@ -116,6 +116,8 @@ describe('GraphqlPublishPage', () => {
         resource('/graphql-apis/:graphqlApiId/sdl', { sdl }),
         collection(`/graphql-apis/${API}/gateways`, []),
         collection(`/apis/graphql-api/${API}/docs`, []),
+        // One-click Publish reads the plans, to offer the API's attached ones.
+        collection('/subscription-plans', []),
         mswHttp.get(apiUrl(`/apis/graphql-api/${API}/thumbnail`), () => new HttpResponse(null, { status: 204 })),
         failure('get', `${BASE}/draft`, 404, 'DRAFT_NOT_FOUND'),
         failure('get', `${BASE}/draft/definition`, 404, 'DRAFT_NOT_FOUND'),
@@ -141,12 +143,10 @@ describe('GraphqlPublishPage', () => {
       expect(writes.definition.last()?.body).toBe('type Query { country: String }');
     });
 
-    it.each([
-      ['does not parse', 'type Query {'],
-      ['is empty', ''],
-      ['has no Query type', 'type Country { name: String }'],
-    ])('opens the publish page instead when the API’s SDL %s', async (_case, sdl) => {
-      const writes = serveFreshApi(sdl);
+    // Only an empty SDL falls back to the publish page. A non-empty one is sent as saved, because the
+    // server already validated it on upload and validates it again on publish.
+    it('opens the publish page instead when the API’s SDL is empty', async () => {
+      const writes = serveFreshApi('');
       const { user } = renderPage();
 
       await user.click(await screen.findByRole('button', { name: 'Publish' }));

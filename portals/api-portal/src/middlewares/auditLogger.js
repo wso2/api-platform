@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -22,6 +22,9 @@ const util = require('../utils/util');
 const constants = require('../utils/constants');
 const { SENSITIVE_FIELDS, redactObject, redactQuery, redactUrl, sessionRef } = require('../utils/logRedaction');
 
+// performed_by / userId of an audit entry made with an access key: this prefix + its key group's id.
+const ACCESS_KEY_ACTOR_PREFIX = 'access-key:';
+
 /**
  * Middleware for audit logging user interactions
  * @param {Object} options - Configuration options for audit logging
@@ -30,7 +33,7 @@ const { SENSITIVE_FIELDS, redactObject, redactQuery, redactUrl, sessionRef } = r
  */
 function auditMiddleware(options = {}) {
     const { 
-        excludePaths = ['/health', '/metrics', '/favicon.ico'],
+        excludePaths = ['/health', '/ready', '/metrics', '/favicon.ico'],
         sensitiveFields = SENSITIVE_FIELDS
     } = options;
 
@@ -56,7 +59,8 @@ function auditMiddleware(options = {}) {
 
             // Create and log audit log entry
             const auditEntry = {
-                userId: req.user ? (req.user[constants.USER_ID] || 'unknown') : 'anonymous',
+                userId: auditActor(req, req.user ? (req.user[constants.USER_ID] || 'unknown') : 'anonymous'),
+                ...accessKeyFields(req),
                 sessionId: sessionRef(req.sessionID),
                 ip: getClientIP(req),
                 requestBody: Object.keys(sanitizedBody).length > 0 ? sanitizedBody : "",
@@ -73,15 +77,31 @@ function auditMiddleware(options = {}) {
 }
 
 /**
- * Get client IP address
+ * Get client IP address. Uses req.ip, which Express derives from X-Forwarded-For only as far as
+ * the 'trust proxy' setting allows, so a caller cannot forge the recorded address by sending the
+ * header itself.
  * @param {Object} req - Express request object
  * @returns {string} Client IP address
  */
 function getClientIP(req) {
-    return req.headers['x-forwarded-for'] || 
-           req.headers['x-real-ip'] || 
-           req.socket?.remoteAddress ||
-           'unknown';
+    return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+/**
+ * Who a request acts as, for the audit trail. A call made with an access key
+ * (an Access Key) is named after its key group, so changes made by different
+ * control planes can be told apart; the row's created_by stays the system actor.
+ */
+function auditActor(req, fallback) {
+    const groupId = req?.auth?.accessKeyGroupId;
+    return groupId ? `${ACCESS_KEY_ACTOR_PREFIX}${groupId}` : fallback;
+}
+
+/** The key's ids, added to audit entries of calls made with an access key. */
+function accessKeyFields(req) {
+    const auth = req?.auth;
+    if (!auth?.accessKeyGroupId) return {};
+    return { accessKeyGroupId: auth.accessKeyGroupId, accessKeyId: auth.accessKeyId };
 }
 
 /**
@@ -96,10 +116,11 @@ function getClientIP(req) {
  *   resource-scoped mutations.
  */
 function logUserAction(action, req, additionalData = {}) {
-    const userId = req.user ? (req.user[constants.USER_ID] || 'unknown') : 'anonymous';
+    const userId = auditActor(req, req.user ? (req.user[constants.USER_ID] || 'unknown') : 'anonymous');
     const auditEntry = {
         action: action,
         userId: userId,
+        ...accessKeyFields(req),
         sessionId: sessionRef(req.sessionID),
         timestamp: new Date().toISOString(),
         ...additionalData
@@ -111,12 +132,14 @@ function logUserAction(action, req, additionalData = {}) {
     const { resourceUuid, resourceType, orgUuid } = additionalData;
     const auditOrgUuid = orgUuid || req.orgId;
     if (resourceUuid && auditOrgUuid) {
-        auditDao.record(action, resourceUuid, resourceType, auditOrgUuid, util.resolveActor(req))
+        auditDao.record(action, resourceUuid, resourceType, auditOrgUuid, auditActor(req, util.resolveActor(req)))
             .catch((err) => logger.warn('Failed to persist audit record', { error: err.message, action }));
     }
 }
 
 module.exports = {
     auditMiddleware,
-    logUserAction
+    logUserAction,
+    auditActor,
+    ACCESS_KEY_ACTOR_PREFIX,
 };

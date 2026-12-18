@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,14 +19,18 @@
 package steps
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net/textproto"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -68,7 +72,10 @@ type Base struct {
 	// separate from funnel because that client verifies peers as the Platform API; both
 	// publish into the same scenario response slot.
 	gatewayTLSFunnel *httpx.Funnel
-	featureRoot      string
+	// portalFunnel carries requests to the API Portal, which serves its own certificate. It
+	// publishes into the same scenario response slot as funnel.
+	portalFunnel *httpx.Funnel
+	featureRoot  string
 }
 
 // FeatureRoot returns the root directory containing suite feature assets.
@@ -142,10 +149,17 @@ func newSuite(
 	if len(featureRoot) > 0 {
 		root = featureRoot[0]
 	}
+	portalClient := httpx.NewClient(httpx.Options{
+		Timeout:         30 * time.Second,
+		MaxRetries:      3,
+		RetryDelay:      2 * time.Second,
+		TLSClientConfig: shared.APIPortalClientTLS(),
+	})
 	base := &Base{
 		topo:             topo,
 		funnel:           httpx.NewFunnel(client, 3, 2*time.Second),
 		gatewayTLSFunnel: httpx.NewFunnel(gatewayTLSClient, 3, 2*time.Second),
+		portalFunnel:     httpx.NewFunnel(portalClient, 3, 2*time.Second),
 		featureRoot:      root,
 	}
 	stepscommon.ConfigureExpansion()
@@ -187,8 +201,9 @@ func gatewayListenerTLSConfig(pem []byte) (*tls.Config, error) {
 // Register binds shared and product-specific Gherkin steps.
 func (s *Suite) Register(sc *godog.ScenarioContext) {
 	s.registerBaseSteps(sc)
+	s.registerHealthSteps(sc)
 	platformgateway.Register(sc, s.Base, s.topo, s.funnel)
-	trackPortalPlan := apiportal.Register(sc, s.topo, s.funnel.Client())
+	trackPortalPlan := apiportal.Register(sc, s.topo, s.funnel.Client(), s.featureRoot)
 	platformapi.Register(sc, s.topo, s.funnel, s.featureRoot, trackPortalPlan)
 	aiworkspacecli.Register(sc, s.topo, s.funnel, s.featureRoot)
 	apcli.Register(sc, s.topo, s.featureRoot)
@@ -225,7 +240,8 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the response body should be:$`, b.responseBodyIs)
 	sc.Step(`^the response body should contain "([^"]*)"$`, b.responseContains)
 	sc.Step(`^the response body should not contain "([^"]*)"$`, b.responseNotContains)
-	sc.Step(`^the response body should match pattern "([^"]*)"$`, b.responseMatchesPattern)
+	sc.Step(`^the response body should (match|not match) pattern "([^"]*)"$`, b.responseMatchesPattern)
+	sc.Step(`^the response should have arrived within (\d+(?:\.\d+)?) seconds$`, b.responseArrivedWithin)
 	sc.Step(`^the response should contain Prometheus metrics$`, b.responseContainsPrometheusMetrics)
 	sc.Step(`^the response should contain metric "([^"]*)"$`, b.responseContainsMetric)
 	sc.Step(`^the response header "([^"]*)" should be "([^"]*)"$`, b.responseHeaderEquals)
@@ -244,6 +260,7 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the response should not contain echoed header "([^"]*)"$`, b.echoedHeaderAbsent)
 	sc.Step(`^the JSON response should have field "([^"]*)"$`, b.jsonFieldExists)
 	sc.Step(`^the JSON response field "([^"]*)" should not exist$`, b.jsonFieldAbsent)
+	sc.Step(`^the JSON response field "([^"]*)" should be null$`, b.jsonFieldIsNull)
 	sc.Step(`^the JSON response field "([^"]*)" should be (\d+)$`, b.jsonFieldIsNumber)
 	sc.Step(`^the JSON response field "([^"]*)" should be (true|false)$`, b.jsonFieldIsBool)
 	sc.Step(`^the JSON response field "([^"]*)" should be "([^"]*)"$`, b.jsonFieldIs)
@@ -267,6 +284,8 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		})
 	sc.Step(`^I store the JSON response field "([^"]*)" as "([^"]*)"$`,
 		b.storeJSONField)
+	sc.Step(`^the JSON response field "([^"]*)" should equal stored "([^"]*)"$`,
+		b.jsonFieldEqualsStored)
 	sc.Step(`^I store the response body as "([^"]*)"$`, b.storeResponseBody)
 	sc.Step(`^I store the response header "([^"]*)" as "([^"]*)"$`, b.storeResponseHeader)
 	sc.Step(`^the JSON response array "([^"]*)" should (contain|not contain) an item with "([^"]*)" equal to "([^"]*)"$`,
@@ -285,11 +304,15 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 		b.generateUniqueValue)
 	sc.Step(`^I generate a unique API version from "([^"]*)" and store it as "([^"]*)"$`,
 		b.generateUniqueAPIVersion)
+	sc.Step(`^I generate a unique resource name of (\d+) characters from "([^"]*)" and store it as "([^"]*)"$`,
+		b.generateUniqueResourceNameOfLength)
 	sc.Step(`^I generate a unique resource name from "([^"]*)" and store it as "([^"]*)"$`,
 		b.generateUniqueResourceName)
 	sc.Step(`^I generate a unique API context from "([^"]*)" and store it as "([^"]*)"$`,
 		b.generateUniqueContext)
 	sc.Step(`^I generate a UUID and store it as "([^"]*)"$`, b.generateUUID)
+	sc.Step(`^I generate a string of (\d+) characters and store it as "([^"]*)"$`,
+		stepscommon.GenerateStringAndStore)
 	sc.Step(`^I send a "([^"]*)" request( over HTTPS)? to "([^"]*)"$`, b.sendRequestOnListener)
 	sc.Step(`^I send (\d+) "([^"]*)" requests to "([^"]*)"$`, b.sendRepeated)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" with body:$`, b.sendRequestWithBody)
@@ -298,6 +321,8 @@ func (b *Base) registerBaseSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) or (\d+)$`, b.sendUntilStatusOneOf)
 	sc.Step(`^I send a "([^"]*)" request to the (first|second) gateway "([^"]*)" until status (\d+)$`,
 		b.sendUntilStatusAt)
+	sc.Step(`^I send a "([^"]*)" request to the (first|second) gateway "([^"]*)" until status (\d+) with body:$`,
+		b.sendUntilStatusAtWithBody)
 	sc.Step(`^I send a "([^"]*)" request to (?:the (first|second) gateway )?"([^"]*)" and it never returns status (\d+)$`,
 		b.sendNeverStatusAt)
 	sc.Step(`^I send a "([^"]*)" request to "([^"]*)" until status (\d+) with body:$`,
@@ -340,6 +365,24 @@ func (b *Base) responseClientError(ctx context.Context) error {
 	}
 	if resp.StatusCode < 400 || resp.StatusCode >= 500 {
 		return fmt.Errorf("expected a client error response, got %s", resp.Describe())
+	}
+	return nil
+}
+
+// responseArrivedWithin verifies that the published response, body included, took no longer
+// than the given number of seconds.
+func (b *Base) responseArrivedWithin(ctx context.Context, value string) error {
+	seconds, err := parseSeconds(value)
+	if err != nil {
+		return err
+	}
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	limit := time.Duration(seconds * float64(time.Second))
+	if resp.Elapsed > limit {
+		return fmt.Errorf("the response took %s, longer than %s: %s", resp.Elapsed, limit, resp.Describe())
 	}
 	return nil
 }
@@ -615,6 +658,38 @@ func (b *Base) sendUntilStatusAt(ctx context.Context, method, ordinalWord, path 
 	return stepscommon.AwaitResponse(ctx, func(ctx context.Context) (*httpx.Response, error) {
 		resp, sendErr := b.funnel.Send(ctx, httpx.Request{
 			Method: strings.ToUpper(method), URL: url, Headers: headers, Host: b.requestHost(ctx),
+		})
+		if sendErr != nil {
+			return nil, retry.Transient(sendErr)
+		}
+		return resp, nil
+	}, func(resp *httpx.Response) bool {
+		return resp != nil && resp.StatusCode == want
+	}, fmt.Sprintf("waiting for %s %s to return %d", strings.ToUpper(method), url, want))
+}
+
+// sendUntilStatusAtWithBody polls one gateway replica's data plane with a body until it
+// returns the status.
+func (b *Base) sendUntilStatusAtWithBody(
+	ctx context.Context, method, ordinalWord, path string, want int, body *godog.DocString,
+) error {
+	resolved, err := stepscommon.Expand(ctx, path)
+	if err != nil {
+		return err
+	}
+	url, err := b.gatewayURLAt(ordinalWord, resolved)
+	if err != nil {
+		return err
+	}
+	headers := b.scenarioHeaders(ctx)
+	payload, err := b.expandBody(ctx, body, headers)
+	if err != nil {
+		return err
+	}
+	return stepscommon.AwaitResponse(ctx, func(ctx context.Context) (*httpx.Response, error) {
+		resp, sendErr := b.funnel.Send(ctx, httpx.Request{
+			Method: strings.ToUpper(method), URL: url, Body: payload, Headers: headers,
+			Host: b.requestHost(ctx),
 		})
 		if sendErr != nil {
 			return nil, retry.Transient(sendErr)
@@ -1042,13 +1117,38 @@ func (b *Base) jsonFieldAbsent(ctx context.Context, field string) error {
 	return nil
 }
 
-// responseMatchesPattern asserts the body matches a regular expression.
-//
-// Kept for SET MEMBERSHIP, which no other step expresses: the failover scenarios assert the
-// request landed on one of several backups, and which one is genuinely non-deterministic. A
-// prefix substring would accept any name sharing the stem, so it is weaker, not equivalent.
-func (b *Base) responseMatchesPattern(ctx context.Context, pattern string) error {
+// jsonFieldIsNull asserts the field is present and holds JSON null, which the text "null" does not.
+func (b *Base) jsonFieldIsNull(ctx context.Context, field string) error {
 	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(resp.Body, &doc); err != nil {
+		return fmt.Errorf("response is not a JSON object: %w (%s)", err, resp.Describe())
+	}
+	got, present := traverseJSON(doc, field)
+	if !present {
+		return fmt.Errorf("JSON field %q is absent from %s", field, resp.Describe())
+	}
+	if got != nil {
+		return fmt.Errorf("JSON field %q is %v (%T), want null", field, got, got)
+	}
+	return nil
+}
+
+// responseMatchesPattern asserts the body matches, or does not match, a regular expression.
+// Context values in the pattern are expanded before it is compiled.
+//
+// It expresses what a substring cannot: SET MEMBERSHIP (the failover scenarios assert the
+// request landed on one of several backups, and which one is genuinely non-deterministic), and
+// HTML attributes, whose quotes a step's quoted text cannot hold ("." stands for them).
+func (b *Base) responseMatchesPattern(ctx context.Context, mode, pattern string) error {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	pattern, err = stepscommon.Expand(ctx, pattern)
 	if err != nil {
 		return err
 	}
@@ -1056,8 +1156,12 @@ func (b *Base) responseMatchesPattern(ctx context.Context, pattern string) error
 	if err != nil {
 		return fmt.Errorf("the expected pattern %q is not a valid regular expression: %w", pattern, err)
 	}
-	if !re.MatchString(resp.Text()) {
+	matched := re.MatchString(resp.Text())
+	if mode == "match" && !matched {
 		return fmt.Errorf("expected the body to match %q, got %s", pattern, resp.Describe())
+	}
+	if mode == "not match" && matched {
+		return fmt.Errorf("expected the body NOT to match %q, got %s", pattern, resp.Describe())
 	}
 	return nil
 }
@@ -1618,7 +1722,8 @@ func (b *Base) jsonFieldIsBool(ctx context.Context, field, want string) error {
 	return nil
 }
 
-// storeJSONField stores a string field from the published JSON response in runner-local context.
+// storeJSONField stores a field from the published JSON response in runner-local context: a
+// string as itself, which must not be empty, and any other value as its JSON encoding.
 func (b *Base) storeJSONField(ctx context.Context, field, key string) error {
 	resp, err := httpx.Published(ctx)
 	if err != nil {
@@ -1627,7 +1732,7 @@ func (b *Base) storeJSONField(ctx context.Context, field, key string) error {
 	if strings.TrimSpace(key) == "" {
 		return fmt.Errorf("cannot store a JSON field with an empty key")
 	}
-	textValue, err := jsonStringField(resp.Body, field)
+	textValue, isString, err := jsonFieldText(resp.Body, field)
 	if err != nil {
 		return fmt.Errorf("reading JSON field %q: %w (%s)", field, err, resp.Describe())
 	}
@@ -1636,6 +1741,30 @@ func (b *Base) storeJSONField(ctx context.Context, field, key string) error {
 		return fmt.Errorf("cannot store JSON field %q without runner context", field)
 	}
 	local.Set(key, textValue)
+	if isString {
+		local.Remove(storedJSONKey(key))
+	} else {
+		local.Set(storedJSONKey(key), textValue)
+	}
+	return nil
+}
+
+// storedJSONKey is the context key of the JSON mark (stepscommon.StoredJSONMarkerKey). The mark
+// holds the stored text, so a value another step later stores under the same key without clearing
+// the mark is still not taken for JSON unless its text is the same.
+func storedJSONKey(key string) string { return stepscommon.StoredJSONMarkerKey(key) }
+
+// decodeJSONNumbers decodes one JSON value, keeping numbers as json.Number so large integers
+// keep their precision.
+func decodeJSONNumbers(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected data after the JSON value")
+	}
 	return nil
 }
 
@@ -1657,6 +1786,7 @@ func (b *Base) storeResponseBody(ctx context.Context, key string) error {
 		return fmt.Errorf("cannot store a response body without runner context")
 	}
 	local.Set(key, resp.Text())
+	local.Remove(storedJSONKey(key))
 	return nil
 }
 
@@ -1679,6 +1809,7 @@ func (b *Base) storeResponseHeader(ctx context.Context, name, key string) error 
 		return fmt.Errorf("cannot store a response header without runner context")
 	}
 	local.Set(key, value)
+	local.Remove(storedJSONKey(key))
 	return nil
 }
 
@@ -1846,6 +1977,75 @@ func (b *Base) jsonArrayItemFieldAbsent(ctx context.Context, field, key, keyValu
 	return nil
 }
 
+// jsonFieldText reads a field of a JSON object body as text: a string as itself, which must not
+// be empty, and any other value as its JSON encoding. It reports whether the field is a string.
+func jsonFieldText(body []byte, field string) (string, bool, error) {
+	var doc map[string]any
+	if err := decodeJSONNumbers(body, &doc); err != nil {
+		return "", false, fmt.Errorf("response is not a JSON object: %w", err)
+	}
+	value, present := traverseJSON(doc, field)
+	if !present {
+		return "", false, fmt.Errorf("JSON field %q is absent", field)
+	}
+	if text, ok := value.(string); ok {
+		if strings.TrimSpace(text) == "" {
+			return "", true, fmt.Errorf("JSON field %q is an empty string", field)
+		}
+		return text, true, nil
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return "", false, fmt.Errorf("encoding JSON field %q: %w", field, err)
+	}
+	return string(encoded), false, nil
+}
+
+// jsonFieldEqualsStored asserts a field of the published JSON response equals a value stored by
+// "I store the JSON response field". Strings compare as text, other values as JSON, and a string
+// never equals a JSON value.
+func (b *Base) jsonFieldEqualsStored(ctx context.Context, field, key string) error {
+	resp, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	stored, err := tcontext.ResolveString(ctx, key)
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if err := decodeJSONNumbers(resp.Body, &doc); err != nil {
+		return fmt.Errorf("response is not a JSON object: %w (%s)", err, resp.Describe())
+	}
+	got, present := traverseJSON(doc, field)
+	if !present {
+		return fmt.Errorf("JSON field %q is absent from %s", field, resp.Describe())
+	}
+	marker, _ := tcontext.Get(ctx, storedJSONKey(key))
+	storedJSON := marker == stored
+	if text, ok := got.(string); ok {
+		if storedJSON {
+			return fmt.Errorf("JSON field %q is the string %q, want the stored JSON %s", field, text, stored)
+		}
+		if text != stored {
+			return fmt.Errorf("JSON field %q is %q, want the stored %q", field, text, stored)
+		}
+		return nil
+	}
+	if !storedJSON {
+		return fmt.Errorf("JSON field %q is not a string, want the stored string %q", field, stored)
+	}
+	var want any
+	if err := decodeJSONNumbers([]byte(stored), &want); err != nil {
+		return fmt.Errorf("stored value %q is not JSON: %w", key, err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		encoded, _ := json.Marshal(got)
+		return fmt.Errorf("JSON field %q is %s, want the stored %s", field, encoded, stored)
+	}
+	return nil
+}
+
 func jsonStringField(body []byte, field string) (string, error) {
 	var doc map[string]any
 	if err := json.Unmarshal(body, &doc); err != nil {
@@ -1995,6 +2195,37 @@ func (b *Base) generateUniqueAPIVersion(ctx context.Context, base, key string) e
 
 func (b *Base) generateUniqueResourceName(ctx context.Context, base, key string) error {
 	return stepscommon.GenerateResourceAndStore(ctx, base, key)
+}
+
+// generateUniqueResourceNameOfLength stores a unique DNS-style name padded to exactly length
+// characters, for boundary cases where the length is what is under test.
+func (b *Base) generateUniqueResourceNameOfLength(ctx context.Context, length int, base, key string) error {
+	local, ok := tcontext.LocalOf(ctx)
+	if !ok || local == nil {
+		return fmt.Errorf("cannot store generated value %q without runner context", key)
+	}
+	if err := stepscommon.GenerateResourceAndStore(ctx, base, key); err != nil {
+		return err
+	}
+	value, err := stepscommon.StoredValue(ctx, key)
+	if err != nil {
+		return err
+	}
+	padded, err := padToLength(value, length)
+	if err != nil {
+		return err
+	}
+	local.Set(strings.TrimSpace(key), padded)
+	return nil
+}
+
+// padToLength extends value with 'a' to exactly length characters. A value already longer is an
+// error rather than a truncation, which would lose its uniqueness.
+func padToLength(value string, length int) (string, error) {
+	if len(value) > length {
+		return "", fmt.Errorf("unique name %q is longer than the %d characters requested", value, length)
+	}
+	return value + strings.Repeat("a", length-len(value)), nil
 }
 
 func (b *Base) generateUniqueContext(ctx context.Context, base, key string) error {

@@ -121,6 +121,57 @@ func (e A2ATransportProtocolBinding) Valid() bool {
 	}
 }
 
+// Defines values for APIInvokeBodyEncoding.
+const (
+	Base64 APIInvokeBodyEncoding = "base64"
+	Utf8   APIInvokeBodyEncoding = "utf8"
+)
+
+// Valid indicates whether the value is a known member of the APIInvokeBodyEncoding enum.
+func (e APIInvokeBodyEncoding) Valid() bool {
+	switch e {
+	case Base64:
+		return true
+	case Utf8:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for APIInvokeRequestApiType.
+const (
+	APIInvokeRequestApiTypeGraphqlApi APIInvokeRequestApiType = "graphql-api"
+	APIInvokeRequestApiTypeRestApi    APIInvokeRequestApiType = "rest-api"
+)
+
+// Valid indicates whether the value is a known member of the APIInvokeRequestApiType enum.
+func (e APIInvokeRequestApiType) Valid() bool {
+	switch e {
+	case APIInvokeRequestApiTypeGraphqlApi:
+		return true
+	case APIInvokeRequestApiTypeRestApi:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for APIInvokeResponseOutcome.
+const (
+	Response APIInvokeResponseOutcome = "response"
+)
+
+// Valid indicates whether the value is a known member of the APIInvokeResponseOutcome enum.
+func (e APIInvokeResponseOutcome) Valid() bool {
+	switch e {
+	case Response:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for APIKeyItemStatus.
 const (
 	APIKeyItemStatusActive  APIKeyItemStatus = "active"
@@ -987,19 +1038,22 @@ func (e PublicationDraftDetailsInputAgentVisibility) Valid() bool {
 
 // Defines values for PublicationSelectionSourceStatus.
 const (
-	DELETED   PublicationSelectionSourceStatus = "DELETED"
-	UNCHANGED PublicationSelectionSourceStatus = "UNCHANGED"
-	UPDATED   PublicationSelectionSourceStatus = "UPDATED"
+	PublicationSelectionSourceStatusDELETED    PublicationSelectionSourceStatus = "DELETED"
+	PublicationSelectionSourceStatusDEPRECATED PublicationSelectionSourceStatus = "DEPRECATED"
+	PublicationSelectionSourceStatusUNCHANGED  PublicationSelectionSourceStatus = "UNCHANGED"
+	PublicationSelectionSourceStatusUPDATED    PublicationSelectionSourceStatus = "UPDATED"
 )
 
 // Valid indicates whether the value is a known member of the PublicationSelectionSourceStatus enum.
 func (e PublicationSelectionSourceStatus) Valid() bool {
 	switch e {
-	case DELETED:
+	case PublicationSelectionSourceStatusDELETED:
 		return true
-	case UNCHANGED:
+	case PublicationSelectionSourceStatusDEPRECATED:
 		return true
-	case UPDATED:
+	case PublicationSelectionSourceStatusUNCHANGED:
+		return true
+	case PublicationSelectionSourceStatusUPDATED:
 		return true
 	default:
 		return false
@@ -1093,39 +1147,6 @@ func (e RESTAPIGatewayResponseFunctionalityType) Valid() bool {
 	case RESTAPIGatewayResponseFunctionalityTypeEvent:
 		return true
 	case RESTAPIGatewayResponseFunctionalityTypeRegular:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RESTAPIInvokeBodyEncoding.
-const (
-	Base64 RESTAPIInvokeBodyEncoding = "base64"
-	Utf8   RESTAPIInvokeBodyEncoding = "utf8"
-)
-
-// Valid indicates whether the value is a known member of the RESTAPIInvokeBodyEncoding enum.
-func (e RESTAPIInvokeBodyEncoding) Valid() bool {
-	switch e {
-	case Base64:
-		return true
-	case Utf8:
-		return true
-	default:
-		return false
-	}
-}
-
-// Defines values for RESTAPIInvokeResponseOutcome.
-const (
-	Response RESTAPIInvokeResponseOutcome = "response"
-)
-
-// Valid indicates whether the value is a known member of the RESTAPIInvokeResponseOutcome enum.
-func (e RESTAPIInvokeResponseOutcome) Valid() bool {
-	switch e {
-	case Response:
 		return true
 	default:
 		return false
@@ -1402,6 +1423,93 @@ func (e SubscriptionPlanStatus) Valid() bool {
 	}
 }
 
+// Defines values for SubscriptionPlanConditionType.
+const (
+	SubscriptionPlanConditionTypeCustom        SubscriptionPlanConditionType = "custom"
+	SubscriptionPlanConditionTypeRequestCount  SubscriptionPlanConditionType = "request-count"
+	SubscriptionPlanConditionTypeTokenCount    SubscriptionPlanConditionType = "token-count"
+	SubscriptionPlanConditionTypeToolCallCount SubscriptionPlanConditionType = "tool-call-count"
+)
+
+// Valid indicates whether the value is a known member of the SubscriptionPlanConditionType enum.
+func (e SubscriptionPlanConditionType) Valid() bool {
+	switch e {
+	case SubscriptionPlanConditionTypeCustom:
+		return true
+	case SubscriptionPlanConditionTypeRequestCount:
+		return true
+	case SubscriptionPlanConditionTypeTokenCount:
+		return true
+	case SubscriptionPlanConditionTypeToolCallCount:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SubscriptionPlanConditionLimitsOnExceed.
+const (
+	SubscriptionPlanConditionOnExceedAllow  SubscriptionPlanConditionLimitsOnExceed = "allow"
+	SubscriptionPlanConditionOnExceedReject SubscriptionPlanConditionLimitsOnExceed = "reject"
+)
+
+// Valid indicates whether the value is a known member of the SubscriptionPlanConditionLimitsOnExceed enum.
+func (e SubscriptionPlanConditionLimitsOnExceed) Valid() bool {
+	switch e {
+	case SubscriptionPlanConditionOnExceedAllow:
+		return true
+	case SubscriptionPlanConditionOnExceedReject:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SubscriptionPlanConditionLimitsTokenType.
+const (
+	SubscriptionPlanConditionTokenTypeCompletion SubscriptionPlanConditionLimitsTokenType = "completion"
+	SubscriptionPlanConditionTokenTypePrompt     SubscriptionPlanConditionLimitsTokenType = "prompt"
+	SubscriptionPlanConditionTokenTypeTotal      SubscriptionPlanConditionLimitsTokenType = "total"
+)
+
+// Valid indicates whether the value is a known member of the SubscriptionPlanConditionLimitsTokenType enum.
+func (e SubscriptionPlanConditionLimitsTokenType) Valid() bool {
+	switch e {
+	case SubscriptionPlanConditionTokenTypeCompletion:
+		return true
+	case SubscriptionPlanConditionTokenTypePrompt:
+		return true
+	case SubscriptionPlanConditionTokenTypeTotal:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SubscriptionPlanConditionWindowTimeUnit.
+const (
+	SubscriptionPlanConditionWindowDay    SubscriptionPlanConditionWindowTimeUnit = "DAY"
+	SubscriptionPlanConditionWindowHour   SubscriptionPlanConditionWindowTimeUnit = "HOUR"
+	SubscriptionPlanConditionWindowMinute SubscriptionPlanConditionWindowTimeUnit = "MINUTE"
+	SubscriptionPlanConditionWindowMonth  SubscriptionPlanConditionWindowTimeUnit = "MONTH"
+)
+
+// Valid indicates whether the value is a known member of the SubscriptionPlanConditionWindowTimeUnit enum.
+func (e SubscriptionPlanConditionWindowTimeUnit) Valid() bool {
+	switch e {
+	case SubscriptionPlanConditionWindowDay:
+		return true
+	case SubscriptionPlanConditionWindowHour:
+		return true
+	case SubscriptionPlanConditionWindowMinute:
+		return true
+	case SubscriptionPlanConditionWindowMonth:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for SubscriptionPlanLimitLimitType.
 const (
 	BANDWIDTH       SubscriptionPlanLimitLimitType = "BANDWIDTH"
@@ -1534,6 +1642,30 @@ func (e SubscriptionPlanPricingRequestPricingType) Valid() bool {
 	case SubscriptionPlanPricingRequestPricingTypeFlatRate:
 		return true
 	case SubscriptionPlanPricingRequestPricingTypeUsageBased:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for SubscriptionPlanRefSourceStatus.
+const (
+	SubscriptionPlanRefDeleted    SubscriptionPlanRefSourceStatus = "DELETED"
+	SubscriptionPlanRefDeprecated SubscriptionPlanRefSourceStatus = "DEPRECATED"
+	SubscriptionPlanRefUnchanged  SubscriptionPlanRefSourceStatus = "UNCHANGED"
+	SubscriptionPlanRefUpdated    SubscriptionPlanRefSourceStatus = "UPDATED"
+)
+
+// Valid indicates whether the value is a known member of the SubscriptionPlanRefSourceStatus enum.
+func (e SubscriptionPlanRefSourceStatus) Valid() bool {
+	switch e {
+	case SubscriptionPlanRefDeleted:
+		return true
+	case SubscriptionPlanRefDeprecated:
+		return true
+	case SubscriptionPlanRefUnchanged:
+		return true
+	case SubscriptionPlanRefUpdated:
 		return true
 	default:
 		return false
@@ -1699,6 +1831,51 @@ func (e ValidateGraphQLSchemaRequestSchemaSource) Valid() bool {
 	case ValidateGraphQLSchemaRequestSchemaSourceIntrospection:
 		return true
 	case ValidateGraphQLSchemaRequestSchemaSourceUrl:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WebhookSecretCreateRequestType.
+const (
+	WebhookSecretCreateRequestTypePORTAL WebhookSecretCreateRequestType = "PORTAL"
+)
+
+// Valid indicates whether the value is a known member of the WebhookSecretCreateRequestType enum.
+func (e WebhookSecretCreateRequestType) Valid() bool {
+	switch e {
+	case WebhookSecretCreateRequestTypePORTAL:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WebhookSecretInfoType.
+const (
+	WebhookSecretInfoTypePORTAL WebhookSecretInfoType = "PORTAL"
+)
+
+// Valid indicates whether the value is a known member of the WebhookSecretInfoType enum.
+func (e WebhookSecretInfoType) Valid() bool {
+	switch e {
+	case WebhookSecretInfoTypePORTAL:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for WebhookSecretWithValueType.
+const (
+	WebhookSecretWithValueTypePORTAL WebhookSecretWithValueType = "PORTAL"
+)
+
+// Valid indicates whether the value is a known member of the WebhookSecretWithValueType enum.
+func (e WebhookSecretWithValueType) Valid() bool {
+	switch e {
+	case WebhookSecretWithValueTypePORTAL:
 		return true
 	default:
 		return false
@@ -2581,6 +2758,86 @@ type APIDocumentRequest struct {
 	Type string `json:"type" yaml:"type"`
 }
 
+// APIInvokeBodyEncoding How `body` is written; `base64` carries binary data
+type APIInvokeBodyEncoding string
+
+// APIInvokeHeader One header or query parameter. A list keeps repeated names.
+type APIInvokeHeader struct {
+	Name  string `json:"name" yaml:"name"`
+	Value string `json:"value" yaml:"value"`
+}
+
+// APIInvokeRequest The test request to send, to the API named by `apiType` and `apiId`. A GraphQL API takes
+// no `method` or `path`: its request is a `POST` to its context, and `body` is required.
+// Hop-by-hop headers, `Host`, `Content-Length`, `Expect`, `Cookie` and the forwarding
+// headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`) are refused; `Authorization` is
+// allowed, for the API under test.
+type APIInvokeRequest struct {
+	// ApiId Handle of the API to test
+	ApiId string `json:"apiId" yaml:"apiId"`
+
+	// ApiType The API's type, which names the API with `apiId`, since a handle is unique only within its type
+	ApiType APIInvokeRequestApiType `json:"apiType" yaml:"apiType"`
+
+	// Body The request body, at most `gateway_relay.max_request_bytes` once decoded
+	Body *string `json:"body,omitempty" yaml:"body,omitempty"`
+
+	// BodyEncoding How `body` is written; `base64` carries binary data
+	BodyEncoding *APIInvokeBodyEncoding `json:"bodyEncoding,omitempty" yaml:"bodyEncoding,omitempty"`
+
+	// GatewayId Handle of a gateway the API is deployed to
+	GatewayId string `json:"gatewayId" yaml:"gatewayId"`
+
+	// Headers At most 50 headers, 16 KiB across all names and values
+	Headers *[]APIInvokeHeader `json:"headers,omitempty" yaml:"headers,omitempty"`
+
+	// Method REST APIs only. One of GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS, in any case;
+	// `GET` when omitted.
+	Method *string `json:"method,omitempty" yaml:"method,omitempty"`
+
+	// Path REST APIs only. Path relative to the REST API's invoke URL, starting with `/`; `/` when
+	// omitted. It may not leave the REST API's context, or carry a query or fragment.
+	Path  *string            `json:"path,omitempty" yaml:"path,omitempty"`
+	Query *[]APIInvokeHeader `json:"query,omitempty" yaml:"query,omitempty"`
+}
+
+// APIInvokeRequestApiType The API's type, which names the API with `apiId`, since a handle is unique only within its type
+type APIInvokeRequestApiType string
+
+// APIInvokeResponse defines model for APIInvokeResponse.
+type APIInvokeResponse struct {
+	// Outcome Always `response`
+	Outcome APIInvokeResponseOutcome `json:"outcome" yaml:"outcome"`
+
+	// Response The gateway's response
+	Response APIInvokeResult `json:"response" yaml:"response"`
+}
+
+// APIInvokeResponseOutcome Always `response`
+type APIInvokeResponseOutcome string
+
+// APIInvokeResult The gateway's response
+type APIInvokeResult struct {
+	// Body The response body; base64 when it is not valid UTF-8
+	Body string `json:"body" yaml:"body"`
+
+	// BodyEncoding How `body` is written; `base64` carries binary data
+	BodyEncoding APIInvokeBodyEncoding `json:"bodyEncoding" yaml:"bodyEncoding"`
+
+	// DurationMs The gateway round trip, in milliseconds
+	DurationMs int64 `json:"durationMs" yaml:"durationMs"`
+
+	// Headers Every response header, sorted, repeated names kept
+	Headers []APIInvokeHeader `json:"headers" yaml:"headers"`
+
+	// Status The gateway's HTTP status
+	Status     int    `json:"status" yaml:"status"`
+	StatusText string `json:"statusText" yaml:"statusText"`
+
+	// Truncated The body exceeded `gateway_relay.max_response_bytes` and was clipped
+	Truncated bool `json:"truncated" yaml:"truncated"`
+}
+
 // APIKeyItem defines model for APIKeyItem.
 type APIKeyItem struct {
 	// AllowedTargets Comma-separated list of allowed gateways; 'ALL' means unrestricted
@@ -2995,7 +3252,7 @@ type CostRateLimitDimension struct {
 
 // CreateAPIKeyRequest defines model for CreateAPIKeyRequest.
 type CreateAPIKeyRequest struct {
-	// ApiKey Optional. A pre-minted plain text API key to inject (used by external platforms pushing a key to hybrid gateways). Omit it to have the server generate one, the generated value is returned once in the response and is never retrievable afterwards.
+	// ApiKey Optional. A pre-minted plain text API key to inject (used by external platforms pushing a key to hybrid gateways), 36 to 128 characters long. Omit it to have the server generate one, the generated value is returned once in the response and is never retrievable afterwards.
 	ApiKey *string `json:"apiKey,omitempty" yaml:"apiKey,omitempty"`
 
 	// DisplayName Human-readable name for the API key
@@ -3189,9 +3446,10 @@ type CreateGraphQLAPIRequest struct {
 	// or echoed back; only the fetched `sdl` text is persisted and returned.
 	SdlUrl *string `json:"sdlUrl,omitempty" yaml:"sdlUrl,omitempty"`
 
-	// SubscriptionPlans List of subscription plan names enabled for this API.
-	SubscriptionPlans *[]string  `json:"subscriptionPlans,omitempty" yaml:"subscriptionPlans,omitempty"`
-	UpdatedAt         *time.Time `json:"updatedAt,omitempty" yaml:"updatedAt,omitempty"`
+	// SubscriptionPlans The subscription plans attached to this API (see RESTAPI.subscriptionPlans). On create and
+	// update, send each plan as `{"id": "<plan handle>"}`; a plain handle string is also accepted.
+	SubscriptionPlans *[]SubscriptionPlanRef `json:"subscriptionPlans,omitempty" yaml:"subscriptionPlans,omitempty"`
+	UpdatedAt         *time.Time             `json:"updatedAt,omitempty" yaml:"updatedAt,omitempty"`
 
 	// UpdatedBy Only present in the detail response (GET /graphql-apis/{graphqlApiId}), omitted from list responses.
 	UpdatedBy *string `json:"updatedBy,omitempty" yaml:"updatedBy,omitempty"`
@@ -3368,9 +3626,11 @@ type CreateRESTAPIRequest struct {
 	// ReadOnly True if the artifact originated from a data-plane gateway (origin gateway_api) and is read-only in the control plane; false for control-plane created artifacts.
 	ReadOnly *bool `json:"readOnly,omitempty" yaml:"readOnly,omitempty"`
 
-	// SubscriptionPlans List of subscription plan names enabled for this API (e.g. Gold, Silver).
-	// When set, only these plans can be used when subscribing to the API.
-	SubscriptionPlans *[]string `json:"subscriptionPlans,omitempty" yaml:"subscriptionPlans,omitempty"`
+	// SubscriptionPlans The subscription plans attached to this API, with the name each had when attached and how it
+	// compares now. When set, only these plans can be used when subscribing to the API.
+	// On create and update, send each plan as `{"id": "<plan handle>"}`; a plain handle string is
+	// also accepted. `displayName` and `sourceStatus` are read-only.
+	SubscriptionPlans *[]SubscriptionPlanRef `json:"subscriptionPlans,omitempty" yaml:"subscriptionPlans,omitempty"`
 
 	// Transport Supported transports for the API (http and/or https)
 	Transport *[]string `json:"transport,omitempty" yaml:"transport,omitempty"`
@@ -3391,6 +3651,12 @@ type CreateRESTAPIRequestLifeCycleStatus string
 
 // CreateSubscriptionPlanRequest defines model for CreateSubscriptionPlanRequest.
 type CreateSubscriptionPlanRequest struct {
+	// Conditions What the plan allows, always listed in one order: request-count, tool-call-count, token-count, then custom conditions by id, A to Z. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. Send either conditions or limits, not both.
+	Conditions *[]SubscriptionPlanCondition `json:"conditions,omitempty" yaml:"conditions,omitempty"`
+
+	// Description What the plan offers, in words for developers and subscribers. Optional.
+	Description *string `json:"description,omitempty" yaml:"description,omitempty"`
+
 	// DisplayName Human-readable name for the subscription plan
 	DisplayName string `json:"displayName" yaml:"displayName"`
 
@@ -3400,7 +3666,8 @@ type CreateSubscriptionPlanRequest struct {
 	// Id Handle (URL-friendly slug) for the plan. Immutable after creation. At most 40 characters; a longer one is refused with 400 "id must be at most 40 characters".
 	Id *string `json:"id,omitempty" yaml:"id,omitempty"`
 
-	// Limits Throttling limits for the plan (e.g. requests per hour, requests per month). The table backing this API already supports multiple limits per plan, but the platform-api currently only persists and enforces the first entry in this array; any additional entries are accepted but ignored.
+	// Limits Request limits, for clients that predate conditions; use conditions instead. Each limit is a window of the plan's request-count condition (only REQUEST_COUNT limits are accepted), and whether requests over the limit are blocked is taken from the first one. As before conditions, only the first limit is validated: a later limit that is invalid, or repeats a window length already given, is skipped, and at most ten windows are kept. Send conditions to have every window validated.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	Limits *[]SubscriptionPlanLimit `json:"limits,omitempty" yaml:"limits,omitempty"`
 
 	// Pricing Makes the plan paid. Optional; a plan created without it is free. Pricing is set only when a plan is created and cannot be updated afterwards, so a free plan cannot become paid later, nor a paid plan free.
@@ -3454,6 +3721,9 @@ type CustomPolicyResponse struct {
 
 	// Description Human-readable description of the policy
 	Description *string `json:"description,omitempty" yaml:"description,omitempty"`
+
+	// DisplayName Human-readable policy name, from the policy definition
+	DisplayName *string `json:"displayName,omitempty" yaml:"displayName,omitempty"`
 
 	// Name Policy name
 	Name string `json:"name" yaml:"name"`
@@ -3555,7 +3825,7 @@ type DeploymentResponse struct {
 	// - ARCHIVED: Historical deployment, can be rolled back
 	Status DeploymentResponseStatus `json:"status" yaml:"status"`
 
-	// StatusReason Error code explaining the failure reason. Null unless status is FAILED (e.g. DEPLOYMENT_TIMEOUT, GATEWAY_PROCESSING_ERROR). Always a code, never free text. SECRET_RESOLUTION_FAILED means a gateway that needs secrets inlined fetched this deployment and a referenced secret could not be resolved (missing, deprecated or not decryptable); the gateway does not hold the deployment, restore the secret and redeploy. Agent proxy deployments may also report AGENT_VALIDATION_FAILED, AGENT_CONFIG_RENDER_FAILED, AGENT_CONFLICT, AGENT_ARTIFACT_FETCH_FAILED and DEPLOYMENT_ID_MISMATCH.
+	// StatusReason Error code explaining the failure reason. Null unless status is FAILED (e.g. DEPLOYMENT_TIMEOUT, GATEWAY_PROCESSING_ERROR). Always a code, never free text. SECRET_RESOLUTION_FAILED means a gateway that needs secrets inlined fetched this deployment and a referenced secret could not be resolved (missing, deprecated or not decryptable); the gateway does not hold the deployment, restore the secret and redeploy. Agent proxy deployments may also report AGENT_VALIDATION_FAILED, AGENT_CONFIG_RENDER_FAILED, AGENT_CONFLICT, AGENT_ARTIFACT_FETCH_FAILED and DEPLOYMENT_ID_MISMATCH. UPSTREAM_URL_NOT_ALLOWED means the gateway's network access control does not permit an upstream URL or a policy URL in the deployment; change the URL, or the gateway's access control, and redeploy.
 	StatusReason *string `json:"statusReason,omitempty" yaml:"statusReason,omitempty"`
 
 	// UpdatedAt Timestamp when the deployment status last changed (null for ARCHIVED deployments)
@@ -3570,6 +3840,12 @@ type DeploymentResponse struct {
 // - FAILED: Deployment or undeployment failed (see statusReason for error code)
 // - ARCHIVED: Historical deployment, can be rolled back
 type DeploymentResponseStatus string
+
+// DeprecateSubscriptionPlanRequest The plan to deprecate.
+type DeprecateSubscriptionPlanRequest struct {
+	// Id The plan's id (handle), as in GET and DELETE /subscription-plans/{subscriptionPlanId}.
+	Id string `json:"id" yaml:"id"`
+}
 
 // DocIdList defines model for DocIdList.
 type DocIdList = []string
@@ -3852,9 +4128,10 @@ type GraphQLAPI struct {
 	// or echoed back; only the fetched `sdl` text is persisted and returned.
 	SdlUrl *string `json:"sdlUrl,omitempty" yaml:"sdlUrl,omitempty"`
 
-	// SubscriptionPlans List of subscription plan names enabled for this API.
-	SubscriptionPlans *[]string  `json:"subscriptionPlans,omitempty" yaml:"subscriptionPlans,omitempty"`
-	UpdatedAt         *time.Time `json:"updatedAt,omitempty" yaml:"updatedAt,omitempty"`
+	// SubscriptionPlans The subscription plans attached to this API (see RESTAPI.subscriptionPlans). On create and
+	// update, send each plan as `{"id": "<plan handle>"}`; a plain handle string is also accepted.
+	SubscriptionPlans *[]SubscriptionPlanRef `json:"subscriptionPlans,omitempty" yaml:"subscriptionPlans,omitempty"`
+	UpdatedAt         *time.Time             `json:"updatedAt,omitempty" yaml:"updatedAt,omitempty"`
 
 	// UpdatedBy Only present in the detail response (GET /graphql-apis/{graphqlApiId}), omitted from list responses.
 	UpdatedBy *string `json:"updatedBy,omitempty" yaml:"updatedBy,omitempty"`
@@ -3934,10 +4211,11 @@ type GraphQLAPIDetail struct {
 	// a source without its required field, is a structural `400`, not a no-op.
 	SchemaSource *GraphQLAPIDetailSchemaSource `json:"schemaSource,omitempty" yaml:"schemaSource,omitempty"`
 
-	// SubscriptionPlans List of subscription plan names enabled for this API.
-	SubscriptionPlans *[]string  `json:"subscriptionPlans,omitempty" yaml:"subscriptionPlans,omitempty"`
-	UpdatedAt         *time.Time `json:"updatedAt,omitempty" yaml:"updatedAt,omitempty"`
-	UpdatedBy         *string    `json:"updatedBy,omitempty" yaml:"updatedBy,omitempty"`
+	// SubscriptionPlans The subscription plans attached to this API (see RESTAPI.subscriptionPlans). On create and
+	// update, send each plan as `{"id": "<plan handle>"}`; a plain handle string is also accepted.
+	SubscriptionPlans *[]SubscriptionPlanRef `json:"subscriptionPlans,omitempty" yaml:"subscriptionPlans,omitempty"`
+	UpdatedAt         *time.Time             `json:"updatedAt,omitempty" yaml:"updatedAt,omitempty"`
+	UpdatedBy         *string                `json:"updatedBy,omitempty" yaml:"updatedBy,omitempty"`
 
 	// Upstream Reused unmodified from REST APIs. A GraphQL API has exactly one logical
 	// endpoint (no per-operation paths), so `upstream.main.url` is the single
@@ -4629,6 +4907,11 @@ type MCPProxy struct {
 
 	// ReadOnly True if the artifact originated from a data-plane gateway (origin gateway_api) and is read-only in the control plane; false for control-plane created artifacts.
 	ReadOnly *bool `json:"readOnly,omitempty" yaml:"readOnly,omitempty"`
+
+	// SubscriptionPlans IDs (handles) of the subscription plans enabled for this MCP proxy (e.g. gold, silver).
+	// When set, only these plans can be used when subscribing to the MCP proxy.
+	// Each plan must exist in the organization and be ACTIVE.
+	SubscriptionPlans *[]string `json:"subscriptionPlans,omitempty" yaml:"subscriptionPlans,omitempty"`
 
 	// UpdatedAt Timestamp when the resource was last updated
 	UpdatedAt *time.Time `json:"updatedAt,omitempty" yaml:"updatedAt,omitempty"`
@@ -5350,6 +5633,8 @@ type PublicationDraftDetailsInput struct {
 		TechnicalOwner      *string              `json:"technicalOwner,omitempty" yaml:"technicalOwner,omitempty"`
 		TechnicalOwnerEmail *openapi_types.Email `json:"technicalOwnerEmail,omitempty" yaml:"technicalOwnerEmail,omitempty"`
 	} `json:"owners,omitempty" yaml:"owners,omitempty"`
+
+	// SubscriptionPlanIds The plans the listing offers. Each must be attached to the API (its `subscriptionPlans`) when the API lists any, and be active, not expired and not deprecated, unless the live listing offers it or, once the API is published on the portal, the draft already selects it. Otherwise the request gets 400. Publishing refuses a deprecated plan (409): it has to be cleared from the draft first. A plan detached from the API is removed from its drafts on every API Portal; a newly attached one is selected only in a draft for an API Portal the API isn't published to.
 	SubscriptionPlanIds *SubscriptionPlanIdList `json:"subscriptionPlanIds,omitempty" yaml:"subscriptionPlanIds,omitempty"`
 	Tags                *[]string               `json:"tags,omitempty" yaml:"tags,omitempty"`
 	Version             string                  `json:"version" yaml:"version"`
@@ -5369,14 +5654,18 @@ type PublicationSelection struct {
 	// SourceStatus How the selected plan or document compares with this selection, as last saved (a draft) or published (a live listing):
 	// - UNCHANGED: It has not changed since.
 	// - UPDATED: It was changed since. Saving the draft or publishing again makes it UNCHANGED.
+	// - DEPRECATED: The plan was deprecated: the listing keeps offering it to its subscribers until it is unticked,
+	//   and it can't be offered anew.
 	// - DELETED: It no longer exists. The publication keeps the selection until the next publish.
 	SourceStatus PublicationSelectionSourceStatus `json:"sourceStatus" yaml:"sourceStatus"`
 }
 
 // PublicationSelectionSourceStatus How the selected plan or document compares with this selection, as last saved (a draft) or published (a live listing):
-// - UNCHANGED: It has not changed since.
-// - UPDATED: It was changed since. Saving the draft or publishing again makes it UNCHANGED.
-// - DELETED: It no longer exists. The publication keeps the selection until the next publish.
+//   - UNCHANGED: It has not changed since.
+//   - UPDATED: It was changed since. Saving the draft or publishing again makes it UNCHANGED.
+//   - DEPRECATED: The plan was deprecated: the listing keeps offering it to its subscribers until it is unticked,
+//     and it can't be offered anew.
+//   - DELETED: It no longer exists. The publication keeps the selection until the next publish.
 type PublicationSelectionSourceStatus string
 
 // PublicationSummaryItem defines model for PublicationSummaryItem.
@@ -5449,9 +5738,11 @@ type RESTAPI struct {
 	// ReadOnly True if the artifact originated from a data-plane gateway (origin gateway_api) and is read-only in the control plane; false for control-plane created artifacts.
 	ReadOnly *bool `json:"readOnly,omitempty" yaml:"readOnly,omitempty"`
 
-	// SubscriptionPlans List of subscription plan names enabled for this API (e.g. Gold, Silver).
-	// When set, only these plans can be used when subscribing to the API.
-	SubscriptionPlans *[]string `json:"subscriptionPlans,omitempty" yaml:"subscriptionPlans,omitempty"`
+	// SubscriptionPlans The subscription plans attached to this API, with the name each had when attached and how it
+	// compares now. When set, only these plans can be used when subscribing to the API.
+	// On create and update, send each plan as `{"id": "<plan handle>"}`; a plain handle string is
+	// also accepted. `displayName` and `sourceStatus` are read-only.
+	SubscriptionPlans *[]SubscriptionPlanRef `json:"subscriptionPlans,omitempty" yaml:"subscriptionPlans,omitempty"`
 
 	// Transport Supported transports for the API (http and/or https)
 	Transport *[]string `json:"transport,omitempty" yaml:"transport,omitempty"`
@@ -5548,77 +5839,6 @@ type RESTAPIGatewayResponse struct {
 
 // RESTAPIGatewayResponseFunctionalityType Type of gateway functionality
 type RESTAPIGatewayResponseFunctionalityType string
-
-// RESTAPIInvokeBodyEncoding How `body` is written; `base64` carries binary data
-type RESTAPIInvokeBodyEncoding string
-
-// RESTAPIInvokeHeader One header or query parameter. A list keeps repeated names.
-type RESTAPIInvokeHeader struct {
-	Name  string `json:"name" yaml:"name"`
-	Value string `json:"value" yaml:"value"`
-}
-
-// RESTAPIInvokeRequest The test request to send. Hop-by-hop headers, `Host`, `Content-Length`, `Expect`,
-// `Cookie` and the forwarding headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`) are
-// refused; `Authorization` is allowed, for the API under test.
-type RESTAPIInvokeRequest struct {
-	// Body The request body, at most `gateway_relay.max_request_bytes` once decoded
-	Body *string `json:"body,omitempty" yaml:"body,omitempty"`
-
-	// BodyEncoding How `body` is written; `base64` carries binary data
-	BodyEncoding *RESTAPIInvokeBodyEncoding `json:"bodyEncoding,omitempty" yaml:"bodyEncoding,omitempty"`
-
-	// GatewayId Handle of a gateway the REST API is deployed to
-	GatewayId string `json:"gatewayId" yaml:"gatewayId"`
-
-	// Headers At most 50 headers, 16 KiB across all names and values
-	Headers *[]RESTAPIInvokeHeader `json:"headers,omitempty" yaml:"headers,omitempty"`
-
-	// Method One of GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS, in any case
-	Method *string `json:"method,omitempty" yaml:"method,omitempty"`
-
-	// Path Path relative to the REST API's invoke URL, starting with `/`. It may not leave the
-	// REST API's context, or carry a query or fragment.
-	Path  *string                `json:"path,omitempty" yaml:"path,omitempty"`
-	Query *[]RESTAPIInvokeHeader `json:"query,omitempty" yaml:"query,omitempty"`
-
-	// RestApiId Handle of the REST API to test
-	RestApiId string `json:"restApiId" yaml:"restApiId"`
-}
-
-// RESTAPIInvokeResponse defines model for RESTAPIInvokeResponse.
-type RESTAPIInvokeResponse struct {
-	// Outcome Always `response`
-	Outcome RESTAPIInvokeResponseOutcome `json:"outcome" yaml:"outcome"`
-
-	// Response The gateway's response
-	Response RESTAPIInvokeResult `json:"response" yaml:"response"`
-}
-
-// RESTAPIInvokeResponseOutcome Always `response`
-type RESTAPIInvokeResponseOutcome string
-
-// RESTAPIInvokeResult The gateway's response
-type RESTAPIInvokeResult struct {
-	// Body The response body; base64 when it is not valid UTF-8
-	Body string `json:"body" yaml:"body"`
-
-	// BodyEncoding How `body` is written; `base64` carries binary data
-	BodyEncoding RESTAPIInvokeBodyEncoding `json:"bodyEncoding" yaml:"bodyEncoding"`
-
-	// DurationMs The gateway round trip, in milliseconds
-	DurationMs int64 `json:"durationMs" yaml:"durationMs"`
-
-	// Headers Every response header, sorted, repeated names kept
-	Headers []RESTAPIInvokeHeader `json:"headers" yaml:"headers"`
-
-	// Status The gateway's HTTP status
-	Status     int    `json:"status" yaml:"status"`
-	StatusText string `json:"statusText" yaml:"statusText"`
-
-	// Truncated The body exceeded `gateway_relay.max_response_bytes` and was clipped
-	Truncated bool `json:"truncated" yaml:"truncated"`
-}
 
 // RESTAPIListResponse defines model for RESTAPIListResponse.
 type RESTAPIListResponse struct {
@@ -5981,7 +6201,10 @@ type Subscription struct {
 	// SubscriptionPlanName Subscription plan display name (e.g. Bronze, Gold)
 	SubscriptionPlanName *string `json:"subscriptionPlanName,omitempty" yaml:"subscriptionPlanName,omitempty"`
 
-	// SubscriptionToken Opaque subscription token for API invocation via Subscription-Key header
+	// SubscriptionToken Opaque subscription token for API invocation via the Subscription-Key header.
+	// Returned when the subscription is created, and on a read (get, list, update)
+	// only to the subscriber the subscription belongs to. A read by any other user
+	// returns the subscription without this field.
 	SubscriptionToken *string    `json:"subscriptionToken,omitempty" yaml:"subscriptionToken,omitempty"`
 	UpdatedAt         *time.Time `json:"updatedAt,omitempty" yaml:"updatedAt,omitempty"`
 
@@ -6022,10 +6245,21 @@ type SubscriptionListResponse struct {
 
 // SubscriptionPlan defines model for SubscriptionPlan.
 type SubscriptionPlan struct {
-	CreatedAt *time.Time `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
+	// Conditions What the plan allows, always listed in one order: request-count, tool-call-count, token-count, then custom conditions by id, A to Z. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. On update, an omitted conditions leaves them unchanged and [] removes them all. Send either conditions or limits, not both. A plan saved before conditions is returned with its request limit as a request-count condition.
+	Conditions *[]SubscriptionPlanCondition `json:"conditions,omitempty" yaml:"conditions,omitempty"`
+	CreatedAt  *time.Time                   `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
 
 	// CreatedBy User identifier of the user who created this resource
 	CreatedBy *string `json:"createdBy,omitempty" yaml:"createdBy,omitempty"`
+
+	// Deprecated Whether the plan is deprecated (POST /subscription-plans/deprecate): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again.
+	Deprecated *bool `json:"deprecated,omitempty" yaml:"deprecated,omitempty"`
+
+	// DeprecatedAt When the plan was deprecated. Absent while it is current.
+	DeprecatedAt *time.Time `json:"deprecatedAt,omitempty" yaml:"deprecatedAt,omitempty"`
+
+	// Description What the plan offers, in words for developers and subscribers. Optional.
+	Description *string `json:"description,omitempty" yaml:"description,omitempty"`
 
 	// DisplayName Human-readable name for the subscription plan
 	DisplayName string `json:"displayName" yaml:"displayName"`
@@ -6036,11 +6270,15 @@ type SubscriptionPlan struct {
 	// Id Handle (slug) for the subscription plan
 	Id *string `json:"id,omitempty" yaml:"id,omitempty"`
 
-	// Limits Throttling limits configured for the plan. Only one entry is currently supported and returned, even though the underlying storage allows multiple.
+	// Limits The windows of the plan's request-count condition, for clients that predate conditions; empty when the plan has none. On update, limits replace only the request-count condition and keep the plan's other conditions; [] removes it. As on create, only the first limit is validated: a later limit that is invalid, or repeats a window length already given, is skipped, and at most ten windows are kept. Send conditions to have every window validated.
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
 	Limits *[]SubscriptionPlanLimit `json:"limits,omitempty" yaml:"limits,omitempty"`
 
 	// OrganizationId Handle (URL-friendly slug) of the organization this plan belongs to
 	OrganizationId *string `json:"organizationId,omitempty" yaml:"organizationId,omitempty"`
+
+	// Origin Where the plan was made: `control-plane` for a plan made here, or `api-portal` for a plan an API Portal sent by webhook. Plans stored before this field read as `control-plane`.
+	Origin *string `json:"origin,omitempty" yaml:"origin,omitempty"`
 
 	// Pricing The plan's pricing, present only on a paid plan. It is set when the plan is created (POST /subscription-plans) and is the only part of a plan that never changes, so a free plan stays free and a paid one paid. An update changes the plan's other fields and leaves `pricing` out: a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED.
 	Pricing   *SubscriptionPlanPricing `json:"pricing,omitempty" yaml:"pricing,omitempty"`
@@ -6050,14 +6288,59 @@ type SubscriptionPlan struct {
 	// UpdatedBy User identifier of the user who last updated this resource. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses.
 	UpdatedBy *string `json:"updatedBy,omitempty" yaml:"updatedBy,omitempty"`
 
-	// Usage What offers or uses the plan. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses. A plan in use cannot be deleted, and its name and limit cannot be updated.
+	// Usage What offers or uses the plan, and the fields that locks. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses.
 	Usage *SubscriptionPlanUsage `json:"usage,omitempty" yaml:"usage,omitempty"`
 }
 
 // SubscriptionPlanStatus defines model for SubscriptionPlan.Status.
 type SubscriptionPlanStatus string
 
-// SubscriptionPlanIdList defines model for SubscriptionPlanIdList.
+// SubscriptionPlanCondition One condition of a subscription plan. A built-in condition (request-count, tool-call-count, token-count) has the id its type fixes (requests, tool-calls, tokens), so the policy that enforces it finds it in every plan; params holds its limits. A custom condition has an id the admin gives it and key-value pairs as params, which a policy the customer writes reads.
+type SubscriptionPlanCondition struct {
+	// Id Required for a custom condition, unique in the plan and not one of the built-in ids. For a built-in condition it may be omitted; when sent, it must be the id the type fixes.
+	Id *string `json:"id,omitempty" yaml:"id,omitempty"`
+
+	// Params For a built-in type, a SubscriptionPlanConditionLimits object. For a custom condition, any JSON object of key-value pairs, at most 4096 bytes.
+	Params map[string]interface{}        `json:"params" yaml:"params"`
+	Type   SubscriptionPlanConditionType `json:"type" yaml:"type"`
+}
+
+// SubscriptionPlanConditionType defines model for SubscriptionPlanCondition.Type.
+type SubscriptionPlanConditionType string
+
+// SubscriptionPlanConditionLimits The params of a built-in condition: windows on the same counter, all of which must have room. No two windows may be the same length (60 MINUTE and 1 HOUR are the same window). A field not listed here is refused.
+type SubscriptionPlanConditionLimits struct {
+	Limits []SubscriptionPlanConditionWindow `json:"limits" yaml:"limits"`
+
+	// OnExceed What happens once a window is used up: reject the request (429), or let it through and mark it as overage.
+	OnExceed *SubscriptionPlanConditionLimitsOnExceed `json:"onExceed,omitempty" yaml:"onExceed,omitempty"`
+
+	// TokenType token-count only (default total). Refused for the other types.
+	TokenType *SubscriptionPlanConditionLimitsTokenType `json:"tokenType,omitempty" yaml:"tokenType,omitempty"`
+}
+
+// SubscriptionPlanConditionLimitsOnExceed What happens once a window is used up: reject the request (429), or let it through and mark it as overage.
+type SubscriptionPlanConditionLimitsOnExceed string
+
+// SubscriptionPlanConditionLimitsTokenType token-count only (default total). Refused for the other types.
+type SubscriptionPlanConditionLimitsTokenType string
+
+// SubscriptionPlanConditionWindow defines model for SubscriptionPlanConditionWindow.
+type SubscriptionPlanConditionWindow struct {
+	// Count The requests, tool calls or tokens allowed in the window.
+	Count int `json:"count" yaml:"count"`
+
+	// TimeAmount How many timeUnit the window lasts (2 with HOUR is per 2 hours).
+	TimeAmount *int `json:"timeAmount,omitempty" yaml:"timeAmount,omitempty"`
+
+	// TimeUnit A MONTH is a calendar month.
+	TimeUnit SubscriptionPlanConditionWindowTimeUnit `json:"timeUnit" yaml:"timeUnit"`
+}
+
+// SubscriptionPlanConditionWindowTimeUnit A MONTH is a calendar month.
+type SubscriptionPlanConditionWindowTimeUnit string
+
+// SubscriptionPlanIdList The plans the listing offers. Each must be attached to the API (its `subscriptionPlans`) when the API lists any, and be active, not expired and not deprecated, unless the live listing offers it or, once the API is published on the portal, the draft already selects it. Otherwise the request gets 400. Publishing refuses a deprecated plan (409): it has to be cleared from the draft first. A plan detached from the API is removed from its drafts on every API Portal; a newly attached one is selected only in a draft for an API Portal the API isn't published to.
 type SubscriptionPlanIdList = []string
 
 // SubscriptionPlanLimit defines model for SubscriptionPlanLimit.
@@ -6155,13 +6438,49 @@ type SubscriptionPlanPricingRequestBillingPeriod string
 // SubscriptionPlanPricingRequestPricingType defines model for SubscriptionPlanPricingRequest.PricingType.
 type SubscriptionPlanPricingRequestPricingType string
 
+// SubscriptionPlanRef A subscription plan attached to an API, as a publication selection reports it: the plan's
+// handle, the name stored when it was attached, and how the plan compares with that.
+type SubscriptionPlanRef struct {
+	// DisplayName The plan's current name, or the name stored when it was attached if the plan no longer
+	// exists.
+	DisplayName *string `json:"displayName,omitempty" yaml:"displayName,omitempty"`
+
+	// Id The plan's handle (GET /subscription-plans), not the database UUID.
+	Id string `json:"id" yaml:"id"`
+
+	// SourceStatus How the plan compares with the copy stored when it was attached (the API was last saved):
+	// - UNCHANGED: It has not changed since.
+	// - UPDATED: It was changed since. Saving the API again makes it UNCHANGED.
+	// - DEPRECATED: It was deprecated: it keeps serving the API's subscribers, but can't be attached again
+	//   once removed.
+	// - DELETED: It no longer exists (a plan deleted before plans were deprecated instead).
+	SourceStatus *SubscriptionPlanRefSourceStatus `json:"sourceStatus,omitempty" yaml:"sourceStatus,omitempty"`
+}
+
+// SubscriptionPlanRefSourceStatus How the plan compares with the copy stored when it was attached (the API was last saved):
+//   - UNCHANGED: It has not changed since.
+//   - UPDATED: It was changed since. Saving the API again makes it UNCHANGED.
+//   - DEPRECATED: It was deprecated: it keeps serving the API's subscribers, but can't be attached again
+//     once removed.
+//   - DELETED: It no longer exists (a plan deleted before plans were deprecated instead).
+type SubscriptionPlanRefSourceStatus string
+
 // SubscriptionPlanUsage Counts of what offers or uses a plan. Only counts are given: a plan may be offered by more APIs than a response or message can list.
 type SubscriptionPlanUsage struct {
+	// ConditionsLocked Whether the plan's conditions and expiry can't change: a publication offers it, or it has subscriptions.
+	ConditionsLocked *bool `json:"conditionsLocked,omitempty" yaml:"conditionsLocked,omitempty"`
+
 	// Drafts How many APIs offer the plan in a publication draft (each API once).
 	Drafts int `json:"drafts" yaml:"drafts"`
 
 	// InUse Whether anything counted below offers or uses the plan.
 	InUse bool `json:"inUse" yaml:"inUse"`
+
+	// McpProxies How many MCP proxies list the plan in their configuration.
+	McpProxies *int `json:"mcpProxies,omitempty" yaml:"mcpProxies,omitempty"`
+
+	// NameLocked Whether the plan's name can't change: a publication draft or a publication offers it, or it has subscriptions.
+	NameLocked *bool `json:"nameLocked,omitempty" yaml:"nameLocked,omitempty"`
 
 	// Publications How many APIs offer the plan in a publication (each API once).
 	Publications int `json:"publications" yaml:"publications"`
@@ -6221,7 +6540,7 @@ type TokenRotationResponse struct {
 
 // UpdateAPIKeyRequest defines model for UpdateAPIKeyRequest.
 type UpdateAPIKeyRequest struct {
-	// ApiKey The new plain text API key value that will be hashed before storage
+	// ApiKey The new plain text API key value that will be hashed before storage, 36 to 128 characters long
 	ApiKey string `json:"apiKey" yaml:"apiKey"`
 
 	// DisplayName Human-readable name for the API key
@@ -6448,6 +6767,63 @@ type ValidateOpenAPIResponse struct {
 	// IsValid Whether the spec passed validation
 	IsValid bool `json:"isValid" yaml:"isValid"`
 }
+
+// WebhookSecretCreateRequest defines model for WebhookSecretCreateRequest.
+type WebhookSecretCreateRequest struct {
+	Id   string                          `json:"id" yaml:"id"`
+	Name string                          `json:"name" yaml:"name"`
+	Type *WebhookSecretCreateRequestType `json:"type,omitempty" yaml:"type,omitempty"`
+}
+
+// WebhookSecretCreateRequestType defines model for WebhookSecretCreateRequest.Type.
+type WebhookSecretCreateRequestType string
+
+// WebhookSecretInfo Webhook secret metadata with its retained versions.
+type WebhookSecretInfo struct {
+	CreatedAt *time.Time              `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
+	CreatedBy *string                 `json:"createdBy,omitempty" yaml:"createdBy,omitempty"`
+	Id        *string                 `json:"id,omitempty" yaml:"id,omitempty"`
+	Name      *string                 `json:"name,omitempty" yaml:"name,omitempty"`
+	Type      *WebhookSecretInfoType  `json:"type,omitempty" yaml:"type,omitempty"`
+	Versions  *[]WebhookSecretVersion `json:"versions,omitempty" yaml:"versions,omitempty"`
+}
+
+// WebhookSecretInfoType defines model for WebhookSecretInfo.Type.
+type WebhookSecretInfoType string
+
+// WebhookSecretListResponse defines model for WebhookSecretListResponse.
+type WebhookSecretListResponse struct {
+	Count      int                 `json:"count" yaml:"count"`
+	List       []WebhookSecretInfo `json:"list" yaml:"list"`
+	Pagination Pagination          `json:"pagination" yaml:"pagination"`
+}
+
+// WebhookSecretVersion One rotation version. Never includes the plaintext value.
+type WebhookSecretVersion struct {
+	CreatedAt *time.Time `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
+	CreatedBy *string    `json:"createdBy,omitempty" yaml:"createdBy,omitempty"`
+
+	// Hash Identifier of this version: the lowercase hex SHA3-256 of `api-portal-webhook-secret-hash-v1:` followed by the secret. The API Portal sends the same value as `secret_hash` in each delivery, and the receiver uses it with the organization to find the secret.
+	Hash         *string `json:"hash,omitempty" yaml:"hash,omitempty"`
+	MaskedSecret *string `json:"maskedSecret,omitempty" yaml:"maskedSecret,omitempty"`
+	Version      *int    `json:"version,omitempty" yaml:"version,omitempty"`
+}
+
+// WebhookSecretWithValue defines model for WebhookSecretWithValue.
+type WebhookSecretWithValue struct {
+	CreatedAt *time.Time `json:"createdAt,omitempty" yaml:"createdAt,omitempty"`
+	CreatedBy *string    `json:"createdBy,omitempty" yaml:"createdBy,omitempty"`
+	Id        *string    `json:"id,omitempty" yaml:"id,omitempty"`
+	Name      *string    `json:"name,omitempty" yaml:"name,omitempty"`
+
+	// Secret Plaintext of the newly issued version. Returned once and never retrievable again.
+	Secret   string                      `json:"secret" yaml:"secret"`
+	Type     *WebhookSecretWithValueType `json:"type,omitempty" yaml:"type,omitempty"`
+	Versions *[]WebhookSecretVersion     `json:"versions,omitempty" yaml:"versions,omitempty"`
+}
+
+// WebhookSecretWithValueType defines model for WebhookSecretWithValue.Type.
+type WebhookSecretWithValueType string
 
 // AgentProxyApiKeyId defines model for agentProxyApiKeyId.
 type AgentProxyApiKeyId = string
@@ -7393,6 +7769,15 @@ type UpdateSubscriptionParams struct {
 	SubscriberId string `form:"subscriberId" json:"subscriberId" yaml:"subscriberId"`
 }
 
+// ListWebhookSecretsParams defines parameters for ListWebhookSecrets.
+type ListWebhookSecretsParams struct {
+	// Limit Maximum number of items to return per page.
+	Limit *LimitQ `form:"limit,omitempty" json:"limit,omitempty" yaml:"limit,omitempty"`
+
+	// Offset Zero-based index of the first item to return.
+	Offset *OffsetQ `form:"offset,omitempty" json:"offset,omitempty" yaml:"offset,omitempty"`
+}
+
 // CreateAgentProxyJSONRequestBody defines body for CreateAgentProxy for application/json ContentType.
 type CreateAgentProxyJSONRequestBody = AgentProxy
 
@@ -7450,8 +7835,8 @@ type AddApplicationAPIKeysJSONRequestBody = AddApplicationAPIKeysRequest
 // AddApplicationAssociationsJSONRequestBody defines body for AddApplicationAssociations for application/json ContentType.
 type AddApplicationAssociationsJSONRequestBody = AddApplicationAssociationsRequest
 
-// InvokeRESTAPIOnGatewayJSONRequestBody defines body for InvokeRESTAPIOnGateway for application/json ContentType.
-type InvokeRESTAPIOnGatewayJSONRequestBody = RESTAPIInvokeRequest
+// InvokeAPIOnGatewayJSONRequestBody defines body for InvokeAPIOnGateway for application/json ContentType.
+type InvokeAPIOnGatewayJSONRequestBody = APIInvokeRequest
 
 // CreateGatewayJSONRequestBody defines body for CreateGateway for application/json ContentType.
 type CreateGatewayJSONRequestBody = CreateGatewayRequest
@@ -7603,6 +7988,9 @@ type UpdateServiceAccountJSONRequestBody = ServiceAccountUpdateRequest
 // CreateSubscriptionPlanJSONRequestBody defines body for CreateSubscriptionPlan for application/json ContentType.
 type CreateSubscriptionPlanJSONRequestBody = CreateSubscriptionPlanRequest
 
+// DeprecateSubscriptionPlanJSONRequestBody defines body for DeprecateSubscriptionPlan for application/json ContentType.
+type DeprecateSubscriptionPlanJSONRequestBody = DeprecateSubscriptionPlanRequest
+
 // UpdateSubscriptionPlanJSONRequestBody defines body for UpdateSubscriptionPlan for application/json ContentType.
 type UpdateSubscriptionPlanJSONRequestBody = SubscriptionPlan
 
@@ -7611,6 +7999,9 @@ type CreateSubscriptionJSONRequestBody = CreateSubscriptionRequest
 
 // UpdateSubscriptionJSONRequestBody defines body for UpdateSubscription for application/json ContentType.
 type UpdateSubscriptionJSONRequestBody = Subscription
+
+// CreateWebhookSecretJSONRequestBody defines body for CreateWebhookSecret for application/json ContentType.
+type CreateWebhookSecretJSONRequestBody = WebhookSecretCreateRequest
 
 // AsA2AAgentProxy returns the union data inside the AgentProxy as a A2AAgentProxy
 func (t AgentProxy) AsA2AAgentProxy() (A2AAgentProxy, error) {

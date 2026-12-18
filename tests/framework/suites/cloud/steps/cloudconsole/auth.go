@@ -223,7 +223,8 @@ func (s *Steps) assertCloudResponseClientError(ctx context.Context) error {
 	return nil
 }
 
-func (s *Steps) assertCloudResponseContains(ctx context.Context, want string) error {
+// assertCloudResponseContains checks whether the published response body contains a text.
+func (s *Steps) assertCloudResponseContains(ctx context.Context, presence, want string) error {
 	want, err := expandCloudValue(ctx, want)
 	if err != nil {
 		return err
@@ -232,8 +233,45 @@ func (s *Steps) assertCloudResponseContains(ctx context.Context, want string) er
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(string(response.Body), want) {
-		return fmt.Errorf("expected the response body to contain %q, got %s", want, response.Describe())
+	if strings.Contains(string(response.Body), want) != (presence == "contain") {
+		return fmt.Errorf("expected the response body to %s %q, got %s", presence, want, response.Describe())
+	}
+	return nil
+}
+
+// assertCloudErrorField checks that the published error answer names want as its first field
+// error, the field the caller must correct.
+func (s *Steps) assertCloudErrorField(ctx context.Context, want string) error {
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	var answer struct {
+		Errors []struct {
+			Field string `json:"field"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(response.Body, &answer); err != nil || len(answer.Errors) == 0 {
+		return fmt.Errorf("the answer names no field error: %s", response.Describe())
+	}
+	if got := answer.Errors[0].Field; got != want {
+		return fmt.Errorf("expected the error to name the field %q, it names %q (%s)", want, got, response.Describe())
+	}
+	return nil
+}
+
+// assertCloudErrorMessage checks the message of the published error answer.
+func (s *Steps) assertCloudErrorMessage(ctx context.Context, want string) error {
+	response, err := httpx.Published(ctx)
+	if err != nil {
+		return err
+	}
+	message, err := stringField(response, "message")
+	if err != nil {
+		return fmt.Errorf("reading the error message: %w (%s)", err, response.Describe())
+	}
+	if message != want {
+		return fmt.Errorf("expected error message %q, got %q (%s)", want, message, response.Describe())
 	}
 	return nil
 }

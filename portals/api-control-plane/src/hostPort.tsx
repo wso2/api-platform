@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -14,20 +14,6 @@
  * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
- *
- * The "Port": the small set of host capabilities an extension's `render`
- * function receives, so a feature component never imports this portal's
- * own hooks (`useConsoleScope`, `useNotifications`) directly — that's what
- * would make it impossible to reuse the same component in another host.
- *
- * This is a real React context, but — unlike `slots/index.tsx` — it is NOT
- * meant to be imported across the api-platform/apim-saas repo boundary.
- * apim-saas's host file (e.g. `hosts/api-control-plane.tsx`) hand-mirrors
- * this exact `CloudHostPort` type (same convention as `ApiControlPlaneExtension`)
- * and receives a value of that shape as a plain function argument via
- * `extension.render(port)` — never by importing `PortContext`/`usePort`
- * itself. `PortProvider` is built and mounted once, here in core, from real
- * hooks; only the small type crosses the boundary, never the context object.
  */
 
 import { createContext, useContext, type ReactNode } from 'react';
@@ -134,7 +120,7 @@ export const NO_RESOURCE_LIMITS: ResourceLimitsPort = {
  * the host owns the keys, so the cache layout can change without touching a
  * plugin.
  */
-export type InvalidatableResource = 'gateways' | 'apiPortals';
+export type InvalidatableResource = 'gateways' | 'apiPortals' | 'apiDeployments';
 
 /**
  * How an extension reports that it changed data the host also caches. The
@@ -168,6 +154,8 @@ export type PermissionsPort = {
 
 export type CloudHostPort = {
   orgHandle: string;
+  /** The organization's id (UUID), when the session is in the organization on screen. */
+  orgId?: string;
   projectHandle?: string;
   /** The API in scope, on the API-scoped routes. Absent elsewhere. */
   apiHandle?: string;
@@ -184,6 +172,15 @@ export type CloudHostPort = {
   permissions: PermissionsPort;
   /** The signed-in user, from the session the host already holds. */
   user?: { name?: string; email?: string };
+  /**
+   * Reports one use of a console feature from the API Platform taxonomy, as a
+   * built-in page would: `code` is its feature code
+   * (`apip.lifecycle.api-deploy-click`), `dimensions` its declared dimensions.
+   * Sent with the console's own batches, attributed to the signed-in user and
+   * organization. An unknown code, dimension or value is dropped; nothing is
+   * sent when the deployment has feature-usage tracking off. Never throws.
+   */
+  trackFeature: (code: string, dimensions?: Readonly<Record<string, string>>) => void;
 };
 
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);

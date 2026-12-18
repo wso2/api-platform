@@ -22,7 +22,7 @@ Feature: API keys are mapped to applications, and the gateway attributes their c
   I want to map my API keys to an application
   So that the gateway knows which application each call comes from
 
-  # Scenarios GENAPP-001 to 003 (scenarios/GENAPP.yaml). The key belongs to an LLM provider on the
+  # Scenarios GENAPP-001 to 003 (scenarios/on-prem/GENAPP.yaml). The key belongs to an LLM provider on the
   # gateway, protected by API key security. The gateway puts the application of the calling key in
   # each analytics event (applicationName), so the analytics shows whether the gateway holds a
   # mapping. An application created by the steps is named after its handle.
@@ -79,7 +79,7 @@ Feature: API keys are mapped to applications, and the gateway attributes their c
     And the JSON response field "count" should be 1
     And the JSON response array "list" item with "keyId" equal to "${CTX:keyId}" should have "associatedEntity.id" equal to "${CTX:providerId}"
     And the JSON response array "list" item with "keyId" equal to "${CTX:keyId}" should have "associatedEntity.kind" equal to "LlmProvider"
-    When I wait for the analytics collector to settle
+    When I wait for the analytics events for path "${CTX:providerContext}/chat/completions" to settle
     And I reset the analytics collector
     Then I send a "POST" request to "${CTX:providerContext}/chat/completions" until its analytics event has metadata field "applicationName" with value "${CTX:app}" with body:
       """
@@ -129,7 +129,7 @@ Feature: API keys are mapped to applications, and the gateway attributes their c
     Then the response status code should be 200
     And the JSON response field "count" should be 0
     And the JSON response array "list" should not contain an item with "keyId" equal to "${CTX:keyId}"
-    When I wait for the analytics collector to settle
+    When I wait for the analytics events for path "${CTX:providerContext}/chat/completions" to settle
     And I reset the analytics collector
     Then I send a "POST" request to "${CTX:providerContext}/chat/completions" until its analytics event has no metadata field "applicationName" with body:
       """

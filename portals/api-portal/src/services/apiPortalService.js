@@ -24,6 +24,7 @@ const util = require('../utils/util');
 const logger = require('../config/logger');
 const constants = require('../utils/constants');
 const { retrieveContentType } = require('../utils/util');
+const { setAssetHeaders } = require('../utils/assetHeaders');
 const fs = require('fs');
 const path = require('path');
 
@@ -39,15 +40,27 @@ const DEFAULT_CONTENT_DIRS = { style: 'styles', image: 'images' };
  * Returns true if it served a file. `fileName` is reduced to its basename so it
  * cannot escape the default-content directory.
  */
-function serveDefaultContentAsset(res, fileType, fileName) {
+function serveDefaultContentAsset(res, fileType, fileName, orgId, viewName) {
     const dir = DEFAULT_CONTENT_DIRS[fileType];
     if (!dir) return false;
     const safeName = path.basename(String(fileName || ''));
     if (!safeName || safeName === '.' || safeName === '..') return false;
     const filePath = path.join(process.cwd(), 'src', 'defaultContent', dir, safeName);
     if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
-    res.set(constants.MIME_TYPES.CONYEMT_TYPE, retrieveContentType(safeName, fileType));
-    res.status(200).send(fs.readFileSync(filePath));
+    let body = fs.readFileSync(filePath);
+    // A packaged stylesheet is served from …/views/<view>/asset?fileName=<sheet>.css,
+    // so its relative `../images/x` and bare `@import "x.css"` would resolve to routes
+    // that don't exist. Rewrite them the same way an uploaded theme's stylesheets are
+    // rewritten when stored (util.readFilesInDirectory).
+    if (fileType === constants.STYLE && safeName.endsWith('.css') && viewName) {
+        let css = body.toString(constants.CHARSET_UTF8);
+        const view = encodeURIComponent(viewName);
+        css = util.rewriteViewStyleImports(css, orgId, view);
+        css = util.rewriteViewImages(css, orgId, view);
+        body = Buffer.from(css, constants.CHARSET_UTF8);
+    }
+    setAssetHeaders(res, retrieveContentType(safeName, fileType), safeName);
+    res.status(200).send(body);
     return true;
 }
 
@@ -117,11 +130,10 @@ const getOrgContent = async (req, res) => {
                 }
             }
             if (asset) {
-                const contentType = retrieveContentType(asset.file_name, asset.file_type);
-                res.set(constants.MIME_TYPES.CONYEMT_TYPE, contentType);
+                setAssetHeaders(res, retrieveContentType(asset.file_name, asset.file_type), asset.file_name);
                 return res.status(200).send(Buffer.isBuffer(asset.file_content) ? asset.file_content : constants.CHARSET_UTF8);
             }
-            if (serveDefaultContentAsset(res, req.query.fileType, req.query.fileName)) {
+            if (serveDefaultContentAsset(res, req.query.fileType, req.query.fileName, assetOrgId, req.params.viewId)) {
                 return;
             }
             return res.status(404).send('Not Found');

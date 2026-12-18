@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package middleware
@@ -24,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/wso2/api-platform/common/authenticators"
+	"github.com/wso2/api-platform/platform-api/config"
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
 )
 
@@ -68,6 +70,32 @@ type ScopeEnforcerConfig struct {
 	// "METHOD /path" form of the router's pattern. Unlike SkipPaths they match
 	// the route exactly, so a route added under the same path is still checked.
 	ExemptRoutes []string
+	// OnAccessDenied, when set, is told about each authenticated request this
+	// middleware refuses.
+	OnAccessDenied AccessDeniedFunc
+}
+
+// AccessDeniedFunc is told about an authenticated request refused with 403.
+// route is the matched route pattern without its method, so it holds no ids.
+type AccessDeniedFunc func(r *http.Request, route string)
+
+// notifyAccessDenied skips a request without an authenticated user.
+func notifyAccessDenied(onDenied AccessDeniedFunc, r *http.Request, route string) {
+	if onDenied == nil {
+		return
+	}
+	if _, ok := GetActorIdentityFromRequest(r); !ok {
+		return
+	}
+	onDenied(r, route)
+}
+
+// routePath returns the path of a "METHOD /path" route pattern.
+func routePath(pattern string) string {
+	if idx := strings.Index(pattern, " "); idx != -1 {
+		return pattern[idx+1:]
+	}
+	return pattern
 }
 
 // ScopeEnforcer returns a middleware that reads the required scopes for each request
@@ -140,16 +168,13 @@ func ScopeEnforcer(registry *ScopeRegistry, cfg ScopeEnforcerConfig) (func(http.
 				return
 			}
 
-			// pattern is "METHOD /path/{param}" — extract the path portion.
-			path := pattern
-			if idx := strings.Index(pattern, " "); idx != -1 {
-				path = pattern[idx+1:]
-			}
+			path := routePath(pattern)
 
 			requiredScopes, found := registry.Lookup(r.Method, path)
 			if !found || len(requiredScopes) == 0 {
 				// Deny by default: the route exists but declares no scope
 				// requirement, so there is nothing to authorize against.
+				notifyAccessDenied(cfg.OnAccessDenied, r, path)
 				writeError(w, apperror.Forbidden.New(), "no scope requirement declared for matched route")
 				return
 			}
@@ -165,6 +190,7 @@ func ScopeEnforcer(registry *ScopeRegistry, cfg ScopeEnforcerConfig) (func(http.
 				}
 			}
 
+			notifyAccessDenied(cfg.OnAccessDenied, r, path)
 			writeError(w, apperror.Forbidden.New(), "insufficient scopes for route")
 		})
 	}, nil
@@ -206,4 +232,17 @@ func HasEffectiveScope(r *http.Request, mode, scope string) bool {
 		}
 	}
 	return false
+}
+
+// HoldsAnyScope reports whether the request carries one of scopes, deciding as
+// ScopeEnforcer does: every request passes while authorization is disabled or
+// skipped for it. It is for a handler that narrows its route's scopes once it
+// has read the request.
+func HoldsAnyScope(r *http.Request, authz config.Authorization, scopes ...string) bool {
+	if !authz.Enabled || authenticators.GetAuthzSkip(r) {
+		return true
+	}
+	return slices.ContainsFunc(scopes, func(scope string) bool {
+		return HasEffectiveScope(r, authz.Mode, scope)
+	})
 }

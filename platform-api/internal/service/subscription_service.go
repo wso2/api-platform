@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -244,6 +245,9 @@ func (s *SubscriptionService) CreateSubscriptionWithBilling(apiId, kind, orgUUID
 		if plan == nil {
 			return nil, apperror.SubscriptionPlanNotFound.New()
 		}
+		if plan.Deprecated() {
+			return nil, apperror.SubscriptionPlanDeprecated.New(planDeprecatedMessage(plan.Name))
+		}
 		subscriptionPlanId = &plan.UUID
 	}
 
@@ -303,6 +307,8 @@ func (s *SubscriptionService) CreateSubscriptionWithBilling(apiId, kind, orgUUID
 				event.BillingSubscriptionId = billing.SubscriptionID
 				event.Status = model.GatewayStatus(sub.Status, billing)
 			}
+			// The subscription's plan first, so the gateway holds the plan it names (plan_gateway_sync.go).
+			s.sendPlanToGateways(orgUUID, sub.SubscriptionPlanID, gateways)
 			for _, gw := range gateways {
 				if gw == nil || gw.ID == "" {
 					continue
@@ -316,6 +322,28 @@ func (s *SubscriptionService) CreateSubscriptionWithBilling(apiId, kind, orgUUID
 	}
 
 	return sub, nil
+}
+
+// Audit actions for the disclosure of a subscription token on a read. They are recorded
+// alongside the CREATE/UPDATE/DELETE actions of the subscription itself, so one query over
+// the audit table answers who read which subscription's token and who was refused one.
+const (
+	auditActionTokenRead       = "SUBSCRIPTION_TOKEN_READ"
+	auditActionTokenReadDenied = "SUBSCRIPTION_TOKEN_READ_DENIED"
+)
+
+// RecordTokenRead records that a subscription's token was returned to its subscriber.
+// Like every other audit write here, a failure is ignored rather than failing the read.
+func (s *SubscriptionService) RecordTokenRead(subscriptionUUID, orgUUID, performedBy string) {
+	_ = s.auditRepo.Record(auditActionTokenRead, subscriptionUUID, "subscription", orgUUID, performedBy)
+}
+
+// RecordTokenReadDenied records that a subscription was read by someone other than its
+// subscriber, and the token therefore withheld. Correlating these against
+// subscriptions.subscriber_id — both resolve through user_idp_references — shows which
+// caller read which subscription's token.
+func (s *SubscriptionService) RecordTokenReadDenied(subscriptionUUID, orgUUID, performedBy string) {
+	_ = s.auditRepo.Record(auditActionTokenReadDenied, subscriptionUUID, "subscription", orgUUID, performedBy)
 }
 
 // GetSubscription returns a subscription by ID (and org)
@@ -431,6 +459,8 @@ func (s *SubscriptionService) UpdateSubscription(subscriptionId, orgUUID, subscr
 				SubscriptionPlanId: planID,
 				Status:             string(sub.Status),
 			}, billing)
+			// The subscription's plan first, so the gateway holds the plan it names (plan_gateway_sync.go).
+			s.sendPlanToGateways(orgUUID, sub.SubscriptionPlanID, gateways)
 			for _, gw := range gateways {
 				if gw == nil || gw.ID == "" {
 					continue
@@ -476,6 +506,10 @@ func (s *SubscriptionService) ApplyBillingFromWebhook(orgUUID, apiHandle, kind, 
 	if err := s.billingRepo.Upsert(billing); err != nil {
 		return err
 	}
+	// The billing state comes from the payment flow, not from a user action, so no actor is recorded.
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("UPDATE", sub.UUID, "subscription_billing", orgUUID, "")
+	}
 
 	if s.gatewayEvents != nil {
 		gateways, err := s.apiRepo.GetAPIGatewaysWithDetails(sub.ArtifactUUID, orgUUID)
@@ -498,6 +532,8 @@ func (s *SubscriptionService) ApplyBillingFromWebhook(orgUUID, apiHandle, kind, 
 			SubscriptionPlanId: planID,
 			Status:             string(sub.Status),
 		}, billing)
+		// The subscription's plan first, so the gateway holds the plan it names (plan_gateway_sync.go).
+		s.sendPlanToGateways(orgUUID, sub.SubscriptionPlanID, gateways)
 		for _, gw := range gateways {
 			if gw == nil || gw.ID == "" {
 				continue
@@ -540,6 +576,9 @@ func (s *SubscriptionService) ChangePlan(subscriptionId, orgUUID, subscriberID, 
 	if planRecord == nil {
 		return nil, apperror.SubscriptionPlanNotFound.New()
 	}
+	if planRecord.Deprecated() && (sub.SubscriptionPlanID == nil || *sub.SubscriptionPlanID != planRecord.UUID) {
+		return nil, apperror.SubscriptionPlanDeprecated.New(planDeprecatedMessage(planRecord.Name))
+	}
 	billing, err := s.billingOf(sub.UUID, orgUUID)
 	if err != nil {
 		return nil, err
@@ -548,6 +587,10 @@ func (s *SubscriptionService) ChangePlan(subscriptionId, orgUUID, subscriberID, 
 	sub.SubscriptionPlanID = &plan
 	if err := s.subscriptionRepo.Update(sub); err != nil {
 		return nil, err
+	}
+	if s.auditRepo != nil {
+		// A webhook carries no user, so the record has no actor.
+		_ = s.auditRepo.Record("CHANGE_PLAN", sub.UUID, "subscription", orgUUID, "")
 	}
 
 	if s.gatewayEvents != nil {
@@ -564,6 +607,8 @@ func (s *SubscriptionService) ChangePlan(subscriptionId, orgUUID, subscriberID, 
 				SubscriptionPlanId: derefString(sub.SubscriptionPlanID),
 				Status:             string(sub.Status),
 			}, billing)
+			// The subscription's plan first, so the gateway holds the plan it names (plan_gateway_sync.go).
+			s.sendPlanToGateways(orgUUID, sub.SubscriptionPlanID, gateways)
 			for _, gw := range gateways {
 				if gw == nil || gw.ID == "" {
 					continue
@@ -625,6 +670,8 @@ func (s *SubscriptionService) RegenerateToken(subscriptionId, orgUUID, subscribe
 				SubscriptionPlanId: derefString(sub.SubscriptionPlanID),
 				Status:             string(sub.Status),
 			}, billing)
+			// The subscription's plan first, so the gateway holds the plan it names (plan_gateway_sync.go).
+			s.sendPlanToGateways(orgUUID, sub.SubscriptionPlanID, gateways)
 			for _, gw := range gateways {
 				if gw == nil || gw.ID == "" {
 					continue
@@ -686,4 +733,82 @@ func (s *SubscriptionService) DeleteSubscription(subscriptionId, orgUUID, subscr
 		}
 	}
 	return nil
+}
+
+// sendPlanToGateways sends the subscription's plan to the gateways, before the subscription event,
+// as subscriptionPlan.created (a gateway stores or replaces it). A subscription without a plan sends
+// nothing.
+func (s *SubscriptionService) sendPlanToGateways(orgUUID string, planUUID *string, gateways []*model.APIGatewayWithDetails) {
+	if planUUID == nil || *planUUID == "" {
+		return
+	}
+	sendPlansToGateways(s.planRepo, s.gatewayEvents, s.slogger, orgUUID, []string{*planUUID}, gatewayIDsOf(gateways))
+}
+
+// BackfillSubscriptionsToGateway sends the artifact's subscriptions (every status, as the gateway's own
+// pull lists them) to a gateway it was just deployed to, each plan first, so subscriptions made before
+// the deployment work there at once. A gateway stores or replaces each, so a redeployment that sends
+// them again changes nothing.
+func (s *SubscriptionService) BackfillSubscriptionsToGateway(artifactUUID, orgUUID, gatewayID string) {
+	if s.gatewayEvents == nil || artifactUUID == "" || gatewayID == "" {
+		return
+	}
+	const pageSize = 1000
+	var subs []*model.Subscription
+	for offset := 0; ; offset += pageSize {
+		page, err := s.subscriptionRepo.ListByFilters(orgUUID, &artifactUUID, nil, nil, nil, pageSize, offset)
+		if err != nil {
+			s.slogger.Warn("Failed to list subscriptions to send to a gateway after deployment",
+				"artifactId", artifactUUID, "gatewayId", gatewayID, "error", err)
+			return
+		}
+		subs = append(subs, page...)
+		if len(page) < pageSize {
+			break
+		}
+	}
+	if len(subs) == 0 {
+		return
+	}
+	billing := map[string]*model.SubscriptionBilling{}
+	if s.billingRepo != nil {
+		ids := make([]string, len(subs))
+		for i, sub := range subs {
+			ids[i] = sub.UUID
+		}
+		found, err := s.billingRepo.GetMany(ids, orgUUID)
+		if err != nil {
+			s.slogger.Warn("Failed to read subscription billing to send to a gateway after deployment",
+				"artifactId", artifactUUID, "gatewayId", gatewayID, "error", err)
+			return
+		}
+		billing = found
+	}
+	planUUIDs := make([]string, 0, len(subs))
+	for _, sub := range subs {
+		planUUIDs = append(planUUIDs, derefString(sub.SubscriptionPlanID))
+	}
+	sendPlansToGateways(s.planRepo, s.gatewayEvents, s.slogger, orgUUID, planUUIDs, []string{gatewayID})
+	for _, sub := range subs {
+		b := billing[sub.UUID]
+		event := &model.SubscriptionCreatedEvent{
+			ApiId:              sub.ArtifactUUID,
+			SubscriptionId:     sub.UUID,
+			ApplicationId:      derefString(sub.ApplicationID),
+			SubscriptionToken:  sub.SubscriptionToken,
+			SubscriptionPlanId: derefString(sub.SubscriptionPlanID),
+			Status:             string(sub.Status),
+		}
+		if b != nil {
+			event.BillingCustomerId = b.CustomerID
+			event.BillingSubscriptionId = b.SubscriptionID
+			event.Status = model.GatewayStatus(sub.Status, b)
+		}
+		if err := s.gatewayEvents.BroadcastSubscriptionCreatedEvent(gatewayID, event); err != nil {
+			s.slogger.Warn("Failed to send a subscription to a gateway after deployment",
+				"gatewayId", gatewayID, "subscriptionId", sub.UUID, "error", err)
+		}
+	}
+	s.slogger.Info("Sent existing subscriptions to a gateway after deployment",
+		"artifactId", artifactUUID, "gatewayId", gatewayID, "subscriptions", len(subs))
 }

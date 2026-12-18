@@ -1,24 +1,27 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package database
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -30,7 +33,37 @@ import (
 
 	"github.com/wso2/api-platform/platform-api/config"
 	"github.com/wso2/api-platform/platform-api/internal/database/observe"
+
+	"github.com/jackc/pgx/v5/pgconn"
+	mssql "github.com/microsoft/go-mssqldb"
 )
+
+// TestIsValueTooLongError covers each driver's refusal of a value longer than its
+// column, wrapped as the repositories wrap it, and errors that are not one.
+func TestIsValueTooLongError(t *testing.T) {
+	db := &DB{}
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"postgres value too long", &pgconn.PgError{Code: "22001"}, true},
+		{"postgres value too long, wrapped", fmt.Errorf("insert: %w", &pgconn.PgError{Code: "22001"}), true},
+		{"postgres duplicate key", &pgconn.PgError{Code: "23505"}, false},
+		{"sql server truncation", mssql.Error{Number: 8152}, true},
+		{"sql server truncation naming the column", mssql.Error{Number: 2628}, true},
+		{"sql server duplicate key", mssql.Error{Number: 2627}, false},
+		{"other error", errors.New("connection refused"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := db.IsValueTooLongError(tt.err); got != tt.want {
+				t.Errorf("IsValueTooLongError(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
 
 // TestSplitSQLStatements_SemicolonInLineComment ensures a semicolon inside a
 // "--" line comment is not treated as a statement terminator. This guards the
@@ -174,6 +207,78 @@ func TestSplitSQLStatements_RealSchemas(t *testing.T) {
 				t.Fatalf("%s: statement does not start with a SQL keyword (comment leak?):\n%q", f, preview)
 			}
 		}
+	}
+}
+
+// An SQLite database created by a release before subscription_plans.description gets the column
+// when this release starts on it; starting again leaves it as it is.
+func TestInitSchema_SQLiteAddsMissingColumns(t *testing.T) {
+	slogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	db, err := NewConnection(&config.Database{Driver: DriverSQLite, Path: filepath.Join(t.TempDir(), "test.db"), MaxOpenConns: 1, MaxIdleConns: 1}, slogger)
+	if err != nil {
+		t.Fatalf("NewConnection() error = %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := db.InitSchema("schema.sqlite.sql", slogger); err != nil {
+		t.Fatalf("InitSchema() error = %v", err)
+	}
+	if _, err := db.Exec(`ALTER TABLE subscription_plans DROP COLUMN description`); err != nil {
+		t.Fatalf("drop the column, as an earlier release had the table: %v", err)
+	}
+	if has, err := db.HasColumn("subscription_plans", "description"); err != nil || has {
+		t.Fatalf("HasColumn after the drop = %v, %v; want false, nil", has, err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := db.InitSchema("schema.sqlite.sql", slogger); err != nil {
+			t.Fatalf("InitSchema() run %d error = %v", i+1, err)
+		}
+		if has, err := db.HasColumn("subscription_plans", "description"); err != nil || !has {
+			t.Fatalf("run %d: subscription_plans has no description column", i+1)
+		}
+	}
+	conditions, err1 := db.HasTable("subscription_plan_conditions")
+	legacy, err2 := db.HasTable("subscription_plan_limits")
+	if err1 != nil || err2 != nil || !conditions || !legacy {
+		t.Fatal("this release creates subscription_plan_conditions, and keeps subscription_plan_limits for the previous release")
+	}
+}
+
+// A check that can't run returns an error, so callers don't read it as a missing table or column.
+func TestHasTableAndColumn_FailedCheckIsAnError(t *testing.T) {
+	slogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	db, err := NewConnection(&config.Database{Driver: DriverSQLite, Path: filepath.Join(t.TempDir(), "test.db"), MaxOpenConns: 1, MaxIdleConns: 1}, slogger)
+	if err != nil {
+		t.Fatalf("NewConnection() error = %v", err)
+	}
+	if err := db.InitSchema("schema.sqlite.sql", slogger); err != nil {
+		t.Fatalf("InitSchema() error = %v", err)
+	}
+	if has, err := db.HasTable("no_such_table"); err != nil || has {
+		t.Fatalf("missing table: %v, %v; want false, nil", has, err)
+	}
+	db.Close()
+	if _, err := db.HasTable("subscription_plan_conditions"); err == nil {
+		t.Fatal("HasTable on a closed database returned no error")
+	}
+	if _, err := db.HasColumn("subscription_plans", "description"); err == nil {
+		t.Fatal("HasColumn on a closed database returned no error")
+	}
+}
+
+// A column that can't be added, or columns that can't be read, fail the start with the table named.
+func TestAddMissingSQLiteColumns_Failures(t *testing.T) {
+	slogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	db, err := NewConnection(&config.Database{Driver: DriverSQLite, Path: filepath.Join(t.TempDir(), "test.db"), MaxOpenConns: 1, MaxIdleConns: 1}, slogger)
+	if err != nil {
+		t.Fatalf("NewConnection() error = %v", err)
+	}
+	if err := db.addMissingSQLiteColumns(); err == nil || !strings.Contains(err.Error(), "failed to add column subscription_plans.description") {
+		t.Fatalf("no subscription_plans table: err = %v", err)
+	}
+	db.Close()
+	if err := db.addMissingSQLiteColumns(); err == nil || !strings.Contains(err.Error(), "failed to read the columns of subscription_plans") {
+		t.Fatalf("closed database: err = %v", err)
 	}
 }
 

@@ -1,23 +1,25 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -51,6 +53,9 @@ var vhostLabelRe = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0
 
 // DeploymentService handles business logic for API deployment operations
 type DeploymentService struct {
+	// subscriptionBackfill sends the artifact's subscriptions, each after its plan, to a gateway it is
+	// deployed to (nil: not sent; the gateway gets them when it next connects).
+	subscriptionBackfill SubscriptionBackfiller
 	apiRepo              repository.APIRepository
 	artifactRepo         repository.ArtifactRepository
 	deploymentRepo       repository.DeploymentRepository
@@ -65,6 +70,11 @@ type DeploymentService struct {
 	builds  *BuildService
 	cfg     *config.Server
 	slogger *slog.Logger
+}
+
+// SetSubscriptionBackfiller sets what sends the artifact's subscriptions to a gateway it is deployed to.
+func (s *DeploymentService) SetSubscriptionBackfiller(b SubscriptionBackfiller) {
+	s.subscriptionBackfill = b
 }
 
 // NewDeploymentService creates a new deployment service
@@ -93,7 +103,7 @@ func NewDeploymentService(
 		gatewayEventsService: gatewayEventsService,
 		auditRepo:            auditRepo,
 		apiUtil:              apiUtil,
-		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, cfg, slogger),
+		builds:               NewBuildService(artifactRepo, deploymentRepo, definitions, identity, auditRepo, cfg, slogger),
 		cfg:                  cfg,
 		slogger:              slogger,
 	}
@@ -146,8 +156,8 @@ func (s *DeploymentService) GetBuilds(apiUUID, orgUUID string, limit int) (*api.
 }
 
 // DeleteBuild removes one of an API's builds.
-func (s *DeploymentService) DeleteBuild(apiUUID, buildID, orgUUID string) error {
-	return s.builds.Delete(apiUUID, buildID, orgUUID, constants.RestApi)
+func (s *DeploymentService) DeleteBuild(apiUUID, buildID, orgUUID, actor string) error {
+	return s.builds.Delete(apiUUID, buildID, orgUUID, constants.RestApi, actor)
 }
 
 // buildLimitError turns the repository's limit signal into the conflict a caller
@@ -325,6 +335,9 @@ func (s *DeploymentService) DeployAPI(apiUUID string, req *api.DeployRequest, or
 				if err := validateEndpointURL(eu); err != nil {
 					return nil, fmt.Errorf("invalid endpoint URL in metadata: %w", err)
 				}
+				if err := checkURLField(context.Background(), orgUUID, "metadata.endpointUrl", eu); err != nil {
+					return nil, err
+				}
 				endpointURL = &eu
 			}
 		}
@@ -466,6 +479,14 @@ func (s *DeploymentService) DeployAPI(apiUUID string, req *api.DeployRequest, or
 		// associated) gateway so keys created before this association are recognized
 		// immediately, rather than only after the controller's next reconnect sync.
 		s.backfillAPIKeysToGateway(apiUUID, gatewayID, createdBy)
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(apiUUID, orgUUID, gatewayID)
+		}
+	}
+
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DEPLOY", deploymentID, "deployment", orgUUID, createdBy)
 	}
 
 	resp, err := toAPIDeploymentResponse(
@@ -558,6 +579,10 @@ func (s *DeploymentService) RestoreDeployment(apiUUID, deploymentID, gatewayID, 
 		// Push existing active API keys for this artifact to the gateway so a restored
 		// deployment recognizes pre-existing keys immediately (see backfillAPIKeysToGateway).
 		s.backfillAPIKeysToGateway(apiUUID, targetDeployment.GatewayID, actor)
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(apiUUID, orgUUID, targetDeployment.GatewayID)
+		}
 	}
 
 	if s.auditRepo != nil {
@@ -670,6 +695,12 @@ func (s *DeploymentService) UndeployDeployment(apiUUID, deploymentID, gatewayID,
 
 // DeleteDeployment permanently deletes an undeployed deployment artifact
 func (s *DeploymentService) DeleteDeployment(apiUUID, deploymentID, orgUUID, actor string) error {
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureArtifactMutableByUUID(s.artifactRepo, apiUUID, orgUUID); err != nil {
+		return err
+	}
+
 	// Verify deployment exists and belongs to the API
 	deployment, err := s.deploymentRepo.GetWithState(deploymentID, apiUUID, orgUUID)
 	if err != nil {
@@ -1042,12 +1073,12 @@ func (s *DeploymentService) GetBuildsByHandle(apiHandle, orgUUID string, limit i
 }
 
 // DeleteBuildByHandle deletes one build of an API identified by its handle.
-func (s *DeploymentService) DeleteBuildByHandle(apiHandle, buildID, orgUUID string) error {
+func (s *DeploymentService) DeleteBuildByHandle(apiHandle, buildID, orgUUID, actor string) error {
 	apiUUID, err := s.getUUIDByHandle(apiHandle, orgUUID)
 	if err != nil {
 		return err
 	}
-	return s.DeleteBuild(apiUUID, buildID, orgUUID)
+	return s.DeleteBuild(apiUUID, buildID, orgUUID, actor)
 }
 
 // DeployAPIByHandle creates a new immutable deployment artifact using API handle

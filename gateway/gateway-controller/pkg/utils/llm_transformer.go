@@ -466,8 +466,7 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 	// applied across ALL operations as one shared scope, evaluated before operation-level policies.
 	// Append because the proxy may already hold an api-level host-header policy (see Step 3).
 	if proxy.Spec.GlobalPolicies != nil && len(*proxy.Spec.GlobalPolicies) > 0 {
-		gp := make([]api.Policy, len(*proxy.Spec.GlobalPolicies))
-		copy(gp, *proxy.Spec.GlobalPolicies)
+		gp := withGlobalTemplateParams(*proxy.Spec.GlobalPolicies, tmpl)
 		if spec.Policies == nil {
 			spec.Policies = &gp
 		} else {
@@ -582,6 +581,19 @@ func (t *LLMProviderTransformer) transformProvider(provider *api.LLMProviderConf
 		default:
 			return nil, fmt.Errorf("unsupported upstream auth type: %s", auth.Type)
 		}
+	}
+
+	// A provider with `exposure: none` publishes no route. Its derived RestAPI keeps
+	// the identity and upstream above, so everything that reads the derived form
+	// still finds the provider, and has no operations, so nothing is served from it.
+	// The runtime config built from it is empty for the same reason (see
+	// pkg/transform/llm.go).
+	if !models.IsLLMProviderExposed(provider.Spec) {
+		output.Spec = spec
+		return output, nil
+	}
+	if provider.Spec.AccessControl == nil {
+		return nil, fmt.Errorf("provider '%s' publishes a route but declares no accessControl", provider.Metadata.Name)
 	}
 
 	// Step 4) Apply access control
@@ -870,8 +882,7 @@ func (t *LLMProviderTransformer) transformProvider(provider *api.LLMProviderConf
 	// Global (api-level) policies: route into the derived RestAPI's spec.Policies so they are
 	// applied across ALL operations as one shared scope, evaluated before operation-level policies.
 	if provider.Spec.GlobalPolicies != nil && len(*provider.Spec.GlobalPolicies) > 0 {
-		gp := make([]api.Policy, len(*provider.Spec.GlobalPolicies))
-		copy(gp, *provider.Spec.GlobalPolicies)
+		gp := withGlobalTemplateParams(*provider.Spec.GlobalPolicies, tmpl)
 		if spec.Policies == nil {
 			spec.Policies = &gp
 		} else {
@@ -1081,6 +1092,13 @@ func (t *LLMProviderTransformer) proxyTransformerPolicy(transformer *api.LLMProx
 	}, nil
 }
 
+// SelectedProviderExecutionCondition is the execution condition that gates a
+// policy on one provider having been selected — never on a request with no
+// selection.
+func SelectedProviderExecutionCondition(providerName string) string {
+	return selectedProviderExecutionCondition(providerName, false)
+}
+
 func selectedProviderExecutionCondition(providerName string, includeDefault bool) string {
 	selectedExpr := fmt.Sprintf("request.Metadata['selected_provider'] == '%s'", providerName)
 	if includeDefault {
@@ -1115,6 +1133,30 @@ func buildTemplateParams(template *models.StoredLLMProviderTemplate, resourcePat
 	}
 
 	return templateParams, nil
+}
+
+// withGlobalTemplateParams copies global (api-level) policies and gives each the template's
+// base-spec extraction params (requestModel, promptTokens, ...), merged the same way as for
+// operation-level policies. A global policy spans every resource, so no resource mapping applies.
+// Without them, a policy that needs one, such as a model router, fails to instantiate and the
+// policy engine skips every route of the API.
+func withGlobalTemplateParams(policies []api.Policy, template *models.StoredLLMProviderTemplate) []api.Policy {
+	templateParams := make(map[string]interface{})
+	if template != nil {
+		applyExtractionFieldsFromBaseSpec(templateParams, &template.Configuration.Spec)
+	}
+	out := make([]api.Policy, len(policies))
+	for i, pol := range policies {
+		if len(templateParams) > 0 {
+			var params map[string]interface{}
+			if pol.Params != nil {
+				params = *pol.Params
+			}
+			pol.Params = mergeParams(params, templateParams)
+		}
+		out[i] = pol
+	}
+	return out
 }
 
 func applyExtractionFieldsFromBaseSpec(templateParams map[string]interface{}, spec *api.LLMProviderTemplateData) {

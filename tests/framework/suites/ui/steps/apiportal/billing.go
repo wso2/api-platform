@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -33,6 +33,7 @@ import (
 
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
 	"github.com/wso2/api-platform/tests/framework/core/util/httpx"
+	"github.com/wso2/api-platform/tests/framework/core/util/retry"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 	"github.com/wso2/api-platform/tests/framework/core/util/unique"
 )
@@ -76,7 +77,7 @@ func (u *Steps) registerBillingSteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the administrator is sent to set up billing when pricing a plan without it$`, u.paidPlanNeedsBilling)
 	sc.Step(`^the administrator prices a flat rate plan in the settings, correcting its limits and amount$`,
 		u.priceFlatRatePlanInSettings)
-	sc.Step(`^the administrator edits that plan, and deletes it$`, u.editAndDeletePlan)
+	sc.Step(`^the administrator edits that plan, and deprecates it$`, u.editAndDeprecatePlan)
 	sc.Step(`^the administrator prices a usage based plan in the settings, correcting each price$`,
 		u.priceUsagePlanInSettings)
 }
@@ -134,6 +135,14 @@ func (u *Steps) failProviderCall(ctx context.Context, service string, failure ma
 
 // portalCall sends a REST request from the page, with its session and CSRF token, and returns
 // the status and body.
+//
+// It is the browser-session exception to the funnel rule (tests/framework/CLAUDE.md, "Funnel
+// Principle"). The request must run as the user the journey signed in, through the page's cookie
+// and CSRF token, which the framework's HTTP client and its funnel do not carry. It never
+// publishes its response: the result goes back only to the step that sent it, which asserts it
+// at once, and no step reads a response published by another. A later step cannot read a stale
+// result, which is the failure the funnel prevents. assertWizardAssets and wizardStoredAPI read
+// through the same session for the same reason. TestPortalCallReturnsThePageResponse covers it.
 func (u *Steps) portalCall(page playwright.Page, method, path string, body any) (int, string, error) {
 	payload := ""
 	if body != nil {
@@ -160,6 +169,72 @@ func (u *Steps) portalCall(page playwright.Page, method, path string, body any) 
 	}
 	text, _ := fields["body"].(string)
 	return status, text, nil
+}
+
+// createdBy runs action, waits for the create request it makes the page send (method, with a URL
+// that path matches), and returns the id that field of the JSON response names. The caller
+// registers that id for cleanup before it checks any dialog, toast or page, so a resource the
+// portal created is cleaned up even when those checks fail. It fails if the portal did not answer
+// 200 or 201, or if the response names no id.
+func createdBy(page playwright.Page, method string, path *regexp.Regexp, field string, action func() error) (string, error) {
+	response, err := awaitCreate(page, method, path, action)
+	if err != nil {
+		return "", err
+	}
+	body, err := response.Body()
+	if err != nil {
+		return "", fmt.Errorf("reading the %s response: %w", method, err)
+	}
+	return createdID(body, field)
+}
+
+// createdAs is createdBy for a create whose id the page chooses and sends in the request's JSON
+// body, under field. It reads the id from the request, not the response: a page that reloads as
+// soon as the portal answers (the Applications page) discards the response body before it can be
+// read. It still requires the portal to have answered 200 or 201.
+func createdAs(page playwright.Page, method string, path *regexp.Regexp, field string, action func() error) (string, error) {
+	response, err := awaitCreate(page, method, path, action)
+	if err != nil {
+		return "", err
+	}
+	sent, err := response.Request().PostData()
+	if err != nil {
+		return "", fmt.Errorf("reading the %s request: %w", method, err)
+	}
+	return createdID([]byte(sent), field)
+}
+
+// awaitCreate runs action and returns the response to the create request it makes the page send,
+// failing unless the portal answered 200 or 201.
+func awaitCreate(page playwright.Page, method string, path *regexp.Regexp, action func() error) (playwright.Response, error) {
+	response, err := page.ExpectResponse(func(r playwright.Response) bool {
+		return r.Request().Method() == method && path.MatchString(r.URL())
+	}, action)
+	if err != nil {
+		return nil, fmt.Errorf("waiting for the %s request: %w", method, err)
+	}
+	if status := response.Status(); status != http.StatusCreated && status != http.StatusOK {
+		return nil, fmt.Errorf("%s %s answered %d", method, response.URL(), status)
+	}
+	return response, nil
+}
+
+// createdID returns the non-empty string that field of a JSON create response holds.
+func createdID(body []byte, field string) (string, error) {
+	var decoded map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		return "", fmt.Errorf("decoding the create response: %w", err)
+	}
+	id, _ := decoded[field].(string)
+	if id == "" {
+		return "", fmt.Errorf("the create response has no %q", field)
+	}
+	return id, nil
+}
+
+// portalPath matches a request to an API Portal Management API path, with or without a query.
+func portalPath(path string) *regexp.Regexp {
+	return regexp.MustCompile(`/api-portal/api/v0\.9` + path + `(\?|$)`)
 }
 
 // expectToast waits for the portal's toast to say text.
@@ -284,7 +359,7 @@ func (u *Steps) setUpBillingInSettings(ctx context.Context) error {
 		return err
 	}
 
-	if err := u.saveAndReload(page, save, "Billing is set up."); err != nil {
+	if err := u.saveAndReload(ctx, page, save, "Billing is set up."); err != nil {
 		return err
 	}
 	if err := u.registerBilling(ctx); err != nil {
@@ -334,7 +409,7 @@ func (u *Steps) moveWebhookHostAndRemoveBilling(ctx context.Context) error {
 	if err := input.Fill(portalBase); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(page, save, "Webhook host changed."); err != nil {
+	if err := u.saveAndReload(ctx, page, save, "Webhook host changed."); err != nil {
 		return err
 	}
 	if err := u.expect.Locator(page.Locator("#cfg-billing-webhook-edit-btn")).ToHaveAttribute("data-base-url", portalBase); err != nil {
@@ -369,7 +444,7 @@ func (u *Steps) moveWebhookHostAndRemoveBilling(ctx context.Context) error {
 	if err := removeBtn.Click(); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(page, page.Locator("#cfg-billing-remove-confirm"), "Billing removed."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-billing-remove-confirm"), "Billing removed."); err != nil {
 		return err
 	}
 	return u.expect.Locator(page.Locator("#cfg-billing-setup-btn")).ToBeVisible()
@@ -503,7 +578,7 @@ func (u *Steps) addMeterInSettings(ctx context.Context) error {
 	if err := u.expect.Locator(rows).ToHaveCount(2); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(page, save, "Meter created."); err != nil {
+	if err := u.saveAndReload(ctx, page, save, "Meter created."); err != nil {
 		return err
 	}
 	row := meterRow(page, name)
@@ -579,7 +654,7 @@ func (u *Steps) editAndDeleteMeter(ctx context.Context) error {
 	if err := u.expect.Locator(page.Locator("#mtr-token-row")).ToBeHidden(); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(page, page.Locator("#cfg-meter-modal-save"), "Meter updated."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-meter-modal-save"), "Meter updated."); err != nil {
 		return err
 	}
 	if err := u.expect.Locator(row).ToContainText("Tokens counted for billing"); err != nil {
@@ -597,7 +672,7 @@ func (u *Steps) editAndDeleteMeter(ctx context.Context) error {
 	if err := row.Locator(".cfg-meter-delete-btn").Click(); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(page, page.Locator("#cfg-del-meter-confirm"), "Meter deleted."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-del-meter-confirm"), "Meter deleted."); err != nil {
 		return err
 	}
 	return u.expect.Locator(row).ToHaveCount(0)
@@ -722,16 +797,82 @@ func (u *Steps) saveExpecting(page playwright.Page, save, text string) error {
 // saveAndReload clicks a control whose success the page reports in a toast before reloading, and
 // waits until the reloaded page has loaded: its scripts have bound the controls the next action
 // clicks, and what is asserted next is asserted against it, not the page it replaces.
-func (u *Steps) saveAndReload(page playwright.Page, control playwright.Locator, toast string) error {
-	if _, err := page.ExpectNavigation(func() error {
-		if err := control.Click(); err != nil {
-			return err
-		}
-		return u.expectToast(page, toast)
-	}, playwright.PageExpectNavigationOptions{WaitUntil: playwright.WaitUntilStateLoad}); err != nil {
+func (u *Steps) saveAndReload(ctx context.Context, page playwright.Page, control playwright.Locator, toast string) error {
+	if err := reloadingSave(ctx, page, toast, func() error { return control.Click() }); err != nil {
 		return fmt.Errorf("saving should say %q and reload the page: %w", toast, err)
 	}
 	return nil
+}
+
+// recordToasts copies each message the page's toast shows into session storage, which outlives
+// the reload, and marks the current document so a reloaded one can be told apart.
+const recordToasts = `() => {
+	sessionStorage.removeItem('uiTestToasts');
+	window.uiTestBeforeReload = true;
+	const message = document.querySelector('#alertToast .alert-toast-message');
+	if (!message) return false;
+	new MutationObserver(() => {
+		const text = message.textContent.trim();
+		if (!text) return;
+		const seen = JSON.parse(sessionStorage.getItem('uiTestToasts') || '[]');
+		seen.push(text);
+		sessionStorage.setItem('uiTestToasts', JSON.stringify(seen));
+	}).observe(message, {childList: true, characterData: true, subtree: true});
+	return true;
+}`
+
+// reloadingSave runs action, which saves something the page confirms in a toast and then reloads
+// for, and waits for both. The page shows the toast for under three seconds before reloading, so
+// the toast is recorded inside the page and the reload is read from the page itself: a test that
+// resumes late, or never sees the load event, cannot miss either.
+func reloadingSave(ctx context.Context, page playwright.Page, toast string, action func() error) error {
+	installed, err := page.Evaluate(recordToasts)
+	if err != nil {
+		return fmt.Errorf("recording the page's toasts: %w", err)
+	}
+	if ok, _ := installed.(bool); !ok {
+		return fmt.Errorf("the page has no toast to record")
+	}
+	if err := action(); err != nil {
+		return err
+	}
+	var shown string
+	if err := retry.Await(ctx, retry.Options{Fast: true}, func(context.Context) (string, error) {
+		seen, err := page.Evaluate(`() => JSON.parse(sessionStorage.getItem('uiTestToasts') || '[]')`)
+		if err != nil {
+			return "", retry.Transient(fmt.Errorf("reading the recorded toasts: %w", err))
+		}
+		if list, _ := seen.([]any); len(list) > 0 {
+			shown, _ = list[0].(string)
+		}
+		return shown, nil
+	}, func(text string) bool { return text != "" }, "waiting for the toast"); err != nil {
+		return err
+	}
+	if !strings.Contains(shown, toast) {
+		return fmt.Errorf("the page said %q", shown)
+	}
+	return retry.Await(ctx, retry.Options{Fast: true}, func(context.Context) (bool, error) {
+		reloaded, err := page.Evaluate(`() => window.uiTestBeforeReload === undefined && document.readyState === 'complete'`)
+		if err != nil {
+			return false, retry.Transient(fmt.Errorf("reading the page's state: %w", err))
+		}
+		done, _ := reloaded.(bool)
+		return done, nil
+	}, func(done bool) bool { return done }, "waiting for the page to reload")
+}
+
+var planIDUnsupported = regexp.MustCompile(`[^a-z0-9]+`)
+
+// planIDFromName is the ID the plan form suggests from a plan's name: the slug the label and view
+// forms make (lowercase, runs of anything but letters and digits as one hyphen, no hyphen at either
+// end), cut to the 40 characters a new plan's ID may have.
+func planIDFromName(name string) string {
+	id := strings.Trim(planIDUnsupported.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-"), "-")
+	if len(id) > 40 {
+		id = id[:40]
+	}
+	return strings.TrimRight(id, "-")
 }
 
 // openNewPlan opens the plan form with a unique name, and returns the name.
@@ -744,10 +885,17 @@ func (u *Steps) openNewPlan(ctx context.Context, page playwright.Page, prefix st
 	if err := page.Locator("#cfg-add-plan-btn").Click(); err != nil {
 		return "", fmt.Errorf("opening the plan form: %w", err)
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-plan-modal-save")).ToBeDisabled(); err != nil {
+	if err := u.expect.Locator(page.Locator("#pol-save")).ToBeDisabled(); err != nil {
 		return "", fmt.Errorf("Add plan should wait for a name: %w", err)
 	}
-	return name, fillAndCheck(page, "#pol-display", name)
+	if err := fillAndCheck(page, "#pol-display", name); err != nil {
+		return "", err
+	}
+	// The ID is suggested from the name until the user edits it.
+	if err := u.expect.Locator(page.Locator("#pol-id")).ToHaveValue(planIDFromName(name)); err != nil {
+		return "", fmt.Errorf("the plan ID should be suggested from the name: %w", err)
+	}
+	return name, nil
 }
 
 // registerPlan registers the plan with the display name for cleanup, and stores it for later steps.
@@ -763,6 +911,13 @@ func (u *Steps) registerPlan(ctx context.Context, page playwright.Page, name str
 	planID := strings.TrimPrefix(rowID, "cfg-plan-row-")
 	if err := cleanup.Register(ctx, cleanup.Resource{Kind: KindAPIPortalSubscriptionPlan, ID: planID, Actor: u.topo.Admin.Username}); err != nil {
 		return err
+	}
+	// The plan was saved with the suggested ID, and the table shows it.
+	if want := planIDFromName(name); planID != want {
+		return fmt.Errorf("plan %q was saved with the ID %q, want the suggested %q", name, planID, want)
+	}
+	if err := u.expect.Locator(row.Locator(".cfg-name-chip")).ToHaveText(planID); err != nil {
+		return fmt.Errorf("the plans table should show the plan's ID: %w", err)
 	}
 	if err := tcontext.Set(ctx, keyBillingPlan, planID); err != nil {
 		return err
@@ -792,15 +947,15 @@ func (u *Steps) paidPlanNeedsBilling(ctx context.Context) error {
 	if err := page.Locator("#pol-paid-setup").Click(); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-plan-modal")).ToBeHidden(); err != nil {
+	if err := u.expect.Locator(page.Locator("#pln-form-view")).ToBeHidden(); err != nil {
 		return err
 	}
 	return u.expect.Locator(page.Locator("#cfg-billing")).ToBeVisible()
 }
 
-// priceFlatRatePlanInSettings adds a flat rate plan: the form refuses a limit count and a time
-// amount that are not positive and amounts that are not prices; the currency is chosen from the
-// searchable list by keyboard and pointer.
+// priceFlatRatePlanInSettings adds a flat rate plan with a request-count condition: the form refuses a
+// limit count and a time amount that are not positive and amounts that are not prices; the currency
+// is chosen from the searchable list by keyboard and pointer.
 func (u *Steps) priceFlatRatePlanInSettings(ctx context.Context) error {
 	page, err := u.openSettingsPanel(ctx, "cfg-plans")
 	if err != nil {
@@ -813,12 +968,14 @@ func (u *Steps) priceFlatRatePlanInSettings(ctx context.Context) error {
 	if err := fillAndCheck(page, "#pol-desc", "A flat monthly fee"); err != nil {
 		return err
 	}
-	addLimit := page.Locator("#pol-add-limit-btn")
-	limits := page.Locator("#pol-limits-list .cfg-limit-row")
-	for range 2 {
-		if err := addLimit.Click(); err != nil {
-			return err
-		}
+	// A new plan offers the condition types; choosing one adds it with one limit to fill.
+	if err := page.Locator(`.pln-type-card[data-type="request-count"]`).Click(); err != nil {
+		return fmt.Errorf("choosing a request-count condition: %w", err)
+	}
+	condition := page.Locator(".pln-cond").First()
+	limits := condition.Locator(".cfg-limit-row")
+	if err := condition.Locator("button", playwright.LocatorLocatorOptions{HasText: "Add limit"}).Click(); err != nil {
+		return err
 	}
 	if err := limits.Nth(1).Locator(".cfg-limit-remove-btn").Click(); err != nil {
 		return err
@@ -827,7 +984,7 @@ func (u *Steps) priceFlatRatePlanInSettings(ctx context.Context) error {
 	if err := limit.Locator(".cfg-limit-count").Fill("0"); err != nil {
 		return err
 	}
-	if err := u.saveExpecting(page, "#cfg-plan-modal-save", "Limit count must be -1 (unlimited) or a positive number."); err != nil {
+	if err := u.saveExpecting(page, "#pol-save", "Enter a whole number of at least 1."); err != nil {
 		return err
 	}
 	if err := limit.Locator(".cfg-limit-count").Fill("1000"); err != nil {
@@ -836,7 +993,7 @@ func (u *Steps) priceFlatRatePlanInSettings(ctx context.Context) error {
 	if err := limit.Locator(".cfg-limit-amount").Fill("0"); err != nil {
 		return err
 	}
-	if err := u.saveExpecting(page, "#cfg-plan-modal-save", "Limit time amount must be a positive number."); err != nil {
+	if err := u.saveExpecting(page, "#pol-save", "Enter a whole number of at least 1."); err != nil {
 		return err
 	}
 	if err := limit.Locator(".cfg-limit-amount").Fill("1"); err != nil {
@@ -932,21 +1089,22 @@ func (u *Steps) priceFlatRatePlanInSettings(ctx context.Context) error {
 		if err := fillAndCheck(page, "#pol-flat-amount", amount); err != nil {
 			return err
 		}
-		if err := u.saveExpecting(page, "#cfg-plan-modal-save", message); err != nil {
+		if err := u.saveExpecting(page, "#pol-save", message); err != nil {
 			return err
 		}
 	}
 	if err := fillAndCheck(page, "#pol-flat-amount", "49.00"); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(page, page.Locator("#cfg-plan-modal-save"), "Plan created."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#pol-save"), "Plan created."); err != nil {
 		return err
 	}
 	return u.registerPlan(ctx, page, name)
 }
 
-// editAndDeletePlan renames the plan's description, its pricing shown read-only, then deletes it.
-func (u *Steps) editAndDeletePlan(ctx context.Context) error {
+// editAndDeprecatePlan renames the plan's description, its pricing shown read-only, then deprecates
+// it: the plan stays listed, marked Deprecated, with no actions.
+func (u *Steps) editAndDeprecatePlan(ctx context.Context) error {
 	name, err := resolveText(ctx, keyBillingPlanName)
 	if err != nil {
 		return err
@@ -959,8 +1117,11 @@ func (u *Steps) editAndDeletePlan(ctx context.Context) error {
 	if err := row.Locator(".cfg-plan-edit-btn").Click(); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(page.Locator("#cfg-plan-modal-title")).ToHaveText("Edit subscription plan"); err != nil {
+	if err := u.expect.Locator(page.Locator("#pln-form-title")).ToHaveText("Edit subscription plan"); err != nil {
 		return err
+	}
+	if err := u.expect.Locator(page.Locator("#pol-id")).ToHaveAttribute("readonly", ""); err != nil {
+		return fmt.Errorf("a saved plan's ID should be read-only: %w", err)
 	}
 	if err := u.expect.Locator(page.Locator("#pol-pricing-fields input").First()).ToBeDisabled(); err != nil {
 		return fmt.Errorf("a saved plan's pricing should be read-only: %w", err)
@@ -968,7 +1129,7 @@ func (u *Steps) editAndDeletePlan(ctx context.Context) error {
 	if err := fillAndCheck(page, "#pol-desc", "A flat yearly fee"); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(page, page.Locator("#cfg-plan-modal-save"), "Plan updated."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#pol-save"), "Plan updated."); err != nil {
 		return err
 	}
 	if err := row.Locator(".cfg-plan-delete-btn").Click(); err != nil {
@@ -983,10 +1144,14 @@ func (u *Steps) editAndDeletePlan(ctx context.Context) error {
 	if err := u.expect.Locator(page.Locator("#cfg-del-plan-name-txt")).ToHaveText(name); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(page, page.Locator("#cfg-del-plan-confirm"), "Plan deleted."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator("#cfg-del-plan-confirm"), "Plan deprecated."); err != nil {
 		return err
 	}
-	return u.expect.Locator(row).ToHaveCount(0)
+	if err := u.expect.Locator(row.Locator(".cfg-plan-deprecated-badge")).ToHaveText("Deprecated"); err != nil {
+		return err
+	}
+	// A deprecated plan is read-only: its row shows the badge and no edit or deprecate action.
+	return u.expect.Locator(row.Locator(".cfg-plan-edit-btn, .cfg-plan-delete-btn")).ToHaveCount(0)
 }
 
 // priceBox is one usage price of the plan form, numbered from 1.
@@ -1055,7 +1220,7 @@ func (u *Steps) priceUsagePlanInSettings(ctx context.Context) error {
 	if err := page.Locator(`input[name="pol-pricing-type"][value="USAGE_BASED"]`).Check(); err != nil {
 		return err
 	}
-	save := "#cfg-plan-modal-save"
+	save := "#pol-save"
 	first := u.price(page, 1)
 	if err := u.expect.Locator(first.box.Locator(".pol-price-remove")).ToBeHidden(); err != nil {
 		return fmt.Errorf("the only price should have no Remove: %w", err)
@@ -1256,7 +1421,7 @@ func (u *Steps) priceUsagePlanInSettings(ctx context.Context) error {
 	if err := u.expect.Locator(page.Locator("#pol-prices-list .cfg-price-box")).ToHaveCount(2); err != nil {
 		return err
 	}
-	if err := u.saveAndReload(page, page.Locator(save), "Plan created."); err != nil {
+	if err := u.saveAndReload(ctx, page, page.Locator(save), "Plan created."); err != nil {
 		return err
 	}
 	return u.registerPlan(ctx, page, name)

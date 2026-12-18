@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -153,6 +153,8 @@ export const routes = {
   serverError: '/server-error',
   organizations: '/organizations',
   organizationHome: (orgHandle = ':orgHandle') => `/organizations/${orgHandle}/home`,
+  // Where a user first lands in an organization: sends them on to a project's home.
+  organizationLanding: (orgHandle = ':orgHandle') => `/organizations/${orgHandle}/landing`,
   projects: (orgHandle = ':orgHandle') => `/organizations/${orgHandle}/projects`,
   // `new` sits where a project handle would; `RESERVED_HANDLE_SEGMENTS` keeps it from
   // being read back as a project.
@@ -187,6 +189,12 @@ export const routes = {
     projectHandler: ScopeHandle = ':projectHandler',
     apiHandler: ScopeHandle = ':apiHandler',
   ) => apiPath(orgHandle, projectHandler, apiHandler, 'develop/policies'),
+  // The subscription plans the API offers, and the policies they need.
+  apiDevelopUsagePlans: (
+    orgHandle = ':orgHandle',
+    projectHandler: ScopeHandle = ':projectHandler',
+    apiHandler: ScopeHandle = ':apiHandler',
+  ) => apiPath(orgHandle, projectHandler, apiHandler, 'develop/usage-plans'),
   apiDevelopDocuments: (
     orgHandle = ':orgHandle',
     projectHandler: ScopeHandle = ':projectHandler',
@@ -289,6 +297,11 @@ export const routes = {
     projectHandler: ScopeHandle = ':projectHandler',
     graphqlApiHandler: ScopeHandle = ':graphqlApiHandler',
   ) => graphqlApiPath(orgHandle, projectHandler, graphqlApiHandler, 'develop/documents'),
+  graphqlApiDevelopUsagePlans: (
+    orgHandle = ':orgHandle',
+    projectHandler: ScopeHandle = ':projectHandler',
+    graphqlApiHandler: ScopeHandle = ':graphqlApiHandler',
+  ) => graphqlApiPath(orgHandle, projectHandler, graphqlApiHandler, 'develop/usage-plans'),
   graphqlApiPublish: (
     orgHandle = ':orgHandle',
     projectHandler: ScopeHandle = ':projectHandler',

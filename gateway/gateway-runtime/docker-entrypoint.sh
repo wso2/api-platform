@@ -102,16 +102,46 @@ export ROUTER_XDS_PORT="${ROUTER_XDS_PORT:-18000}"
 export POLICY_ENGINE_XDS_PORT="${POLICY_ENGINE_XDS_PORT:-18001}"
 export LOG_LEVEL="${LOG_LEVEL:-info}"
 
+# Detect the CPUs this container may actually use: the cgroup v2 quota when one is
+# set (cpu.max "<quota> <period>", rounded up), otherwise the visible CPU count.
+detect_cpus() {
+    local cpus quota period
+    cpus=$(nproc 2>/dev/null || echo 1)
+    if [ -r /sys/fs/cgroup/cpu.max ]; then
+        read -r quota period < /sys/fs/cgroup/cpu.max || true
+        if [ -n "${quota:-}" ] && [ "$quota" != "max" ] && [ "${period:-0}" -gt 0 ]; then
+            local limit=$(( (quota + period - 1) / period ))
+            [ "$limit" -ge 1 ] && [ "$limit" -lt "$cpus" ] && cpus=$limit
+        fi
+    fi
+    echo "$cpus"
+}
+AVAILABLE_CPUS=$(detect_cpus)
+
+# Prefix each line of a process's output with a tag. awk reads in blocks and
+# flushes per line; a bash `while read` loop reads one byte per syscall and
+# costs a full core under per-request logging.
+prefix_lines() {
+    awk -v p="$1 " '{ print p $0; fflush() }'
+}
+
 # Performance tuning configuration
-# GOMAXPROCS limits Go's CPU usage - set to leave cores for Envoy (default: 2)
-# ROUTER_CONCURRENCY sets Envoy's worker thread count (default: auto-detect, 0 means use all cores)
+# GOMAXPROCS limits Go's CPU usage. Default: half the available CPUs (minimum 2),
+#   leaving the rest for Envoy.
+# ROUTER_CONCURRENCY sets Envoy's worker thread count. Default (unset or 0): one
+#   worker per available CPU. Envoy treats an explicit "--concurrency 0" as one
+#   worker, so 0 is resolved here instead of being passed through.
 # APIP_GW_POLICY_ENGINE_METRICS_ENABLED controls metrics collection (default: true, set false for high-load)
 # APIP_GW_ROUTER_RE2_MAX_PROGRAM_SIZE sets Envoy's RE2 regex program-size error cap (default: 400).
 #   Envoy's built-in default is 100, which is too low for paths with many path parameters
 #   (each [^/]+ segment costs ~10 units; 7 params → program size 115 → RouteConfiguration rejected).
 #   400 covers paths with up to ~30 path parameters. Override if your API has deeper paths.
-export GOMAXPROCS="${GOMAXPROCS:-2}"
-export ROUTER_CONCURRENCY="${ROUTER_CONCURRENCY:-0}"
+DEFAULT_GOMAXPROCS=$(( (AVAILABLE_CPUS + 1) / 2 ))
+[ "$DEFAULT_GOMAXPROCS" -lt 2 ] && DEFAULT_GOMAXPROCS=2
+export GOMAXPROCS="${GOMAXPROCS:-$DEFAULT_GOMAXPROCS}"
+ROUTER_CONCURRENCY="${ROUTER_CONCURRENCY:-0}"
+[ "$ROUTER_CONCURRENCY" = "0" ] && ROUTER_CONCURRENCY="$AVAILABLE_CPUS"
+export ROUTER_CONCURRENCY
 export APIP_GW_POLICY_ENGINE_METRICS_ENABLED="${APIP_GW_POLICY_ENGINE_METRICS_ENABLED:-true}"
 export APIP_GW_ROUTER_RE2_MAX_PROGRAM_SIZE="${APIP_GW_ROUTER_RE2_MAX_PROGRAM_SIZE:-400}"
 
@@ -183,6 +213,31 @@ export XDS_CLIENT_TLS_ECDH_CURVES="${XDS_CLIENT_TLS_ECDH_CURVES:-X25519,P-256}"
 export XDS_CLIENT_TLS_SAN_TYPE="${XDS_CLIENT_TLS_SAN_TYPE:-DNS}"
 export XDS_CLIENT_TLS_SAN="${XDS_CLIENT_TLS_SAN:-${XDS_SERVER_HOST}}"
 
+# Keepalive on the Router's (Envoy's) xDS connection to gateway-controller,
+# in whole seconds. Envoy never writes on an idle ADS stream, so without these
+# a silently dropped connection leaves it waiting forever and it stops picking
+# up config. XDS_KEEPALIVE_* is the HTTP/2 PING Envoy sends and how long it
+# waits for the reply; XDS_TCP_KEEPALIVE_* is the kernel TCP keepalive.
+# XDS_KEEPALIVE_INTERVAL_SECONDS must be at least 5: gateway-controller
+# rejects pings more frequent than that with GOAWAY "too_many_pings".
+export XDS_KEEPALIVE_INTERVAL_SECONDS="${XDS_KEEPALIVE_INTERVAL_SECONDS:-30}"
+export XDS_KEEPALIVE_TIMEOUT_SECONDS="${XDS_KEEPALIVE_TIMEOUT_SECONDS:-10}"
+export XDS_TCP_KEEPALIVE_TIME_SECONDS="${XDS_TCP_KEEPALIVE_TIME_SECONDS:-60}"
+export XDS_TCP_KEEPALIVE_INTERVAL_SECONDS="${XDS_TCP_KEEPALIVE_INTERVAL_SECONDS:-10}"
+export XDS_TCP_KEEPALIVE_PROBES="${XDS_TCP_KEEPALIVE_PROBES:-3}"
+
+for var in XDS_KEEPALIVE_INTERVAL_SECONDS XDS_KEEPALIVE_TIMEOUT_SECONDS \
+           XDS_TCP_KEEPALIVE_TIME_SECONDS XDS_TCP_KEEPALIVE_INTERVAL_SECONDS XDS_TCP_KEEPALIVE_PROBES; do
+    value="${!var}"
+    case "${value}" in
+        ''|*[!0-9]*|0) log "FATAL: ${var} must be a positive whole number, got '${value}'"; exit 1 ;;
+    esac
+done
+if [ "${XDS_KEEPALIVE_INTERVAL_SECONDS}" -lt 5 ]; then
+    log "FATAL: XDS_KEEPALIVE_INTERVAL_SECONDS must be at least 5 (gateway-controller keepalive MinTime), got '${XDS_KEEPALIVE_INTERVAL_SECONDS}'"
+    exit 1
+fi
+
 # Policy Engine xDS address
 PE_XDS_SERVER="${GATEWAY_CONTROLLER_HOST}:${POLICY_ENGINE_XDS_PORT}"
 
@@ -195,9 +250,11 @@ log "  Router xDS: ${GATEWAY_CONTROLLER_HOST}:${ROUTER_XDS_PORT}"
 log "  Policy Engine xDS: ${PE_XDS_SERVER}"
 log "  Log Level: ${LOG_LEVEL}"
 log "  Policy Engine Socket: ${POLICY_ENGINE_SOCKET}"
+log "  Available CPUs: ${AVAILABLE_CPUS}"
 log "  GOMAXPROCS: ${GOMAXPROCS}"
 log "  Router Concurrency: ${ROUTER_CONCURRENCY}"
 log "  Router RE2 Max Program Size: ${APIP_GW_ROUTER_RE2_MAX_PROGRAM_SIZE}"
+log "  Router xDS Keepalive: ping ${XDS_KEEPALIVE_INTERVAL_SECONDS}s/${XDS_KEEPALIVE_TIMEOUT_SECONDS}s, tcp ${XDS_TCP_KEEPALIVE_TIME_SECONDS}s/${XDS_TCP_KEEPALIVE_INTERVAL_SECONDS}s x${XDS_TCP_KEEPALIVE_PROBES}"
 if [ "${ROUTER_ADMIN_ENABLED}" = "true" ]; then
     log "  Router Admin: enabled on ${ROUTER_ADMIN_HOST}:${ROUTER_ADMIN_PORT}"
 else
@@ -390,7 +447,7 @@ if [ -f /app/python-executor/python_policy_registry.py ]; then
     log "Starting Python Executor..."
     unset PYTHON_EXECUTOR_LISTEN
     python3 /app/python-executor/main.py --listen "${PYTHON_EXECUTOR_SOCKET}" "${PY_ARGS[@]}" \
-        2> >(while IFS= read -r line; do echo "[pye] $line" >&2; done) &
+        2> >(prefix_lines "[pye]" >&2) &
     PY_PID=$!
     log "Python Executor started (PID $PY_PID)"
 
@@ -421,7 +478,7 @@ fi
 # its logger.
 log "Starting Policy Engine..."
 /app/policy-engine -xds-server "${PE_XDS_SERVER}" "${PE_ARGS[@]}" \
-    2> >(while IFS= read -r line; do echo "[pol] $line" >&2; done) &
+    2> >(prefix_lines "[pol]" >&2) &
 PE_PID=$!
 log "Policy Engine started (PID $PE_PID)"
 
@@ -457,7 +514,7 @@ log "Starting Envoy..."
     --log-level "${LOG_LEVEL}" \
     --concurrency "${ROUTER_CONCURRENCY}" \
     "${ROUTER_ARGS[@]}" \
-    2> >(while IFS= read -r line; do echo "[rtr] $line" >&2; done) &
+    2> >(prefix_lines "[rtr]" >&2) &
 ENVOY_PID=$!
 log "Envoy started (PID $ENVOY_PID)"
 

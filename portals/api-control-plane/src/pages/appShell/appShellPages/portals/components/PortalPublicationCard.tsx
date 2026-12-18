@@ -38,6 +38,7 @@ import { useNavigate } from 'react-router-dom';
 
 import type { PublicationSummaryItem } from '@/api/resources/apiPublications';
 import devportalLogoUrl from '@/assets/icons/devportal-logo.png';
+import { useTrackFeature } from '@/featureUsage';
 import { useFormatters } from '@/i18n/useFormatters';
 import { hairline } from '@/theme/receipes';
 import type { PublishTarget } from '../publishTarget';
@@ -107,6 +108,9 @@ const chipSx = {
   [`& .${chipClasses.icon}`]: { ml: 1, mr: -0.5 },
 } as const;
 
+/** A button label that is cut short with an ellipsis rather than spilling out of its button. */
+const labelSx = { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' } as const;
+
 /** Share of the tile the logo fills, leaving the margin around it. */
 const LOGO_SIZE = '75%';
 
@@ -165,6 +169,7 @@ export function PortalPublicationCard({
 }: PortalPublicationCardProps) {
   const intl = useIntl();
   const { relativeTime } = useFormatters();
+  const trackFeature = useTrackFeature();
   const nameId = useId();
   const name = publication.apiPortalName || publication.apiPortalId || '';
   const status = publicationStatusMeta(publication.status);
@@ -245,9 +250,10 @@ export function PortalPublicationCard({
           </DetailRow>
         </Box>
 
-        <Stack alignItems="center" direction="row" spacing={2}>
+        {/* Wraps on a narrow card: View in Portal moves under the publish button rather than squeezing it. */}
+        <Stack alignItems="center" direction="row" spacing={2} sx={{ flexWrap: 'wrap', rowGap: 1 }} useFlexGap>
           <Tooltip title={publishDeniedTooltip ?? ''}>
-            <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Box sx={{ flex: '1 1 180px', minWidth: 0 }}>
               {offerOneClick ? (
                 <>
                   <ButtonGroup
@@ -265,7 +271,9 @@ export function PortalPublicationCard({
                       startIcon={mode === 'publish' && <Megaphone size={16} />}
                       sx={{ '&&': { flex: '1 1 auto', minWidth: 0 }, whiteSpace: 'nowrap' }}
                     >
-                      <FormattedMessage {...splitButtonLabel} />
+                      <Box component="span" sx={labelSx}>
+                        <FormattedMessage {...splitButtonLabel} />
+                      </Box>
                     </Button>
                     <Button
                       aria-expanded={menuOpen}
@@ -299,10 +307,12 @@ export function PortalPublicationCard({
                   fullWidth
                   onClick={openPublishPage}
                   size="small"
-                  sx={{ whiteSpace: 'nowrap' }}
+                  sx={{ minWidth: 0, whiteSpace: 'nowrap' }}
                   variant="contained"
                 >
-                  <FormattedMessage {...messages.configureAndPublish} />
+                  <Box component="span" sx={labelSx}>
+                    <FormattedMessage {...messages.configureAndPublish} />
+                  </Box>
                 </Button>
               )}
             </Box>
@@ -312,6 +322,7 @@ export function PortalPublicationCard({
             disabled={!viewInPortalHref}
             endIcon={<ExternalLink size={16} />}
             href={viewInPortalHref}
+            onClick={() => trackFeature('apip.lifecycle.api-portal-open', { api_type: target.apiType })}
             rel="noopener noreferrer"
             size="small"
             sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}

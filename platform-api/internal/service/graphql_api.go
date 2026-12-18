@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -24,6 +25,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/wso2/api-platform/platform-api/api"
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
@@ -45,8 +47,17 @@ type GraphQLAPIService struct {
 	gatewayEventsService *GatewayEventsService
 	identity             *IdentityService
 	secretService        *SecretService
+	subscriptionPlanRepo repository.SubscriptionPlanRepository
 	slogger              *slog.Logger
 	maxSDLFetchBytes     int64
+	// draftPlans keeps the API's publication drafts in step with its plans; nil leaves the drafts.
+	draftPlans draftPlanSync
+}
+
+// SetDraftPlanSync sets what keeps a GraphQL API's publication drafts in step with the plans attached to
+// it (the publication repository): a detached plan leaves them, a newly attached one starts selected in a first draft.
+func (s *GraphQLAPIService) SetDraftPlanSync(sync draftPlanSync) {
+	s.draftPlans = sync
 }
 
 // NewGraphQLAPIService creates a new GraphQLAPIService instance.
@@ -72,6 +83,12 @@ func NewGraphQLAPIService(
 		identity:             identity,
 		slogger:              slogger,
 	}
+}
+
+// SetSubscriptionPlanRepo injects the plan catalog, used to store each attached plan with its name
+// and to report on a read whether it changed since (see stampAttachedPlans).
+func (s *GraphQLAPIService) SetSubscriptionPlanRepo(repo repository.SubscriptionPlanRepository) {
+	s.subscriptionPlanRepo = repo
 }
 
 // SetSecretService injects the SecretService used to validate
@@ -102,6 +119,9 @@ func (s *GraphQLAPIService) toGraphQLAPI(m *model.GraphQLAPI) (*api.GraphQLAPI, 
 	if resp == nil {
 		return nil, nil
 	}
+	if err := annotatePlanRefs(s.subscriptionPlanRepo, resp.SubscriptionPlans, m.Configuration.SubscriptionPlans, m.OrganizationID); err != nil {
+		return nil, err
+	}
 	if s.projectRepo != nil {
 		project, err := s.projectRepo.GetProjectByUUID(resp.ProjectId)
 		if err != nil {
@@ -127,6 +147,9 @@ func (s *GraphQLAPIService) toGraphQLAPIDetail(m *model.GraphQLAPI) (*api.GraphQ
 	resp := mapGraphQLAPIModelToDetail(m)
 	if resp == nil {
 		return nil, nil
+	}
+	if err := annotatePlanRefs(s.subscriptionPlanRepo, resp.SubscriptionPlans, m.Configuration.SubscriptionPlans, m.OrganizationID); err != nil {
+		return nil, err
 	}
 	if s.projectRepo != nil {
 		project, err := s.projectRepo.GetProjectByUUID(resp.ProjectId)
@@ -199,6 +222,12 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 		}
 	}
 
+	// Apply server.network_security.access_control to the URLs in the request
+	// (see CheckRequestURLs).
+	if err := CheckRequestURLs(context.Background(), orgUUID, req); err != nil {
+		return nil, err
+	}
+
 	// Resolve the project by handle (req.ProjectId is actually the project's
 	// user-facing handle, e.g. "default-project", not its internal UUID —
 	// mirrors internal/service/api.go's CreateAPI). GO-AUTH-005: org scoping
@@ -268,9 +297,13 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 			WithDetails(map[string]any{"sdlErrors": resolution.SDLErrors})
 	}
 
-	var subscriptionPlans []string
-	if req.SubscriptionPlans != nil {
-		subscriptionPlans = *req.SubscriptionPlans
+	// Each plan must exist in the organization and be ACTIVE, as for REST APIs and MCP proxies.
+	if err := validateSubscriptionPlanRefs(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID, nil); err != nil {
+		return nil, err
+	}
+	subscriptionPlans, err := stampAttachedPlans(s.subscriptionPlanRepo, utils.PlanRefsToModel(req.SubscriptionPlans), orgUUID, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up the subscription plans: %w", err)
 	}
 
 	apiContext := utils.ValueOrEmpty(req.Context)
@@ -306,6 +339,8 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 		}
 		return nil, fmt.Errorf("failed to create GraphQL API: %w", err)
 	}
+
+	logAttachedPlanChanges(s.slogger, orgUUID, m.ID, "graphql", createdBy, nil, subscriptionPlans)
 
 	if s.auditRepo != nil {
 		_ = s.auditRepo.Record("CREATE", m.ID, "graphql_api", orgUUID, createdBy)
@@ -383,6 +418,9 @@ type graphQLSchemaResolution struct {
 //     an unreachable sdlUrl, introspection failing/disabled). This never
 //     blocks the request — see the doc comments on Create and Update for how
 //     each handles it.
+//   - DESTINATION_NOT_ALLOWED (naming sdlUrl or upstream.main.url) means
+//     server.network_security.access_control refused the fetch. That blocks the
+//     request: the destination is the caller's to change, not a passing failure.
 func (s *GraphQLAPIService) resolveSchema(schemaSource, suppliedSDL, sdlURL string, upstream *model.UpstreamConfig) (graphQLSchemaResolution, error) {
 	schemaSource = strings.TrimSpace(schemaSource)
 	suppliedSDL = strings.TrimSpace(suppliedSDL)
@@ -473,6 +511,9 @@ func (s *GraphQLAPIService) resolveSchema(schemaSource, suppliedSDL, sdlURL stri
 	case string(api.GraphQLAPISchemaSourceUrl):
 		fetched, err := utils.FetchDocumentFromURL(context.Background(), sdlURL, s.maxSDLFetchBytes, "GraphQL SDL")
 		if err != nil {
+			if refused := refusedSchemaDestination(err, "sdlUrl"); refused != nil {
+				return graphQLSchemaResolution{}, refused
+			}
 			s.slogger.Warn("Failed to fetch GraphQL SDL from sdlUrl", "error", err)
 			return graphQLSchemaResolution{SchemaSource: schemaSource}, nil
 		}
@@ -488,11 +529,29 @@ func (s *GraphQLAPIService) resolveSchema(schemaSource, suppliedSDL, sdlURL stri
 	default: // introspection
 		derived, err := fetchAndConvertGraphQLSchema(upstream.Main.URL)
 		if err != nil {
+			if refused := refusedSchemaDestination(err, "upstream.main.url"); refused != nil {
+				return graphQLSchemaResolution{}, refused
+			}
 			s.slogger.Warn("GraphQL introspection failed", "error", err)
 			return graphQLSchemaResolution{SchemaSource: schemaSource}, nil
 		}
 		return graphQLSchemaResolution{SDL: derived, IntrospectionMode: "ENDPOINT", SchemaSource: schemaSource, Resolved: true}, nil
 	}
+}
+
+// refusedSchemaDestination returns the request's error when a schema fetch failed
+// because network access control refused its destination, naming field, and nil
+// for any other failure. A refusal is the caller's to correct, as on every other
+// URL platform-api fetches, so it is not folded into the best-effort "could not
+// resolve" outcome an unreachable or misbehaving source gets. The check also
+// covers what the request-time check cannot see: a hostname refused only once it
+// resolves, and a refused redirect hop.
+func refusedSchemaDestination(err error, field string) error {
+	var appErr *apperror.Error
+	if !apperror.DestinationNotAllowed.Is(err) || !errors.As(err, &appErr) {
+		return nil
+	}
+	return appErr.WithFieldErrors([]apperror.FieldError{{Field: field, Message: refusedFieldMessage}})
 }
 
 // GraphQLAPIExists messages, one per conflict — worded like REST's
@@ -699,6 +758,12 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 		}
 	}
 
+	// Apply server.network_security.access_control to the URLs in the request
+	// (see CheckRequestURLs).
+	if err := CheckRequestURLs(context.Background(), orgUUID, req); err != nil {
+		return nil, err
+	}
+
 	existing, err := s.repo.GetByHandle(handle, orgUUID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get GraphQL API: %w", err)
@@ -713,8 +778,8 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 	if req.Id != nil && *req.Id != "" && *req.Id != handle {
 		return nil, apperror.ValidationFailed.New("The id in the request body must match the path parameter.")
 	}
-	// Unlike a REST update, a GraphQL update may change the version as well as
-	// the display name, so the pair checked is the requested one.
+	// An update may change the version as well as the display name, so the pair
+	// checked is the requested one.
 	if err := s.ensureNameVersionAvailable(req.DisplayName, req.Version, orgUUID, handle); err != nil {
 		return nil, err
 	}
@@ -745,9 +810,13 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 		sdl, introspectionMode, storedSchemaSource = resolution.SDL, resolution.IntrospectionMode, resolution.SchemaSource
 	}
 
-	var subscriptionPlans []string
-	if req.SubscriptionPlans != nil {
-		subscriptionPlans = *req.SubscriptionPlans
+	// Each plan must exist in the organization and be ACTIVE, as for REST APIs and MCP proxies.
+	if err := validateSubscriptionPlanRefs(s.subscriptionPlanRepo, req.SubscriptionPlans, orgUUID, existing.Configuration.SubscriptionPlans.Handles()); err != nil {
+		return nil, err
+	}
+	subscriptionPlans, err := stampAttachedPlans(s.subscriptionPlanRepo, utils.PlanRefsToModel(req.SubscriptionPlans), orgUUID, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up the subscription plans: %w", err)
 	}
 
 	apiContext := utils.ValueOrEmpty(req.Context)
@@ -758,6 +827,7 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 	existing.Version = req.Version
 	existing.Description = utils.ValueOrEmpty(req.Description)
 	existing.UpdatedBy = updatedBy
+	previousPlans := existing.Configuration.SubscriptionPlans
 	existing.Configuration = model.GraphQLAPIConfig{
 		Name:              req.DisplayName,
 		Version:           req.Version,
@@ -776,6 +846,8 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 		}
 		return nil, fmt.Errorf("failed to update GraphQL API: %w", err)
 	}
+	logAttachedPlanChanges(s.slogger, orgUUID, existing.ID, "graphql", updatedBy, previousPlans, subscriptionPlans)
+	syncDraftsWithAttachedPlans(s.draftPlans, s.slogger, orgUUID, existing.ID, updatedBy, previousPlans, subscriptionPlans)
 
 	if s.auditRepo != nil {
 		_ = s.auditRepo.Record("UPDATE", existing.ID, "graphql_api", orgUUID, updatedBy)
@@ -886,11 +958,16 @@ func (s *GraphQLAPIService) AddGatewaysToAPI(handle string, gatewayIds []string,
 	for _, assoc := range existingAssociations {
 		existingGatewayIds[assoc.GatewayID] = true
 	}
-	for _, gateway := range validGateways {
+	recordLink := func() {
+		if s.auditRepo != nil {
+			_ = s.auditRepo.Record("LINK", apiModel.ID, "graphql_api", orgUUID, createdBy)
+		}
+	}
+	// Each write commits on its own, so links made before a failure are still recorded.
+	for i, gateway := range validGateways {
+		var err error
 		if existingGatewayIds[gateway.ID] {
-			if err := s.repo.UpdateAPIAssociation(apiModel.ID, gateway.ID, constants.AssociationTypeGateway, orgUUID, createdBy); err != nil {
-				return nil, err
-			}
+			err = s.repo.UpdateAPIAssociation(apiModel.ID, gateway.ID, constants.AssociationTypeGateway, orgUUID, createdBy)
 		} else {
 			association := &model.APIAssociation{
 				ArtifactID:     apiModel.ID,
@@ -898,12 +975,18 @@ func (s *GraphQLAPIService) AddGatewaysToAPI(handle string, gatewayIds []string,
 				GatewayID:      gateway.ID,
 				CreatedBy:      createdBy,
 			}
-			if err := s.repo.CreateAPIAssociation(association); err != nil {
-				return nil, err
+			if err = s.repo.CreateAPIAssociation(association); err == nil {
+				existingGatewayIds[gateway.ID] = true
 			}
-			existingGatewayIds[gateway.ID] = true
+		}
+		if err != nil {
+			if i > 0 {
+				recordLink()
+			}
+			return nil, err
 		}
 	}
+	recordLink()
 
 	return s.getAPIGateways(apiModel.ID, orgUUID)
 }

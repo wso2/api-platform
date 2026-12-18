@@ -1,0 +1,148 @@
+name: Gateway Migrations Promote
+
+# Run this after a gateway release has been cut.
+#
+# It moves whatever is in gateway/migrations/storage/next/ into a directory named
+# for the release, promotes gateway/migrations/config/next.yaml to a file named
+# for it, records the release in gateway/migrations/migration.yaml, and resets both next slots
+# for the following cycle.
+#
+# When run from a private fork, set sync_upstream to the public repo
+# (wso2/api-platform) and it also opens a PR there. Without that the public
+# chain would skip the release and an operator upgrading past it would have no
+# steps to apply.
+#
+# Still its own workflow, not steps inside the release: the promotion runs after
+# the release has already shipped, so a failed promotion leaves the release
+# standing and is rerun on its own. Gateway Release calls it as a job (ticking
+# "promote_migrations" there), and it stays dispatchable by hand for a release
+# whose promotion was skipped, or to retry the upstream sync.
+
+on:
+  # Called by Gateway Release. The inputs are the same ones the manual dispatch
+  # below takes, so both entry points run exactly the same job.
+  workflow_call:
+    inputs:
+      release:
+        description: 'Release tag to promote into (e.g. 2026.11.0). No "gateway/" prefix, no leading "v".'
+        required: true
+        type: string
+      branch:
+        description: 'Branch to commit the promotion to'
+        required: true
+        type: string
+      sync_upstream:
+        description: 'Also open a PR on the public repo. Leave blank when running there already.'
+        required: false
+        default: ''
+        type: string
+    secrets:
+      API_PLATFORM_BOT_TOKEN:
+        required: true
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Release tag to promote into (e.g. 2026.11.0). No "gateway/" prefix, no leading "v".'
+        required: true
+        type: string
+      branch:
+        description: 'Branch to commit the promotion to'
+        required: true
+        default: main
+        type: string
+      sync_upstream:
+        description: 'Also open a PR on the public repo. Leave blank when running there already.'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  promote:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch }}
+          token: ${{ secrets.API_PLATFORM_BOT_TOKEN }}
+
+      # inputs.branch is where the promotion COMMIT goes. What gets promoted has
+      # to come from the tag: a step merged into storage/next/ after the release
+      # was cut belongs to the next release, and filing it under this one hands
+      # an operator a step the release they are upgrading to never contained.
+      #
+      # The two trees are compared rather than checked out, because the promote
+      # resets next/ to its headers: silently taking the tag's copy would drop
+      # the post-tag work from the branch along with it. A difference is a
+      # question for a human - promote the release before merging further steps,
+      # or split them by hand.
+      - name: Check the next slots against the release tag
+        env:
+          RELEASE: ${{ inputs.release }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          tag="gateway/v${RELEASE}"
+          if ! git fetch --depth=1 --no-tags origin "refs/tags/${tag}:refs/tags/${tag}" 2>/dev/null; then
+            echo "error: tag ${tag} does not exist - promote a release that was cut" >&2
+            exit 1
+          fi
+          fail=0
+          for p in gateway/migrations/storage/next gateway/migrations/config/next.yaml; do
+            if ! git diff --quiet "refs/tags/${tag}" HEAD -- "$p"; then
+              echo "error: ${p} on ${BRANCH} differs from ${tag}:" >&2
+              git --no-pager diff --stat "refs/tags/${tag}" HEAD -- "$p" >&2
+              fail=1
+            fi
+          done
+          if [ "$fail" = 1 ]; then
+            echo >&2
+            echo "       Those changes landed after ${RELEASE} was cut, so they belong to" >&2
+            echo "       the next release. Promoting them here would file them under a" >&2
+            echo "       release that never shipped them." >&2
+            exit 1
+          fi
+          echo "next slots on ${BRANCH} match ${tag}"
+
+      - name: Promote next/ into ${{ inputs.release }}
+        run: |
+          make -C gateway migrations-promote VERSION="${{ inputs.release }}"
+
+      # The config changelog is keyed by the same release_order list, so it is
+      # promoted in the same run. It always has a file to promote, even when
+      # the release changed no config: "nothing changed" is a fact an operator
+      # wants stated, and a missing file cannot be told apart from one nobody
+      # wrote. Whichever promote runs first appends the release to migration.yaml;
+      # the other finds it already listed.
+      - name: Promote the config changelog into ${{ inputs.release }}
+        run: |
+          make -C gateway config-changelog-promote VERSION="${{ inputs.release }}"
+
+      - name: Show what changed
+        run: |
+          git --no-pager status --short gateway/migrations
+          echo "--- release chain ---"
+          grep -E '^[[:space:]]*-[[:space:]]' gateway/migrations/migration.yaml
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A gateway/migrations
+          # Both registries promote unconditionally, so a first promotion
+          # always stages something. Reaching here means every promote step
+          # no-opped: the release was already promoted and this is a rerun,
+          # most likely to retry the upstream sync below.
+          if git diff --cached --quiet; then
+            echo "nothing to commit - ${{ inputs.release }} was already promoted"
+            exit 0
+          fi
+          git commit -m "Promote gateway migration steps for ${{ inputs.release }}"
+          git push origin HEAD:${{ inputs.branch }}
+
+      - name: Open a PR on the public repo
+        if: inputs.sync_upstream != ''
+        env:
+          GH_TOKEN: ${{ secrets.API_PLATFORM_BOT_TOKEN }}
+          UPSTREAM_REPO: ${{ inputs.sync_upstream }}
+        run: |
+          bash gateway/migrations/scripts/sync-migrations-upstream.sh "${{ inputs.release }}"

@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -104,12 +105,27 @@ func (f *fakeWebhookSecretRepo) GetVersionByHash(orgID, _, hash string) (*model.
 	return nil, nil
 }
 
+func (f *fakeWebhookSecretRepo) GetVersionOwnerByHash(_, hash string) (*model.WebhookSecret, string, error) {
+	if f.lookupErr != nil {
+		return nil, "", f.lookupErr
+	}
+	if f.info == nil {
+		return nil, "", nil
+	}
+	for _, v := range f.versions {
+		if v.SecretHash == hash {
+			return v, f.info.OrganizationID, nil
+		}
+	}
+	return nil, "", nil
+}
+
 func (f *fakeWebhookSecretRepo) ListVersions(string) ([]*model.WebhookSecret, error) {
 	return f.versions, nil
 }
 
 func newTestWebhookSecretService(repo repository.WebhookSecretRepository, max int) *WebhookSecretService {
-	return NewWebhookSecretService(repo, &mockVault{}, newTestIdentityService(), max)
+	return NewWebhookSecretService(repo, &mockVault{}, newTestIdentityService(), nil, max)
 }
 
 func TestWebhookSecretService_CreateReturnsValueOnceAndStoresOnlyEncrypted(t *testing.T) {
@@ -292,7 +308,7 @@ func TestWebhookSecretService_PortalSecretsSkipsOnlyTheVersionThatCannotBeRead(t
 			return "", errors.New("corrupt ciphertext")
 		}
 		return strings.TrimPrefix(string(ct), "enc:"), nil
-	}}, newTestIdentityService(), 3)
+	}}, newTestIdentityService(), nil, 3)
 	repo.info = &model.WebhookSecretMetadata{UUID: "info-1", OrganizationID: "org-1", Handle: "p", Type: model.WebhookSecretMetadataTypePortal}
 	repo.versions = []*model.WebhookSecret{{Version: 3, SecretEnc: []byte("enc:good-new")}, {Version: 2, SecretEnc: []byte("enc:broken")}, {Version: 1, SecretEnc: []byte("enc:good-old")}}
 	svc.repo = repoWithOrgVersions{fakeWebhookSecretRepo: repo}
@@ -371,6 +387,17 @@ func TestWebhookSecretService_StoresThePortalCompatibleHashAndResolvesByIt(t *te
 	if got, _ := svc.PortalSecretByHash(ctx, "org-2", utils.WebhookSecretHash(first.Secret)); got != "" {
 		t.Fatal("a hash must not resolve in another organization")
 	}
+
+	// By hash alone, a secret resolves with the organization that owns it.
+	for _, want := range []string{first.Secret, second.Secret} {
+		got, orgID, err := svc.PortalSecretOwner(ctx, utils.WebhookSecretHash(want))
+		if err != nil || got != want || orgID != "org-1" {
+			t.Fatalf("owner by hash: got %q, %q, %v; want the secret and org-1", got, orgID, err)
+		}
+	}
+	if got, orgID, err := svc.PortalSecretOwner(ctx, utils.WebhookSecretHash("whsec_unknown")); err != nil || got != "" || orgID != "" {
+		t.Fatalf("an unknown hash must resolve to nothing, got %q, %q, %v", got, orgID, err)
+	}
 }
 
 // portalSecretFixture holds one PORTAL secret and counts how often a delivery decrypts it.
@@ -381,7 +408,7 @@ func portalSecretFixture(t *testing.T) (*WebhookSecretService, *fakeWebhookSecre
 	svc := NewWebhookSecretService(repo, &mockVault{decryptFn: func(ct []byte) (string, error) {
 		decrypts++
 		return strings.TrimPrefix(string(ct), "enc:"), nil
-	}}, newTestIdentityService(), 3)
+	}}, newTestIdentityService(), nil, 3)
 	repo.info = &model.WebhookSecretMetadata{UUID: "info-1", OrganizationID: "org-1", Handle: "p", Type: model.WebhookSecretMetadataTypePortal}
 	repo.versions = []*model.WebhookSecret{{Version: 1, SecretEnc: []byte("enc:whsec_a"), SecretHash: "h1"}}
 	return svc, repo, &decrypts
@@ -413,5 +440,47 @@ func TestWebhookSecretService_PortalSecretByHashReturnsAStoreFailure(t *testing.
 	repo.lookupErr = errors.New("db down")
 	if got, err := svc.PortalSecretByHash(context.Background(), "org-1", "h1"); err == nil || got != "" {
 		t.Fatalf("a store failure must be an error, not a secret: %q, %v", got, err)
+	}
+}
+
+func TestWebhookSecretService_RecordsAudit(t *testing.T) {
+	repo := &fakeWebhookSecretRepo{}
+	audit := &mockAPIPortalAuditRepository{}
+	svc := NewWebhookSecretService(repo, &mockVault{}, newTestIdentityService(), audit, 3)
+	ctx := context.Background()
+
+	if _, err := svc.Create(ctx, "org-1", "user-1", &dto.CreateWebhookSecretRequest{Handle: "portal-a", Name: "Portal A"}); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := svc.Rotate(ctx, "org-1", "portal-a", "user-2"); err != nil {
+		t.Fatalf("rotate: %v", err)
+	}
+	if err := svc.DeleteVersion("org-1", "portal-a", "user-3", 1); err != nil {
+		t.Fatalf("delete version: %v", err)
+	}
+	if err := svc.Delete("org-1", "portal-a", "user-4"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	// Failed changes record nothing.
+	if err := svc.Delete("org-1", "portal-a", "user-4"); err == nil {
+		t.Fatal("deleting a missing secret must fail")
+	}
+	if err := svc.Delete("org-1", "portal-a", ""); err == nil {
+		t.Fatal("delete with empty actor must fail")
+	}
+
+	want := []auditRecord{
+		{"CREATE", "info-1", "webhook_secret", "org-1", "user-1"},
+		{"ROTATE", "info-1", "webhook_secret", "org-1", "user-2"},
+		{"DELETE_VERSION", "info-1", "webhook_secret", "org-1", "user-3"},
+		{"DELETE", "info-1", "webhook_secret", "org-1", "user-4"},
+	}
+	if len(audit.records) != len(want) {
+		t.Fatalf("audit records = %+v, want %+v", audit.records, want)
+	}
+	for i := range want {
+		if audit.records[i] != want[i] {
+			t.Errorf("record %d = %+v, want %+v", i, audit.records[i], want[i])
+		}
 	}
 }

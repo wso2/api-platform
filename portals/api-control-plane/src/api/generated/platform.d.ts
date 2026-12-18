@@ -323,19 +323,22 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Send a test request to a REST API through a gateway
-         * @description Sends one request to the REST API (`restApiId`) as deployed on the gateway (`gatewayId`),
-         *     for the console's Test console, and returns the gateway's response as data. The request goes to the gateway's
-         *     endpoint plus the context of the REST API's deployment there, with that deployment's main
-         *     vhost as `Host` when it has one of its own, only if the REST API is deployed there and the
-         *     endpoint is on the control plane's allow list (`gateway_relay.egress.allow_hosts`).
-         *     Redirects are not followed, and the caller's own credentials never reach the gateway.
+         * Send a test request to an API through a gateway
+         * @description Sends one request to the REST or GraphQL API (`apiType`, `apiId`) as deployed on the
+         *     gateway (`gatewayId`), for the console's Test console, and returns the gateway's response
+         *     as data. The request goes to the gateway's endpoint plus the context of the API's
+         *     deployment there, only if the API is deployed there and the endpoint is on the control
+         *     plane's allow list (`gateway_relay.egress.allow_hosts`). A REST API's deployment sends its
+         *     main vhost as `Host` when it has one of its own; a GraphQL API is always a `POST` to its
+         *     context, on the gateway's default vhost. Redirects are not followed, and the caller's own
+         *     credentials never reach the gateway.
          *
          *     Any answer from the gateway is a `200` carrying its status, headers and body; an error
-         *     status means the request was not relayed. A test can change data behind the REST API
-         *     and reaches gateways the caller may not reach directly, so it needs a manage scope.
+         *     status means the request was not relayed. The gateway applies the API's own security to
+         *     the request, so reading the API is enough to send one: the caller needs the read or
+         *     manage scope of the API's own kind.
          */
-        post: operations["InvokeRESTAPIOnGateway"];
+        post: operations["InvokeAPIOnGateway"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3331,7 +3334,7 @@ export interface paths {
         put?: never;
         /**
          * Create subscription plan
-         * @description Creates an organization-scoped subscription plan. A paid plan is created with its `pricing`, checked against the API Portal's rules and the organization's meters and stored with the plan; a plan created without it is free. Pricing is set only here: it cannot be updated once the plan exists. Returns `400` for pricing that breaks the rules or names an unknown meter.
+         * @description Creates an organization-scoped subscription plan. A paid plan is created with its `pricing`, checked against the API Portal's rules and the organization's meters and stored with the plan; a plan created without it is free. Pricing is set only here: it cannot be updated once the plan exists. Returns `400` for pricing that breaks the rules or names an unknown meter. A plan's name must differ from every other plan of the organization, deprecated ones included, since gateways keep plans by name: `409` SUBSCRIPTION_PLAN_NAME_EXISTS.
          */
         post: operations["CreateSubscriptionPlan"];
         delete?: never;
@@ -3351,15 +3354,39 @@ export interface paths {
         get: operations["GetSubscriptionPlan"];
         /**
          * Update subscription plan
-         * @description Updates the plan's name, limits, status and expiry. The name and the request limit can change only while nothing uses the plan: otherwise `409` SUBSCRIPTION_PLAN_IN_USE, such as "The plan Gold is in use. To change its name or limit, create a new plan." The plan's `usage` (GET /subscription-plans/{subscriptionPlanId}) counts what uses it. Status and expiry can always change. Leave `pricing` out: it is the only part of a plan that never changes once the plan is created, and a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED.
+         * @description Updates the plan's name, description, conditions, status and expiry. What a plan is offered on locks parts of it, as its `usage` (GET /subscription-plans/{subscriptionPlanId}) reports: - the name can't change while an API Portal publication draft or publication offers the plan, or it has
+         *       subscriptions (`usage.nameLocked`);
+         *     - the conditions and the expiry can't change while a publication offers the plan, or it has subscriptions
+         *       (`usage.conditionsLocked`).
+         *     A change to a locked field gets `409` SUBSCRIPTION_PLAN_IN_USE, such as "The plan Gold is published or has subscriptions. To change its conditions or expiry, create a new plan." Attaching a plan to an API locks nothing. The description and status can always change. A deprecated plan can't change: `409` SUBSCRIPTION_PLAN_DEPRECATED. Leave `pricing` out: it is the only part of a plan that never changes once the plan is created, and a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED. A changed plan is sent to the gateways that already hold it, those of APIs with subscriptions on it; other gateways get it with their first subscription. A new name must differ from every other plan of the organization, deprecated ones included: `409` SUBSCRIPTION_PLAN_NAME_EXISTS.
          */
         put: operations["UpdateSubscriptionPlan"];
         post?: never;
         /**
          * Delete subscription plan
-         * @description Deletes the plan with its pricing, only while nothing uses it: otherwise `409` SUBSCRIPTION_PLAN_IN_USE, such as "The plan Gold is in use and can't be deleted." The plan's `usage` (GET /subscription-plans/{subscriptionPlanId}) counts what uses it.
+         * @description Deletes the plan, only while nothing offers or uses it: no REST API or MCP proxy offers it, no API Portal publication draft or publication offers it, and it has no subscriptions. Otherwise the answer is `409` SUBSCRIPTION_PLAN_IN_USE; deprecate such a plan instead (POST /subscription-plans/deprecate). The organization's gateways are told the plan is deleted.
          */
         delete: operations["DeleteSubscriptionPlan"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/subscription-plans/deprecate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deprecate subscription plan
+         * @description Deprecates the plan named by `id` in the body (its id, as in GET and DELETE /subscription-plans/{subscriptionPlanId}), so the subscriptions on it keep working. A deprecated plan stays, read only, and is listed after the current ones; it can't be changed, attached to an API, offered in a publication or subscribed to again. The APIs and publications that already offer it keep it until it is removed from them. Gateways aren't told: they keep the plan for its subscriptions. Deprecating a deprecated plan changes nothing. A plan nothing uses can be deleted instead (DELETE /subscription-plans/{subscriptionPlanId}).
+         */
+        post: operations["DeprecateSubscriptionPlan"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3887,6 +3914,14 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description The plan to deprecate. */
+        DeprecateSubscriptionPlanRequest: {
+            /**
+             * @description The plan's id (handle), as in GET and DELETE /subscription-plans/{subscriptionPlanId}.
+             * @example gold
+             */
+            id: string;
+        };
         APIKeyItem: {
             /** @description URL-safe handle (identifier) of the API key (generated from displayName when not supplied) */
             id?: string;
@@ -4360,14 +4395,19 @@ export interface components {
             /** @description List of channels exposed by this API */
             channels?: components["schemas"]["Channel"][];
             /**
-             * @description List of subscription plan names enabled for this API (e.g. Gold, Silver).
-             *     When set, only these plans can be used when subscribing to the API.
+             * @description The subscription plans attached to this API, with the name each had when attached and how it
+             *     compares now. When set, only these plans can be used when subscribing to the API.
+             *     On create and update, send each plan as `{"id": "<plan handle>"}`; a plain handle string is
+             *     also accepted. `displayName` and `sourceStatus` are read-only.
              * @example [
-             *       "Gold",
-             *       "Silver"
+             *       {
+             *         "id": "gold",
+             *         "displayName": "Gold",
+             *         "sourceStatus": "UNCHANGED"
+             *       }
              *     ]
              */
-            subscriptionPlans?: string[];
+            subscriptionPlans?: components["schemas"]["SubscriptionPlanRef"][];
         };
         /**
          * Security Configuration
@@ -4520,67 +4560,74 @@ export interface components {
             gatewayId: string;
         };
         /** @description One header or query parameter. A list keeps repeated names. */
-        RESTAPIInvokeHeader: {
+        APIInvokeHeader: {
             /** @example X-API-Key */
             name: string;
             /** @example 3f2a9c */
             value: string;
         };
         /**
-         * @description The test request to send. Hop-by-hop headers, `Host`, `Content-Length`, `Expect`,
-         *     `Cookie` and the forwarding headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`) are
-         *     refused; `Authorization` is allowed, for the API under test.
+         * @description The test request to send, to the API named by `apiType` and `apiId`. A GraphQL API takes
+         *     no `method` or `path`: its request is a `POST` to its context, and `body` is required.
+         *     Hop-by-hop headers, `Host`, `Content-Length`, `Expect`, `Cookie` and the forwarding
+         *     headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`) are refused; `Authorization` is
+         *     allowed, for the API under test.
          */
-        RESTAPIInvokeRequest: {
+        APIInvokeRequest: {
             /**
-             * @description Handle of the REST API to test
+             * @description The API's type, which names the API with `apiId`, since a handle is unique only within its type
+             * @example rest-api
+             * @enum {string}
+             */
+            apiType: "rest-api" | "graphql-api";
+            /**
+             * @description Handle of the API to test
              * @example pizza-api
              */
-            restApiId: string;
+            apiId: string;
             /**
-             * @description Handle of a gateway the REST API is deployed to
+             * @description Handle of a gateway the API is deployed to
              * @example prod-gateway-01
              */
             gatewayId: string;
             /**
-             * @description One of GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS, in any case
-             * @default GET
+             * @description REST APIs only. One of GET, POST, PUT, PATCH, DELETE, HEAD or OPTIONS, in any case;
+             *     `GET` when omitted.
              * @example POST
              */
-            method: string;
+            method?: string;
             /**
-             * @description Path relative to the REST API's invoke URL, starting with `/`. It may not leave the
-             *     REST API's context, or carry a query or fragment.
-             * @default /
+             * @description REST APIs only. Path relative to the REST API's invoke URL, starting with `/`; `/` when
+             *     omitted. It may not leave the REST API's context, or carry a query or fragment.
              * @example /orders
              */
-            path: string;
-            query?: components["schemas"]["RESTAPIInvokeHeader"][];
+            path?: string;
+            query?: components["schemas"]["APIInvokeHeader"][];
             /** @description At most 50 headers, 16 KiB across all names and values */
-            headers?: components["schemas"]["RESTAPIInvokeHeader"][];
+            headers?: components["schemas"]["APIInvokeHeader"][];
             /**
              * @description The request body, at most `gateway_relay.max_request_bytes` once decoded
              * @example {"item":"pizza"}
              */
             body?: string;
-            bodyEncoding?: components["schemas"]["RESTAPIInvokeBodyEncoding"];
+            bodyEncoding?: components["schemas"]["APIInvokeBodyEncoding"];
         };
         /**
          * @description How `body` is written; `base64` carries binary data
          * @default utf8
          * @enum {string}
          */
-        RESTAPIInvokeBodyEncoding: "utf8" | "base64";
-        RESTAPIInvokeResponse: {
+        APIInvokeBodyEncoding: "utf8" | "base64";
+        APIInvokeResponse: {
             /**
              * @description Always `response`
              * @enum {string}
              */
             outcome: "response";
-            response: components["schemas"]["RESTAPIInvokeResult"];
+            response: components["schemas"]["APIInvokeResult"];
         };
         /** @description The gateway's response */
-        RESTAPIInvokeResult: {
+        APIInvokeResult: {
             /**
              * @description The gateway's HTTP status
              * @example 201
@@ -4589,10 +4636,10 @@ export interface components {
             /** @example Created */
             statusText: string;
             /** @description Every response header, sorted, repeated names kept */
-            headers: components["schemas"]["RESTAPIInvokeHeader"][];
+            headers: components["schemas"]["APIInvokeHeader"][];
             /** @description The response body; base64 when it is not valid UTF-8 */
             body: string;
-            bodyEncoding: components["schemas"]["RESTAPIInvokeBodyEncoding"];
+            bodyEncoding: components["schemas"]["APIInvokeBodyEncoding"];
             /** @description The body exceeded `gateway_relay.max_response_bytes` and was clipped */
             truncated: boolean;
             /**
@@ -4719,6 +4766,11 @@ export interface components {
              * @example rate-limit-custom
              */
             name: string;
+            /**
+             * @description Human-readable policy name, from the policy definition
+             * @example Custom Rate Limit
+             */
+            displayName?: string;
             /**
              * @description Policy version
              * @example 1.0.0
@@ -5381,13 +5433,17 @@ export interface components {
              */
             policies?: components["schemas"]["Policy"][];
             /**
-             * @description List of subscription plan names enabled for this API.
+             * @description The subscription plans attached to this API (see RESTAPI.subscriptionPlans). On create and
+             *     update, send each plan as `{"id": "<plan handle>"}`; a plain handle string is also accepted.
              * @example [
-             *       "Gold",
-             *       "Silver"
+             *       {
+             *         "id": "gold",
+             *         "displayName": "Gold",
+             *         "sourceStatus": "UNCHANGED"
+             *       }
              *     ]
              */
-            subscriptionPlans?: string[];
+            subscriptionPlans?: components["schemas"]["SubscriptionPlanRef"][];
         };
         /** GraphQL API detail (without sdl) */
         GraphQLAPIDetail: {
@@ -5482,13 +5538,17 @@ export interface components {
              */
             policies?: components["schemas"]["Policy"][];
             /**
-             * @description List of subscription plan names enabled for this API.
+             * @description The subscription plans attached to this API (see RESTAPI.subscriptionPlans). On create and
+             *     update, send each plan as `{"id": "<plan handle>"}`; a plain handle string is also accepted.
              * @example [
-             *       "Gold",
-             *       "Silver"
+             *       {
+             *         "id": "gold",
+             *         "displayName": "Gold",
+             *         "sourceStatus": "UNCHANGED"
+             *       }
              *     ]
              */
-            subscriptionPlans?: string[];
+            subscriptionPlans?: components["schemas"]["SubscriptionPlanRef"][];
         };
         /** GraphQL API SDL */
         GraphQLAPISDLResponse: {
@@ -5680,8 +5740,8 @@ export interface components {
              */
             displayName: string;
             /**
-             * @description Optional. A pre-minted plain text API key to inject (used by external platforms pushing a key to hybrid gateways). Omit it to have the server generate one, the generated value is returned once in the response and is never retrievable afterwards.
-             * @example sk_example_1234567890abcdef
+             * @description Optional. A pre-minted plain text API key to inject (used by external platforms pushing a key to hybrid gateways), 36 to 128 characters long. Omit it to have the server generate one, the generated value is returned once in the response and is never retrievable afterwards.
+             * @example sk_example_1234567890abcdef1234567890abcdef
              */
             apiKey?: string;
             /**
@@ -5741,8 +5801,8 @@ export interface components {
              */
             displayName: string;
             /**
-             * @description The new plain text API key value that will be hashed before storage
-             * @example sk_example_new1234567890abcdef
+             * @description The new plain text API key value that will be hashed before storage, 36 to 128 characters long
+             * @example sk_example_new1234567890abcdef1234567890abcdef
              */
             apiKey: string;
             /**
@@ -5813,6 +5873,73 @@ export interface components {
              */
             stopOnQuotaReach: boolean;
         };
+        /**
+         * @description One condition of a subscription plan. A built-in condition (request-count, tool-call-count, token-count) has the id its type fixes (requests, tool-calls, tokens), so the policy that enforces it finds it in every plan; params holds its limits. A custom condition has an id the admin gives it and key-value pairs as params, which a policy the customer writes reads.
+         * @example {
+         *       "id": "requests",
+         *       "type": "request-count",
+         *       "params": {
+         *         "limits": [
+         *           {
+         *             "count": 100,
+         *             "timeAmount": 1,
+         *             "timeUnit": "MINUTE"
+         *           },
+         *           {
+         *             "count": 10000,
+         *             "timeAmount": 1,
+         *             "timeUnit": "DAY"
+         *           }
+         *         ],
+         *         "onExceed": "reject"
+         *       }
+         *     }
+         */
+        SubscriptionPlanCondition: {
+            /**
+             * @description Required for a custom condition, unique in the plan and not one of the built-in ids. For a built-in condition it may be omitted; when sent, it must be the id the type fixes.
+             * @example requests
+             */
+            id?: string;
+            /** @enum {string} */
+            type: "request-count" | "tool-call-count" | "token-count" | "custom";
+            /** @description For a built-in type, a SubscriptionPlanConditionLimits object. For a custom condition, any JSON object of key-value pairs, at most 4096 bytes. */
+            params: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description The params of a built-in condition: windows on the same counter, all of which must have room. No two windows may be the same length (60 MINUTE and 1 HOUR are the same window). A field not listed here is refused. */
+        SubscriptionPlanConditionLimits: {
+            limits: components["schemas"]["SubscriptionPlanConditionWindow"][];
+            /**
+             * @description What happens once a window is used up: reject the request (429), or let it through and mark it as overage.
+             * @default reject
+             * @enum {string}
+             */
+            onExceed: "reject" | "allow";
+            /**
+             * @description token-count only (default total). Refused for the other types.
+             * @enum {string}
+             */
+            tokenType?: "total" | "prompt" | "completion";
+        };
+        SubscriptionPlanConditionWindow: {
+            /**
+             * @description The requests, tool calls or tokens allowed in the window.
+             * @example 100
+             */
+            count: number;
+            /**
+             * @description How many timeUnit the window lasts (2 with HOUR is per 2 hours).
+             * @default 1
+             */
+            timeAmount: number;
+            /**
+             * @description A MONTH is a calendar month.
+             * @enum {string}
+             */
+            timeUnit: "MINUTE" | "HOUR" | "DAY" | "MONTH";
+        };
         CreateSubscriptionPlanRequest: {
             /**
              * @description Handle (URL-friendly slug) for the plan. Immutable after creation. At most 40 characters; a longer one is refused with 400 "id must be at most 40 characters".
@@ -5824,7 +5951,17 @@ export interface components {
              * @example Gold
              */
             displayName: string;
-            /** @description Throttling limits for the plan (e.g. requests per hour, requests per month). The table backing this API already supports multiple limits per plan, but the platform-api currently only persists and enforces the first entry in this array; any additional entries are accepted but ignored. */
+            /**
+             * @description What the plan offers, in words for developers and subscribers. Optional.
+             * @example 100 requests per minute and 10,000 tool calls per day
+             */
+            description?: string;
+            /** @description What the plan allows, always listed in one order: request-count, tool-call-count, token-count, then custom conditions by id, A to Z. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. Send either conditions or limits, not both. */
+            conditions?: components["schemas"]["SubscriptionPlanCondition"][];
+            /**
+             * @deprecated
+             * @description Request limits, for clients that predate conditions; use conditions instead. Each limit is a window of the plan's request-count condition (only REQUEST_COUNT limits are accepted), and whether requests over the limit are blocked is taken from the first one. As before conditions, only the first limit is validated: a later limit that is invalid, or repeats a window length already given, is skipped, and at most ten windows are kept. Send conditions to have every window validated.
+             */
             limits?: components["schemas"]["SubscriptionPlanLimit"][];
             /**
              * Format: date-time
@@ -5844,7 +5981,17 @@ export interface components {
             id?: string;
             /** @description Human-readable name for the subscription plan */
             displayName: string;
-            /** @description Throttling limits configured for the plan. Only one entry is currently supported and returned, even though the underlying storage allows multiple. */
+            /**
+             * @description What the plan offers, in words for developers and subscribers. Optional.
+             * @example 100 requests per minute and 10,000 tool calls per day
+             */
+            description?: string;
+            /** @description What the plan allows, always listed in one order: request-count, tool-call-count, token-count, then custom conditions by id, A to Z. A plan has at most one condition of each built-in type (request-count, tool-call-count, token-count) and any number of custom conditions. The policies attached to an API enforce them; a plan with no conditions is unlimited. On update, an omitted conditions leaves them unchanged and [] removes them all. Send either conditions or limits, not both. A plan saved before conditions is returned with its request limit as a request-count condition. */
+            conditions?: components["schemas"]["SubscriptionPlanCondition"][];
+            /**
+             * @deprecated
+             * @description The windows of the plan's request-count condition, for clients that predate conditions; empty when the plan has none. On update, limits replace only the request-count condition and keep the plan's other conditions; [] removes it. As on create, only the first limit is validated: a later limit that is invalid, or repeats a window length already given, is skipped, and at most ten windows are kept. Send conditions to have every window validated.
+             */
             limits?: components["schemas"]["SubscriptionPlanLimit"][];
             /**
              * Format: date-time
@@ -5874,15 +6021,33 @@ export interface components {
             updatedAt?: string;
             /** @description The plan's pricing, present only on a paid plan. It is set when the plan is created (POST /subscription-plans) and is the only part of a plan that never changes, so a free plan stays free and a paid one paid. An update changes the plan's other fields and leaves `pricing` out: a body that carries it gets `409` SUBSCRIPTION_PLAN_PRICING_LOCKED. */
             readonly pricing?: components["schemas"]["SubscriptionPlanPricing"];
-            /** @description What offers or uses the plan. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses. A plan in use cannot be deleted, and its name and limit cannot be updated. */
+            /**
+             * @description Where the plan was made: `control-plane` for a plan made here, or `api-portal` for a plan an API Portal sent by webhook. Plans stored before this field read as `control-plane`.
+             * @example control-plane
+             */
+            readonly origin?: string;
+            /** @description Whether the plan is deprecated (POST /subscription-plans/deprecate): kept for the subscriptions on it, but it can't be changed, attached, offered or subscribed to again. */
+            readonly deprecated?: boolean;
+            /**
+             * Format: date-time
+             * @description When the plan was deprecated. Absent while it is current.
+             */
+            readonly deprecatedAt?: string;
+            /** @description What offers or uses the plan, and the fields that locks. Only present in the detail response (GET /subscription-plans/{planId}), omitted from list responses. */
             readonly usage?: components["schemas"]["SubscriptionPlanUsage"];
         };
         /** @description Counts of what offers or uses a plan. Only counts are given: a plan may be offered by more APIs than a response or message can list. */
         SubscriptionPlanUsage: {
             /** @description Whether anything counted below offers or uses the plan. */
             inUse: boolean;
+            /** @description Whether the plan's name can't change: a publication draft or a publication offers it, or it has subscriptions. */
+            nameLocked?: boolean;
+            /** @description Whether the plan's conditions and expiry can't change: a publication offers it, or it has subscriptions. */
+            conditionsLocked?: boolean;
             /** @description How many REST APIs list the plan in their configuration. */
             restApis: number;
+            /** @description How many MCP proxies list the plan in their configuration. */
+            mcpProxies?: number;
             /** @description How many APIs offer the plan in a publication draft (each API once). */
             drafts: number;
             /** @description How many APIs offer the plan in a publication (each API once). */
@@ -6089,7 +6254,12 @@ export interface components {
              * @example my-app-handle
              */
             applicationId?: string;
-            /** @description Opaque subscription token for API invocation via Subscription-Key header */
+            /**
+             * @description Opaque subscription token for API invocation via the Subscription-Key header.
+             *     Returned when the subscription is created, and on a read (get, list, update)
+             *     only to the subscriber the subscription belongs to. A read by any other user
+             *     returns the subscription without this field.
+             */
             subscriptionToken?: string;
             /**
              * @description Handle (slug) of the subscription plan
@@ -6327,7 +6497,7 @@ export interface components {
              * @description Timestamp when the deployment artifact was created
              */
             createdAt: string;
-            /** @description Error code explaining the failure reason. Null unless status is FAILED (e.g. DEPLOYMENT_TIMEOUT, GATEWAY_PROCESSING_ERROR). Always a code, never free text. SECRET_RESOLUTION_FAILED means a gateway that needs secrets inlined fetched this deployment and a referenced secret could not be resolved (missing, deprecated or not decryptable); the gateway does not hold the deployment, restore the secret and redeploy. Agent proxy deployments may also report AGENT_VALIDATION_FAILED, AGENT_CONFIG_RENDER_FAILED, AGENT_CONFLICT, AGENT_ARTIFACT_FETCH_FAILED and DEPLOYMENT_ID_MISMATCH. */
+            /** @description Error code explaining the failure reason. Null unless status is FAILED (e.g. DEPLOYMENT_TIMEOUT, GATEWAY_PROCESSING_ERROR). Always a code, never free text. SECRET_RESOLUTION_FAILED means a gateway that needs secrets inlined fetched this deployment and a referenced secret could not be resolved (missing, deprecated or not decryptable); the gateway does not hold the deployment, restore the secret and redeploy. Agent proxy deployments may also report AGENT_VALIDATION_FAILED, AGENT_CONFIG_RENDER_FAILED, AGENT_CONFLICT, AGENT_ARTIFACT_FETCH_FAILED and DEPLOYMENT_ID_MISMATCH. UPSTREAM_URL_NOT_ALLOWED means the gateway's network access control does not permit an upstream URL or a policy URL in the deployment; change the URL, or the gateway's access control, and redeploy. */
             statusReason?: string | null;
             /**
              * Format: date-time
@@ -7608,6 +7778,16 @@ export interface components {
             /** @description List of policies to be applied */
             policies?: components["schemas"]["Policy"][];
             /**
+             * @description IDs (handles) of the subscription plans enabled for this MCP proxy (e.g. gold, silver).
+             *     When set, only these plans can be used when subscribing to the MCP proxy.
+             *     Each plan must exist in the organization and be ACTIVE.
+             * @example [
+             *       "gold",
+             *       "silver"
+             *     ]
+             */
+            subscriptionPlans?: string[];
+            /**
              * @description Kind of the API based on its communication protocol or architectural style
              * @default Mcp
              * @example Mcp
@@ -8127,6 +8307,7 @@ export interface components {
             /** @description Who made that most recent change. */
             readonly updatedBy?: string;
         };
+        /** @description The plans the listing offers. Each must be attached to the API (its `subscriptionPlans`) when the API lists any, and be active, not expired and not deprecated, unless the live listing offers it or, once the API is published on the portal, the draft already selects it. Otherwise the request gets 400. Publishing refuses a deprecated plan (409): it has to be cleared from the draft first. A plan detached from the API is removed from its drafts on every API Portal; a newly attached one is selected only in a draft for an API Portal the API isn't published to. */
         SubscriptionPlanIdList: string[];
         DocIdList: string[];
         /** @description A subscription plan or document selected by a publication, as it was when last saved or published. */
@@ -8139,10 +8320,39 @@ export interface components {
              * @description How the selected plan or document compares with this selection, as last saved (a draft) or published (a live listing):
              *     - UNCHANGED: It has not changed since.
              *     - UPDATED: It was changed since. Saving the draft or publishing again makes it UNCHANGED.
+             *     - DEPRECATED: The plan was deprecated: the listing keeps offering it to its subscribers until it is unticked,
+             *       and it can't be offered anew.
              *     - DELETED: It no longer exists. The publication keeps the selection until the next publish.
              * @enum {string}
              */
-            sourceStatus: "UNCHANGED" | "UPDATED" | "DELETED";
+            sourceStatus: "UNCHANGED" | "UPDATED" | "DEPRECATED" | "DELETED";
+        };
+        /**
+         * @description A subscription plan attached to an API, as a publication selection reports it: the plan's
+         *     handle, the name stored when it was attached, and how the plan compares with that.
+         */
+        SubscriptionPlanRef: {
+            /**
+             * @description The plan's handle (GET /subscription-plans), not the database UUID.
+             * @example gold
+             */
+            id: string;
+            /**
+             * @description The plan's current name, or the name stored when it was attached if the plan no longer
+             *     exists.
+             * @example Gold
+             */
+            readonly displayName?: string;
+            /**
+             * @description How the plan compares with the copy stored when it was attached (the API was last saved):
+             *     - UNCHANGED: It has not changed since.
+             *     - UPDATED: It was changed since. Saving the API again makes it UNCHANGED.
+             *     - DEPRECATED: It was deprecated: it keeps serving the API's subscribers, but can't be attached again
+             *       once removed.
+             *     - DELETED: It no longer exists (a plan deleted before plans were deprecated instead).
+             * @enum {string}
+             */
+            readonly sourceStatus?: "UNCHANGED" | "UPDATED" | "DEPRECATED" | "DELETED";
         };
         PublicationDraftDetailsInput: components["schemas"]["PublicationDetailsCore"] & {
             subscriptionPlanIds?: components["schemas"]["SubscriptionPlanIdList"];
@@ -8942,7 +9152,7 @@ export interface components {
                 "application/json": components["schemas"]["Error"];
             };
         };
-        /** @description Conflict. code identifies which: PUBLICATION_STATE_CONFLICT when the action is not valid for the publication's current status, PUBLICATION_DRAFT_CHANGED when the draft was saved while a publish of it was in flight (the API Portal may hold the earlier copy; review the draft and publish again), PUBLICATION_PLAN_PRICING_CONFLICT when the API Portal already has a plan with the handle of an offered plan but different pricing (a portal cannot change a plan's pricing; offer a plan with another handle), PUBLICATION_METER_CONFLICT when it already has a meter with the same id as one an offered plan charges for, but with other settings (price a new plan with a meter of another id), or PUBLICATION_PORTAL_CONFLICT when the API Portal refused the change: the handle or display name and version is taken, the listing still has subscriptions or active API keys, a plan the publish removes from the API still has subscriptions to it there, or a subscription plan could not be created or updated. A portal conflict does not clear on retry (rename, remove the consumers, or deprecate instead), except a plan conflict from a concurrent publish, which usually does. No local state was changed by any of these. Before the API is pushed, the API Portal's copy of each offered plan is created, after the meters its prices charge for, or, when its name or limit differs, updated. When the push then fails, the plans and meters this publish created are removed again; the name and limit updates stay. */
+        /** @description Conflict. code identifies which: PUBLICATION_STATE_CONFLICT when the action is not valid for the publication's current status, PUBLICATION_DRAFT_CHANGED when the draft was saved while a publish of it was in flight (the API Portal may hold the earlier copy; review the draft and publish again), PUBLICATION_PLAN_PRICING_CONFLICT when the API Portal already has a plan with the handle of an offered plan but different pricing (a portal cannot change a plan's pricing; offer a plan with another handle), PUBLICATION_METER_CONFLICT when it already has a meter with the same id as one an offered plan charges for, but with other settings (price a new plan with a meter of another id), or PUBLICATION_PORTAL_CONFLICT when the API Portal refused the change: the handle or display name and version is taken, the listing still has subscriptions or active API keys, a plan the publish removes from the API still has subscriptions to it there, or a subscription plan could not be created or updated. A portal conflict does not clear on retry (rename, remove the consumers, or deprecate instead), except a plan conflict from a concurrent publish, which usually does. No local state was changed by any of these. Before the API is pushed, the API Portal's copy of each offered plan is created, after the meters its prices charge for, or, when its name, description, limits or conditions differ, updated. When the push then fails, the plans and meters this publish created are removed again; the updates stay. */
         PublicationConflict: {
             headers: {
                 [name: string]: unknown;
@@ -9809,7 +10019,7 @@ export interface operations {
             500: components["responses"]["InternalServerError"];
         };
     };
-    InvokeRESTAPIOnGateway: {
+    InvokeAPIOnGateway: {
         parameters: {
             query?: never;
             header?: never;
@@ -9818,7 +10028,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["RESTAPIInvokeRequest"];
+                "application/json": components["schemas"]["APIInvokeRequest"];
             };
         };
         responses: {
@@ -9828,14 +10038,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RESTAPIInvokeResponse"];
+                    "application/json": components["schemas"]["APIInvokeResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             /**
-             * @description Forbidden. Either the token lacks the scopes, or the gateway's endpoint is not on the
-             *     control plane's allow list (`REST_API_INVOKE_TARGET_NOT_ALLOWED`).
+             * @description Forbidden. The token lacks the read or manage scope of the API's kind, or the gateway's
+             *     endpoint is not on the control plane's allow list (`REST_API_INVOKE_TARGET_NOT_ALLOWED`,
+             *     `GRAPHQL_API_INVOKE_TARGET_NOT_ALLOWED`).
              */
             403: {
                 headers: {
@@ -9853,9 +10064,9 @@ export interface operations {
                 };
             };
             /**
-             * @description Not Found. The REST API does not exist in the caller's organization
-             *     (`REST_API_NOT_FOUND`), or it is not deployed to the gateway
-             *     (`REST_API_INVOKE_GATEWAY_NOT_DEPLOYED`).
+             * @description Not Found. The API does not exist in the caller's organization (`REST_API_NOT_FOUND`,
+             *     `GRAPHQL_API_NOT_FOUND`), or it is not deployed to the gateway
+             *     (`REST_API_INVOKE_GATEWAY_NOT_DEPLOYED`, `GRAPHQL_API_INVOKE_GATEWAY_NOT_DEPLOYED`).
              */
             404: {
                 headers: {
@@ -9875,8 +10086,10 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
             415: components["responses"]["UnsupportedMediaType"];
             /**
-             * @description Unprocessable Entity. The gateway has no endpoint (`REST_API_INVOKE_GATEWAY_NO_ENDPOINT`),
-             *     or its endpoint is not an http or https address (`REST_API_INVOKE_GATEWAY_UNSUPPORTED_SCHEME`).
+             * @description Unprocessable Entity. The gateway has no endpoint (`REST_API_INVOKE_GATEWAY_NO_ENDPOINT`,
+             *     `GRAPHQL_API_INVOKE_GATEWAY_NO_ENDPOINT`), or its endpoint is not an http or https
+             *     address (`REST_API_INVOKE_GATEWAY_UNSUPPORTED_SCHEME`,
+             *     `GRAPHQL_API_INVOKE_GATEWAY_UNSUPPORTED_SCHEME`).
              */
             422: {
                 headers: {
@@ -9894,7 +10107,10 @@ export interface operations {
                 };
             };
             500: components["responses"]["InternalServerError"];
-            /** @description Bad Gateway. The gateway could not be reached (`REST_API_INVOKE_UPSTREAM_UNREACHABLE`). */
+            /**
+             * @description Bad Gateway. The gateway could not be reached (`REST_API_INVOKE_UPSTREAM_UNREACHABLE`,
+             *     `GRAPHQL_API_INVOKE_UPSTREAM_UNREACHABLE`).
+             */
             502: {
                 headers: {
                     [name: string]: unknown;
@@ -9913,7 +10129,7 @@ export interface operations {
             };
             /**
              * @description Service Unavailable. Too many test requests are in flight on this replica
-             *     (`REST_API_INVOKE_BUSY`); retry shortly.
+             *     (`REST_API_INVOKE_BUSY`, `GRAPHQL_API_INVOKE_BUSY`); retry shortly.
              */
             503: {
                 headers: {
@@ -9931,7 +10147,10 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
-            /** @description Gateway Timeout. The gateway did not respond in time (`REST_API_INVOKE_UPSTREAM_TIMEOUT`). */
+            /**
+             * @description Gateway Timeout. The gateway did not respond in time (`REST_API_INVOKE_UPSTREAM_TIMEOUT`,
+             *     `GRAPHQL_API_INVOKE_UPSTREAM_TIMEOUT`).
+             */
             504: {
                 headers: {
                     [name: string]: unknown;
@@ -15665,6 +15884,36 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["InternalServerError"];
+        };
+    };
+    DeprecateSubscriptionPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeprecateSubscriptionPlanRequest"];
+            };
+        };
+        responses: {
+            /** @description The deprecated subscription plan */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubscriptionPlan"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

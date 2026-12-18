@@ -5,17 +5,21 @@
 
 import { useEffect, useState } from 'react';
 import { getGatewayPolicyManifest } from '../apis/gatewayPolicyApis';
-import { getGatewayManifestPolicyNameSet } from '../utils/policyCompatibility';
+import {
+  getGatewayPolicyVersions,
+  type GatewayPolicyVersions,
+} from '../utils/policyCompatibility';
 import { logger } from '../utils/logger';
 
 interface UseGatewayPolicyManifestNamesResult {
   /**
-   * Normalized policy names installed on the gateway. `null` while loading,
-   * when no gateway was given, or when the manifest could not be read —
-   * callers should treat `null` as "unknown" rather than "no policies
-   * installed" and skip flagging anything as missing in that case.
+   * Policies installed on the gateway with their versions, keyed by
+   * normalized name. `null` while loading, when no gateway was given, or when
+   * the manifest could not be read — callers should treat `null` as "unknown"
+   * rather than "no policies installed" and skip flagging anything as missing
+   * in that case.
    */
-  policyNameSet: Set<string> | null;
+  policyVersions: GatewayPolicyVersions | null;
   isLoading: boolean;
   error: Error | null;
 }
@@ -31,22 +35,22 @@ interface UseGatewayPolicyManifestNamesResult {
 const MANIFEST_CACHE_TTL_MS = 60_000;
 
 interface CacheEntry {
-  names: Set<string>;
+  versions: GatewayPolicyVersions;
   expiresAt: number;
 }
 
 const manifestCache = new Map<string, CacheEntry>();
-const inFlightRequests = new Map<string, Promise<Set<string>>>();
+const inFlightRequests = new Map<string, Promise<GatewayPolicyVersions>>();
 
-const getFreshCachedNames = (gatewayId: string): Set<string> | null => {
+const getFreshCachedVersions = (gatewayId: string): GatewayPolicyVersions | null => {
   const entry = manifestCache.get(gatewayId);
   if (!entry || Date.now() >= entry.expiresAt) return null;
-  return entry.names;
+  return entry.versions;
 };
 
-/** Fetches (and caches/dedupes) the policy name set for one gateway. */
-const fetchPolicyNameSet = (gatewayId: string): Promise<Set<string>> => {
-  const cached = getFreshCachedNames(gatewayId);
+/** Fetches (and caches/dedupes) the installed policy versions for one gateway. */
+const fetchPolicyVersions = (gatewayId: string): Promise<GatewayPolicyVersions> => {
+  const cached = getFreshCachedVersions(gatewayId);
   if (cached) return Promise.resolve(cached);
 
   const inFlight = inFlightRequests.get(gatewayId);
@@ -54,9 +58,9 @@ const fetchPolicyNameSet = (gatewayId: string): Promise<Set<string>> => {
 
   const request = getGatewayPolicyManifest(gatewayId)
     .then((manifest) => {
-      const names = getGatewayManifestPolicyNameSet(manifest.policies ?? []);
-      manifestCache.set(gatewayId, { names, expiresAt: Date.now() + MANIFEST_CACHE_TTL_MS });
-      return names;
+      const versions = getGatewayPolicyVersions(manifest.policies ?? []);
+      manifestCache.set(gatewayId, { versions, expiresAt: Date.now() + MANIFEST_CACHE_TTL_MS });
+      return versions;
     })
     .finally(() => {
       inFlightRequests.delete(gatewayId);
@@ -67,29 +71,31 @@ const fetchPolicyNameSet = (gatewayId: string): Promise<Set<string>> => {
 };
 
 /**
- * Reads the policy manifest for a single gateway and reduces it to a set of
- * installed policy names. Pass `null` to skip the fetch (e.g. while the
+ * Reads the policy manifest for a single gateway and reduces it to the
+ * installed policy versions. Pass `null` to skip the fetch (e.g. while the
  * caller has nothing to compare against, or lacks the read scope).
  */
 export function useGatewayPolicyManifestNames(
   gatewayId: string | null
 ): UseGatewayPolicyManifestNamesResult {
-  const initialCached = gatewayId ? getFreshCachedNames(gatewayId) : null;
-  const [policyNameSet, setPolicyNameSet] = useState<Set<string> | null>(initialCached);
+  const initialCached = gatewayId ? getFreshCachedVersions(gatewayId) : null;
+  const [policyVersions, setPolicyVersions] = useState<GatewayPolicyVersions | null>(
+    initialCached
+  );
   const [isLoading, setIsLoading] = useState(Boolean(gatewayId) && !initialCached);
   const [error, setError] = useState<Error | null>(null);
 
   useEffect(() => {
     if (!gatewayId) {
-      setPolicyNameSet(null);
+      setPolicyVersions(null);
       setIsLoading(false);
       setError(null);
       return;
     }
 
-    const cached = getFreshCachedNames(gatewayId);
+    const cached = getFreshCachedVersions(gatewayId);
     if (cached) {
-      setPolicyNameSet(cached);
+      setPolicyVersions(cached);
       setIsLoading(false);
       setError(null);
       return;
@@ -99,10 +105,10 @@ export function useGatewayPolicyManifestNames(
     setIsLoading(true);
     setError(null);
 
-    fetchPolicyNameSet(gatewayId)
-      .then((names) => {
+    fetchPolicyVersions(gatewayId)
+      .then((versions) => {
         if (cancelled) return;
-        setPolicyNameSet(names);
+        setPolicyVersions(versions);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -110,7 +116,7 @@ export function useGatewayPolicyManifestNames(
         setError(
           err instanceof Error ? err : new Error('Failed to load gateway policy manifest')
         );
-        setPolicyNameSet(null);
+        setPolicyVersions(null);
       })
       .finally(() => {
         if (!cancelled) setIsLoading(false);
@@ -121,5 +127,5 @@ export function useGatewayPolicyManifestNames(
     };
   }, [gatewayId]);
 
-  return { policyNameSet, isLoading, error };
+  return { policyVersions, isLoading, error };
 }

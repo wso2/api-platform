@@ -177,12 +177,29 @@ func defaultConfig() *Server {
 				Write:      120 * time.Second,
 				Idle:       120 * time.Second,
 			},
+			// Outbound access control for tenant- and user-supplied URLs. On by
+			// default with the behaviour platform-api already had for them:
+			// private and in-cluster destinations stay reachable, and only
+			// link-local/metadata, unspecified and multicast addresses are refused.
+			NetworkSecurity: NetworkSecurity{
+				AccessControl: AccessControl{
+					Enabled:             true,
+					Mode:                "deny",
+					Hostnames:           []string{},
+					DenyPrivateNetworks: false,
+					MaxRedirects:        5,
+					AllowedSchemes:      []string{"http", "https"},
+				},
+			},
+			// The largest route limit is publication content (10 MiB).
+			MaxRequestBodyBytes: 10 << 20, // 10 MiB
 			WebSocket: WebSocket{
-				MaxConnections:     1000,
-				ConnectionTimeout:  30,
-				RateLimitPerMin:    1000,
-				MetricsLogEnabled:  true,
-				MetricsLogInterval: 10,
+				MaxConnections:           1000,
+				MaxConnectionsPerGateway: -1, // unlimited
+				ConnectionTimeout:        30,
+				RateLimitPerMin:          1000,
+				MetricsLogEnabled:        true,
+				MetricsLogInterval:       10,
 			},
 		},
 		Security: Security{
@@ -190,11 +207,27 @@ func defaultConfig() *Server {
 				HashingAlgorithms: []string{"sha256"},
 			},
 		},
+		Audit: Audit{
+			Enabled: false,
+			File:    AuditFile{MaxSizeMB: 100},
+			HTTP: AuditHTTP{
+				ContentType:    "application/x-ndjson",
+				BatchMaxEvents: 100,
+				BatchMaxBytes:  1 << 20, // 1 MiB
+				FlushInterval:  5 * time.Second,
+				QueueCapacity:  10000,
+				RequestTimeout: 10 * time.Second,
+				MaxRetries:     3,
+				RetryBackoff:   1 * time.Second,
+				Auth:           AuditHTTPAuth{Type: AuditAuthNone},
+			},
+		},
 		EventHub: EventHub{
 			PollInterval:    3 * time.Second,
 			CleanupInterval: 10 * time.Minute,
 			RetentionPeriod: 1 * time.Hour,
 		},
+		FeatureUsage: defaultFeatureUsage(),
 		Webhook: Webhook{
 			Enabled:            false,
 			SignatureTolerance: 5 * time.Minute,
@@ -233,7 +266,7 @@ func defaultConfig() *Server {
 			Proxy: HTTPClientProxyConfig{
 				Mode: "none",
 			},
-			SSRF: HTTPClientSSRFConfig{
+			DestinationGuard: HTTPClientDestinationGuardConfig{
 				Enabled:        true,
 				Preset:         "permit_private_block_metadata",
 				MaxRedirects:   5,
@@ -281,7 +314,8 @@ func defaultConfig() *Server {
 			MaxRequestBytes: 1 << 20,
 		},
 		Organizations: Organizations{
-			CreateDefaultProject: true,
+			CreateDefaultProject:           true,
+			CreateDefaultSubscriptionPlans: true,
 		},
 	}
 }

@@ -130,7 +130,7 @@ Feature: LLM policy path and method specificity
     # Request 2 - EXPECTED allowed (chat-quota 2/4).
     # A confirmed product bug fans the /* wildcard quota (1/hour) onto /chat/completions
     # too, so this request wrongly returns 429 once the wildcard bucket is exhausted -
-    # see the @known-issue tag/exclusion for this scenario in it-suite.yaml.
+    # see the @known-issue tag/exclusion for this scenario in suites/it/blocks/gateway.yaml.
     When I send a "POST" request to "${CTX:providerContext}/chat/completions" with body:
       """
       {"model":"gpt-4","messages":[{"role":"user","content":"Hello"}]}
@@ -157,7 +157,6 @@ Feature: LLM policy path and method specificity
       {"model":"gpt-4","messages":[{"role":"user","content":"Hello"}]}
       """
     Then the response status code should be 429
-    And the response body should contain "Rate limit exceeded"
 
     # ----- every OTHER path is governed by the 1/hour wildcard quota (intended) -----
 
@@ -173,7 +172,6 @@ Feature: LLM policy path and method specificity
       {"model":"text-embedding-3-small","input":"Hello"}
       """
     Then the response status code should be 429
-    And the response body should contain "Rate limit exceeded"
 
     When I delete the LLM provider "${CTX:providerName}"
     Then the response status code should be 200

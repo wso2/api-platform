@@ -55,12 +55,13 @@ Resolution semantics:
 - When `--gateway` is given, the command uses that named gateway in the resolved platform.
 
 > **Note:** The `health` command also routes to the gateway-controller admin API. When a gateway was added with a separate `--admin-server`, that URL is used for `health`; otherwise the management `--server` URL is reused.
+> The admin server answers health requests from every client by default (`controller.health.allowed_clients`). If that list was narrowed, add the CLI host's address or network to it (for example with `APIP_GW_CONTROLLER_HEALTH_ALLOWED_CLIENTS`) when the CLI runs on another host or reaches a container through a published port, or the command fails with status 403.
 
 ## Apply Command
 
 ### `ap gateway apply`
 
-Creates or updates a gateway resource (REST API, GraphQL API, MCP proxy, LLM provider, LLM proxy) from a YAML or JSON file. The command reads `kind` and `metadata.name` from the file, checks whether the resource already exists, and then creates (`POST`) or updates (`PUT`) it.
+Creates or updates a gateway resource (REST API, GraphQL API, MCP proxy, LLM provider, LLM proxy, budget) from a YAML or JSON file. The command reads `kind` and `metadata.name` from the file, checks whether the resource already exists, and then creates (`POST`) or updates (`PUT`) it.
 
 ```shell
 ap gateway apply --file <path> [--platform <platform>] [--gateway <display-name>]
@@ -76,9 +77,9 @@ ap gateway apply -f mcp-proxy.yaml --platform eu --gateway prod
 
 Notes:
 
-- Supported kinds: `RestApi`, `Mcp`, `LlmProvider`, `LlmProxy`, and `GraphQLApi`.
+- Supported kinds: `RestApi`, `Mcp`, `LlmProvider`, `LlmProxy`, `GraphQLApi`, and `Budget`.
 - JSON input is converted to YAML before being sent.
-- Ready-to-use sample CRs live in [`gateway/examples`](../../../gateway/examples): [`sample-echo-api.yaml`](../../../gateway/examples/sample-echo-api.yaml) and [`petstore-api.yaml`](../../../gateway/examples/petstore-api.yaml) (`RestApi`), [`mcp-proxy.yaml`](../../../gateway/examples/mcp-proxy.yaml) (`Mcp`), and [`countries-graphql-api.yaml`](../../../gateway/examples/countries-graphql-api.yaml) and [`blog-graphql-api.yaml`](../../../gateway/examples/blog-graphql-api.yaml) (`GraphQLApi`).
+- Ready-to-use sample CRs live in [`gateway/examples`](../../../gateway/examples): [`sample-echo-api.yaml`](../../../gateway/examples/sample-echo-api.yaml) and [`petstore-api.yaml`](../../../gateway/examples/petstore-api.yaml) (`RestApi`), [`mcp-proxy.yaml`](../../../gateway/examples/mcp-proxy.yaml) (`Mcp`), [`countries-graphql-api.yaml`](../../../gateway/examples/countries-graphql-api.yaml) and [`blog-graphql-api.yaml`](../../../gateway/examples/blog-graphql-api.yaml) (`GraphQLApi`), and [`budget.yaml`](../../../gateway/examples/budget.yaml) (`Budget`).
 
 ## REST API Commands
 
@@ -445,7 +446,7 @@ ap gateway mcp generate --server http://localhost:3001/mcp --output target
 
 ## Subscription Plan Commands
 
-These commands manage subscription plans using the `/subscription-plans` management endpoints. A subscription plan defines rate limits and access tiers for API subscriptions.
+These commands manage subscription plans using the `/subscription-plans` management endpoints. A subscription plan defines rate limits and access tiers for API subscriptions. Its limits are its `conditions`: at most 20, with at most one of each built-in type (`request-count`, `tool-call-count`, `token-count`) and custom conditions for the rest.
 
 ### `ap gateway subscription-plan create`
 
@@ -472,15 +473,24 @@ metadata:
 spec:
   planName: Bronze
   status: ACTIVE
-  stopOnQuotaReach: true
-  throttleLimitCount: 1000
-  throttleLimitUnit: Min
+  conditions:
+    - type: request-count
+      params:
+        limits:
+          - { count: 1000, timeAmount: 1, timeUnit: MINUTE }
+          - { count: 50000, timeAmount: 1, timeUnit: DAY }
+        onExceed: reject
+    - type: tool-call-count
+      params:
+        limits:
+          - { count: 100, timeAmount: 1, timeUnit: HOUR }
 ```
 
 Notes:
 
 - `spec.planName` is required.
-- `spec.throttleLimitUnit` accepts `Min`, `Hour`, `Day`, or `Month`.
+- A built-in condition's `params` hold its `limits`: 1 to 10 windows of `count`, `timeAmount` (default `1`), and `timeUnit` (`MINUTE`, `HOUR`, `DAY`, or `MONTH`), each window of a different length. `onExceed` is `reject` (the default) or `allow`, which lets requests over the limit through. A `token-count` condition also has a `tokenType`: `total` (the default), `prompt`, or `completion`. A `custom` condition has an `id` of its own and key-value pairs as `params`.
+- The older `throttleLimitCount` / `throttleLimitUnit` (`Min`, `Hour`, `Day`, or `Month`) and `stopOnQuotaReach` fields still work and set the plan's `request-count` condition. Send them or `conditions`, not both; the CLI refuses both before calling the gateway.
 - The `spec` fields are forwarded as the request body; `metadata.name` is the local CR handle.
 - Sample CR: [`gateway/examples/subscription-plan.yaml`](../../../gateway/examples/subscription-plan.yaml).
 
@@ -494,7 +504,13 @@ ap gateway subscription-plan list [--platform <platform>] [--gateway <display-na
 
 Behavior:
 
-- Prints a table with `ID`, `PLAN_NAME`, `BILLING_PLAN`, `THROTTLE_LIMIT`, `STATUS`, and `CREATED_AT`.
+- Prints a table with `ID`, `PLAN_NAME`, `BILLING_PLAN`, `THROTTLE_LIMIT`, `STATUS`, `CREATED_AT`, and `CONDITIONS`.
+- `THROTTLE_LIMIT` shows the plan's `throttleLimitCount` and `throttleLimitUnit`, as before. On a plan with conditions
+  this is a single window derived from the request-count condition, so it can be empty or show less than the plan enforces.
+- `CONDITIONS` lists each condition with its limits, for example
+  `requests 1000/minute, 50000/day; tool-calls 100/hour (allow); quota (custom)`, where `(allow)` marks a limit whose
+  `onExceed` is `allow`. Use `get` to see a condition's full `params`. The column is empty on a gateway controller from
+  before plan conditions.
 
 ### `ap gateway subscription-plan get`
 
@@ -512,10 +528,11 @@ ap gateway subscription-plan get --id gold-plan
 
 ### `ap gateway subscription-plan update`
 
-Updates a subscription plan. Only the flags you provide are sent, so partial updates are supported.
+Updates a subscription plan. Only the fields you provide are sent, so partial updates are supported.
 
 ```shell
 ap gateway subscription-plan update --id <plan-id> \
+  [--file <subscription-plan.yaml>] \
   [--plan-name <name>] [--billing-plan <plan>] [--stop-on-quota-reach] \
   [--throttle-limit-count <count>] [--throttle-limit-unit <Min|Hour|Day|Month>] \
   [--expiry-time <iso-8601>] [--status <ACTIVE|INACTIVE>] \
@@ -525,9 +542,28 @@ ap gateway subscription-plan update --id <plan-id> \
 Examples:
 
 ```shell
+ap gateway subscription-plan update --id gold-plan --file subscription-plan.yaml
 ap gateway subscription-plan update --id gold-plan --throttle-limit-count 2000 --throttle-limit-unit Hour
 ap gateway subscription-plan update --id gold-plan --status INACTIVE
 ```
+
+Notes:
+
+- `--file` takes a `SubscriptionPlan` CR (the same shape as `create`) and sends its `spec` fields. Flags given with it override the file's fields.
+- `conditions` from the file replace all of the plan's conditions; `conditions: []` removes them all.
+- `--throttle-limit-count` with `--throttle-limit-unit` replace the plan's `request-count` condition with that one window: the
+  condition's other windows are dropped. Its other conditions stay. To keep several request windows, send `conditions` instead.
+- `conditions` cannot be sent with the throttle limit fields or `stopOnQuotaReach`; the CLI refuses that before calling the gateway.
+- When the gateway refuses a plan, the CLI shows the gateway's message.
+- A gateway controller from before plan conditions ignores `conditions`. Before `create` or `update` sends conditions, the
+  CLI reads the plan (or the plan list). When that read shows the gateway can't take conditions, the CLI stops without
+  sending anything. When the read can't tell, because the gateway has no plans yet or the read fails, the CLI sends the
+  request and checks the response:
+  - `create`: when the plan comes back without its conditions, the CLI deletes the plan it just created and fails.
+  - `update`: when the plan comes back without its conditions, the gateway has already applied the request's other
+    fields, such as the name or status. The CLI fails and says the conditions are unchanged.
+
+  `conditions: []` is sent as usual. Set the request limit with the throttle limit fields on such a gateway.
 
 ### `ap gateway subscription-plan delete`
 
@@ -659,6 +695,78 @@ Example:
 ap gateway subscription delete --id sub-1
 ```
 
+## Budget Commands
+
+These commands manage AI cost budgets using the `/budgets` management endpoints. The gateway needs budgets turned on (`[ai_cost.budgets] enabled = true`); see [AI cost management](../../gateway/ai-cost-management.md). Create or update a budget with `ap gateway apply --file <budget.yaml>`.
+
+### `ap gateway budget list`
+
+Lists budgets on the gateway.
+
+```shell
+ap gateway budget list [--platform <platform>] [--gateway <display-name>]
+```
+
+Examples:
+
+```shell
+ap gateway budget list
+ap gateway budget list --platform eu --gateway prod
+```
+
+Behavior:
+
+- Prints a table with `ID`, `AMOUNT_USD`, `PERIOD`, `ACTION`, `SPLIT_BY`, `STATUS`, and `SPENT_USD` (the current period).
+- For a budget with `splitBy`, `AMOUNT_USD` is the limit of each value and `SPENT_USD` is the total of all of them; `ap gateway budget usage` shows each one.
+
+### `ap gateway budget get`
+
+Gets a budget by ID, without its `status` block, so the output can be applied again.
+
+```shell
+ap gateway budget get --id <budget-id> [--format yaml|json] [--platform <platform>] [--gateway <display-name>]
+```
+
+Examples:
+
+```shell
+ap gateway budget get --id openai-daily
+ap gateway budget get --id openai-daily --format json
+```
+
+### `ap gateway budget usage`
+
+Shows what a budget has spent in its current period, one entry for each value its limit is split by.
+
+```shell
+ap gateway budget usage --id <budget-id> [--limit <number>] [--offset <number>] [--platform <platform>] [--gateway <display-name>]
+```
+
+Examples:
+
+```shell
+ap gateway budget usage --id openai-daily
+ap gateway budget usage --id per-key-daily --limit 100 --offset 100
+```
+
+Notes:
+
+- The gateway returns 20 entries by default, and at most 100.
+
+### `ap gateway budget delete`
+
+Deletes a budget by ID.
+
+```shell
+ap gateway budget delete --id <budget-id> [--platform <platform>] [--gateway <display-name>]
+```
+
+Examples:
+
+```shell
+ap gateway budget delete --id openai-daily
+```
+
 ## Image Commands
 
 ### `ap gateway image build`
@@ -678,7 +786,11 @@ ap gateway image build \
   [--no-cache] \
   [--platform <platform>] \
   [--offline] \
-  [--output-dir <output_dir>]
+  [--output-dir <output_dir>] \
+  [--netrc <file> | --git-credential <host>=<username>:<ENV_VAR> ...] \
+  [--go-env <KEY>[=<VALUE>] ...] \
+  [--fetch-timeout <duration>] \
+  [--container-engine <docker|podman|buildah>]
 ```
 
 Example:
@@ -687,7 +799,7 @@ Example:
 ap gateway image build
 ```
 
-For more information about customizing gateway policies during a build, refer to [this document](../customizing-gateway-policies.md).
+For more information about customizing gateway policies during a build, refer to [this document](../customizing-gateway-policies.md). For policies in private Go module repositories, see [Policies from Private Go Module Repositories](../customizing-gateway-policies.md#policies-from-private-go-module-repositories).
 
 ## Related Commands
 

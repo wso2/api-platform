@@ -24,6 +24,7 @@ Feature: The Management Portal stops, redeploys, restores and deletes an API's d
 
   # The console has deploy pages for REST and GraphQL APIs only; LLM providers, LLM proxies and
   # MCP proxies are covered by the integration suite.
+  @CONSOLE-010
   Scenario: Journey: a REST API's live deployment can be neither deleted nor restored over itself
     Given I generate a unique handle from "deplc-ui-rest-project" and store it as "project"
     And I generate a unique handle from "deplc-ui-rest" and store it as "api"
@@ -45,7 +46,8 @@ Feature: The Management Portal stops, redeploys, restores and deletes an API's d
     And the Management Portal confirms a deployment started and stores its name as "live"
     And the deployment status on gateway "it-gateway" becomes "Active"
     And the gateway answers 200 to a "GET" request to "/${CTX:api}/health"
-    When the user clicks "View More" in the Management Portal
+    When the user opens gateway "it-gateway" in the Management Portal
+    And the user clicks "View More" on gateway "it-gateway" in the Management Portal
     Then the Management Portal offers a "Delete ${CTX:first}" button
     And the Management Portal offers no "Delete ${CTX:live}" button
     When the user closes the drawer in the Management Portal
@@ -58,11 +60,9 @@ Feature: The Management Portal stops, redeploys, restores and deletes an API's d
     Then the deployment status on gateway "it-gateway" becomes "Active"
     And the gateway answers 200 to a "GET" request to "/${CTX:api}/health"
 
-  # The console sends undeploy and restore without the gatewayId the control plane requires:
-  # https://github.com/wso2/api-platform/issues/3900
-  @DEPLC-001 @DEPLC-002 @DEPLC-005 @known-issue
+  @DEPLC-001 @DEPLC-002 @DEPLC-005 @CONSOLE-014
   Scenario: Journey: a REST API's deployment is stopped, redeployed and deleted from its deploy page
-    Given I generate a unique handle from "deplc-ui-rest-actions-project" and store it as "project"
+    Given I generate a unique handle from "deplc-ui-rest-actions-proj" and store it as "project"
     And I generate a unique handle from "deplc-ui-rest-actions" and store it as "api"
     And a project "${CTX:project}" exists on the control plane
     And a REST API "${CTX:api}" exists in project "${CTX:project}" on the control plane
@@ -82,7 +82,8 @@ Feature: The Management Portal stops, redeploys, restores and deletes an API's d
     And the Management Portal confirms a deployment started and stores its name as "live"
     And the deployment status on gateway "it-gateway" becomes "Active"
     And the gateway answers 200 to a "GET" request to "/${CTX:api}/health"
-    When the user clicks "Stop" on gateway "it-gateway" in the Management Portal
+    When the user opens gateway "it-gateway" in the Management Portal
+    And the user clicks "Stop" on gateway "it-gateway" in the Management Portal
     Then the Management Portal confirms stopping deployment "${CTX:live}"
     And the deployment status on gateway "it-gateway" becomes "Suspended"
     And the gateway answers 404 to a "GET" request to "/${CTX:api}/health"
@@ -93,7 +94,8 @@ Feature: The Management Portal stops, redeploys, restores and deletes an API's d
     When the user clicks "Stop" on gateway "it-gateway" in the Management Portal
     Then the Management Portal confirms stopping deployment "${CTX:live}"
     And the deployment status on gateway "it-gateway" becomes "Suspended"
-    When the user clicks "View More" in the Management Portal
+    When the user opens gateway "it-gateway" in the Management Portal
+    And the user clicks "View More" on gateway "it-gateway" in the Management Portal
     And the user clicks "Delete ${CTX:live}" in the Management Portal
     Then the Management Portal confirms deleting deployment "${CTX:live}"
     And the Management Portal offers no "Delete ${CTX:live}" button
@@ -123,7 +125,8 @@ Feature: The Management Portal stops, redeploys, restores and deletes an API's d
       """
       {"query":"{ hello }"}
       """
-    When the user clicks "View More" in the Management Portal
+    When the user opens gateway "it-gateway" in the Management Portal
+    And the user clicks "View More" on gateway "it-gateway" in the Management Portal
     Then the Management Portal offers a "Delete ${CTX:first}" button
     And the Management Portal offers no "Delete ${CTX:live}" button
     When the user closes the drawer in the Management Portal
@@ -139,11 +142,9 @@ Feature: The Management Portal stops, redeploys, restores and deletes an API's d
       {"query":"{ hello }"}
       """
 
-  # The console sends undeploy and restore without the gatewayId the control plane requires:
-  # https://github.com/wso2/api-platform/issues/3900
-  @DEPLC-001 @DEPLC-002 @DEPLC-005 @known-issue
+  @DEPLC-001 @DEPLC-002 @DEPLC-005
   Scenario: Journey: a GraphQL API's deployment is stopped, redeployed and deleted from its deploy page
-    Given I generate a unique handle from "deplc-ui-graphql-actions-project" and store it as "project"
+    Given I generate a unique handle from "deplc-ui-gql-actions-proj" and store it as "project"
     And I generate a unique handle from "deplc-ui-graphql-actions" and store it as "api"
     And a project "${CTX:project}" exists on the control plane
     And a GraphQL API "${CTX:api}" exists in project "${CTX:project}" on the control plane
@@ -166,7 +167,8 @@ Feature: The Management Portal stops, redeploys, restores and deletes an API's d
       """
       {"query":"{ hello }"}
       """
-    When the user clicks "Stop" on gateway "it-gateway" in the Management Portal
+    When the user opens gateway "it-gateway" in the Management Portal
+    And the user clicks "Stop" on gateway "it-gateway" in the Management Portal
     Then the Management Portal confirms stopping deployment "${CTX:live}"
     And the deployment status on gateway "it-gateway" becomes "Suspended"
     And the gateway answers 404 to a "POST" request to "/${CTX:api}" with body:
@@ -183,7 +185,8 @@ Feature: The Management Portal stops, redeploys, restores and deletes an API's d
     When the user clicks "Stop" on gateway "it-gateway" in the Management Portal
     Then the Management Portal confirms stopping deployment "${CTX:live}"
     And the deployment status on gateway "it-gateway" becomes "Suspended"
-    When the user clicks "View More" in the Management Portal
+    When the user opens gateway "it-gateway" in the Management Portal
+    And the user clicks "View More" on gateway "it-gateway" in the Management Portal
     And the user clicks "Delete ${CTX:live}" in the Management Portal
     Then the Management Portal confirms deleting deployment "${CTX:live}"
     And the Management Portal offers no "Delete ${CTX:live}" button

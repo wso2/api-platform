@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,9 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
- *
  */
 
 /*
@@ -50,6 +49,13 @@ const { effectiveScopes, isAuthorizationEnabled, isRoleMode } = require('./autho
 const { CustomError, NotFoundError } = require('../utils/errors/customErrors');
 const userOrganizationMappingDao = require('../dao/userOrganizationMappingDao');
 const sharedKeyAuth = require('./sharedKeyAuth');
+// Access Keys are loaded on first use (a SharedKey that isn't the instance key),
+// so this module doesn't open the database driver when it is loaded.
+let accessKeyAuthModule;
+const accessKeyAuth = () => {
+    if (!accessKeyAuthModule) accessKeyAuthModule = require('./accessKeyAuth');
+    return accessKeyAuthModule;
+};
 
 // In-process cache so an already-known (sub, org) pair doesn't re-hit the DB on
 // every request from the same session — resolveUserUuid runs on every
@@ -91,11 +97,11 @@ function displayNameClaim(decoded) {
  * records that the user has been seen in the current org (if known). This
  * uuid — not the raw sub — is what flows into created_by/updated_by columns.
  *
- * Identity bookkeeping (this function) is not security-critical, so a failure
- * here degrades gracefully — logged and swallowed — rather than failing
- * authentication for an otherwise valid token/session. A resource write made
- * with the resulting undefined userId will fail at that write with a clear
- * validation error instead of taking down login.
+ * A failed lookup is logged and returns undefined. Callers refuse the request
+ * when that happens (identityUnavailable): with no user uuid, resolveActor
+ * would fall back to the raw sub or the shared SYSTEM actor, so the request
+ * would run, and own what it writes, as the wrong user. A failure to record
+ * the org mapping is only logged; the identity itself is still known.
  *
  * displayName is the configured display-name claim, if the token carried one. It
  * is stored on the reference row for display only; when absent nothing about the
@@ -122,7 +128,7 @@ async function resolveUserUuid(req, sub, displayName) {
         try {
             ({ uuid: userUuid, displayNameSaved } = await pending);
         } catch (err) {
-            logger.error('Failed to resolve user identity reference; continuing without one', {
+            logger.error('Failed to resolve user identity reference', {
                 error: err.message, operation: 'resolveUserUuid',
             });
             return undefined;
@@ -146,6 +152,19 @@ async function resolveUserUuid(req, sub, displayName) {
     }
 
     return userUuid;
+}
+
+/**
+ * The error for a caller whose subject could not be resolved to a user uuid
+ * (resolveUserUuid returned nothing for a non-empty sub), or null when there is
+ * nothing to refuse. Fails closed rather than letting the request run under a
+ * fallback identity.
+ */
+function identityUnavailable(sub, userUuid) {
+    if (!sub || userUuid) return null;
+    const err = new Error('User identity unavailable');
+    err.status = 503;
+    return err;
 }
 
 /**
@@ -393,9 +412,47 @@ async function authResolver(req, res, next) {
         const sharedKeyResult = sharedKeyAuth.tryAuthenticate(req);
         if (sharedKeyResult.matched) {
             if (!sharedKeyResult.auth) {
-                const err = new Error('Authentication required');
-                err.status = 401;
-                return next(err);
+                // Not the instance key: maybe an Access Key an organization admin made.
+                // Its group alone decides the organization; the organization header is not read.
+                let accessKey;
+                try {
+                    accessKey = await accessKeyAuth().authenticate(req);
+                } catch (e) {
+                    logger.error('Access Key lookup failed', { error: e.message });
+                    const err = new Error('Internal Server Error');
+                    err.status = 500;
+                    return next(err);
+                }
+                if (!accessKey) {
+                    const err = new Error('Authentication required');
+                    err.status = 401;
+                    return next(err);
+                }
+                // With multi-organization off only this instance's own organization is
+                // reachable (docs/administer/multi-organization.md, "Turning it off"): a key
+                // another organization's admin made earlier must not keep writing into it.
+                let reachable;
+                try {
+                    reachable = orgContext.isMultiOrganizationEnabled()
+                        || await orgContext.isPinnedOrg(accessKey.orgId);
+                } catch (e) {
+                    logger.error('Access Key organization check failed', { error: e.message });
+                    const err = new Error('Internal Server Error');
+                    err.status = 500;
+                    return next(err);
+                }
+                if (!reachable) {
+                    logger.warn('Refused an Access Key of another organization: multi-organization is off', {
+                        keyId: accessKey.auth.accessKeyId, orgId: accessKey.orgId,
+                    });
+                    const err = new Error('Authentication required');
+                    err.status = 401;
+                    return next(err);
+                }
+                req.orgId = accessKey.orgId;
+                req.auth = accessKey.auth;
+                accessKeyAuth().recordUse(accessKey.key);
+                return next();
             }
             // Service-to-service call against this instance; org is this instance's own.
             const orgErr = await resolvePortalOrg(req);
@@ -435,6 +492,8 @@ async function authResolver(req, res, next) {
             const orgErr = await resolveScopedOrg(req, orgHandle, 'platform-jwt session');
             if (orgErr) return next(orgErr);
             const userUuid = await resolveUserUuid(req, req.user[constants.USER_ID], req.user.displayName);
+            const idErr = identityUnavailable(req.user[constants.USER_ID], userUuid);
+            if (idErr) return next(idErr);
             req.auth = {
                 mode: 'platform-jwt',
                 preauthorized: false,
@@ -477,6 +536,8 @@ async function authResolver(req, res, next) {
             if (orgErr) return next(orgErr);
             const rawSub = req.user[constants.USER_ID];
             const userUuid = await resolveUserUuid(req, rawSub, req.user.displayName);
+            const idErr = identityUnavailable(rawSub, userUuid);
+            if (idErr) return next(idErr);
             req[constants.USER_ID] = userUuid;
             req.auth = {
                 mode: 'oauth2',
@@ -527,12 +588,19 @@ async function authResolver(req, res, next) {
                         { provision: 'bearer', orgNames: orgContext.orgNameClaims(decoded) })
                     : await resolveMissingOrgClaim(req);
                 if (orgErr) return next(orgErr);
-            } else if (decoded.org_handle) {
-                const orgErr = await resolveScopedOrg(req, decoded.org_handle, 'bearer token org_handle');
+            } else {
+                // A locally issued token without org_handle is admitted to the configured
+                // organization, as an IDP token without a claim is above — never left with
+                // req.orgId unset, which would let tenant-scoped queries run unscoped.
+                const orgErr = decoded.org_handle
+                    ? await resolveScopedOrg(req, decoded.org_handle, 'bearer token org_handle')
+                    : await resolveMissingOrgClaim(req);
                 if (orgErr) return next(orgErr);
             }
             const rawSub = decoded[constants.USER_ID];
             const userUuid = await resolveUserUuid(req, rawSub, displayNameClaim(decoded));
+            const idErr = identityUnavailable(rawSub, userUuid);
+            if (idErr) return next(idErr);
             req[constants.USER_ID] = userUuid;
             req.auth = {
                 mode: 'oauth2',
@@ -639,5 +707,6 @@ module.exports = {
     OAuth2Security,
     apiKeyAuth,
     resolveUserUuid,
+    identityUnavailable,
     verifyBearerToken,
 };

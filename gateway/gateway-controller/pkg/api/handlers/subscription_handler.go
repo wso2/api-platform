@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -133,7 +133,7 @@ func (s *APIServer) CreateSubscription(w http.ResponseWriter, r *http.Request) {
 		Status:                status,
 		SubscriptionToken:     strings.TrimSpace(req.SubscriptionToken),
 	}
-	if err := s.getSubscriptionResourceService().SaveSubscription(sub, correlationID, log); err != nil {
+	if err := s.getSubscriptionResourceService().SaveSubscription(sub, correlationID, actorFromRequest(r), log); err != nil {
 		if storage.IsConflictError(err) {
 			log.Warn("Subscription create rejected due to a conflict", slog.Any("error", err))
 			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: subscriptionConflictMessage})
@@ -294,7 +294,7 @@ func (s *APIServer) UpdateSubscription(w http.ResponseWriter, r *http.Request, s
 		// UpdateSubscription re-hashes a non-empty plain token; otherwise it keeps the stored hash.
 		sub.SubscriptionToken = newToken
 	}
-	if err := s.getSubscriptionResourceService().UpdateSubscription(sub, correlationID, log); err != nil {
+	if err := s.getSubscriptionResourceService().UpdateSubscription(sub, correlationID, actorFromRequest(r), log); err != nil {
 		if storage.IsNotFoundError(err) {
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: "Subscription not found"})
 			return
@@ -333,7 +333,7 @@ func (s *APIServer) DeleteSubscription(w http.ResponseWriter, r *http.Request, s
 		httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: "Subscription not found"})
 		return
 	}
-	if err := s.getSubscriptionResourceService().DeleteSubscription(subscriptionId, correlationID, log); err != nil {
+	if err := s.getSubscriptionResourceService().DeleteSubscription(subscriptionId, correlationID, actorFromRequest(r), log); err != nil {
 		if storage.IsNotFoundError(err) {
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: "Subscription not found"})
 			return
@@ -376,24 +376,20 @@ func (s *APIServer) validateSubscriptionPlanForAPI(w http.ResponseWriter, planID
 		})
 		return false
 	}
-	if cfg.Kind == string(api.RestAPIKindRestApi) {
-		if restAPI, ok := cfg.Configuration.(api.RestAPI); ok {
-			if restAPI.Spec.SubscriptionPlans != nil && len(*restAPI.Spec.SubscriptionPlans) > 0 {
-				enabled := false
-				for _, name := range *restAPI.Spec.SubscriptionPlans {
-					if strings.EqualFold(name, plan.PlanName) {
-						enabled = true
-						break
-					}
-				}
-				if !enabled {
-					httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
-						Status:  "error",
-						Message: fmt.Sprintf("Subscription plan %q is not enabled for this API", plan.PlanName),
-					})
-					return false
-				}
+	if names := models.SubscriptionPlanNames(cfg); len(names) > 0 {
+		enabled := false
+		for _, name := range names {
+			if strings.EqualFold(name, plan.PlanName) {
+				enabled = true
+				break
 			}
+		}
+		if !enabled {
+			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
+				Status:  "error",
+				Message: fmt.Sprintf("Subscription plan %q is not enabled for this API or MCP proxy", plan.PlanName),
+			})
+			return false
 		}
 	}
 	return true

@@ -138,7 +138,7 @@ curl -k -X POST "https://localhost:9543/api-portal/api/v0.9/mcp-servers" \
 | `spec.status` | No | `PUBLISHED` (default) or `DEPRECATED` |
 | `spec.tags` | No | Tags for search and filtering |
 | `spec.labels` | No | Labels that control which views the API appears in |
-| `spec.subscriptionPlans` | No | Names of subscription plans available for this API |
+| `spec.subscriptionPlans` | No | IDs of subscription plans available for this API. Use the plan's ID (see **ID** on the Subscription Plans page or `GET /subscription-plans`), not its display name. Unknown IDs are rejected with `400`, listing all of them |
 | `spec.visibility` | No | `PUBLIC` (visible to all) or `PRIVATE` (restricted) |
 | `spec.visibleGroups` | No | Groups that can see a `PRIVATE` API |
 | `spec.endpoints.productionUrl` | No | Production gateway URL |

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
  
 const express = require('express');
 const { engine } = require('express-handlebars');
@@ -35,7 +36,9 @@ const billingContent = require('./routes/pages/billingContentRoute');
 const apiKeysOverviewContent = require('./routes/pages/apiKeysOverviewRoute');
 const oauth2KeysContent = require('./routes/pages/oauth2KeysRoute');
 const mcpRegistryRoute = require('./routes/pages/mcpRegistryRoute');
-const { config } = require('./config/configLoader');
+const { config, ORG_HANDLE_PATTERN } = require('./config/configLoader');
+const { loadOrgArdManifest, loadRootArdManifest } = require('./controllers/agentContentController');
+const { orgGuardMiddleware } = require('./middlewares/orgGuard');
 const Handlebars = require('handlebars');
 const constants = require("./utils/constants");
 const designRoute = require('./routes/pages/designModeRoute');
@@ -48,10 +51,21 @@ const sessionStore = require('./db/sessionStoreConfig');
 const sessionCookies = require('./utils/sessionCookies');
 const { registerHelpers } = require('./helpers/handlebarsHelpers');
 const { configurePassport } = require('./middlewares/passportConfig');
+const { HealthChecker } = require('./health/checker');
+const { createDatabaseCheck } = require('./health/databaseCheck');
+const { parseAllowedClients } = require('./health/allowedClients');
+const { registerHealthRoutes } = require('./health/routes');
+const { securityHeaders } = require('./middlewares/securityHeaders');
 
 const app = express();
 // Do not advertise Express in response headers.
 app.disable('x-powered-by');
+// TLS is often terminated in front of the portal (kgateway in the cloud, where
+// server.https.enabled is false). Trusting that one hop lets req.secure and req.protocol
+// follow its X-Forwarded-Proto, which the session and XSRF cookies' Secure flag rely on.
+app.set('trust proxy', sessionCookies.TRUSTED_PROXY_HOPS);
+// Standard security headers on every response, set before any route can answer.
+app.use(securityHeaders);
 const sessionSecret = config.security.sessionSecret;
 
 const SERVER_ID = crypto.randomUUID();
@@ -76,7 +90,7 @@ registerHelpers();
 // to the prefix keeps the root a clean 404 (and keeps healthcheck probes off the session
 // store entirely).
 //
-// The routes that DO answer at the root — /health, /, /robots.txt, /llms.txt — are
+// The routes that DO answer at the root — /health, /ready, /, /robots.txt, /llms.txt — are
 // registered below and need no session, so they are unaffected either way.
 const sessionMiddleware = session({
     store: sessionStore,
@@ -86,26 +100,41 @@ const sessionMiddleware = session({
     name: sessionCookies.SESSION_COOKIE_NAME,
     resave: false,
     saveUninitialized: true,
-    cookie: {
-        secure: config.server.https.enabled && !config.designMode?.enabled,
-        maxAge: 60 * 60 * 1000,
-        // Must match the paths the browser actually requests — a mismatched cookie path
-        // is a silent login loop. See the note above on why the mount matches it.
-        path: constants.ROUTE.BASE_PATH,
-    },
+    // Path must match the paths the browser actually requests — see the note above on
+    // why the mount matches it.
+    cookie: sessionCookies.sessionCookieOptions({ designMode: config.designMode?.enabled }),
 });
 
-// Registered at BOTH the true root and under the prefix, because the two ways this gets
-// probed see different paths: a container HEALTHCHECK or a Kubernetes probe dials the pod
-// directly, with no ingress to add the prefix, while anything routed through the ingress
-// that fronts a shared host only ever sees `${BASE_PATH}/*`. Registered up here so health
-// never touches the session store — a probe every few seconds otherwise churns a row per
-// check.
-const healthHandler = (req, res) => {
-    res.status(200).json({ status: 'ok' });
-};
-app.get('/health', healthHandler);
-app.get(`${constants.ROUTE.BASE_PATH}/health`, healthHandler);
+// /health and /ready, registered at BOTH the true root and under the prefix, because the
+// two ways they get probed see different paths: a container HEALTHCHECK or a Kubernetes
+// probe dials the pod directly, with no ingress to add the prefix, while anything routed
+// through the ingress that fronts a shared host only ever sees `${BASE_PATH}/*`.
+// Registered up here, ahead of session, passport, audit and CSRF handling, so a probe
+// never touches the session store (a probe every few seconds otherwise churns a row per
+// check) and never writes an audit entry. Design mode has no database, so it registers
+// no database check and always answers healthy.
+//
+// The checks run in the background every cache_ttl, and a probe is answered from the
+// latest result, so a probe never waits on the database (a SELECT 1 can take up to
+// check_timeout). Design mode, with no checks to run, stays on demand. server.js stops
+// the refresher on shutdown, before it closes the database.
+const healthChecker = new HealthChecker({ cacheTtlMs: config.health.cacheTtlMs });
+if (!config.designMode?.enabled) {
+    const db = require('./db/driver');
+    const dbHealth = config.health.database;
+    healthChecker.register('database', createDatabaseCheck({
+        window: db.outcomeWindow,
+        ping: db.healthPing,
+        poolStats: db.poolStats,
+        settings: dbHealth,
+    }), { timeoutMs: dbHealth.checkTimeoutMs });
+    healthChecker.start(config.health.cacheTtlMs);
+}
+registerHealthRoutes(app, {
+    checker: healthChecker,
+    allowedClients: parseAllowedClients('api_portal.health', config.health.allowedClients),
+    basePath: constants.ROUTE.BASE_PATH,
+});
 
 // Convenience redirect for anyone hitting the container's true root directly (a
 // path-routing proxy only ever forwards ${BASE_PATH}/*, so this never fires behind one):
@@ -113,10 +142,19 @@ app.get(`${constants.ROUTE.BASE_PATH}/health`, healthHandler);
 // of its own, and deliberately gets none — see the sessionMiddleware note above.
 app.get('/', (req, res) => res.redirect(constants.ROUTE.BASE_PATH + '/'));
 
+// An organization's ARD manifest (Agentic Resource Discovery), which lists its agents for AI clients.
+const ardManifestPath = (orgHandle) => `${constants.ROUTE.BASE_PATH}/${orgHandle}/.well-known/ard.json`;
+// A portal of several organizations names none of them here: each is found from its own pages.
+const singleOrgArd = () => util.artifactTypeEnabled('agents') && !orgContext.isMultiOrganizationEnabled();
+
 app.get('/robots.txt', (req, res) => {
     res.type('text/plain').send(
         'User-agent: *\nAllow: /\n\n' +
-        `# AI agent guidance: ${constants.ROUTE.BASE_PATH}/${orgContext.getHandle()}/views/{viewName}/llms.txt\n`
+        `# AI agent guidance: ${constants.ROUTE.BASE_PATH}/${orgContext.getHandle()}/views/{viewName}/llms.txt\n` +
+        // ARD section 5.1: an entry-source directive.
+        (singleOrgArd()
+            ? `Agentmap: ${req.protocol}://${req.get('host')}${ardManifestPath(orgContext.getHandle())}\n`
+            : '')
     );
 });
 
@@ -135,9 +173,19 @@ app.get('/llms.txt', (req, res) => {
         `view-specific index:\n\n` +
         `  ${baseUrl}${constants.ROUTE.BASE_PATH}/${orgHandle}/views/{viewName}/llms.txt\n\n` +
         `If the user has provided a URL that contains the view name, extract it from there.\n` +
-        `If the view name is not specified, use \`default\`.\n`
+        `If the view name is not specified, use \`default\`.\n` +
+        (singleOrgArd()
+            ? `\n## Discovering agents\n\nThe ARD manifest (Agentic Resource Discovery) lists the agents published ` +
+              `for AI clients:\n\n  ${baseUrl}${ardManifestPath(orgHandle)}\n`
+            : '')
     );
 });
+
+// ARD consumers look for a domain's manifest here (section 5.1). Only a single-organization portal
+// answers; behind a proxy that forwards only the base path, the organization's own path still does.
+const ardAgentsEnabled = (req, res, next) => (util.artifactTypeEnabled('agents')
+    ? next() : res.status(404).json({ error: 'not_found' }));
+app.get('/.well-known/ard.json', ardAgentsEnabled, loadRootArdManifest);
 
 // Bound JSON/urlencoded body size (config-sourced).
 const bodyLimit = config.uploads?.maxBytes || 10485760;
@@ -161,13 +209,22 @@ app.use(skipForTryoutProxy(express.urlencoded({ extended: true, limit: bodyLimit
 
 // Add audit logging middleware. Runs at the app level (before the BASE_PATH parent
 // router strips the prefix), so the static-asset exclude paths carry BASE_PATH to match
-// the real request paths; /health and /metrics stay at the true root.
+// the real request paths; /health, /ready and /metrics stay at the true root.
 const BP = constants.ROUTE.BASE_PATH;
 app.use(auditMiddleware({
-    excludePaths: ['/health', '/metrics', '/favicon.ico', `${BP}/health`,
+    excludePaths: ['/health', '/ready', '/metrics', '/favicon.ico', `${BP}/health`, `${BP}/ready`,
         `${BP}/styles`, `${BP}/scripts`, `${BP}/images`, `${BP}/technical-styles`, `${BP}/technical-scripts`],
     sensitiveFields: SENSITIVE_FIELDS,
 }));
+
+// An organization's own ARD manifest. Answered before the session and XSRF middleware below: it is
+// publicly cacheable, so it must not carry a visitor's cookies. Design mode has no organization.
+if (!config.designMode?.enabled) {
+    app.get(ardManifestPath(':orgName'), ardAgentsEnabled,
+        orgGuardMiddleware('orgName', (res, err) => res.status(err.status || 500)
+            .json({ error: err.status === 404 ? 'not_found' : 'internal_error' })),
+        loadOrgArdManifest);
+}
 
 // Session and everything that reads it stay scoped to BASE_PATH. passport.session()
 // throws outright without req.session, and the XSRF cookie below is bound to the same
@@ -183,13 +240,8 @@ app.use(constants.ROUTE.BASE_PATH, passport.session());
 const { getSessionCsrfToken } = require('./middlewares/csrfProtection');
 app.use(constants.ROUTE.BASE_PATH, (req, res, next) => {
     if (req.session) {
-        res.cookie(sessionCookies.CSRF_COOKIE_NAME, getSessionCsrfToken(req), {
-            sameSite: 'lax',
-            secure: config.server.https.enabled && !config.designMode?.enabled,
-            // Same scope as the session cookie above — the double-submit token is only
-            // ever echoed back from pages served under BASE_PATH.
-            path: constants.ROUTE.BASE_PATH,
-        });
+        res.cookie(sessionCookies.CSRF_COOKIE_NAME, getSessionCsrfToken(req),
+            sessionCookies.csrfCookieOptions(req, { designMode: config.designMode?.enabled }));
     }
     next();
 });
@@ -242,6 +294,15 @@ portal.use(constants.ROUTE.DEFAULT, apiPortalRouter);
 // The page renderers are not given the request. This keeps it available to them while a page
 // request runs, so they offer only the account actions the signed-in user may take (utils/pageAccess).
 portal.use(require('./utils/requestContext').middleware);
+
+// Every page of an organization points AI clients at its ARD manifest (section 5.1, link relation).
+portal.use((req, res, next) => {
+    const orgHandle = /^\/([^/]+)\/views\//.exec(req.path)?.[1];
+    if (req.method === 'GET' && orgHandle && ORG_HANDLE_PATTERN.test(orgHandle) && util.artifactTypeEnabled('agents')) {
+        res.append('Link', `<${ardManifestPath(orgHandle)}>; rel="ard"; type="application/ai-catalog+json"`);
+    }
+    next();
+});
 
 // MCP Server Registry (OpenAPI v0.1)
 portal.use('/registry/:orgHandle', mcpRegistryRoute);
@@ -363,4 +424,7 @@ app.use(async (err, req, res, next) => {
 
 
 module.exports = app;
+// For server.js's shutdown sequence. A property of the app, not app.locals or a
+// setting, as both of those are handed to every template.
+module.exports.healthChecker = healthChecker;
 

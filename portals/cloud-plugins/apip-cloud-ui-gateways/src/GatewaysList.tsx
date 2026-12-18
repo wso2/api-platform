@@ -55,6 +55,7 @@ import NoGatewayState from './components/NoGatewayState';
 import type { AIWorkspaceHostPort } from './hostPort';
 import { hostingBlocked } from './utils/limits';
 import { NO_PERMISSION_TOOLTIP } from './permissions';
+import { GATEWAY_SETTINGS_OPEN, type GatewayAddEntryPoint } from './featureUsage';
 import type { Environment, Gateway, GatewayHosting } from './types';
 
 /**
@@ -104,19 +105,26 @@ const AddGatewayButton: FC<{
  * exists — a full quota must still leave its gateways configurable. The span
  * is required for the same reason as above: a disabled MUI control sets
  * `pointer-events: none`, so a Tooltip on it never fires.
+ *
+ * `unavailable` disables it for a reason that belongs to the gateway rather
+ * than the user, such as one still being provisioned. A missing scope or a
+ * read-only organization outranks it: those last longer, so they are what the
+ * user needs to hear.
  */
 const WhenWritable: FC<{
   port: AIWorkspaceHostPort;
   /** Whether the user holds the scope this control needs; `false` disables it. */
   allowed?: boolean;
+  /** Why the gateway cannot take this action right now; set, it disables the control. */
+  unavailable?: string;
   children: ReactElement<{ disabled?: boolean }>;
-}> = ({ port, allowed = true, children }) => {
+}> = ({ port, allowed = true, unavailable, children }) => {
   const limits = port.resourceLimits;
   const reason = !allowed
     ? NO_PERMISSION_TOOLTIP
     : limits?.readOnly
       ? (limits.readOnlyMessage ?? '')
-      : null;
+      : (unavailable ?? null);
   if (reason === null) return children;
   return (
     <Tooltip title={reason}>
@@ -126,6 +134,13 @@ const WhenWritable: FC<{
     </Tooltip>
   );
 };
+
+/** Tooltip for an action that waits until a gateway has finished provisioning. */
+const PROVISIONING_TOOLTIP = 'Available once the gateway finishes provisioning.';
+
+/** Why `gateway` cannot be edited or configured yet, or `undefined` when it can. */
+const provisioningReason = (gateway: Gateway): string | undefined =>
+  gateway.status === 'provisioning' ? PROVISIONING_TOOLTIP : undefined;
 
 export type GatewaysListProps = {
   gateways: Gateway[];
@@ -142,8 +157,8 @@ export type GatewaysListProps = {
   canReadConfiguration: boolean;
   /** Whether the user may change a gateway's configuration; the drawer is read-only otherwise. */
   canWriteConfiguration: boolean;
-  /** Opens the Add Gateway form; `hosting` preselects its Hosting option. */
-  onAddClick: (hosting?: GatewayHosting) => void;
+  /** Opens the Add Gateway form: `entryPoint` says from where, for usage analytics; `hosting` preselects its Hosting option. */
+  onAddClick: (entryPoint: GatewayAddEntryPoint, hosting?: GatewayHosting) => void;
   onEditClick: (gatewayId: string) => void;
   /** A self-hosted gateway's row opens its overview (Quick Start, connection setup) there. */
   onViewClick: (gatewayId: string) => void;
@@ -482,11 +497,14 @@ const GatewaysList: FC<GatewaysListProps> = ({
   };
 
   // A gateway being deleted is on its way out: there is nothing left to edit,
-  // configure or delete again. Each action is also wrapped so its tooltip can say
-  // why it is disabled — a disabled button fires no events.
+  // configure or delete again. One still being provisioned has no configuration
+  // to read or edit yet, so Edit and Configure wait for it; Delete does not, so a
+  // provisioning that never finishes can still be removed. Each action is also
+  // wrapped so its tooltip can say why it is disabled — a disabled button fires
+  // no events.
   const renderActions = (gateway: Gateway) => (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end' }}>
-      <WhenWritable port={port} allowed={canUpdate}>
+      <WhenWritable port={port} allowed={canUpdate} unavailable={provisioningReason(gateway)}>
         <IconButton
           size="small"
           onClick={() => onEditClick(gateway.id)}
@@ -497,10 +515,17 @@ const GatewaysList: FC<GatewaysListProps> = ({
         </IconButton>
       </WhenWritable>
       {gateway.hosting === 'managed' ? (
-        <WhenWritable port={port} allowed={canReadConfiguration}>
+        <WhenWritable
+          port={port}
+          allowed={canReadConfiguration}
+          unavailable={provisioningReason(gateway)}
+        >
           <IconButton
             size="small"
-            onClick={() => setSettingsGateway(gateway)}
+            onClick={() => {
+              port.trackFeature?.(GATEWAY_SETTINGS_OPEN);
+              setSettingsGateway(gateway);
+            }}
             disabled={gateway.status === 'deleting'}
             aria-label={`Configure ${gateway.name}`}
           >
@@ -538,7 +563,7 @@ const GatewaysList: FC<GatewaysListProps> = ({
 
             <Stack direction="row" spacing={1.5} sx={{ ml: 'auto', flexShrink: 0 }}>
               {gateways.length > 0 ? (
-                <AddGatewayButton onClick={() => onAddClick()} port={port} canCreate={canCreate} />
+                <AddGatewayButton onClick={() => onAddClick('gateways-list')} port={port} canCreate={canCreate} />
               ) : null}
             </Stack>
           </Box>
@@ -548,7 +573,7 @@ const GatewaysList: FC<GatewaysListProps> = ({
           <Grid size={{ xs: 12 }}>
             {/* No create scope blocks both kinds; otherwise each kind answers for its own quota. */}
             <NoGatewayState
-              onAdd={onAddClick}
+              onAdd={(hosting) => onAddClick('gateways-empty-state', hosting)}
               blocked={
                 canCreate
                   ? hostingBlocked(port)
@@ -561,8 +586,8 @@ const GatewaysList: FC<GatewaysListProps> = ({
             <Box sx={{ display: 'flex', '& > button + button': { ml: '-1px' } }}>
               <HostingTab
                 icon={<Cloud size={20} />}
-                title="WSO2 managed API gateways"
-                description="Hosted and operated by WSO2 in the cloud."
+                title="Cloud API gateways"
+                description="Hosted and operated by Choreo in the cloud."
                 active={managedSummary.active}
                 inactive={managedSummary.inactive}
                 selected={activeHosting === 'managed'}

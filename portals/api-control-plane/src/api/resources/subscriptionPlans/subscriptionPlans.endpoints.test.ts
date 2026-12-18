@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -34,7 +34,7 @@ import { ApiError } from '../../core/errors';
 import { resetHttpClient } from '../../core/http';
 import {
   createSubscriptionPlan,
-  deleteSubscriptionPlan,
+  deprecateSubscriptionPlan,
   getSubscriptionPlan,
   getSubscriptionPlanPricing,
   listSubscriptionPlans,
@@ -47,8 +47,9 @@ import {
  *
  * A plain CRUD resource, so most of this is URL and method pinning. A paid
  * plan is created with its pricing in the same request; afterwards the pricing
- * is only read. The delete guard is the one failure specific to it: a plan still
- * in use cannot be removed, and only `code` distinguishes that from any other.
+ * is only read. POST /subscription-plans/deprecate (the id in the body)
+ * deprecates the plan; a refusal (a deprecated plan
+ * can't change) is told apart from any other by its `code` only.
  */
 
 const PLAN_ID = 'gold';
@@ -121,11 +122,13 @@ describe('plan CRUD', () => {
     expect(requests.last()?.url.pathname).toBe('/api/v0.9/subscription-plans/gold');
   });
 
-  it('DELETEs and resolves to nothing on 204', async () => {
-    server.use(noContent('delete', RESOURCE, { record: requests }));
+  it('deprecates with a POST to /subscription-plans/deprecate, the id in the body, and resolves to nothing on 204', async () => {
+    server.use(noContent('post', '/subscription-plans/deprecate', { record: requests }));
 
-    await expect(deleteSubscriptionPlan(PLAN_ID)).resolves.toBeUndefined();
-    expect(requests.last()?.method).toBe('DELETE');
+    await expect(deprecateSubscriptionPlan(PLAN_ID)).resolves.toBeUndefined();
+    expect(requests.last()?.method).toBe('POST');
+    expect(requests.last()?.url.pathname).toBe('/api/v0.9/subscription-plans/deprecate');
+    expect(JSON.parse(requests.last()!.body)).toEqual({ id: PLAN_ID });
   });
 
   it('percent-encodes the id', async () => {
@@ -142,18 +145,18 @@ describe('plan CRUD', () => {
 });
 
 describe('failures', () => {
-  it('surfaces the in-use guard that blocked a delete', async () => {
+  it('surfaces the code of a refused deprecation', async () => {
     server.use(
-      failure('delete', RESOURCE, 409, 'SUBSCRIPTION_PLAN_IN_USE', {
-        details: { subscriptions: 4 },
-        message: 'Subscriptions still reference this plan.',
+      failure('post', '/subscription-plans/deprecate', 404, 'SUBSCRIPTION_PLAN_NOT_FOUND', {
+        details: { id: PLAN_ID },
+        message: 'The specified subscription plan could not be found.',
       }),
     );
 
-    const error = (await deleteSubscriptionPlan(PLAN_ID).catch((e: unknown) => e)) as ApiError;
+    const error = (await deprecateSubscriptionPlan(PLAN_ID).catch((e: unknown) => e)) as ApiError;
 
-    expect(error.code).toBe('SUBSCRIPTION_PLAN_IN_USE');
-    expect(error.details).toEqual({ subscriptions: 4 });
+    expect(error.code).toBe('SUBSCRIPTION_PLAN_NOT_FOUND');
+    expect(error.details).toEqual({ id: PLAN_ID });
   });
 
   it('labels the failing operation', async () => {

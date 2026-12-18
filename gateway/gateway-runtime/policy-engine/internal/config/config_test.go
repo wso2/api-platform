@@ -19,15 +19,21 @@
 package config
 
 import (
+	"bytes"
 	"crypto/tls"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wso2/api-platform/common/configinterpolate"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 )
 
 // validConfig returns a valid configuration for testing
@@ -54,6 +60,8 @@ func validConfig() *Config {
 				RequestTimeout:        5 * time.Second,
 				InitialReconnectDelay: 1 * time.Second,
 				MaxReconnectDelay:     60 * time.Second,
+				KeepaliveTime:         30 * time.Second,
+				KeepaliveTimeout:      10 * time.Second,
 			},
 			FileConfig: FileConfigConfig{
 				Path: "configs/policy-chains.yaml",
@@ -61,6 +69,11 @@ func validConfig() *Config {
 			Logging: LoggingConfig{
 				Level:  "info",
 				Format: "json",
+			},
+			Health: HealthConfig{
+				CacheTTL:       3 * time.Second,
+				XDSConnection:  HealthXDSConnectionConfig{Grace: 5 * time.Minute},
+				PythonExecutor: HealthPythonExecutorConfig{CheckTimeout: 2 * time.Second},
 			},
 			PythonExecutor: PythonExecutorConfig{
 				Server: PythonExecutorServerConfig{
@@ -1112,6 +1125,32 @@ func TestValidate_XDSConfig(t *testing.T) {
 			},
 			expectErr: true,
 			errMsg:    "xds.max_reconnect_delay must be positive",
+		},
+		{
+			name: "xds enabled - keepalive time below controller MinTime",
+			setup: func(cfg *Config) {
+				cfg.PolicyEngine.ConfigMode.Mode = "xds"
+				cfg.PolicyEngine.XDS.KeepaliveTime = 4 * time.Second
+			},
+			expectErr: true,
+			errMsg:    "xds.keepalive_time must be at least 5s",
+		},
+		{
+			name: "xds enabled - keepalive time at controller MinTime",
+			setup: func(cfg *Config) {
+				cfg.PolicyEngine.ConfigMode.Mode = "xds"
+				cfg.PolicyEngine.XDS.KeepaliveTime = MinXDSKeepaliveTime
+			},
+			expectErr: false,
+		},
+		{
+			name: "xds enabled - invalid keepalive timeout",
+			setup: func(cfg *Config) {
+				cfg.PolicyEngine.ConfigMode.Mode = "xds"
+				cfg.PolicyEngine.XDS.KeepaliveTimeout = 0
+			},
+			expectErr: true,
+			errMsg:    "xds.keepalive_timeout must be positive",
 		},
 	}
 
@@ -2368,4 +2407,528 @@ handle_upstream_faults = true
 
 	assert.True(t, cfg.PolicyEngine.FaultPolicies.HandleUpstreamFaults,
 		"policy_engine.fault_policies.handle_upstream_faults must reach the engine")
+}
+
+// The traffic log template keys and the collector header keys load empty or false when a
+// config file leaves them out, and load the values a config file sets.
+func TestLoad_TrafficLogTemplateAndCollectorHeaderKeys(t *testing.T) {
+	const base = `
+[policy_engine.config_mode]
+mode = "file"
+
+[policy_engine.file_config]
+path = "/tmp/policies.yaml"
+`
+	load := func(t *testing.T, extra string) *Config {
+		t.Helper()
+		configPath := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(configPath, []byte(base+extra), 0644))
+		cfg, err := Load(configPath)
+		require.NoError(t, err)
+		return cfg
+	}
+
+	t.Run("left out", func(t *testing.T) {
+		cfg := load(t, "")
+
+		assert.Empty(t, cfg.TrafficLogging.Template)
+		assert.False(t, cfg.Collector.RequestHeaders)
+		assert.False(t, cfg.Collector.ResponseHeaders)
+	})
+
+	t.Run("set", func(t *testing.T) {
+		cfg := load(t, `
+[collector]
+request_headers = true
+response_headers = true
+
+[traffic_logging]
+template = '''{"api": "$ctx:api.name"}'''
+`)
+
+		assert.Equal(t, `{"api": "$ctx:api.name"}`, cfg.TrafficLogging.Template)
+		assert.True(t, cfg.Collector.RequestHeaders)
+		assert.True(t, cfg.Collector.ResponseHeaders)
+	})
+}
+
+// captureLogs redirects the package-level slog default into a buffer for the duration of the
+// test, restoring the previous logger afterwards.
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	return &buf
+}
+
+// A template set while traffic logging is disabled has no effect, which is reported once.
+func TestValidateTrafficLoggingConfig_TemplateWhileDisabled(t *testing.T) {
+	t.Run("set", func(t *testing.T) {
+		logs := captureLogs(t)
+		cfg := &Config{TrafficLogging: TrafficLoggingConfig{Template: `{"a":1}`}}
+
+		require.NoError(t, cfg.validateTrafficLoggingConfig())
+
+		want := "traffic_logging.template is set but traffic_logging.enabled is false; the template has no effect"
+		assert.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), logs.String())
+		assert.Contains(t, logs.String(), "level=WARN msg="+strconv.Quote(want))
+	})
+
+	t.Run("not set", func(t *testing.T) {
+		logs := captureLogs(t)
+		cfg := &Config{TrafficLogging: TrafficLoggingConfig{}}
+
+		require.NoError(t, cfg.validateTrafficLoggingConfig())
+
+		assert.Empty(t, logs.String())
+	})
+}
+
+// loadTrafficLogging loads a config file made of a minimal base and extra TOML, and returns what
+// Load returns.
+func loadTrafficLogging(t *testing.T, extra string) (*Config, error) {
+	t.Helper()
+	const base = `
+[policy_engine.config_mode]
+mode = "file"
+
+[policy_engine.file_config]
+path = "/tmp/policies.yaml"
+`
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte(base+extra), 0o644))
+	return Load(configPath)
+}
+
+// A template kept in a file is read with a {{ file }} token, like any other config string. The
+// file's content is used as it is: a {{ ... }} inside it is not interpolated.
+func TestLoad_TemplateFromAFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(configinterpolate.EnvFileSourceAllowlist, dir)
+	const content = `{"api":"$ctx:api.name","service":"{{ env \"SERVICE\" }}"}`
+	path := filepath.Join(dir, "traffic-log-template.json")
+	require.NoError(t, os.WriteFile(path, []byte(content+"\n"), 0o600))
+
+	cfg, err := loadTrafficLogging(t, "[traffic_logging]\nenabled = true\ntemplate = '{{ file \""+path+"\" }}'\n")
+
+	require.NoError(t, err)
+	assert.Equal(t, content, cfg.TrafficLogging.Template)
+}
+
+// Validate does not check the template's content: the template parser checks that when the
+// publisher is built.
+func TestLoad_TemplateContentIsNotCheckedHere(t *testing.T) {
+	deep := strings.Repeat(`{"a":`, 70) + "1" + strings.Repeat("}", 70)
+
+	tests := []struct{ name, extra string }{
+		{"a valid template", "template = '''{\"api\":\"$ctx:api.name\"}'''\n"},
+		{"invalid JSON", "template = '''{\"a\":'''\n"},
+		{"a top level that is not an object", "template = '''[\"a\"]'''\n"},
+		{"a repeated key", "template = '''{\"a\":1,\"a\":2}'''\n"},
+		{"nesting that is too deep", "template = '''" + deep + "'''\n"},
+		{"a value that does not compile", "template = '''{\"method\":\"$ctx:request.methd\"}'''\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := loadTrafficLogging(t, "[traffic_logging]\nenabled = true\n"+tt.extra)
+
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestDefaultConfig_Health(t *testing.T) {
+	h := defaultConfig().PolicyEngine.Health
+
+	assert.Equal(t, 3*time.Second, h.CacheTTL)
+	assert.Equal(t, 5*time.Minute, h.XDSConnection.Grace)
+	assert.Equal(t, 2*time.Second, h.PythonExecutor.CheckTimeout)
+}
+
+func TestLoad_HealthDefaultsWhenUnconfigured(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.toml")
+
+	configContent := `
+[policy_engine.config_mode]
+mode = "file"
+
+[policy_engine.file_config]
+path = "/tmp/policies.yaml"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0644))
+
+	cfg, err := Load(configPath)
+	require.NoError(t, err)
+
+	assert.Equal(t, defaultConfig().PolicyEngine.Health, cfg.PolicyEngine.Health)
+}
+
+func TestLoad_HealthOverrides(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.toml")
+
+	configContent := `
+[policy_engine.config_mode]
+mode = "file"
+
+[policy_engine.file_config]
+path = "/tmp/policies.yaml"
+
+[policy_engine.health]
+cache_ttl = "7s"
+
+[policy_engine.health.xds_connection]
+grace = "60s"
+
+[policy_engine.health.python_executor]
+check_timeout = "1s"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0644))
+
+	cfg, err := Load(configPath)
+	require.NoError(t, err)
+
+	h := cfg.PolicyEngine.Health
+	assert.Equal(t, 7*time.Second, h.CacheTTL)
+	assert.Equal(t, 60*time.Second, h.XDSConnection.Grace)
+	assert.Equal(t, time.Second, h.PythonExecutor.CheckTimeout)
+}
+
+func writeHealthTestConfig(t *testing.T, extra string) string {
+	t.Helper()
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	content := `
+[policy_engine.config_mode]
+mode = "file"
+
+[policy_engine.file_config]
+path = "/tmp/policies.yaml"
+` + extra
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0644))
+	return configPath
+}
+
+func TestLoad_HealthRejectsUnknownKeys(t *testing.T) {
+	tests := []struct {
+		name      string
+		extra     string
+		wantError string
+	}{
+		{
+			name: "unknown key in the health table",
+			extra: `
+[policy_engine.health]
+xds_grace = "60s"
+`,
+			wantError: `policy_engine.health: unknown key "xds_grace"`,
+		},
+		{
+			name: "dependency setting given at the top of the health table",
+			extra: `
+[policy_engine.health]
+check_timeout = "1s"
+`,
+			wantError: `policy_engine.health: unknown key "check_timeout"`,
+		},
+		{
+			name: "unknown key set through an env token",
+			extra: `
+[policy_engine.health]
+xds_grace = '{{ env "APIP_GW_PE_HEALTH_TEST_UNSET_GRACE" "60s" }}'
+`,
+			wantError: `policy_engine.health: unknown key "xds_grace"`,
+		},
+		{
+			name: "dependency setting given both at the top and in its sub-table",
+			extra: `
+[policy_engine.health]
+check_timeout = "1s"
+
+[policy_engine.health.python_executor]
+check_timeout = "1s"
+`,
+			wantError: `policy_engine.health: unknown key "check_timeout"`,
+		},
+		{
+			name: "unknown key under xds_connection",
+			extra: `
+[policy_engine.health.xds_connection]
+grase = "60s"
+`,
+			wantError: `policy_engine.health.xds_connection: unknown key "grase"`,
+		},
+		{
+			name: "unknown key under python_executor",
+			extra: `
+[policy_engine.health.python_executor]
+check_timeout = "1s"
+timeout = "1s"
+`,
+			wantError: `policy_engine.health.python_executor: unknown key "timeout"`,
+		},
+		{
+			name: "first unknown key is reported in a stable order",
+			extra: `
+[policy_engine.health.xds_connection]
+zeta = 1
+alpha = 2
+`,
+			wantError: `policy_engine.health.xds_connection: unknown key "alpha"`,
+		},
+		{
+			name: "dependency table given as a value",
+			extra: `
+[policy_engine.health]
+xds_connection = "5m"
+`,
+			wantError: "policy_engine.health.xds_connection must be a table",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Load(writeHealthTestConfig(t, tt.extra))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantError)
+		})
+	}
+}
+
+func TestLoad_HealthKeyChecksIgnoreOtherComponents(t *testing.T) {
+	// The gateway configuration file is shared; settings for other components,
+	// including their own unknown health keys, never fail the policy engine.
+	cfg, err := Load(writeHealthTestConfig(t, `
+[controller.health]
+check_timeout = "2s"
+startup_wait = "5m"
+xds_grace = "5m"
+
+[controller.health.database]
+faliure_ratio = 0.5
+
+[router.health]
+allowed_clients = "127.0.0.1,::1"
+check_timeout = "2s"
+
+[policy_engine.health]
+cache_ttl = "4s"
+
+[policy_engine.health.xds_connection]
+
+[policy_engine.health.python_executor]
+check_timeout = "1s"
+`))
+	require.NoError(t, err)
+
+	h := cfg.PolicyEngine.Health
+	assert.Equal(t, 4*time.Second, h.CacheTTL)
+	assert.Equal(t, 5*time.Minute, h.XDSConnection.Grace)
+	assert.Equal(t, time.Second, h.PythonExecutor.CheckTimeout)
+}
+
+func TestValidate_HealthConfig(t *testing.T) {
+	tests := []struct {
+		name      string
+		mutate    func(h *HealthConfig)
+		wantError string
+	}{
+		{
+			name:   "defaults are valid",
+			mutate: func(h *HealthConfig) {},
+		},
+		{
+			name:      "zero python_executor check_timeout",
+			mutate:    func(h *HealthConfig) { h.PythonExecutor.CheckTimeout = 0 },
+			wantError: "policy_engine.health.python_executor.check_timeout must be > 0",
+		},
+		{
+			name:      "negative python_executor check_timeout",
+			mutate:    func(h *HealthConfig) { h.PythonExecutor.CheckTimeout = -time.Second },
+			wantError: "policy_engine.health.python_executor.check_timeout must be > 0",
+		},
+		{
+			name:      "zero cache_ttl",
+			mutate:    func(h *HealthConfig) { h.CacheTTL = 0 },
+			wantError: "policy_engine.health.cache_ttl must be > 0",
+		},
+		{
+			name:      "negative cache_ttl",
+			mutate:    func(h *HealthConfig) { h.CacheTTL = -time.Second },
+			wantError: "policy_engine.health.cache_ttl must be > 0",
+		},
+		{
+			name:      "zero xds_connection grace",
+			mutate:    func(h *HealthConfig) { h.XDSConnection.Grace = 0 },
+			wantError: "policy_engine.health.xds_connection.grace must be > 0",
+		},
+		{
+			name:      "negative xds_connection grace",
+			mutate:    func(h *HealthConfig) { h.XDSConnection.Grace = -time.Minute },
+			wantError: "policy_engine.health.xds_connection.grace must be > 0",
+		},
+		{
+			name:   "python_executor check_timeout at default probe timeout is accepted",
+			mutate: func(h *HealthConfig) { h.PythonExecutor.CheckTimeout = 5 * time.Second },
+		},
+		{
+			name:   "python_executor check_timeout above default probe timeout is accepted",
+			mutate: func(h *HealthConfig) { h.PythonExecutor.CheckTimeout = 30 * time.Second },
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfig()
+			tt.mutate(&cfg.PolicyEngine.Health)
+
+			err := cfg.Validate()
+			if tt.wantError != "" {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), tt.wantError)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestValidate_HealthConfigWarnsWhenPythonExecutorTimeoutReachesProbeTimeout(t *testing.T) {
+	tests := []struct {
+		name     string
+		timeout  time.Duration
+		wantWarn bool
+	}{
+		{name: "below the probe timeout", timeout: 2 * time.Second},
+		{name: "at the probe timeout", timeout: 5 * time.Second, wantWarn: true},
+		{name: "above the probe timeout", timeout: 30 * time.Second, wantWarn: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			cfg := validConfig()
+			cfg.PolicyEngine.Health.PythonExecutor.CheckTimeout = tt.timeout
+			require.NoError(t, cfg.validateHealthConfig())
+
+			if tt.wantWarn {
+				assert.Contains(t, logs.String(), "level=WARN")
+				assert.Contains(t, logs.String(), "policy_engine.health.python_executor.check_timeout")
+			} else {
+				assert.Empty(t, logs.String())
+			}
+		})
+	}
+}
+
+// The policy engine reads [redis], the Redis it shares with the controller.
+func TestLoad_RedisSection(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	configContent := `
+[redis]
+enabled = true
+address = "redis:6379"
+
+[redis.tls]
+enabled = true
+server_name = "redis.internal"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0644))
+
+	cfg, err := Load(configPath)
+	require.NoError(t, err)
+	assert.True(t, cfg.Redis.Enabled)
+	assert.Equal(t, "redis:6379", cfg.Redis.Address)
+	assert.Equal(t, "{apip}:", cfg.Redis.KeyPrefix)
+	assert.Equal(t, counterstore.TLSConfig{Enabled: true, ServerName: "redis.internal"}, cfg.Redis.TLS)
+
+	missingCA := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(configPath, []byte(configContent+"ca_file = \""+missingCA+"\"\n"), 0644))
+	_, err = Load(configPath)
+	assert.ErrorContains(t, err, "redis.tls.ca_file", "a CA file that cannot be read stops the start")
+
+	empty := filepath.Join(t.TempDir(), "empty.toml")
+	require.NoError(t, os.WriteFile(empty, nil, 0644))
+	defaults, err := Load(empty)
+	require.NoError(t, err)
+	assert.Equal(t, counterstore.DefaultConfig(), defaults.Redis)
+
+	require.NoError(t, os.WriteFile(configPath, []byte("[redis]\nenabled = true\naddress = \"\"\n"), 0644))
+	_, err = Load(configPath)
+	assert.ErrorContains(t, err, "redis.address is required")
+}
+
+// LLM errors are OpenAI-shaped unless a deployment says otherwise, so a config that says
+// nothing gets them.
+func TestLoad_LLMErrorsOpenAIFormatByDefault(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.toml")
+
+	// Deliberately no [policy_engine.llm_errors] section at all.
+	configContent := `
+[policy_engine.config_mode]
+mode = "file"
+
+[policy_engine.file_config]
+path = "/tmp/policies.yaml"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0644))
+
+	cfg, err := Load(configPath)
+	require.NoError(t, err)
+
+	assert.True(t, cfg.PolicyEngine.LLMErrors.EnableOpenAIFormat,
+		"an unconfigured deployment renders LLM errors in the OpenAI envelope")
+}
+
+// A [policy_engine.llm_errors] table that sets nothing keeps the default rather than reading as
+// false: the default is not the zero value, so this is the case that could lose it.
+func TestLoad_LLMErrorsEmptyTableKeepsTheDefault(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.toml")
+
+	configContent := `
+[policy_engine.config_mode]
+mode = "file"
+
+[policy_engine.file_config]
+path = "/tmp/policies.yaml"
+
+[policy_engine.llm_errors]
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0644))
+
+	cfg, err := Load(configPath)
+	require.NoError(t, err)
+
+	assert.True(t, cfg.PolicyEngine.LLMErrors.EnableOpenAIFormat,
+		"an empty llm_errors table must not turn the envelope off")
+}
+
+// A deployment whose LLM clients parse the policies' own bodies can switch the envelope off.
+func TestLoad_LLMErrorsOpenAIFormatOptOut(t *testing.T) {
+	tmpDir := t.TempDir()
+	configPath := filepath.Join(tmpDir, "config.toml")
+
+	configContent := `
+[policy_engine.config_mode]
+mode = "file"
+
+[policy_engine.file_config]
+path = "/tmp/policies.yaml"
+
+[policy_engine.llm_errors]
+enable_openai_format = false
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(configContent), 0644))
+
+	cfg, err := Load(configPath)
+	require.NoError(t, err)
+
+	assert.False(t, cfg.PolicyEngine.LLMErrors.EnableOpenAIFormat,
+		"policy_engine.llm_errors.enable_openai_format = false must reach the engine")
 }

@@ -1,0 +1,14 @@
+# **Feature Capabilities**
+
+| Capability | Final Decision / Agreed Behavior | Decision Source (Meeting / Doc) | Start Date | End Date | Implementation Notes | Open Questions / Risks |
+| :---- | :---- | :---- | :---- | :---- | :---- | :---- |
+| Who decides the organization | The key alone. The `organization` header is not read for an Access Key. | [Pull request 4639](https://github.com/wso2/api-platform/pull/4639) | NOT ANSWERED | NOT ANSWERED | Authentication middleware | N/A |
+| Several keys per Access Key | An Access Key holds up to three keys by default; the limit is configurable, at least 2. | [Pull request 4639](https://github.com/wso2/api-platform/pull/4639) | NOT ANSWERED | NOT ANSWERED | `max_keys_per_group` | N/A |
+| Rotation | `POST /access-keys/{accessKeyId}/rotate` adds a key and leaves the others working. The administrator removes the old key. | [Pull request 4639](https://github.com/wso2/api-platform/pull/4639) | NOT ANSWERED | NOT ANSWERED | REST API and Settings | Review suggested `POST .../keys`; `/rotate` was kept to name the action and to match the control plane's webhook secret rotation. |
+| Rotating at the limit | The API refuses with 409 and the code `ACCESS_KEY_ROTATION_LIMIT`. Rotate stays available in the UI, which explains the refusal. | [Pull request 4639](https://github.com/wso2/api-platform/pull/4639) | NOT ANSWERED | NOT ANSWERED | REST API and Settings | N/A |
+| Number of Access Keys | At most 10 in an organization. | [Pull request 4639](https://github.com/wso2/api-platform/pull/4639) | NOT ANSWERED | NOT ANSWERED | Counted under a lock on the organization | N/A |
+| Naming | "Access Key" everywhere: paths, scopes, schemas, tables and UI. | [Pull request 4639](https://github.com/wso2/api-platform/pull/4639) | NOT ANSWERED | NOT ANSWERED | All layers | N/A |
+| Connection check | No endpoint. The first publish shows whether the key works. | [Pull request 4639](https://github.com/wso2/api-platform/pull/4639) | NOT ANSWERED | NOT ANSWERED | Removed from the design | N/A |
+| `Location` header | Create returns the URL of the new Access Key. Rotate returns the URL of the Access Key the key was added to, because a single key has no URL. | [Pull request 4639](https://github.com/wso2/api-platform/pull/4639) | NOT ANSWERED | NOT ANSWERED | REST API | N/A |
+| Default state | On. The operator can turn the feature off, or hide only its panel. | [Pull request 4639](https://github.com/wso2/api-platform/pull/4639) | NOT ANSWERED | NOT ANSWERED | `enabled`, `hidden_sections` | N/A |
+| Existing databases | The operator runs the schema file before starting the upgraded portal. | [Pull request 4639](https://github.com/wso2/api-platform/pull/4639) | NOT ANSWERED | NOT ANSWERED | Administrator guide | Migration steps are not part of this change. |

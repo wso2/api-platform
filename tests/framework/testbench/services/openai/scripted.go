@@ -20,10 +20,15 @@ package openai
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"mime"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // ScriptedPathPrefix starts every path whose reply the request itself scripts. A request on any
@@ -44,17 +49,59 @@ const ScriptedPathPrefix = "/scripted/"
 //
 // "contentType" optionally replaces the default content type of the chosen form. The service
 // flushes after every event, so the gateway receives the stream as it is written.
+//
+// Events written close together can still reach the gateway in one piece. "eventDelayMs"
+// optionally pauses for that many milliseconds between one event and the next, which makes it
+// likely that they arrive apart. There is no pause before the first event or after the last one.
+// It needs at least two events and a text/event-stream reply, and the pauses of one stream
+// together last at most maxEventDelay. Any other use is refused with 400. The stream stops if the
+// caller disconnects during a pause.
 const ScriptedReplyField = "x_testbench_reply"
 
 // ScriptedHeader is set on every scripted reply, so a scenario can show that the gateway
 // passed the upstream's headers through unchanged.
 const ScriptedHeader = "X-Testbench-Scripted"
 
+// ScriptedEventDelayHeader is set to the eventDelayMs of a stream that pauses between its events,
+// and only on such a stream, so a scenario can show that the pauses were used.
+const ScriptedEventDelayHeader = "X-Testbench-Event-Delay-Ms"
+
+// maxEventDelay bounds the total length of one stream's pauses. It leaves the stream well inside
+// the testbench server's 30-second write timeout.
+const maxEventDelay = 10 * time.Second
+
+// defaultEventsContentType is the content type of a scripted stream that names none.
+const defaultEventsContentType = "text/event-stream"
+
 type scriptedReply struct {
-	Body        json.RawMessage   `json:"body"`
-	Raw         *string           `json:"raw"`
-	Events      []json.RawMessage `json:"events"`
-	ContentType string            `json:"contentType"`
+	Body         json.RawMessage   `json:"body"`
+	Raw          *string           `json:"raw"`
+	Events       []json.RawMessage `json:"events"`
+	ContentType  string            `json:"contentType"`
+	EventDelayMs *int64            `json:"eventDelayMs"`
+}
+
+// eventDelay returns the pause between two events, or zero when the reply sets none.
+func (r scriptedReply) eventDelay() (time.Duration, error) {
+	if r.EventDelayMs == nil {
+		return 0, nil
+	}
+	// A stream with fewer than two events has nowhere to pause. The check also keeps the division
+	// below from dividing by zero.
+	if len(r.Events) < 2 {
+		return 0, errors.New("eventDelayMs needs at least two events")
+	}
+	mediaType, _, err := mime.ParseMediaType(orElse(r.ContentType, defaultEventsContentType))
+	if err != nil || mediaType != defaultEventsContentType {
+		return 0, fmt.Errorf("eventDelayMs needs a %s reply", defaultEventsContentType)
+	}
+	// Divide rather than multiply: a huge eventDelayMs would overflow.
+	longest := maxEventDelay.Milliseconds() / int64(len(r.Events)-1)
+	if *r.EventDelayMs < 1 || *r.EventDelayMs > longest {
+		return 0, fmt.Errorf("eventDelayMs must be at least 1, and the pauses together at most %d ms",
+			maxEventDelay.Milliseconds())
+	}
+	return time.Duration(*r.EventDelayMs) * time.Millisecond, nil
 }
 
 func isScriptedPath(path string) bool {
@@ -96,13 +143,18 @@ func parseScriptedReply(body []byte) (scriptedReply, error) {
 	return reply, nil
 }
 
-func (s *Service) scripted(w http.ResponseWriter, body []byte) {
+func (s *Service) scripted(ctx context.Context, w http.ResponseWriter, body []byte) {
 	reply, err := parseScriptedReply(body)
 	if err != nil {
 		http.Error(w, "openai: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	// The header marks a reply the script produced, so it is set only once the script is valid.
+	delay, err := reply.eventDelay()
+	if err != nil {
+		http.Error(w, "openai: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	// The headers mark a reply the script produced, so they are set only once the script is valid.
 	switch {
 	case reply.Events != nil:
 		events, err := renderScriptedEvents(reply.Events)
@@ -111,7 +163,10 @@ func (s *Service) scripted(w http.ResponseWriter, body []byte) {
 			return
 		}
 		w.Header().Set(ScriptedHeader, "true")
-		writeScriptedEvents(w, events, reply.ContentType)
+		if delay > 0 {
+			w.Header().Set(ScriptedEventDelayHeader, strconv.FormatInt(delay.Milliseconds(), 10))
+		}
+		writeScriptedEvents(ctx, w, events, reply.ContentType, delay)
 	case reply.Raw != nil:
 		w.Header().Set(ScriptedHeader, "true")
 		w.Header().Set("Content-Type", orElse(reply.ContentType, "application/json"))
@@ -160,14 +215,33 @@ func renderScriptedEvents(elements []json.RawMessage) ([]string, error) {
 	return rendered, nil
 }
 
-func writeScriptedEvents(w http.ResponseWriter, rendered []string, contentType string) {
-	w.Header().Set("Content-Type", orElse(contentType, "text/event-stream"))
+// writeScriptedEvents writes and flushes the events in order, pausing for delay between one and
+// the next. It stops if ctx ends during a pause.
+func writeScriptedEvents(
+	ctx context.Context, w http.ResponseWriter, rendered []string, contentType string, delay time.Duration,
+) {
+	w.Header().Set("Content-Type", orElse(contentType, defaultEventsContentType))
 	w.Header().Set("Cache-Control", "no-cache")
 	flusher, _ := w.(http.Flusher)
-	for _, event := range rendered {
+	for i, event := range rendered {
+		if i > 0 && delay > 0 && !wait(ctx, delay) {
+			return
+		}
 		_, _ = w.Write([]byte(event))
 		if flusher != nil {
 			flusher.Flush()
 		}
+	}
+}
+
+// wait blocks for delay unless ctx ends first, reporting whether the delay elapsed.
+func wait(ctx context.Context, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }

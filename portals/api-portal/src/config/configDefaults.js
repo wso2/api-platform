@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -67,6 +67,24 @@ const DEFAULTS = {
             // js-post-quantum-cryptography.md.
             ecdhCurves: 'X25519,P-256',
         },
+        // Outbound access control for destinations that come from tenant or user
+        // input: try-it targets, key managers created through the API, webhook
+        // subscriber URLs and the developer token proxy. Destinations configured in
+        // this file (IdP, Platform API, billing, [[key_manager]] entries) are never
+        // subject to it. See utils/destinationGuard.js.
+        networkSecurity: {
+            accessControl: {
+                enabled: true,
+                mode: 'deny',           // deny: listed hosts refused; allow: only listed hosts permitted
+                hostnames: [],          // RE2 patterns, matched against the whole hostname
+                // Tightens, never widens, each feature's own allow_private_endpoints.
+                denyPrivateNetworks: false,
+                // The portal follows no redirects on these calls; kept for parity
+                // with the other components' access_control sections.
+                maxRedirects: 0,
+                allowedSchemes: ['http', 'https'],
+            },
+        },
     },
     logging: {
         level: 'info',   // debug | info | warn | error
@@ -76,7 +94,7 @@ const DEFAULTS = {
     // Outbound HTTP(S) client settings for this portal's own server-side calls to
     // other services: Platform API login, IDP/key-manager token endpoints, and
     // webhook delivery. See src/config/httpClientOptions.js. The "Try It" proxy
-    // (tryout.* above/below) keeps its own SSRF-guarded client but layers this
+    // (tryout.* above/below) keeps its own destination-guarded client but layers this
     // same tls block on top — see tryoutProxyService.js.
     httpClient: {
         // Reuse TCP+TLS handshakes across requests to the same host instead of
@@ -109,10 +127,10 @@ const DEFAULTS = {
         name: 'api_portal',
         user: '',
         password: '',
-        // TLS: disable | verify-full. On SQL Server, verify-full maps to
+        // TLS: disable | require | verify-ca | verify-full (PostgreSQL). On SQL Server, verify-full maps to
         // encrypt + server-certificate verification (see db/adapters/mssqlAdapter.js).
         sslMode: 'disable',
-        sslRootCert: './resources/security/ca.pem',  // CA cert — used by verify-full
+        sslRootCert: './resources/security/ca.pem',  // CA cert — used by verify-ca / verify-full
         // Connection pool — PostgreSQL / MSSQL only. Same defaults both adapters
         // used before this was configurable.
         maxOpenConns: 50,  // matches platform-api's max_open_conns naming
@@ -121,6 +139,29 @@ const DEFAULTS = {
         poolConnectionTimeoutMs: 30000,
         poolRequestTimeoutMs: 30000,  // MSSQL only — per-query execution timeout
     },
+    // The /health and /ready endpoints (see src/health/). Durations use the Go
+    // notation ("3s", "500ms") the other components' health settings use; the
+    // loader adds a parsed millisecond twin (cacheTtlMs, checkTimeoutMs, ...) for
+    // each one.
+    health: {
+        // How often the checks run in the background; a probe is answered from the
+        // latest result, and one older than 2 x cacheTtl + the longest check timeout is
+        // reported as stalled.
+        cacheTtl: '3s',
+        // Peer addresses (IP or CIDR) allowed to call the endpoints. Empty, or "*"
+        // alone, allows every client. A comma-separated string
+        // is accepted too, so one env var can carry the list.
+        allowedClients: [],
+        database: {
+            checkTimeout: '2s',   // bound on the check's own round trip
+            failureWindow: '30s', // how far back outcomes of real queries count
+            failureRatio: 0.5,    // failed share of attempts that means "down"
+            minAttempts: 5,       // attempts needed before the ratio decides
+            idlePeriod: '10s',    // with too few queries to decide, the check pings once per period
+            poolSaturation: 0.9,  // share of the pool in use, with callers waiting
+            poolWaitLimit: '5s',  // how long saturation may last before "down"
+        },
+    },
     security: {
         encryptionKey: '',
         sessionSecret: '',
@@ -128,7 +169,9 @@ const DEFAULTS = {
     // Shared-key S2S auth for platform-api publishing + self-registration calls.
     // Portal compares sha256(raw) against `hash`; a match grants only the
     // platform-api-system role's dp:*:manage scopes (see role-to-scope-mapping.yaml).
-    // Empty disables shared-key auth entirely; OAuth / session paths keep working.
+    // Empty disables the instance key; OAuth / session paths keep working. Portal Access
+    // Keys (accessKeys below) are SharedKeys too: turning off all shared-key auth
+    // also needs accessKeys.enabled = false.
     internalAuth: {
         hash: '',
     },
@@ -345,6 +388,21 @@ const DEFAULTS = {
     multiOrganization: {
         enabled: false,
     },
+    // Access Keys (docs/administer/access-keys.md): keys organization admins
+    // make in Settings for their control planes.
+    accessKeys: {
+        enabled: true,
+        // How many keys one Access Key may hold at once: the one in use, plus new ones
+        // added by rotating it. At least 2, or a key could never be rotated.
+        maxKeysPerGroup: 3,
+    },
+    // Sections the Settings page leaves out: 'webhooks', 'access-keys'
+    // (SETTINGS_SECTIONS in configLoader.js). Display only: webhook deliveries, keys already
+    // made and the REST API keep working. To turn the keys themselves off, see
+    // accessKeys above.
+    settings: {
+        hiddenSections: [],
+    },
     // Which artifact types this portal serves. An allowlist: a type not listed here
     // gets no nav entry, no landing-page section, and 404s on its routes. Any
     // combination is valid, and a new artifact type is a new entry rather than a
@@ -352,13 +410,14 @@ const DEFAULTS = {
     // Unknown entries are rejected at startup (see configLoader) so a typo can't
     // silently drop a type.
     artifacts: {
-        enabledTypes: ['apis', 'mcp-servers', 'api-workflows'],
+        enabledTypes: ['apis', 'mcp-servers', 'api-workflows', 'agents'],
     },
     designMode: {
         enabled: false,
         pathToLayout: './src/defaultContent/',
         apiSamplesPath: './samples/apis/',
         mcpSamplesPath: './samples/mcps/',
+        agentSamplesPath: './samples/agents/',
         subscriptionPlansPath: './samples/subscription-plans.yaml',
         applicationsPath: './samples/applications.yaml',
     },
@@ -419,6 +478,8 @@ const DEFAULTS = {
         maxTotalBytes: 52428800, // 50 MiB — total extracted per archive
         maxZipEntries: 500,
         maxDepth: 10,
+        maxAgentDefinitionBytes: 1048576, // 1 MiB — per agent definition file
+        maxAgentMarkdownBytes: 102400,    // 100 KiB — per agent Markdown file
     },
     // API "Try It" proxy — see src/services/tryoutProxyService.js.
     tryout: {

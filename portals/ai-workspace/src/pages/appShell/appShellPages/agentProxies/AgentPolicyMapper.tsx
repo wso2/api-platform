@@ -50,6 +50,7 @@ import {
 import { getGatewayCustomPolicies } from '../../../../apis/gatewayPolicyApis';
 import type { GatewayCustomPolicy } from '../../../../apis/gatewayPolicyApis';
 import type { PolicyHubPolicy } from '../../../../utils/types';
+import { toMajorVersionLabel } from '../../../../utils/policyCompatibility';
 import PolicyParameterEditor from '../../PolicyParameterEditor/PolicyParameterEditor';
 import type {
   ParameterSchema,
@@ -474,7 +475,7 @@ export default function AgentPolicyMapper({
               <DraggableGuardrailPill
                 key={item.instanceId}
                 id={item.instanceId}
-                label={`${item.displayName} (${item.version})`}
+                label={`${item.displayName} (${toMajorVersionLabel(item.version)})`}
                 reorderable={!readOnly}
                 isDragging={draggedInstanceId === item.instanceId}
                 isDragOver={
@@ -658,7 +659,7 @@ export default function AgentPolicyMapper({
                                         />
                                       )}
                                       <Chip
-                                        label={policy.version || 'v0'}
+                                        label={toMajorVersionLabel(policy.version)}
                                         size="small"
                                         variant="outlined"
                                         color="default"

@@ -53,3 +53,17 @@ These pre-defined workflows orchestrate multiple APIs to implement common use ca
 - [{{name}} {{version}}]({{../baseUrl}}/api/{{id}}.md){{#if description}} — {{description}}{{/if}}
 {{/websubAPIs}}
 {{/if}}
+{{#if agents}}
+
+## Agents
+
+{{#agents}}
+- [{{name}} {{version}}]({{../baseUrl}}/agent/{{id}}.md){{#if description}} — {{description}}{{/if}}
+{{/agents}}
+{{/if}}
+{{#if ardUrl}}
+
+## Agent discovery
+
+The ARD manifest (Agentic Resource Discovery) lists this organization's agents: {{ardUrl}}
+{{/if}}

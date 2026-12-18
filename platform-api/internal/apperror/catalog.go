@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package apperror
@@ -68,6 +69,12 @@ var (
 	// *receive*.
 	UnsupportedMediaType = def(CodeCommonUnsupportedMediaType, http.StatusUnsupportedMediaType,
 		"This operation accepts application/json only.")
+	// DestinationNotAllowed is the 400 for a tenant- or user-supplied URL that
+	// server.network_security.access_control refuses. Every operation that takes
+	// such a URL already declares 400. It never says which rule refused the URL or
+	// what the host resolved to; that goes to the log only.
+	DestinationNotAllowed = def(CodeCommonDestinationNotAllowed, http.StatusBadRequest,
+		"The URL's destination is not permitted.")
 )
 
 // REST API entries.
@@ -300,6 +307,24 @@ var (
 	GraphQLAPIExists                     = def(CodeGraphQLAPIExists, http.StatusConflict, "%s")
 	GraphQLAPISchemaResolveFailed        = def(CodeGraphQLAPISchemaResolveFailed, http.StatusUnprocessableEntity, "The provided endpoint could not be used to derive a GraphQL schema, or the supplied SDL could not be parsed.")
 	GraphQLAPIDeploymentValidationFailed = def(CodeGraphQLAPIDeploymentValidationFailed, http.StatusBadRequest, "%s")
+
+	// Invoking a GraphQL API through a gateway, as RESTAPIInvoke* do for a REST API.
+	GraphQLAPIInvokeGatewayNotDeployed = def(CodeGraphQLAPIInvokeGatewayNotDeployed, http.StatusNotFound,
+		"This GraphQL API is not deployed to the selected gateway.")
+	GraphQLAPIInvokeGatewayNoEndpoint = def(CodeGraphQLAPIInvokeGatewayNoEndpoint, http.StatusUnprocessableEntity,
+		"The selected gateway has no endpoint configured.")
+	GraphQLAPIInvokeGatewayUnsupportedScheme = def(CodeGraphQLAPIInvokeGatewayUnsupportedScheme, http.StatusUnprocessableEntity,
+		"The selected gateway's endpoint is not an http or https address.")
+	GraphQLAPIInvokeTargetNotAllowed = def(CodeGraphQLAPIInvokeTargetNotAllowed, http.StatusForbidden,
+		"This gateway cannot be reached from the control plane.")
+	GraphQLAPIInvokeRequestInvalid = def(CodeGraphQLAPIInvokeRequestInvalid, http.StatusBadRequest,
+		"This request cannot be sent as written.")
+	GraphQLAPIInvokeBusy = def(CodeGraphQLAPIInvokeBusy, http.StatusServiceUnavailable,
+		"Too many test requests are in flight; try again shortly.")
+	GraphQLAPIInvokeUpstreamTimeout = def(CodeGraphQLAPIInvokeUpstreamTimeout, http.StatusGatewayTimeout,
+		"The gateway did not respond in time.")
+	GraphQLAPIInvokeUpstreamUnreachable = def(CodeGraphQLAPIInvokeUpstreamUnreachable, http.StatusBadGateway,
+		"The gateway could not be reached.")
 )
 
 // HMAC secret entries. The 32-character minimum is a fixed, publicly
@@ -382,7 +407,17 @@ var (
 	// or an API Portal plan event that would change it: pricing is set once and never changes.
 	SubscriptionPlanPricingLocked = def(CodeSubscriptionPlanPricingLocked, http.StatusConflict,
 		"Pricing can't be updated once a plan is created. Create a new plan with the new pricing.")
-	// SubscriptionPlanInUse refuses deleting a plan, or changing its name or limit, while something
-	// here offers or uses it. %s is the message, which names the plan and counts what uses it.
+	// SubscriptionPlanInUse refuses deleting a plan, or changing its name or conditions, while
+	// something here offers or uses it. %s is the message, which names the plan and counts what uses it.
 	SubscriptionPlanInUse = def(CodeSubscriptionPlanInUse, http.StatusConflict, "%s")
+	// SubscriptionPlanDeprecated refuses changing a deprecated plan, attaching or offering it anew, or
+	// subscribing to it. %s is the message, which names the plan.
+	SubscriptionPlanDeprecated = def(CodeSubscriptionPlanDeprecated, http.StatusConflict, "%s")
+	// SubscriptionPlanNameExists refuses creating or renaming a plan to the name of another plan of the
+	// organization, deprecated ones included: gateways keep plans by name, and a deprecated plan stays on
+	// them for its subscribers. %s is the message, which names the plan.
+	SubscriptionPlanNameExists = def(CodeSubscriptionPlanNameExists, http.StatusConflict, "%s")
+	// SubscriptionPlanConditionsUnsupported refuses what the database can't store until the upgrade for
+	// plan conditions has run: conditions other than a request limit, or a description. %s is the message.
+	SubscriptionPlanConditionsUnsupported = def(CodeSubscriptionPlanConditionsUnsupported, http.StatusConflict, "%s")
 )
