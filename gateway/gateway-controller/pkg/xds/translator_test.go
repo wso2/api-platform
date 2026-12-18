@@ -4675,6 +4675,35 @@ func TestTranslator_CreateTracingConfig_GRPCByDefault(t *testing.T) {
 	}
 }
 
+// The gRPC export's authority is the collector's host and port, in either mode.
+func TestTranslator_CreateTracingConfig_GRPCAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		endpoint, want string
+		insecure       bool
+	}{
+		{"obs.example.com:4319", "obs.example.com:4319", false},
+		{"collector:4317", "collector:4317", true},
+		{"collector", "collector:4317", true},
+		{"[::1]:4319", "[::1]:4319", false},
+		{"", "otel-collector:4317", true},
+	} {
+		t.Run(tc.endpoint, func(t *testing.T) {
+			cfg := testConfig()
+			cfg.TracingConfig.Enabled = true
+			cfg.TracingConfig.Endpoint = tc.endpoint
+			cfg.TracingConfig.Insecure = tc.insecure
+			translator, err := NewTranslator(createTestLogger(), testRouterConfig(), nil, cfg)
+			require.NoError(t, err)
+
+			tracingCfg, err := translator.createTracingConfig()
+			require.NoError(t, err)
+			otelConfig := &tracev3.OpenTelemetryConfig{}
+			require.NoError(t, tracingCfg.GetProvider().GetTypedConfig().UnmarshalTo(otelConfig))
+			assert.Equal(t, tc.want, otelConfig.GetGrpcService().GetEnvoyGrpc().GetAuthority())
+		})
+	}
+}
+
 // The collector endpoint splits into an unbracketed host and a port, taking the
 // protocol's default port when none is given or the given one is not a number.
 func TestTranslator_OTELCollectorEndpoint(t *testing.T) {

@@ -3758,10 +3758,14 @@ func (t *Translator) createTracingConfig() (*hcm.HttpConnectionManager_Tracing, 
 				&core.HeaderValueOption{Header: &core.HeaderValue{Key: h.Name, Value: h.Value}})
 		}
 	} else {
+		// The authority names the collector, as the policy engine's gRPC client does,
+		// so a proxy in front of it can route by host.
+		_, host, port := t.otelCollectorEndpoint()
 		otelConfig.GrpcService = &core.GrpcService{
 			TargetSpecifier: &core.GrpcService_EnvoyGrpc_{
 				EnvoyGrpc: &core.GrpcService_EnvoyGrpc{
 					ClusterName: OTELCollectorClusterName,
+					Authority:   net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10)),
 				},
 			},
 		}
