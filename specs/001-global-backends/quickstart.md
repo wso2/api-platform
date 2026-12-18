@@ -89,7 +89,8 @@ diff "$saved" go.mod
 Then either put the saved copy back, so `go.mod` is exactly as it was before step 1:
 
 ```bash
-cp -p go.mod go.mod.tmp && cat "$saved" > go.mod.tmp && mv go.mod.tmp go.mod && rm "$saved"
+{ cp -p go.mod go.mod.tmp && cat "$saved" > go.mod.tmp && mv go.mod.tmp go.mod && rm "$saved"; } ||
+  { rm -f go.mod.tmp; false; }
 ```
 
 or keep `go.mod` as it is now, dropping the local SDK replace yourself if you no longer want it:
