@@ -210,9 +210,11 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	}
 
 	// Seed the file-based organization on startup if file auth mode is selected.
+	var seededFileOrgUUID string
 	if cfg.Auth.Mode == config.AuthModeFile {
-		if err := seedFileBasedOrg(cfg, orgRepo, slogger); err != nil {
-			return nil, fmt.Errorf("failed to seed file-based organization: %w", err)
+		var seedErr error
+		if seededFileOrgUUID, seedErr = seedFileBasedOrg(cfg, orgRepo, slogger); seedErr != nil {
+			return nil, fmt.Errorf("failed to seed file-based organization: %w", seedErr)
 		}
 	}
 
@@ -347,6 +349,14 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	subscriptionService.SetBillingRepository(subscriptionBillingRepo)
 	subscriptionPlanService := service.NewSubscriptionPlanService(subscriptionPlanRepo, gatewayRepo, orgRepo, gatewayEventsService, auditService, slogger)
 	subscriptionPlanService.SetPricingRepositories(meterRepo, subscriptionPlanPricingRepo)
+	orgService.SetDefaultPlanSeeder(subscriptionPlanService.SeedDefaultPlans)
+	// The file-based organization is created here, not through RegisterOrganization, so it gets the
+	// default plans here: only when it was just created, so a plan an administrator deleted stays deleted.
+	if seededFileOrgUUID != "" && service.CreatesDefaultPlans(cfg) {
+		if seedErr := subscriptionPlanService.SeedDefaultPlans(seededFileOrgUUID, ""); seedErr != nil {
+			slogger.Warn("Failed to create default subscription plans for the file-based organization", "error", seedErr)
+		}
+	}
 	monetizationService := service.NewMonetizationService(meterRepo, subscriptionPlanPricingRepo, slogger)
 	monetizationService.SetAuditRepository(auditService)
 	internalGatewayService := service.NewGatewayInternalAPIService(apiRepo, subscriptionRepo, subscriptionPlanRepo, llmProviderRepo, llmProxyRepo, mcpProxyRepo, agentProxyRepo, graphqlAPIRepo, deploymentRepo, gatewayRepo, orgRepo, projectRepo, apiKeyRepo, artifactRepo, secretRepo, cfg, slogger)
@@ -369,8 +379,12 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	llmProviderService.SetCustomPolicyRepository(customPolicyRepo)
 	llmProxyService := service.NewLLMProxyService(llmProxyRepo, llmProviderRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditService, cfg, identityService)
 	mcpProxyService := service.NewMCPProxyService(mcpProxyRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditService, cfg, identityService)
+	mcpProxyService.WithSubscriptionPlanRepository(subscriptionPlanRepo)
 	agentProxyService := service.NewAgentProxyService(agentProxyRepo, projectRepo, deploymentRepo, gatewayRepo, gatewayEventsService, slogger, auditService, cfg, identityService)
 	graphqlAPIService := service.NewGraphQLAPIService(graphqlAPIRepo, projectRepo, auditService, deploymentRepo, gatewayRepo, orgRepo, gatewayEventsService, identityService, slogger)
+	// An API's publication drafts follow its plans: a detached plan leaves them, a newly attached one starts selected.
+	apiService.SetDraftPlanSync(publicationRepo)
+	graphqlAPIService.SetDraftPlanSync(publicationRepo)
 
 	// The single configured encryption key (APIP_CP_ENCRYPTION_KEY) is used for all encrypted DB
 	// columns (secrets, subscription tokens, WebSub HMAC secrets)
@@ -389,6 +403,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		cfg,
 		slogger,
 	)
+	deploymentService.SetSubscriptionBackfiller(subscriptionService)
 	llmProviderAPIKeyService := service.NewLLMProviderAPIKeyService(llmProviderRepo, apiRepo, apiKeyRepo, gatewayEventsService, auditService, identityService, slogger)
 	llmProxyAPIKeyService := service.NewLLMProxyAPIKeyService(llmProxyRepo, apiRepo, apiKeyRepo, gatewayEventsService, auditService, identityService, slogger)
 	agentProxyAPIKeyService := service.NewAgentProxyAPIKeyService(agentProxyRepo, apiKeyRepo, identityService)
@@ -419,6 +434,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		cfg,
 		slogger,
 	)
+	mcpDeploymentService.SetSubscriptionBackfiller(subscriptionService)
 	agentDeploymentService := service.NewAgentDeploymentService(
 		agentProxyRepo,
 		deploymentRepo,
@@ -449,6 +465,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 		slogger,
 		auditService,
 	)
+	graphqlAPIDeploymentService.SetSubscriptionBackfiller(subscriptionService)
 	// One place that knows which service serves which artifact kind, so plugins and
 	// the per-kind paths reach the same code.
 	deploymentsByKind := service.NewDeploymentsByKind(
@@ -556,6 +573,7 @@ func StartPlatformAPIServer(cfg *config.Server, slogger *slog.Logger,
 	// placeholders already resolved; the internal fetch path needs the store for that.
 	internalGatewayService.SetSecretService(secretService)
 	graphqlAPIService.SetSecretService(secretService)
+	graphqlAPIService.SetSubscriptionPlanRepo(subscriptionPlanRepo)
 	graphqlAPIService.SetMaxSDLFetchBytes(cfg.OpenAPISpecMaxFetchBytes)
 	secretHandler := handler.NewSecretHandler(secretService, identityService, slogger)
 	webhookSecretHandler := handler.NewWebhookSecretHandler(webhookSecretService, identityService, slogger)
@@ -1421,19 +1439,21 @@ func (s *Server) GetMux() *http.ServeMux {
 // org when no matching org is found. The organization's idp_organization_ref_uuid
 // is stored back into cfg (Organization.UUID) so the login handler issues tokens
 // whose `organization` claim matches the value the organization resolver looks up.
-func seedFileBasedOrg(cfg *config.Server, orgRepo repository.OrganizationRepository, slogger *slog.Logger) error {
+//
+// It returns the organization's UUID when it creates the organization, and "" when it already existed.
+func seedFileBasedOrg(cfg *config.Server, orgRepo repository.OrganizationRepository, slogger *slog.Logger) (string, error) {
 	ba := &cfg.Auth.File
 
 	existing, err := orgRepo.GetOrganizationByHandle(ba.Organization.ID)
 	if err != nil {
-		return fmt.Errorf("failed to check file-based organization: %w", err)
+		return "", fmt.Errorf("failed to check file-based organization: %w", err)
 	}
 	if existing != nil {
 		// The `organization` claim is resolved via idp_organization_ref_uuid, so
 		// carry that value (not the PK) even though they coincide for file-based orgs.
 		ba.Organization.UUID = existing.IdpOrganizationRefUUID
 		slogger.Info("File-based organization already exists", "uuid", existing.ID, "handle", existing.Handle)
-		return nil
+		return "", nil
 	}
 
 	// Honor an operator-pinned UUID (config/env) so the org — and therefore the
@@ -1443,7 +1463,7 @@ func seedFileBasedOrg(cfg *config.Server, orgRepo repository.OrganizationReposit
 	if uuid == "" {
 		uuid, err = utils.GenerateUUID()
 		if err != nil {
-			return fmt.Errorf("failed to generate file-based organization UUID: %w", err)
+			return "", fmt.Errorf("failed to generate file-based organization UUID: %w", err)
 		}
 	}
 
@@ -1461,11 +1481,11 @@ func seedFileBasedOrg(cfg *config.Server, orgRepo repository.OrganizationReposit
 		UpdatedAt:              now,
 	}
 	if err := orgRepo.CreateOrganization(org); err != nil {
-		return fmt.Errorf("failed to create file-based organization: %w", err)
+		return "", fmt.Errorf("failed to create file-based organization: %w", err)
 	}
 	ba.Organization.UUID = uuid
 	slogger.Info("Seeded file-based organization", "uuid", org.ID, "handle", org.Handle)
-	return nil
+	return org.ID, nil
 }
 
 // newPortalPublisher builds the real API Portal publisher. Each portal's

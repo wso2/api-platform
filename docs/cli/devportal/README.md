@@ -660,6 +660,28 @@ Notes:
 
 - The spec path parameter is `policyIdOrName`; this command always treats the supplied value as the policy ID.
 - A successful delete returns `204 No Content`.
+- Only a plan nothing uses can be deleted: a plan an API offers, or one with subscriptions, is refused with `409 PLAN_IN_USE`. Deprecate such a plan instead (`ap devportal sub-plan deprecate`).
+
+### `ap devportal sub-plan deprecate`
+
+Deprecates a subscription plan by its policy ID. A deprecated plan keeps its subscriptions, which keep working, but it can no longer be edited, subscribed to or newly offered by an API.
+
+```shell
+ap devportal sub-plan deprecate --policy-id <policy-id> [--display-name <devportal-name>] [--platform <platform>] [--insecure]
+```
+
+Examples:
+
+```shell
+ap devportal sub-plan deprecate --policy-id plan_1
+ap devportal sub-plan deprecate --policy-id plan_1 --display-name my-portal --platform eu
+```
+
+Notes:
+
+- Calls `POST /subscription-plans/deprecate` with `{"id": "<planId>"}`; a successful deprecation returns `204 No Content`, and deprecating a deprecated plan changes nothing.
+- The plan's name stays taken: applying a plan with the same `metadata.name` again is refused (`409 PLAN_DEPRECATED`).
+- A DevPortal from before plan deprecation has no deprecate endpoint and answers `404`.
 
 ## Related Commands
 

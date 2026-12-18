@@ -1,0 +1,10 @@
+1797483597 wso2-gw-gateway-controller-7957d49c6-6nvg4         gateway-controller   1m      23Mi   
+1797483597 wso2-gw-gateway-gateway-runtime-54974b8f44-97nm5   gateway-runtime      3647m   94Mi   
+1797483602 wso2-gw-gateway-controller-7957d49c6-6nvg4         gateway-controller   1m      23Mi   
+1797483602 wso2-gw-gateway-gateway-runtime-54974b8f44-97nm5   gateway-runtime      3647m   94Mi   
+1797483608 wso2-gw-gateway-controller-7957d49c6-6nvg4         gateway-controller   1m      23Mi   
+1797483608 wso2-gw-gateway-gateway-runtime-54974b8f44-97nm5   gateway-runtime      3647m   94Mi   
+1797483613 wso2-gw-gateway-controller-7957d49c6-6nvg4         gateway-controller   1m      23Mi   
+1797483613 wso2-gw-gateway-gateway-runtime-54974b8f44-97nm5   gateway-runtime      3647m   94Mi   
+1797483618 wso2-gw-gateway-controller-7957d49c6-6nvg4         gateway-controller   1m      22Mi   
+1797483618 wso2-gw-gateway-gateway-runtime-54974b8f44-97nm5   gateway-runtime      3811m   94Mi   

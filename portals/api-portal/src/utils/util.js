@@ -34,6 +34,7 @@ const db = require('../db/driver');
 const apiDao = require('../dao/apiDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
 const subscriptionPlanDTO = require('../dto/subscriptionPlanDto');
+const planConditions = require('./subscriptionPlanConditions');
 const billingVisibility = require('../services/billing/billingVisibility');
 const { currentRequest } = require('./requestContext');
 const { pageAccess } = require('./pageAccess');
@@ -90,6 +91,16 @@ function viewAssetEndpoint(orgId, viewName) {
 }
 
 /**
+ * `orgId=<org>&` when an organization is known, else nothing. orgPath() ignores its
+ * argument, so the organization travels only in this parameter. Without it, an asset that a
+ * stylesheet references resolves against the session or configured organization, not the
+ * organization whose page is being rendered (see orgContext.resolvePublicContentOrg).
+ */
+function viewAssetOrgQuery(orgId) {
+    return orgId ? `orgId=${encodeURIComponent(orgId)}&` : '';
+}
+
+/**
  * Rewrite `{{basePath}}/styles/` (or a legacy bare `/styles/`) reference in a layout
  * or stylesheet to the view asset endpoint, carrying orgId so the PUBLIC endpoint can
  * resolve the view's theme even without a session — e.g. anonymous view pages and the
@@ -139,7 +150,7 @@ function rewriteViewStyleImports(content, orgId, viewName) {
         'g'
     );
     return content.replace(pattern, (_match, _quote, fileName) =>
-        `@import url("${viewAssetEndpoint(orgId, viewName)}fileType=style&fileName=${fileName}");`);
+        `@import url("${viewAssetEndpoint(orgId, viewName)}${viewAssetOrgQuery(orgId)}fileType=style&fileName=${fileName}");`);
 }
 
 /**
@@ -156,7 +167,7 @@ function rewriteViewStyleImports(content, orgId, viewName) {
  * a root-absolute `/images/x` used to do off the static mount.
  */
 function rewriteViewImages(content, orgId, viewName) {
-    const target = `${viewAssetEndpoint(orgId, viewName)}fileType=image&fileName=$1`;
+    const target = `${viewAssetEndpoint(orgId, viewName)}${viewAssetOrgQuery(orgId)}fileType=image&fileName=$1`;
     let out = content;
     for (const quote of ['"', "'"]) {
         out = out.replace(
@@ -1412,14 +1423,17 @@ function appendAPIImageURL(subList, req, orgId) {
 }
 
 /**
- * The plans an API offers, with their details, for its pages. A paid plan is left out unless
- * the API can sell it now (see services/billing/billingVisibility.js).
+ * The plans an API offers, with their details, for its pages. A deprecated plan is left out, unless
+ * it is one of `subscribedPlanIds`: the user's subscription to it is shown through its card, marked
+ * `deprecated` so it isn't offered. A paid plan is left out unless the API can sell it now (see
+ * services/billing/billingVisibility.js) or the user is subscribed to it.
  *
  * @param {string} orgId
  * @param {Array<{id: string}>} subscriptionPlans  the API's plans, by handle
  * @param {string} [apiUuid]  the API; without it no paid plan is offered
+ * @param {string[]} [subscribedPlanIds]  the plans, by handle, the user is subscribed to on the API
  */
-async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) {
+async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid, subscribedPlanIds = []) {
     const enrichedPlans = [];
     if (subscriptionPlans) {
         let sellable;
@@ -1432,8 +1446,12 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) 
                 });
                 continue;
             }
+            const subscribed = subscribedPlanIds.includes(plan.id);
+            // A deprecated plan keeps its subscriptions but is not offered for new ones.
+            const deprecated = subscriptionPlanDao.isDeprecated(planRow);
+            if (deprecated && !subscribed) continue;
             const subscriptionPlan = new subscriptionPlanDTO(planRow);
-            if (subscriptionPlan.paid) {
+            if (subscriptionPlan.paid && !subscribed) {
                 // Loaded once, and only when the API offers a paid plan.
                 sellable = sellable || await billingVisibility.sellablePlanUuids(orgId, apiUuid);
                 if (!sellable.has(planRow.uuid)) continue;
@@ -1442,11 +1460,35 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) 
                 id: subscriptionPlan.id,
                 displayName: subscriptionPlan.displayName,
                 description: subscriptionPlan.description,
-                limits: subscriptionPlan.limits || [],
+                limits: planConditions.displayLimits(subscriptionPlan.conditions),
+                limitLines: planConditions.limitLines(subscriptionPlan.conditions),
+                conditions: subscriptionPlan.conditions,
                 paid: subscriptionPlan.paid,
                 pricing: subscriptionPlan.pricing,
+                deprecated,
             });
         }
+    }
+    // A plan the user is subscribed to that the API no longer offers: the subscription stays on it, so its
+    // card is shown to them (withdrawn), but it can't be picked again.
+    const listed = new Set((subscriptionPlans || []).map((plan) => plan && plan.id));
+    for (const planId of new Set(subscribedPlanIds)) {
+        if (!planId || listed.has(planId)) continue;
+        const planRow = await subscriptionPlanDao.getByName(orgId, planId);
+        if (!planRow) continue;
+        const subscriptionPlan = new subscriptionPlanDTO(planRow);
+        enrichedPlans.push({
+            id: subscriptionPlan.id,
+            displayName: subscriptionPlan.displayName,
+            description: subscriptionPlan.description,
+            limits: planConditions.displayLimits(subscriptionPlan.conditions),
+            limitLines: planConditions.limitLines(subscriptionPlan.conditions),
+            conditions: subscriptionPlan.conditions,
+            paid: subscriptionPlan.paid,
+            pricing: subscriptionPlan.pricing,
+            deprecated: subscriptionPlanDao.isDeprecated(planRow),
+            withdrawn: true,
+        });
     }
     return enrichedPlans;
 }
@@ -1586,6 +1628,8 @@ async function isAiDisabledForPortal(orgId, viewName) {
 
 module.exports = {
     loadMarkdown,
+    rewriteViewImages,
+    rewriteViewStyleImports,
     renderTemplate,
     renderTemplateWithView,
     rewriteViewStyles,

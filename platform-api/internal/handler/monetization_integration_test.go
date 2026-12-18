@@ -517,9 +517,9 @@ func TestMonetizationHandler_MeterPricedHereCannotChange(t *testing.T) {
 	}
 }
 
-// The API Portal's deletions are followed: a deleted plan or meter takes its pricing with it, a
-// repeated deletion and a deletion of something not here answer 200, and a later created event
-// makes the plan again.
+// The API Portal's deletions are followed: a plan nothing uses here is deleted here too, a deprecated
+// plan is kept with its pricing for the subscriptions on it, and a deleted meter goes; a repeated event
+// and an event for something not here answer 200; a later created event leaves the deprecated plan as it is.
 func TestMonetizationHandler_PortalDeletionsAreFollowed(t *testing.T) {
 	h := setupMonetizationHandlerTestEnv(t)
 	if rec := createPricedPlan(t, h, `{"pricingType":"FLAT_RATE","currency":"USD","billingPeriod":"MONTH","flatAmount":"9.00"}`); rec.Code != http.StatusCreated {
@@ -528,22 +528,24 @@ func TestMonetizationHandler_PortalDeletionsAreFollowed(t *testing.T) {
 	deletedAt := time.Now().UTC()
 
 	for i := 0; i < 2; i++ {
-		if rec := postPortalEventAt(t, h, webhook.EventSubscriptionPlanDeleted, deletedAt, `{"handle":"gold"}`); rec.Code != http.StatusOK {
-			t.Fatalf("subscription_plan.deleted #%d: status %d, body %s", i+1, rec.Code, rec.Body.String())
+		if rec := postPortalEventAt(t, h, webhook.EventSubscriptionPlanDeprecated, deletedAt, `{"handle":"gold"}`); rec.Code != http.StatusOK {
+			t.Fatalf("subscription_plan.deprecated #%d: status %d, body %s", i+1, rec.Code, rec.Body.String())
 		}
 	}
-	if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", ""); rec.Code != http.StatusNotFound {
-		t.Fatalf("the deleted plan must be gone: status %d", rec.Code)
+	if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", ""); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), `"deprecated":true`) {
+		t.Fatalf("the deprecated plan must be kept: status %d, body %s", rec.Code, rec.Body.String())
 	}
 	created := `{"handle":"gold","display_name":"Gold","limits":[]}`
 	if rec := postPortalEventAt(t, h, webhook.EventSubscriptionPlanCreated, deletedAt.Add(time.Second), created); rec.Code != http.StatusOK {
 		t.Fatalf("newer subscription_plan.created: status %d, body %s", rec.Code, rec.Body.String())
 	}
-	if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", ""); rec.Code != http.StatusOK {
-		t.Fatalf("a newer event creates the plan again: status %d", rec.Code)
+	if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", ""); rec.Code != http.StatusOK ||
+		!strings.Contains(rec.Body.String(), `"deprecated":true`) {
+		t.Fatalf("a newer event leaves the deprecated plan as it is: status %d, body %s", rec.Code, rec.Body.String())
 	}
-	if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold/pricing", ""); rec.Code != http.StatusNotFound {
-		t.Fatalf("the deleted plan's pricing must be gone: status %d", rec.Code)
+	if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold/pricing", ""); rec.Code != http.StatusOK {
+		t.Fatalf("the deprecated plan keeps its pricing: status %d", rec.Code)
 	}
 
 	if rec := postPortalEventAt(t, h, webhook.EventMeterDeleted, deletedAt, `{"handle":"api-calls"}`); rec.Code != http.StatusOK {
@@ -573,9 +575,48 @@ func TestMonetizationHandler_LateDeletionLeavesAPlanCreatedAfterIt(t *testing.T)
 	}
 }
 
-// A plan the API Portal creates and deletes moments later is deleted here too: its copy is dated
-// when the portal made it, not when the created event was processed.
-func TestMonetizationHandler_PortalPlanCreatedThenDeletedIsGone(t *testing.T) {
+// A deprecation or deletion dated between a portal plan's creation and a later change at the portal is
+// out of date: the plan stays current with that change. A later deprecation deprecates it, and a later
+// deletion deletes it (nothing uses it here).
+func TestMonetizationHandler_OutOfDatePortalDeprecationLeavesThePlanCurrent(t *testing.T) {
+	for _, eventType := range []string{webhook.EventSubscriptionPlanDeprecated, webhook.EventSubscriptionPlanDeleted} {
+		t.Run(eventType, func(t *testing.T) {
+			h := setupMonetizationHandlerTestEnv(t)
+			made := time.Now().UTC().Add(-3 * time.Hour)
+			if rec := postPortalEventAt(t, h, webhook.EventSubscriptionPlanCreated, made,
+				`{"handle":"gold","display_name":"Gold v1","limits":[]}`); rec.Code != http.StatusOK {
+				t.Fatalf("subscription_plan.created: status %d, body %s", rec.Code, rec.Body.String())
+			}
+			if rec := postPortalEventAt(t, h, webhook.EventSubscriptionPlanUpdated, made.Add(2*time.Hour),
+				`{"handle":"gold","display_name":"Gold v2","limits":[]}`); rec.Code != http.StatusOK {
+				t.Fatalf("subscription_plan.updated: status %d, body %s", rec.Code, rec.Body.String())
+			}
+			if rec := postPortalEventAt(t, h, eventType, made.Add(time.Hour), `{"handle":"gold"}`); rec.Code != http.StatusOK {
+				t.Fatalf("%s out of date: status %d, body %s", eventType, rec.Code, rec.Body.String())
+			}
+			if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", ""); rec.Code != http.StatusOK ||
+				strings.Contains(rec.Body.String(), `"deprecated":true`) || !strings.Contains(rec.Body.String(), `"Gold v2"`) {
+				t.Fatalf("the plan changed after that deprecation must stay current: status %d, body %s", rec.Code, rec.Body.String())
+			}
+			if rec := postPortalEventAt(t, h, eventType, made.Add(150*time.Minute), `{"handle":"gold"}`); rec.Code != http.StatusOK {
+				t.Fatalf("%s: status %d, body %s", eventType, rec.Code, rec.Body.String())
+			}
+			rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", "")
+			if eventType == webhook.EventSubscriptionPlanDeleted {
+				// A current deletion deletes the plan, which nothing uses here.
+				if rec.Code != http.StatusNotFound {
+					t.Fatalf("a current deletion must delete the unused plan: status %d, body %s", rec.Code, rec.Body.String())
+				}
+			} else if !strings.Contains(rec.Body.String(), `"deprecated":true`) {
+				t.Fatalf("a current deprecation must deprecate the plan: body %s", rec.Body.String())
+			}
+		})
+	}
+}
+
+// A plan the API Portal creates and deletes moments later is deleted here too: its copy is dated when the
+// portal made it, not when the created event was processed, so the deletion isn't taken for an older one.
+func TestMonetizationHandler_PortalPlanCreatedThenDeletedIsDeleted(t *testing.T) {
 	h := setupMonetizationHandlerTestEnv(t)
 	now := time.Now().UTC()
 	if rec := postPortalEventAt(t, h, webhook.EventSubscriptionPlanCreated, now.Add(-2*time.Second),
@@ -586,7 +627,7 @@ func TestMonetizationHandler_PortalPlanCreatedThenDeletedIsGone(t *testing.T) {
 		t.Fatalf("subscription_plan.deleted: status %d, body %s", rec.Code, rec.Body.String())
 	}
 	if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", ""); rec.Code != http.StatusNotFound {
-		t.Fatalf("the plan the portal deleted must be gone: status %d, body %s", rec.Code, rec.Body.String())
+		t.Fatalf("the unused plan the portal deleted must be deleted: status %d, body %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -706,5 +747,33 @@ func TestMonetizationHandler_PricesByComparisons(t *testing.T) {
 	if rec.Code != http.StatusBadRequest ||
 		!strings.Contains(rec.Body.String(), "price 1: the meter llm-input has no property Total tokens") {
 		t.Fatalf("a property the meter does not have: status %d, body %s", rec.Code, rec.Body.String())
+	}
+}
+
+// POST /subscription-plans/deprecate takes the plan's id (its handle) in the body and answers the
+// deprecated plan; DELETE then deletes it, since nothing uses it. A body without an id is refused.
+func TestSubscriptionPlanHandler_DeprecateByIDInTheBodyThenDelete(t *testing.T) {
+	h := setupMonetizationHandlerTestEnv(t)
+	if rec := planRequest(t, h, http.MethodPost, planITPath, `{"id":"gold","displayName":"Gold"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("create plan: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if rec := planRequest(t, h, http.MethodPost, planITPath+"/deprecate", `{}`); rec.Code != http.StatusBadRequest {
+		t.Fatalf("deprecate without an id: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if rec := planRequest(t, h, http.MethodPost, planITPath+"/deprecate", `{"id":"missing"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("deprecate an unknown plan: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	rec := planRequest(t, h, http.MethodPost, planITPath+"/deprecate", `{"id":"gold"}`)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"deprecated":true`) {
+		t.Fatalf("deprecate: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if rec := planRequest(t, h, http.MethodPost, planITPath+"/deprecate", `{"id":"gold"}`); rec.Code != http.StatusOK {
+		t.Fatalf("deprecate again: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if rec := planRequest(t, h, http.MethodDelete, planITPath+"/gold", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete the unused plan: status %d, body %s", rec.Code, rec.Body.String())
+	}
+	if rec := planRequest(t, h, http.MethodGet, planITPath+"/gold", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("the deleted plan must be gone: status %d", rec.Code)
 	}
 }

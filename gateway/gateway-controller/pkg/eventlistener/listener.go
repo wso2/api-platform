@@ -77,6 +77,7 @@ type EventListener struct {
 	policyVersionResolver utils.PolicyVersionResolver
 	webhookSecretHandler  WebhookSecretEventHandler
 	budgetResender        BudgetResender
+	modelServing          ModelServingTracker
 
 	eventCh <-chan eventhub.Event
 	ctx     context.Context
@@ -170,6 +171,17 @@ type BudgetResender interface {
 // totals it holds for them again. Call before Start; nil (the default) sends nothing.
 func (l *EventListener) SetBudgetResender(r BudgetResender) {
 	l.budgetResender = r
+}
+
+// ModelServingTracker learns that a model endpoint is not deployed here, so the Models naming it are not served.
+type ModelServingTracker interface {
+	EndpointUnavailable(endpoint string, modelHandles []string)
+}
+
+// SetModelServingTracker has an endpoint undeployed or deleted on any replica reported as unavailable to the Models
+// that name it. Call before Start; nil (the default) reports nothing.
+func (l *EventListener) SetModelServingTracker(t ModelServingTracker) {
+	l.modelServing = t
 }
 
 // Start begins listening for events

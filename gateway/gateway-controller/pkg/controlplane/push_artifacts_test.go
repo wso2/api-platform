@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -298,9 +299,10 @@ func TestPushGatewayArtifacts(t *testing.T) {
 	}
 }
 
-// A gateway-created Model or model endpoint is not pushed: the control plane cannot
-// import those kinds yet, and pushing them would store them as something else.
-func TestPushGatewayArtifacts_SkipsModelKinds(t *testing.T) {
+// A gateway-created Model and model endpoint, the provisioned default endpoint
+// included, are pushed with the rest, each after the kinds it names: the endpoint
+// before the Model that serves on it.
+func TestPushGatewayArtifacts_IncludesModelKinds(t *testing.T) {
 	client := createTestClient(t)
 
 	var (
@@ -356,8 +358,9 @@ func TestPushGatewayArtifacts_SkipsModelKinds(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(pushedID) != 1 || pushedID[0] != "gw-rest" {
-		t.Fatalf("pushed %v, want only the REST API", pushedID)
+	want := []string{models.ModelEndpointUUID("openai"), "gw-model", "gw-rest"}
+	if strings.Join(pushedID, ",") != strings.Join(want, ",") {
+		t.Fatalf("pushed %v, want %v", pushedID, want)
 	}
 }
 

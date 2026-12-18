@@ -1,19 +1,18 @@
-/*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
- *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
- *
- *  http://www.apache.org/licenses/LICENSE-2.0
- *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
- */
+-- Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+--
+-- Choreo Labs licenses this file to you under the Apache License,
+-- Version 2.0 (the "License"); you may not use this file except
+-- in compliance with the License.
+-- You may obtain a copy of the License at
+--
+-- http://www.apache.org/licenses/LICENSE-2.0
+--
+-- Unless required by applicable law or agreed to in writing,
+-- software distributed under the License is distributed on an
+-- "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+-- KIND, either express or implied.  See the License for the
+-- specific language governing permissions and limitations
+-- under the License.
 
 -- Schema for the SQL Server dialect -- kept in sync manually
 -- with the other schema.*.sql files. See src/db/driver.js for the query
@@ -258,7 +257,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_api_tag_mappings_api
 CREATE INDEX idx_api_tag_mappings_api_uuid ON dbo.api_tag_mappings(api_uuid, portal_id);
 
 -- Subscription Plans table (portal-scoped rate/billing plans)
--- Throttling limits live in subscription_plan_limits (one row per limit).
+-- A plan's limits are in subscription_plan_conditions.
 IF OBJECT_ID(N'dbo.subscription_plans', N'U') IS NULL
 CREATE TABLE dbo.subscription_plans (
     uuid VARCHAR(40) NOT NULL,
@@ -273,6 +272,9 @@ CREATE TABLE dbo.subscription_plans (
     created_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
     updated_by VARCHAR(255) NOT NULL,
     updated_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
+    -- Set when the plan is deprecated (POST /subscription-plans/deprecate). A deprecated plan is kept,
+    -- read-only, for its subscriptions, and is not offered for new ones. NULL: the plan is current.
+    deprecated_at DATETIME2(7) NULL,
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
@@ -280,7 +282,9 @@ CREATE TABLE dbo.subscription_plans (
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_subscription_plan_org_handle' AND object_id = OBJECT_ID(N'dbo.subscription_plans'))
 CREATE UNIQUE INDEX uq_subscription_plan_org_handle ON dbo.subscription_plans(org_uuid, handle, portal_id) WHERE org_uuid IS NOT NULL;
 
--- Subscription Plan Limits table (throttling limits for a plan)
+-- Legacy plan limits, from releases before plan conditions. Kept so the previous release keeps
+-- working against this database and its plans are still read. This release writes conditions to
+-- subscription_plan_conditions and never adds rows here.
 IF OBJECT_ID(N'dbo.subscription_plan_limits', N'U') IS NULL
 CREATE TABLE dbo.subscription_plan_limits (
     uuid VARCHAR(40) NOT NULL,
@@ -302,6 +306,24 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_subscription_plan_lim
 CREATE UNIQUE INDEX uq_subscription_plan_limits ON dbo.subscription_plan_limits(plan_uuid, limit_type, time_amount, time_unit, portal_id) WHERE time_unit IS NOT NULL;
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_subscription_plan_limits_null_unit' AND object_id = OBJECT_ID(N'dbo.subscription_plan_limits'))
 CREATE UNIQUE INDEX uq_subscription_plan_limits_null_unit ON dbo.subscription_plan_limits(plan_uuid, limit_type, time_amount, portal_id) WHERE time_unit IS NULL;
+
+-- Subscription Plan Conditions table: a plan's conditions in order. condition_type is request-count,
+-- tool-call-count, token-count or custom. params is JSON, for example
+-- {"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}.
+-- Replaces subscription_plan_limits. A plan with no rows here is read from that table.
+IF OBJECT_ID(N'dbo.subscription_plan_conditions', N'U') IS NULL
+CREATE TABLE dbo.subscription_plan_conditions (
+    uuid VARCHAR(40) NOT NULL,
+    plan_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    condition_id VARCHAR(63) NOT NULL,
+    condition_type VARCHAR(40) NOT NULL,
+    params VARBINARY(MAX) NOT NULL,
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, plan_uuid) REFERENCES subscription_plans(portal_id, uuid) ON DELETE CASCADE
+);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_subscription_plan_conditions' AND object_id = OBJECT_ID(N'dbo.subscription_plan_conditions'))
+CREATE UNIQUE INDEX uq_subscription_plan_conditions ON dbo.subscription_plan_conditions(plan_uuid, condition_id, portal_id);
 
 -- API-Subscription Plan mappings (many-to-many: which plans an API offers)
 IF OBJECT_ID(N'dbo.api_subscription_plan_mappings', N'U') IS NULL
@@ -867,6 +889,39 @@ CREATE TABLE dbo.webhook_subscribers (
 );
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_webhook_subscriber_org_handle' AND object_id = OBJECT_ID(N'dbo.webhook_subscribers'))
 CREATE UNIQUE INDEX uq_webhook_subscriber_org_handle ON dbo.webhook_subscribers(org_uuid, handle, portal_id);
+
+-- A key group is one control plane's named Access Key; it holds several keys while rotating.
+-- Only a key's SHA3-256 hash is stored; key_hint is its last 4 characters.
+IF OBJECT_ID(N'dbo.access_key_groups', N'U') IS NULL
+CREATE TABLE dbo.access_key_groups (
+    uuid VARCHAR(40) NOT NULL,
+    org_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    display_name NVARCHAR(255) NOT NULL,
+    created_by VARCHAR(255) NOT NULL,
+    created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
+);
+IF OBJECT_ID(N'dbo.access_keys', N'U') IS NULL
+CREATE TABLE dbo.access_keys (
+    uuid VARCHAR(40) NOT NULL,
+    group_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    key_hash VARCHAR(64) NOT NULL,
+    key_hint VARCHAR(8) NOT NULL,
+    last_used_at DATETIME2(7),
+    created_by VARCHAR(255) NOT NULL,
+    created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, group_uuid) REFERENCES access_key_groups(portal_id, uuid) ON DELETE CASCADE
+);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_access_key_group_org' AND object_id = OBJECT_ID(N'dbo.access_key_groups'))
+CREATE INDEX idx_access_key_group_org ON dbo.access_key_groups(portal_id, org_uuid);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_access_key_hash' AND object_id = OBJECT_ID(N'dbo.access_keys'))
+CREATE UNIQUE INDEX uq_access_key_hash ON dbo.access_keys(portal_id, key_hash);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_access_key_group' AND object_id = OBJECT_ID(N'dbo.access_keys'))
+CREATE INDEX idx_access_key_group ON dbo.access_keys(portal_id, group_uuid);
 
 -- Meters (monetization): what a paid plan charges for.
 --   - type REQUEST_COUNT counts requests; type TOKENS adds up a number from each request's event,

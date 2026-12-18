@@ -87,6 +87,16 @@ type Binding struct {
 	Warnings []string
 }
 
+// FieldRouteAccess is the field of every Bind error that reports a path a routed
+// target's provider refuses through its accessControl, and of no other Bind error,
+// so a caller can tell an access-control refusal from the rest.
+const FieldRouteAccess = "spec.targets"
+
+// IsRouteAccessDenial reports whether a Bind error is an access-control refusal.
+func IsRouteAccessDenial(ve config.ValidationError) bool {
+	return ve.Field == FieldRouteAccess
+}
+
 // Bind decides how each of a resolved Model's providers is reached on one
 // endpoint, and checks what can be checked there.
 //
@@ -157,7 +167,7 @@ func Bind(m *Model, ep Endpoint) (*Binding, error) {
 			}
 			for _, path := range paths {
 				if !accessControlAllows(t.Provider.Config.Spec.AccessControl, "POST", path) {
-					add("spec.targets", "provider '%s' does not allow POST %s through its route (accessControl), "+
+					add(FieldRouteAccess, "provider '%s' does not allow POST %s through its route (accessControl), "+
 						"which target '%s' needs on endpoint '%s'", handle, path, t.Name, ep.Handle)
 				}
 			}

@@ -118,8 +118,16 @@ policies:
     gomodule: github.com/wso2/gateway-controllers/policies/sentence-count-guardrail@v1
   - name: set-headers
     gomodule: github.com/wso2/gateway-controllers/policies/set-headers@v1
+  - name: subscription-request-ratelimit
+    gomodule: github.com/wso2/gateway-controllers/policies/subscription-request-ratelimit@v1
+  - name: subscription-token-ratelimit
+    gomodule: github.com/wso2/gateway-controllers/policies/subscription-token-ratelimit@v1
+  - name: subscription-tool-ratelimit
+    gomodule: github.com/wso2/gateway-controllers/policies/subscription-tool-ratelimit@v1
   - name: subscription-validation
     gomodule: github.com/wso2/gateway-controllers/policies/subscription-validation@v1
+  - name: subscription-validation
+    gomodule: github.com/wso2/gateway-controllers/policies/subscription-validation/v2@v2
   - name: token-based-ratelimit
     gomodule: github.com/wso2/gateway-controllers/policies/token-based-ratelimit@v1
   - name: typesafe-jev-content-safety
