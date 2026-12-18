@@ -103,14 +103,26 @@ describe('usage plans helpers', () => {
     const unlimited = { conditions: [] };
     const region = {
       conditions: [
-        { id: 'region-limit', params: { policy: { name: 'region-guard', version: 'v1' } }, type: 'custom' },
+        {
+          id: 'region-limit',
+          params: { policy: { name: 'region-guard', version: 'v1' } },
+          type: 'custom',
+        },
       ],
     };
-    expect(policiesToAttach([unlimited as never], 'rest', none)).toEqual(['subscription-validation@v2']);
+    expect(policiesToAttach([unlimited as never], 'rest', none)).toEqual([
+      'subscription-validation@v2',
+    ]);
     // An unlimited plan ticked after one that needs v2 (whose policies were skipped) is offered v2,
     // not v1, and not the other plan's policies.
     expect(
-      policiesToAttach([unlimited as never], 'rest', none, [], [region as never, unlimited as never]),
+      policiesToAttach(
+        [unlimited as never],
+        'rest',
+        none,
+        [],
+        [region as never, unlimited as never],
+      ),
     ).toEqual(['subscription-validation@v2']);
     // A plan with request limits ticked next to one that needs v2: v2, and the rate-limit policy
     // that enforces request limits with v2.
@@ -311,6 +323,39 @@ describe('usage plans helpers', () => {
     expect(validationMove([], [sv({}, 'v1'), sv({}, 'v2')], ['region-guard@v1'])).toEqual({
       kind: 'differs',
     });
+    // A resource with two copies has two configurations, even when every other resource agrees.
+    const twice = {
+      policies: [
+        {
+          name: 'subscription-validation',
+          params: { subscriptionKeyHeader: 'X-Key' },
+          version: 'v1',
+        },
+        {
+          name: 'subscription-validation',
+          params: { subscriptionKeyHeader: 'Y-Key' },
+          version: 'v1',
+        },
+      ],
+    };
+    expect(
+      validationMove([], [twice, sv({ subscriptionKeyHeader: 'X-Key' })], ['region-guard@v1']),
+    ).toEqual({ kind: 'differs' });
+    // Copies that run under different execution conditions are configured differently too.
+    const when = (executionCondition: string) => ({
+      policies: [
+        { name: 'subscription-validation', params: {}, version: 'v1', executionCondition },
+      ],
+    });
+    expect(validationMove([], [when('true'), when('false')], ['region-guard@v1'])).toEqual({
+      kind: 'differs',
+    });
+    expect(validationMove([], [when('true'), sv({})], ['region-guard@v1'])).toEqual({
+      kind: 'differs',
+    });
+    expect(validationMove([], [when('true'), when('true')], ['region-guard@v1'])?.kind).toBe(
+      'move',
+    );
     // The same parameters in another key order are the same configuration.
     const a = sv({ a: 1, b: { c: 2, d: 3 } });
     const b = sv({ b: { d: 3, c: 2 }, a: 1 });

@@ -87,6 +87,18 @@ export const customPolicyOf = (condition: {
   return { name: policy.name, version: major ? `v${major}` : version };
 };
 
+/** Whether `value` is exactly what the editor writes under `policy`: `{name, version?}`, both valid. */
+const isEditorPolicy = (value: unknown): value is { name: string; version?: string } => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { name, version, ...rest } = value as Record<string, unknown>;
+  return (
+    Object.keys(rest).length === 0 &&
+    typeof name === 'string' &&
+    POLICY_NAME.test(name) &&
+    (version === undefined || (typeof version === 'string' && POLICY_VERSION.test(version)))
+  );
+};
+
 /** Own keys only, so a custom type or ID such as `constructor` is not taken for a built-in one. */
 export const isBuiltInType = (type: string): type is BuiltInType =>
   Object.prototype.hasOwnProperty.call(BUILT_IN_IDS, type);
@@ -158,16 +170,12 @@ export const draftsFromConditions = (conditions: PlanCondition[] | undefined): C
   (conditions ?? []).map((condition) => {
     const params = (condition.params ?? {}) as Record<string, unknown>;
     if (!isBuiltInType(condition.type)) {
-      // "policy" is the editor's policy fields only when it holds a named policy; any other value
-      // (say "gold") is one of the condition's own values, kept as a pair.
+      // "policy" is the editor's policy fields only when it has exactly their shape: a valid name
+      // and, optionally, a valid version, nothing else. Any other value (say "gold", or an object
+      // with more keys) is one of the condition's own values, kept as a pair, so a save that does
+      // not touch it sends it back unchanged.
       const rawPolicy = params[CUSTOM_POLICY_KEY];
-      const policy =
-        rawPolicy &&
-        typeof rawPolicy === 'object' &&
-        !Array.isArray(rawPolicy) &&
-        typeof (rawPolicy as { name?: unknown }).name === 'string'
-          ? (rawPolicy as { name?: unknown; version?: unknown })
-          : undefined;
+      const policy = isEditorPolicy(rawPolicy) ? rawPolicy : undefined;
       const pairs = Object.entries(params)
         .filter(([name]) => !(name === CUSTOM_POLICY_KEY && policy))
         .map(([name, value]) => newPair(name, value));
@@ -232,6 +240,28 @@ export const exactJsonNumbers = (json: string): boolean => {
   return true;
 };
 
+/** The deepest nesting of `[` and `{` in `json`, outside strings. */
+export const jsonDepth = (json: string): number => {
+  let depth = 0;
+  let deepest = 0;
+  let inString = false;
+  for (let i = 0; i < json.length; i += 1) {
+    const ch = json[i];
+    if (inString) {
+      if (ch === '\\') i += 1;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === '[' || ch === '{') {
+      depth += 1;
+      if (depth > deepest) deepest = depth;
+    } else if (ch === ']' || ch === '}') {
+      depth -= 1;
+    }
+  }
+  return deepest;
+};
+
 /** A typed value: a number (when exact), true or false, a JSON object or list, or else the text as
  * it is. A JSON value with a number it can't hold exactly is kept as text too. */
 export const parseValue = (text: string): unknown => {
@@ -240,6 +270,10 @@ export const parseValue = (text: string): unknown => {
   }
   if (text === 'true' || text === 'false') return text === 'true';
   if (/^[[{]/.test(text)) {
+    // Nested too deep to fit the size limit anyway (each level takes at least two bytes once
+    // serialized): kept as text, it fails the size check instead of overflowing the stack when
+    // parsed and serialized. Whitespace does not count, so padded JSON still parses.
+    if (jsonDepth(text) > MAX_CUSTOM_PARAMS_BYTES / 2) return text;
     // A number the JSON can't keep exactly keeps the whole value as text.
     if (!exactJsonNumbers(text)) return text;
     try {
@@ -346,13 +380,13 @@ export type ConditionsCheck = {
   body: PlanCondition[] | null;
 };
 
-/** The length of a window, so that 60 MINUTE and 1 HOUR are the same; a MONTH is its own length.
- * A length in minutes past the exact range can't equal another window: kept apart, as the
- * Platform API does (model.WindowKey). */
+/** The length of a window, so that 60 MINUTE and 1 HOUR are the same; a MONTH is its own length,
+ * as the Platform API keys them (model.WindowKey). `amount` is a safe integer. */
 const windowLength = (amount: number, unit: TimeUnit) => {
   if (unit === 'MONTH') return `M${amount}`;
-  const minutes = amount * { DAY: 1440, HOUR: 60, MINUTE: 1 }[unit];
-  return Number.isSafeInteger(minutes) ? `m${minutes}` : `${unit}${amount}`;
+  // Exact integer arithmetic, as the Platform API's: a length past what a number holds exactly
+  // still equals the same length in another unit.
+  return `m${BigInt(amount) * BigInt({ DAY: 1440, HOUR: 60, MINUTE: 1 }[unit])}`;
 };
 
 const isWholeNumber = (text: string) => /^\d+$/.test(text.trim());

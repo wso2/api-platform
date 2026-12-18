@@ -352,6 +352,16 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.policiesRemoved',
     defaultMessage: 'Policies removed. Save and deploy the API to apply the change.',
   },
+  refreshError: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.refreshError',
+    defaultMessage:
+      'Couldn’t refresh this API. You are seeing it as last loaded; your unsaved changes are kept.',
+  },
+  changedElsewhere: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.changedElsewhere',
+    defaultMessage:
+      'This API’s plans or policies were changed elsewhere since you started. Discard your changes and make them again.',
+  },
   saved: {
     id: 'apiControlPlane.pages.appShell.appShellPages.develop.usagePlans.UsagePlansPage.saved',
     defaultMessage: 'Usage plans saved. Deploy the API to apply them on the gateway.',
@@ -670,7 +680,9 @@ function PlanAttachmentPanel({
   /** A selection that detaches inactive, expired or deprecated plans, held until the warning is answered. */
   const [pendingDetach, setPendingDetach] = useState<{
     plans: DisplayablePlan[];
-    tickedIds: ReadonlySet<string>;
+    /** The change that opened the warning, applied to the selection as it is when confirmed. */
+    tick: readonly string[];
+    untick: readonly string[];
   } | null>(null);
   // Bumped on each save, so the rows re-sort (and those detached since leave) at once.
   const [, setSaveCount] = useState(0);
@@ -681,6 +693,23 @@ function PlanAttachmentPanel({
   // The resource policies too: a validation move edits them, and undoing the plan selection alone
   // would otherwise hide Discard while the move is still unsaved.
   const { dirty, markSaved, saved } = useDirtyTracking({ ops, planIds, policies });
+  // The API as last received. When a refetch brings a different one (another session changed its
+  // plans or policies), an unedited draft follows it, baseline included, so a later save starts
+  // from what the API now holds; a draft with unsaved edits is left as the user has it.
+  const received = { ops: operations, planIds: attachedPlanIds, policies: apiPolicies };
+  const receivedKey = JSON.stringify(received);
+  const [lastReceivedKey, setLastReceivedKey] = useState(receivedKey);
+  if (receivedKey !== lastReceivedKey) {
+    setLastReceivedKey(receivedKey);
+    if (!dirty) {
+      setPlanIds(attachedPlanIds);
+      setPolicies(apiPolicies);
+      setOps(operations);
+      // An open attach prompt was worked out from the old API: closed, so it is reopened on the new.
+      setPrompt(null);
+      markSaved(received);
+    }
+  }
   const changeCount = dirty ? Math.max(1, countChanges(saved, { planIds, policies })) : 0;
 
   const allPlans = (plansQuery.data?.list ?? []).filter((plan): plan is DisplayablePlan =>
@@ -734,9 +763,15 @@ function PlanAttachmentPanel({
   // the API (when removing) or its default (when attaching).
   const labelOf = (key: string) => {
     if (parsePolicyKey(key).version) return policyLabel(key);
+    // Only subscription-validation moves, at the version the resources have; any other policy is
+    // added at its own default version.
+    const moved =
+      key === SUBSCRIPTION_VALIDATION
+        ? validationToMove(policies, ops, [key, 'any'])?.version
+        : undefined;
     const version =
       policies.find((policy) => policy.name === key)?.version ??
-      validationToMove(policies, ops, [key, 'any'])?.version ??
+      moved ??
       defaultPolicy(key).version;
     return `${key} ${version}`;
   };
@@ -808,7 +843,13 @@ function PlanAttachmentPanel({
       (plan) => isClosed(plan) && planIds.includes(plan.id) && !tickedIds.has(plan.id),
     );
     if (!confirmed && closing.length > 0) {
-      setPendingDetach({ plans: closing, tickedIds });
+      // Only the change itself is kept: a refetch while the warning is open may change the
+      // attached plans, and confirming must not undo that.
+      setPendingDetach({
+        plans: closing,
+        tick: [...tickedIds].filter((id) => !planIds.includes(id)),
+        untick: planIds.filter((id) => !tickedIds.has(id)),
+      });
       return;
     }
     // Any plan can be detached, whether or not an API Portal offers it: detaching it takes it out of
@@ -907,14 +948,39 @@ function PlanAttachmentPanel({
     setPolicies(apiPolicies);
     setOps(operations);
     setPrompt(null);
+    // The baseline follows what Discard restores: the API as last received, which a refetch may
+    // have changed since the draft was edited.
+    markSaved({ ops: operations, planIds: attachedPlanIds, policies: apiPolicies });
   };
 
-  const save = () =>
-    onSave(planIds, policies, ops, () => {
-      markSaved();
+  const save = () => {
+    // The update replaces the API's plans, resource and API-level policies with what it sends. What this
+    // draft did not change is sent as last received, so a save never undoes another session's
+    // edit to it. What both changed can't be merged: the user reloads and redoes the change.
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    const opsEdited = !same(ops, saved.ops);
+    const policiesEdited = !same(policies, saved.policies);
+    const plansEdited = !same(planIds, saved.planIds);
+    if (
+      (opsEdited && !same(operations, saved.ops)) ||
+      (policiesEdited && !same(apiPolicies, saved.policies)) ||
+      (plansEdited && !same(attachedPlanIds, saved.planIds))
+    ) {
+      notify(intl.formatMessage(messages.changedElsewhere), 'error');
+      return;
+    }
+    const sentOps = opsEdited ? ops : operations;
+    const sentPolicies = policiesEdited ? policies : apiPolicies;
+    const sentPlanIds = plansEdited ? planIds : attachedPlanIds;
+    onSave(sentPlanIds, sentPolicies, sentOps, () => {
+      setPlanIds(sentPlanIds);
+      setPolicies(sentPolicies);
+      setOps(sentOps);
+      markSaved({ ops: sentOps, planIds: sentPlanIds, policies: sentPolicies });
       setSaveCount((count) => count + 1);
       notify(intl.formatMessage(messages.saved), 'success');
     });
+  };
 
   const rows: PlanRow[] = shownPlans.map((plan) => ({
     conditions: plan.conditions,
@@ -1252,9 +1318,12 @@ function PlanAttachmentPanel({
         onCancel={() => setPendingDetach(null)}
         onConfirm={() => {
           if (!pendingDetach) return;
-          const { tickedIds } = pendingDetach;
+          const { tick, untick } = pendingDetach;
           setPendingDetach(null);
-          handleSelection(tickedIds, true);
+          handleSelection(
+            new Set([...planIds.filter((id) => !untick.includes(id)), ...tick]),
+            true,
+          );
         }}
         open={pendingDetach !== null}
         title={intl.formatMessage(messages.detachClosedTitle, {
@@ -1370,14 +1439,27 @@ export function GraphqlUsagePlansPanel({ api }: { api: GraphQLApiDetail }) {
       }
       onSave={(planIds, policies, _operations, onSaved) => {
         if (!api.id) return;
-        const metadata = graphqlUsagePlansMetadata(api, planIds, policies, sdlQuery.data);
-        if (!metadata) return;
-        update.mutate({ graphqlApiId: api.id, body: { metadata } }, { onSuccess: onSaved });
+        const graphqlApiId = api.id;
+        // The update replaces the stored schema with the SDL it carries, so the SDL is read again
+        // at save time: a cached copy would bring back a schema another session has replaced.
+        const send = (sdl: string | undefined) => {
+          const metadata = graphqlUsagePlansMetadata(api, planIds, policies, sdl);
+          if (!metadata) return;
+          update.mutate({ graphqlApiId, body: { metadata } }, { onSuccess: onSaved });
+        };
+        if (!needsSdlForSave) {
+          send(undefined);
+          return;
+        }
+        void sdlQuery.refetch().then((fresh) => {
+          // A failed read shows its error (and retry) above the panel; nothing is saved.
+          if (fresh.isSuccess) send(fresh.data);
+        });
       }}
       readOnly={Boolean(api.readOnly) || !canUpdate}
       // A schema stored inline or from a file is resupplied as SDL: no save until it has loaded.
-      saveDisabled={!api.id || (needsSdlForSave && !sdlQuery.data)}
-      saving={update.isPending}
+      saveDisabled={!api.id || (needsSdlForSave && (!sdlQuery.data || sdlQuery.isError))}
+      saving={update.isPending || (needsSdlForSave && sdlQuery.isFetching)}
     />
   );
 }
@@ -1387,12 +1469,18 @@ export function GraphqlUsagePlansPage() {
   const intl = useIntl();
   const { graphqlApiHandler } = useParams();
   const apiQuery = useGraphQLApi(graphqlApiHandler);
-  const content = apiQuery.isPending ? (
+  // A failed background refresh keeps the editor, and its unsaved edits, on the last API loaded.
+  const content = apiQuery.data ? (
+    <Stack spacing={2}>
+      {apiQuery.error && (
+        <Alert severity="warning">{intl.formatMessage(messages.refreshError)}</Alert>
+      )}
+      <GraphqlUsagePlansPanel api={apiQuery.data} key={apiQuery.data.id} />
+    </Stack>
+  ) : apiQuery.isPending ? (
     <LoadingState label={intl.formatMessage(messages.loading)} />
-  ) : apiQuery.error || !apiQuery.data ? (
-    <ErrorState title={intl.formatMessage(messages.notFound)} />
   ) : (
-    <GraphqlUsagePlansPanel api={apiQuery.data} key={apiQuery.data.id} />
+    <ErrorState title={intl.formatMessage(messages.notFound)} />
   );
   return <AppPage>{content}</AppPage>;
 }
@@ -1402,15 +1490,21 @@ export function UsagePlansPage() {
   const { params } = useConsoleScope();
   const apiQuery = useRestApi(params.apiHandler);
 
-  const content = apiQuery.isPending ? (
+  // A failed background refresh keeps the editor, and its unsaved edits, on the last API loaded.
+  const content = apiQuery.data ? (
+    <Stack spacing={2}>
+      {apiQuery.error && (
+        <Alert severity="warning">{intl.formatMessage(messages.refreshError)}</Alert>
+      )}
+      {/* Keyed by the API, so moving to another API starts from its own plans and policies. */}
+      <UsagePlansPanel api={apiQuery.data} key={apiQuery.data.id} />
+    </Stack>
+  ) : apiQuery.isPending ? (
     <LoadingState label={intl.formatMessage(messages.loading)} />
   ) : apiQuery.error ? (
     <ErrorState title={intl.formatMessage(messages.loadError)} />
-  ) : !apiQuery.data ? (
-    <ErrorState title={intl.formatMessage(messages.notFound)} />
   ) : (
-    // Keyed by the API, so moving to another API starts from its own plans and policies.
-    <UsagePlansPanel api={apiQuery.data} key={apiQuery.data.id} />
+    <ErrorState title={intl.formatMessage(messages.notFound)} />
   );
 
   return (
