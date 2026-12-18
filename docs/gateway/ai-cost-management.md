@@ -231,6 +231,15 @@ EOF
 An `inactive` budget is kept but matches no traffic. Budgets that came from a control plane are
 read-only here; changing one returns `409`.
 
+### With a control plane
+
+A gateway connected to a control plane sends the budgets made on it to that control plane: after
+each create and update, after each delete, and again for every such budget when the gateway
+reconnects. This happens only while deployment sync is on (`deployment_sync_enabled` under
+`[controller.controlplane]`). If the control plane does not import budgets, it rejects that budget
+and the rest of the push still goes through; the gateway logs the failure, and the budget keeps
+working here.
+
 ## Delete a budget
 
 ```bash

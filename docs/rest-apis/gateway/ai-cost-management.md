@@ -22,6 +22,8 @@ curl -X POST http://localhost:9090/api/management/v1/budgets \
 
 Add a budget (a spend limit on LLM traffic) to the Gateway.
 
+When the Gateway is connected to a control plane with deployment sync on, it also sends the budget to the control plane, and does the same after an update, after a delete, and on each reconnect. A control plane that does not import budgets rejects that budget only; the request here still succeeds and the Gateway logs the failure.
+
 > Payload
 
 ```json
