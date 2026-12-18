@@ -356,7 +356,10 @@ type TracingConfig struct {
 	// POST /v1/traces). Collectors that accept only OTLP/HTTP need "http".
 	Protocol string `koanf:"protocol"`
 
-	// Insecure indicates whether to use an insecure connection (no TLS)
+	// Insecure turns TLS off for both exporters. When false the router trusts the
+	// gateway's upstream CA bundle and the policy engine the system roots. Export
+	// headers come from OTEL_EXPORTER_OTLP_TRACES_HEADERS, set on both
+	// gateway-controller and gateway-runtime.
 	Insecure bool `koanf:"insecure"`
 
 	// ServiceVersion is the service version reported to the tracing backend
