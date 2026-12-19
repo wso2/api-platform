@@ -69,7 +69,9 @@ be a direct http(s) `url` (the shared `validateDirectUpstream`), since the kind 
 `SoapApi` is in `faultformat.supportedKinds` (alongside `Agent`): a SOAP client cannot read
 the plain JSON an ordinary policy writes. `Negotiate` treats the kind as protocol-mandating —
 `application/soap+xml` → `soap12`, anything else → `soap11`, Accept
-ignored — and the two renderers build the envelope by hand (escaping all text) with the
+ignored. The Content-Type read is the one the client sent, recorded when the request snapshot is
+taken (`clientContentType` in `kernel/execution_context.go`), so a policy that rewrites the header
+cannot change the Fault's version — and the two renderers build the envelope by hand (escaping all text) with the
 gateway's code/type/error id in a namespaced detail entry. The formatter's existing rules are
 unchanged: only a policy-*described* failure is rendered, a policy-authored body stands, and
 the status is never changed. The route kind is the SDK's `policy.APIKindSoapApi`.
@@ -158,7 +160,9 @@ through its own transformer (hydrated first for LLM and MCP kinds), via the func
 registers with `utils.SetArtifactRouteKeys`. The live routes are what is committed: a fresh
 rendering can differ, after a secret changed, or fail, after a secret was deleted. When neither
 can be worked out, the check is refused rather than the artifact being treated as publishing
-nothing. Vhosts are compared case-insensitively, as Envoy matches domains.
+nothing: skipping an artifact that serves nothing now would let a newcomer take its routes, and a
+restart after it recovers would load both without any check. Vhosts are compared
+case-insensitively, as Envoy matches domains.
 
 The check and the write run under `storage.LockRoutes`. On PostgreSQL and SQL Server that is a
 session-level advisory lock (`pg_advisory_lock`, `sp_getapplock`), so every replica on the
@@ -166,7 +170,10 @@ database waits for it. Its connection comes from a one-connection pool of its ow
 never takes the connection the protected queries need. On SQLite it is a process lock with the
 same timeout. Under the same lock, a deployment whose ID belongs to another kind is refused, and
 so is a `POST /soap-apis` whose ID already exists. A sandbox on the main vhost is refused in
-either state, since startup transforms undeployed artifacts too.
+either state, since startup transforms undeployed artifacts too. A write older than the stored
+row (a replayed or out-of-order event) that would collide is completed as stale without being
+written (`ErrStaleRouteClaim`), so it cannot land on another API's routes even if its own row
+was deleted meanwhile.
 
 ### 3.9 Storage
 
@@ -188,7 +195,7 @@ migrating a version 5 one, so an existing SQLite database gains the table on sta
 | Fault rendering | policy engine `internal/faultformat` (`soap11Renderer`, `soap12Renderer`) |
 | Model + storage | `pkg/models/stored_config.go` (`KindSoapApi` + accessors), `data_version.go`; `soap_apis` table in the sqlite/postgres/sqlserver schemas (created on startup in an existing SQLite database); `sql_store.go` kind→table, rehydration, unmarshalling |
 | Param coercion | `pkg/config/policy_validator.go` (`CoerceSoapAPIPolicies`), called from `pkg/eventlistener/api_processor.go` and `cmd/controller/runtime_bootstrap.go` |
-| Control-plane sync | `pkg/controlplane/sync.go` (fetch and orphan deletion through the generic API path, as for `GraphQLApi`), `client.go` (`apiKeyBulkSyncKinds`), `pkg/utils/api_utils.go` (`FetchAPIKeysByKind` → `/soap-apis/api-keys`) |
+| Control-plane sync | `pkg/controlplane/sync.go` (fetch and orphan deletion through the generic API path, as for `GraphQLApi`; a status sync applies undeploys before deploys), `client.go` (`SoapApi` deliberately left out of `apiKeyBulkSyncKinds` and the subscription sync, see section 2) |
 | Wiring | `cmd/controller/main.go` (transformer, `SetSoapPolicyValidator`, `/soap-apis` role map), `runtime_bootstrap.go`; event-gateway-controller wires the transformer too, since it serves the shared management API |
 
 ## 5. Key flows

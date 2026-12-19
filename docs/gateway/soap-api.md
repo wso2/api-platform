@@ -266,7 +266,9 @@ See [fault-policies.md](fault-policies.md) for how fault policies run.
 
 SOAP APIs support the same API-key lifecycle as other API types (generate, list,
 regenerate, update, revoke). Keys are validated by the `api-key-auth` policy when it is
-applied to the API. See the endpoints under
+applied to the API. A key request body larger than 64 KiB is refused with `413`, and a key
+value outside the configured length with `400`; updating, regenerating or revoking another
+user's key is refused with `403`. See the endpoints under
 [SOAP API Management](../rest-apis/gateway/soap-api-management.md).
 
 ## Managing SOAP APIs
