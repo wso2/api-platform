@@ -35,6 +35,17 @@ requires string values). Keys with null values are skipped.
 {{- toYaml $out -}}
 {{- end -}}
 
+{{/*
+A value that may hold a template, rendered with the chart's context, so it can use
+{{ .Release.Name }}, {{ .Release.Namespace }} and the like. A plain string comes back
+unchanged. Only the fields that values.yaml lists as accepting templates go through it.
+Args: (list $ $value)
+*/}}
+{{- define "gateway-operator.tplValue" -}}
+{{- $v := index . 1 -}}
+{{- if kindIs "string" $v -}}{{- tpl $v (index . 0) -}}{{- else if not (kindIs "invalid" $v) -}}{{- $v -}}{{- end -}}
+{{- end -}}
+
 {{- define "gateway-operator.labels" -}}
 {{- $std := dict
       "helm.sh/chart" (include "gateway-operator.chart" .)
@@ -198,7 +209,7 @@ inUse, token (the quoted TOML value config.toml assigns: an env or file token).
 {{- $s := dict -}}
 {{- if eq .which "token" -}}
 {{- $t := default (dict) (default (dict) $c.controlPlane).token -}}
-{{- $s = dict "field" "gateway.controller.controlPlane.token" "nameField" "secretName" "name" (default "" $t.secretName) "key" (default "token" $t.key) "source" (default "env" $t.source) "mountPath" (default "/secrets/gateway-controller/controlplane" $t.mountPath) "envVar" "APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN" "volume" "controlplane-token" "inUse" true -}}
+{{- $s = dict "field" "gateway.controller.controlPlane.token" "nameField" "secretName" "name" (include "gateway-operator.tplValue" (list .root $t.secretName)) "key" (default "token" $t.key) "source" (default "env" $t.source) "mountPath" (default "/secrets/gateway-controller/controlplane" $t.mountPath) "envVar" "APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN" "volume" "controlplane-token" "inUse" true -}}
 {{- if and (eq $s.source "file") $t.value -}}
 {{- fail "gateway.controller.controlPlane.token.value cannot be used with token.source=file: only a Secret can be mounted as a file. Put the token in a Secret and set token.secretName, or use token.source=env." -}}
 {{- end -}}

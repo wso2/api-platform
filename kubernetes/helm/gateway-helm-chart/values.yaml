@@ -956,6 +956,7 @@ gateway:
     controlPlane:
       # Control plane endpoint. Used directly as the HTTPS/WSS authority, so include
       # a non-default port here (e.g. "host.docker.internal:8443"); 443 is assumed if omitted.
+      # May hold a template, such as "{{ .Release.Name }}-cp:9243".
       host: host.docker.internal:8443
       token:
         # How the controller receives the token:
@@ -968,6 +969,7 @@ gateway:
         #          cannot be used.
         source: env
         value: ""
+        # May hold a template, such as "{{ .Release.Name }}-token".
         secretName: ""
         key: token
         # Directory the Secret key is mounted in when source is file. Must be inside a
@@ -1034,7 +1036,8 @@ gateway:
         renewBefore: 720h
       # Secret configuration (used when certificateProvider=secret)
       secret:
-        # Name of existing secret containing tls.crt and tls.key
+        # Name of existing secret containing tls.crt and tls.key.
+        # May hold a template, such as "{{ .Release.Name }}-listener-tls".
         name: gateway-tls
         # Key names in the secret
         certKey: tls.crt
@@ -1067,7 +1070,8 @@ gateway:
         duration: 2160h
         renewBefore: 720h
       secret:
-        # Name of existing secret containing the certificate and key (required for provider=secret)
+        # Name of existing secret containing the certificate and key (required for provider=secret).
+        # May hold a template, such as "{{ .Release.Name }}-rest-api-tls".
         name: ""
         certKey: tls.crt
         keyKey: tls.key
@@ -1086,7 +1090,8 @@ gateway:
     encryptionKeys:
       # Enable mounting encryption keys from a Kubernetes secret
       enabled: false
-      # Name of the existing secret containing the key file(s) as binary data
+      # Name of the existing secret containing the key file(s) as binary data.
+      # May hold a template, such as "{{ .Release.Name }}-encryption".
       secretName: ""
       # Mount path inside the container — must match controller.encryption.providers[].keys[].file paths
       mountPath: /app/data/aesgcm-keys
@@ -1184,6 +1189,7 @@ gateway:
       extraVolumes: []
       labels: {}
       annotations: {}
+      # String values may hold a template, such as "{{ .Release.Name }}".
       podAnnotations: {}
       podLabels: {}
       priorityClassName: ""
@@ -1418,6 +1424,7 @@ gateway:
       extraVolumes: []
       labels: {}
       annotations: {}
+      # String values may hold a template, such as "{{ .Release.Name }}".
       podAnnotations: {}
       podLabels: {}
       priorityClassName: ""
