@@ -521,16 +521,24 @@ func (s *APIServer) GetAPIByNameVersion(w http.ResponseWriter, r *http.Request, 
 	httputil.WriteJSON(w, http.StatusOK, buildResourceResponseFromStored(cfg.SourceConfiguration, cfg))
 }
 
+// pushArtifactUndeploy notifies the control plane that a gateway-originated artifact
+// has been deleted from this gateway. The control plane keeps the artifact but marks
+// it undeployed (it is not removed and can be re-deployed later). It is a no-op for
+// control-plane-originated artifacts or when push is disabled / disconnected.
 // deploymentPusher builds the handlerkit.DeploymentPusher for this server's
-// current dependencies. waitForDeploymentAndPush delegates to it so the shared
-// push logic lives in one place (handlerkit), reusable by any binary that
-// imports gateway-controller as a library.
+// current dependencies. pushArtifactUndeploy/waitForDeploymentAndPush delegate
+// to it so the shared push logic lives in one place (handlerkit), reusable by
+// any binary that imports gateway-controller as a library.
 func (s *APIServer) deploymentPusher() *handlerkit.DeploymentPusher {
 	return &handlerkit.DeploymentPusher{
 		Store:              s.store,
 		ControlPlaneClient: s.controlPlaneClient,
 		SystemConfig:       s.systemConfig,
 	}
+}
+
+func (s *APIServer) pushArtifactUndeploy(cfg *models.StoredConfig, log *slog.Logger) {
+	s.deploymentPusher().PushArtifactUndeploy(cfg, log)
 }
 
 // waitForDeploymentAndPush waits for API deployment to complete and pushes it to the control plane
