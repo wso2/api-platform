@@ -68,7 +68,8 @@ Feature: Certificate management
     Then the response status should be 400
     And the response should be valid JSON
     And the JSON response field "status" should be "error"
-    And the JSON response field "message" should contain "Invalid certificate"
+    # The 1.2.0 GA image says "Invalid certificate"; its update (U2) images say "certificate upload is invalid".
+    And the JSON response field "message" should match pattern "Invalid certificate|certificate upload is invalid"
 
   Scenario: Upload certificate without a name is rejected
     When I send a "POST" request to the "gateway-controller" service at "/certificates" with body:
