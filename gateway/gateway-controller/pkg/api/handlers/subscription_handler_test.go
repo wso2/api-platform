@@ -964,6 +964,40 @@ func TestCreateSubscription_SoapAPI(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, code, "a plan the SOAP API enables")
 }
 
+// A handle is unique within a kind only. One that names both a REST API and a SOAP API is
+// refused as ambiguous, and each API is still reached by its ID (positive control).
+func TestCreateSubscription_HandleSharedByRestAndSoapAPIIsAmbiguous(t *testing.T) {
+	server, restCfg := newSubscriptionTestServer(t)
+	soapCfg := seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d004", restCfg.Handle, nil)
+
+	code, body := postSubscription(t, server, "application/json",
+		[]byte(`{"apiId":"`+restCfg.Handle+`","subscriptionToken":"shared-token"}`))
+	require.Equal(t, http.StatusBadRequest, code)
+	assert.Contains(t, errorMessage(t, body), "names more than one API; use the API ID")
+
+	code, byRestID := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: restCfg.UUID, SubscriptionToken: "rest-id-token"})
+	require.Equal(t, http.StatusCreated, code)
+	assert.Equal(t, restCfg.UUID, *byRestID.ApiId)
+	code, bySoapID := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: soapCfg.UUID, SubscriptionToken: "soap-id-token"})
+	require.Equal(t, http.StatusCreated, code)
+	assert.Equal(t, soapCfg.UUID, *bySoapID.ApiId)
+}
+
+// An MCP proxy is resolved by handle only when no REST or SOAP API has it, so a handle shared
+// by a SOAP API and an MCP proxy names the SOAP API; the MCP proxy is still reached by its ID.
+func TestCreateSubscription_HandleSharedBySoapAPIAndMCPProxyPrefersSoapAPI(t *testing.T) {
+	server := newMCPSubscriptionTestServer(t, nil)
+	soapCfg := seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d005", "docs-mcp", nil)
+
+	code, byHandle := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: "docs-mcp", SubscriptionToken: "soap-handle-token"})
+	require.Equal(t, http.StatusCreated, code)
+	assert.Equal(t, soapCfg.UUID, *byHandle.ApiId)
+
+	code, byID := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: mcpProxyUUID, SubscriptionToken: "mcp-id-token"})
+	require.Equal(t, http.StatusCreated, code)
+	assert.Equal(t, mcpProxyUUID, *byID.ApiId)
+}
+
 // A configuration of a kind that takes no subscriptions is refused by ID.
 func TestCreateSubscription_RefusesAKindWithoutSubscriptions(t *testing.T) {
 	server, _ := newSubscriptionTestServer(t)
