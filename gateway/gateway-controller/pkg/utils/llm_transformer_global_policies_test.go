@@ -115,7 +115,7 @@ func TestTransformProvider_GlobalPoliciesReceiveTemplateParams(t *testing.T) {
 			Version:        "v1.0",
 			Template:       "openai",
 			Upstream:       api.LLMProviderConfigData_Upstream{Url: stringPtr("https://api.openai.com")},
-			AccessControl:  api.LLMAccessControl{Mode: api.AllowAll},
+			AccessControl:  &api.LLMAccessControl{Mode: api.AllowAll},
 			GlobalPolicies: &[]api.Policy{modelRouterPolicy()},
 		},
 	}
@@ -165,7 +165,7 @@ func TestTransformProxy_GlobalPoliciesReceiveTemplateParams(t *testing.T) {
 				Context:       stringPtr("/global-provider"),
 				Template:      "openai",
 				Upstream:      api.LLMProviderConfigData_Upstream{Url: stringPtr("https://api.openai.com")},
-				AccessControl: api.LLMAccessControl{Mode: api.AllowAll},
+				AccessControl: &api.LLMAccessControl{Mode: api.AllowAll},
 			},
 		},
 		DesiredState: models.StateDeployed,
