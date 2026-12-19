@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -600,6 +600,38 @@ type TrafficLogHTTPTLSConfig struct {
 	InsecureSkipVerify bool `koanf:"insecure_skip_verify"`
 }
 
+// Policy event outputs. "otel" is the OTLP/HTTP logs exporter; the others are
+// the traffic log's sinks, built for this stream under their own labels.
+const (
+	PolicyEventsOutputOTel = "otel"
+	// DefaultPolicyEventsFilePath is the default "file" output path. The
+	// gateway-runtime image creates its directory for the runtime user.
+	DefaultPolicyEventsFilePath = "/var/log/wso2/policy-events.log"
+)
+
+// PolicyEventsConfig is [policy_engine.policy_events]. Events are written to the
+// outputs whatever [policy_engine.logging] level is set, and never to stdout
+// unless "stdout" is listed. Trace events are governed by [tracing], not here.
+type PolicyEventsConfig struct {
+	// Enabled writes policy events to the outputs. Default true.
+	//
+	// migrate:next added/breaking
+	//   New and on by default: the engine writes /var/log/wso2/policy-events.log
+	//   and refuses to start if it cannot. Set false to keep the previous behaviour.
+	Enabled bool `koanf:"enabled"`
+	// IncludePasses also writes clean passes (a policy that ran and found
+	// nothing). Default false: an upgrade adds no line per passed request.
+	IncludePasses bool `koanf:"include_passes"`
+	// Outputs is any of "file", "otel", "http", "stdout". Default ["file"].
+	Outputs []string `koanf:"outputs"`
+	// File, OTel and HTTP configure the outputs of the same name, with the same
+	// keys as [traffic_logging.file], [analytics.publishers.otel] and
+	// [traffic_logging.http].
+	File TrafficLogFileConfig `koanf:"file"`
+	OTel OTelPublisherConfig  `koanf:"otel"`
+	HTTP TrafficLogHTTPConfig `koanf:"http"`
+}
+
 // MoesifPublisherConfig holds Moesif-specific configuration
 type MoesifPublisherConfig struct {
 	ApplicationID      string `koanf:"application_id"`
@@ -612,13 +644,16 @@ type MoesifPublisherConfig struct {
 
 // Config represents the complete policy engine configuration
 type PolicyEngine struct {
-	Server         ServerConfig         `koanf:"server"`
-	Admin          AdminConfig          `koanf:"admin"`
-	Metrics        MetricsConfig        `koanf:"metrics"`
-	ConfigMode     ConfigModeConfig     `koanf:"config_mode"`
-	XDS            XDSConfig            `koanf:"xds"`
-	FileConfig     FileConfigConfig     `koanf:"file_config"`
-	Logging        LoggingConfig        `koanf:"logging"`
+	Server     ServerConfig     `koanf:"server"`
+	Admin      AdminConfig      `koanf:"admin"`
+	Metrics    MetricsConfig    `koanf:"metrics"`
+	ConfigMode ConfigModeConfig `koanf:"config_mode"`
+	XDS        XDSConfig        `koanf:"xds"`
+	FileConfig FileConfigConfig `koanf:"file_config"`
+	Logging    LoggingConfig    `koanf:"logging"`
+	// PolicyEvents is [policy_engine.policy_events]: where policy events
+	// (guardrail interventions, failures, bypasses, restores) are written.
+	PolicyEvents   PolicyEventsConfig   `koanf:"policy_events"`
 	Health         HealthConfig         `koanf:"health"`
 	PythonExecutor PythonExecutorConfig `koanf:"python_executor"`
 	FaultPolicies  FaultPoliciesConfig  `koanf:"fault_policies"`
@@ -1375,6 +1410,33 @@ func defaultTrafficLogHTTPConfig() TrafficLogHTTPConfig {
 	}
 }
 
+// defaultPolicyEventsConfig returns the [policy_engine.policy_events] defaults:
+// on, passes off, a rotating file on the runtime's own volume.
+func defaultPolicyEventsConfig() PolicyEventsConfig {
+	file := defaultTrafficLogFileConfig()
+	file.Path = DefaultPolicyEventsFilePath
+	return PolicyEventsConfig{
+		Enabled:       true,
+		IncludePasses: false,
+		Outputs:       []string{TrafficLogSinkFile},
+		File:          file,
+		OTel: OTelPublisherConfig{
+			Endpoint:             "http://otel-collector:4318/v1/logs",
+			ServiceName:          "gateway-runtime",
+			BatchSize:            100,
+			FlushInterval:        5 * time.Second,
+			QueueCapacity:        10000,
+			OnQueueFull:          QueueDropNew,
+			Timeout:              10 * time.Second,
+			MaxRetries:           3,
+			RetryBackoff:         time.Second,
+			RetryAbortQueueRatio: DefaultOTelRetryAbortQueueRatio,
+			Compression:          OTelCompressionNone,
+		},
+		HTTP: defaultTrafficLogHTTPConfig(),
+	}
+}
+
 // defaultAccessLogsServiceConfig returns the default policy-engine ALS receiver tuning.
 // Shared by the collector (canonical) and the deprecated [analytics].access_logs_service
 // alias so a partial alias override migrates cleanly.
@@ -1409,7 +1471,8 @@ func defaultCorrelationStoreConfig() CorrelationStoreConfig {
 func defaultConfig() *Config {
 	return &Config{
 		PolicyEngine: PolicyEngine{
-			LLMErrors: LLMErrorsConfig{EnableOpenAIFormat: true},
+			LLMErrors:    LLMErrorsConfig{EnableOpenAIFormat: true},
+			PolicyEvents: defaultPolicyEventsConfig(),
 			Server: ServerConfig{
 				Mode:        "",
 				ExtProcPort: 9001,
@@ -1800,6 +1863,9 @@ func (c *Config) Validate() error {
 	}
 	if c.TrafficLogging.MaxPayloadSize < 0 {
 		return fmt.Errorf("traffic_logging.max_payload_size must be >= 0, got %d", c.TrafficLogging.MaxPayloadSize)
+	}
+	if err := validatePolicyEventsConfig(c.PolicyEngine.PolicyEvents); err != nil {
+		return err
 	}
 	if err := c.validateTrafficLoggingConfig(); err != nil {
 		return err
@@ -2411,6 +2477,63 @@ func (c *Config) validateTrafficLoggingConfig() error {
 	}
 
 	return nil
+}
+
+// validatePolicyEventsConfig checks the selected policy event outputs. It does
+// no I/O: the file output is opened, and fails startup, when it is built.
+func validatePolicyEventsConfig(cfg PolicyEventsConfig) error {
+	if !cfg.Enabled {
+		return nil
+	}
+	outputs, err := NormalizePolicyEventsOutputs(cfg.Outputs)
+	if err != nil {
+		return err
+	}
+	for _, out := range outputs {
+		switch out {
+		case TrafficLogSinkFile:
+			if _, err := ResolveTrafficLogFilePath(cfg.File.Path); err != nil {
+				return fmt.Errorf("policy_engine.policy_events.file: %w", err)
+			}
+			if cfg.File.MaxSizeMB < 0 {
+				return fmt.Errorf("policy_engine.policy_events.file: max_size_mb must be >= 0, got %d", cfg.File.MaxSizeMB)
+			}
+		case TrafficLogSinkHTTP:
+			if err := validateTrafficLogHTTPConfig(cfg.HTTP); err != nil {
+				return fmt.Errorf("policy_engine.policy_events.http: %w", err)
+			}
+		case PolicyEventsOutputOTel:
+			if err := validateOTelPublisherConfig(cfg.OTel); err != nil {
+				return fmt.Errorf("policy_engine.policy_events.otel: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// NormalizePolicyEventsOutputs lower-cases and trims the policy event outputs,
+// rejecting an unknown name, a duplicate or an empty list (turn events off with
+// enabled = false instead). The engine builds its outputs from this same list.
+func NormalizePolicyEventsOutputs(outputs []string) ([]string, error) {
+	normalized := make([]string, 0, len(outputs))
+	seen := make(map[string]bool, len(outputs))
+	for _, raw := range outputs {
+		out := strings.ToLower(strings.TrimSpace(raw))
+		switch out {
+		case TrafficLogSinkFile, TrafficLogSinkHTTP, TrafficLogSinkStdout, PolicyEventsOutputOTel:
+		default:
+			return nil, fmt.Errorf("unknown policy_engine.policy_events.outputs entry %q (valid: file, otel, http, stdout)", raw)
+		}
+		if seen[out] {
+			return nil, fmt.Errorf("duplicate policy_engine.policy_events.outputs entry %q", raw)
+		}
+		seen[out] = true
+		normalized = append(normalized, out)
+	}
+	if len(normalized) == 0 {
+		return nil, fmt.Errorf("policy_engine.policy_events.outputs is empty; list at least one output, or set enabled = false")
+	}
+	return normalized, nil
 }
 
 // NormalizeTrafficLogOutputs lower-cases and trims the configured sink names,

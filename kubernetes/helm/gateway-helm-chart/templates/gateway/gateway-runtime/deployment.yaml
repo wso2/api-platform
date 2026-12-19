@@ -11,6 +11,16 @@
     {{- if eq (lower (trim .)) "file" -}}{{- $fileSinkSelected = true -}}{{- end -}}
   {{- end -}}
 {{- end -}}
+{{- /* Policy events default to the file output too, so the volume is mounted by default. */ -}}
+{{- $pev := (($config.policy_engine | default dict).policy_events) | default dict -}}
+{{- $pevFileSelected := false -}}
+{{- if ne $pev.enabled false -}}
+  {{- range ($pev.outputs | default (list "file")) -}}
+    {{- if eq (lower (trim .)) "file" -}}{{- $pevFileSelected = true -}}{{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- $tlFileSelected := $fileSinkSelected -}}
+{{- $fileSinkSelected = or $fileSinkSelected $pevFileSelected -}}
 {{- $trafficLogVolume = merge (dict) $trafficLogVolume (dict "mountPath" "/var/log/wso2" "sizeLimit" "512Mi") -}}
 {{- $tlvEnabled := $fileSinkSelected -}}
 {{- if hasKey $trafficLogVolume "enabled" -}}
@@ -19,17 +29,23 @@
 {{- $trafficLogVolume = set $trafficLogVolume "enabled" $tlvEnabled -}}
 {{- if and $trafficLogVolume.enabled $fileSinkSelected -}}
   {{- $logPath := "" -}}
-  {{- if $config.traffic_logging.file -}}{{- $logPath = $config.traffic_logging.file.path | default "" -}}{{- end -}}
+  {{- if and $tlFileSelected $config.traffic_logging.file -}}{{- $logPath = $config.traffic_logging.file.path | default "" -}}{{- end -}}
   {{- /*
     Normalize before comparing. hasPrefix on the raw string would accept
     "/var/log/wso2/../../etc/x.log", which shares the mount prefix textually but
     resolves outside it. `clean` collapses the traversal so the check sees the
     path the process will actually open.
   */ -}}
-  {{- $logPath = clean $logPath -}}
+  {{- if $logPath -}}{{- $logPath = clean $logPath -}}{{- end -}}
   {{- $mount := printf "%s/" (trimSuffix "/" (clean $trafficLogVolume.mountPath)) -}}
   {{- if and $logPath (not (hasPrefix $mount $logPath)) -}}
     {{- fail (printf "gateway.config.traffic_logging.file.path (%q) is not under gateway.gatewayRuntime.trafficLogVolume.mountPath (%q), so it would not land on the mounted volume and the gateway-runtime pod would fail to start. Move the path under the mount, change the mountPath, or set trafficLogVolume.enabled=false if you are mounting your own volume." $logPath $trafficLogVolume.mountPath) -}}
+  {{- end -}}
+  {{- if $pevFileSelected -}}
+    {{- $pevPath := clean ((($pev.file | default dict).path) | default "/var/log/wso2/policy-events.log") -}}
+    {{- if not (hasPrefix $mount $pevPath) -}}
+      {{- fail (printf "gateway.config.policy_engine.policy_events.file.path (%q) is not under gateway.gatewayRuntime.trafficLogVolume.mountPath (%q), so the gateway-runtime pod would fail to start. Move the path under the mount, change the mountPath, or set trafficLogVolume.enabled=false if you are mounting your own volume." $pevPath $trafficLogVolume.mountPath) -}}
+    {{- end -}}
   {{- end -}}
 {{- end -}}
 {{- if $deployment.enabled }}
