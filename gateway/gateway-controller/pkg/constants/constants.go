@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -308,6 +308,23 @@ const (
 	LLM_COST_POLICY_NAME       = "llm-cost"
 	LLM_COST_POLICY_VERSION    = "v1"
 	AZURE_LLM_COST_POLICY_NAME = "azure-llm-cost"
+
+	// SOAP_SYSTEM_POLICY_NAME is the in-repo policy that rewrites the backend's
+	// URLs in a SoapApi's service description (gateway/system-policies/soap).
+	// Like the A2A policy it is attached per route by the SoapApi transformer —
+	// to the GET route that serves ?wsdl — and never by an API author.
+	SOAP_SYSTEM_POLICY_NAME = "wso2_apip_sys_soap"
+
+	// SOAP_POLICY_PARAM_* are the parameter names the policy above reads, spelled
+	// once on each side like the A2A ones (soap.ParamWSDLRewrite and friends).
+	SOAP_POLICY_PARAM_WSDL_REWRITE = "wsdlRewrite"
+	SOAP_POLICY_PARAM_GATEWAY_PATH = "gatewayPath"
+	SOAP_POLICY_PARAM_UPSTREAM_URL = "upstreamUrl"
+	SOAP_POLICY_PARAM_VHOST        = "vhost"
+	SOAP_POLICY_PARAM_MAX_BYTES    = "maxResponseBytes"
+	// SOAP_POLICY_MIN_MAX_BYTES is the minimum the policy definition declares for
+	// maxResponseBytes.
+	SOAP_POLICY_MIN_MAX_BYTES uint32 = 1024
 
 	// A2A_POLICY_PARAM_* are the parameter names the policy above reads. Each
 	// gateway-answered A2A concern takes a nested block of its own rather than

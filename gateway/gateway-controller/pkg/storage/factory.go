@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -91,6 +91,7 @@ func newStorage(cfg BackendConfig, logger *slog.Logger, connect bool) (Storage, 
 		}
 
 		store := newSQLStore(backend.db, backend.logger, "postgres", cfg.GatewayID)
+		store.lockDB = backend.lockDB
 		store.rebindQuery = func(query string) string { return sqlx.Rebind(sqlx.DOLLAR, query) }
 		store.isUniqueViolation = isPostgresUniqueConstraintError
 		return store, nil
@@ -112,6 +113,7 @@ func newStorage(cfg BackendConfig, logger *slog.Logger, connect bool) (Storage, 
 		}
 
 		store := newSQLStore(backend.db, backend.logger, "sqlserver", cfg.GatewayID)
+		store.lockDB = backend.lockDB
 		store.rebindQuery = func(query string) string { return sqlx.Rebind(sqlx.AT, query) }
 		store.isUniqueViolation = isSQLServerUniqueConstraintError
 		return store, nil

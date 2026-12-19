@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -38,6 +38,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
 const testGatewayID = "test-gateway"
@@ -912,4 +913,43 @@ func TestNewAgentService_RequiresDependencies(t *testing.T) {
 		h := newHarness(t, nil)
 		NewAgentService(nil, h.db, nil, validator, logger, hub, nil, "   ")
 	})
+}
+
+// The route check works an Agent's keys out from its unrendered configuration, rendering it
+// once. A secret whose resolved value looks like a template must not be rendered a second
+// time and refused, which would block the Agent whenever a SOAP API is deployed.
+func TestCreate_RouteCheckRendersTheAgentOnce(t *testing.T) {
+	h := newHarness(t, staticSecrets{"weather-key": "{{ notAFunction }}"})
+
+	var soap api.SoapAPI
+	soap.Kind = api.SoapAPIKindSoapApi
+	soap.Metadata.Name = "calc-v1-0"
+	soap.Spec.DisplayName = "calc"
+	soap.Spec.Version = "v1.0"
+	soap.Spec.Context = "/calc"
+	soap.Spec.Upstream.Main = api.Upstream{Url: api.Ptr("http://backend:8080/ws")}
+	require.NoError(t, h.db.SaveConfig(&models.StoredConfig{
+		UUID: "0199a1b2-0000-7000-8000-0000000a9e01", Kind: models.KindSoapApi, Handle: "calc-v1-0",
+		DisplayName: "calc", Version: "v1.0", Configuration: soap, SourceConfiguration: soap,
+		DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
+	}))
+
+	secrets := staticSecrets{"weather-key": "{{ notAFunction }}"}
+	utils.SetArtifactRouteKeys(func(cfg *models.StoredConfig, _ bool) (map[string]bool, error) {
+		rendered := *cfg
+		if err := templateengine.RenderSpec(&rendered, secrets, nil); err != nil {
+			return nil, err
+		}
+		if cfg.Kind == models.KindSoapApi {
+			return map[string]bool{"POST|/calc/v1.0/*|localhost": true}, nil
+		}
+		return map[string]bool{"GET|/weather/v1.0/*|localhost": true}, nil
+	})
+	t.Cleanup(func() { utils.SetArtifactRouteKeys(nil) })
+
+	body := agentYAML(agentYAMLOpts{
+		upstreamAuth: "    auth:\n      type: api-key\n      header: x-api-key\n      value: '{{ secret \"weather-key\" }}'",
+	})
+	_, err := h.create(t, body)
+	require.NoError(t, err)
 }

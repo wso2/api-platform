@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -73,6 +73,16 @@ func buildResourceResponse(cfg any, status api.ResourceStatus) any {
 		v.Status = &status
 		return v
 	case *api.GraphQLAPI:
+		if v == nil {
+			return nil
+		}
+		cp := *v
+		cp.Status = &status
+		return cp
+	case api.SoapAPI:
+		v.Status = &status
+		return v
+	case *api.SoapAPI:
 		if v == nil {
 			return nil
 		}

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -137,6 +137,66 @@ func TestTranslateConfigs_HTTPFiltersCreatedPerRoute(t *testing.T) {
 	for _, prefix := range []string{"GET|/shop/items|", "GET|/shop/orders|"} {
 		assert.True(t, slices.ContainsFunc(routeNames, func(n string) bool { return strings.HasPrefix(n, prefix) }),
 			"no route %s* was generated", prefix)
+	}
+}
+
+// A SoapApi route keeps the policy engine even when the API has no policies of its own, with
+// the empty-chain bypass on: the engine rewrites WSDL addresses on the GET route and renders SOAP
+// faults on both, so skipping it would serve the backend's own addresses and plain-text errors.
+func TestTranslateConfigs_SoapAPIRoutesKeepThePolicyEngine(t *testing.T) {
+	routerCfg := routingTestRouterConfig()
+	routerCfg.PolicyEngine.EnableEmptyChainBypass = true
+	systemCfg := &config.Config{Router: *routerCfg}
+	translator, err := xds.NewTranslator(slog.New(slog.NewTextHandler(io.Discard, nil)), routerCfg, nil, systemCfg)
+	require.NoError(t, err)
+	soapT := transform.NewSoapAPITransformer(routerCfg, systemCfg, map[string]models.PolicyDefinition{
+		constants.SOAP_SYSTEM_POLICY_NAME + "|v1.0.0": {Name: constants.SOAP_SYSTEM_POLICY_NAME, Version: "v1.0.0"},
+	})
+	translator.SetTransformers(map[string]models.ConfigTransformer{
+		models.KindSoapApi: soapOnlyRegistry(soapT),
+	})
+
+	spec := api.SoapAPIData{DisplayName: "Calculator", Context: "/calc/$version", Version: "v1.0"}
+	spec.Upstream.Main = api.Upstream{Url: api.Ptr("http://backend:3002/calculator")}
+	calc := &models.StoredConfig{
+		UUID: "calc", Kind: models.KindSoapApi, Handle: "calc", DesiredState: models.StateDeployed,
+		Configuration: api.SoapAPI{Kind: api.SoapAPIKindSoapApi, Metadata: api.Metadata{Name: "calc"}, Spec: spec},
+	}
+
+	resources, err := translator.TranslateConfigs([]*models.StoredConfig{calc}, "")
+	require.NoError(t, err)
+
+	var managers []*hcm.HttpConnectionManager
+	for _, res := range resources[resource.ListenerType] {
+		for _, chain := range res.(*listener.Listener).GetFilterChains() {
+			manager := &hcm.HttpConnectionManager{}
+			require.NoError(t, chain.GetFilters()[0].GetTypedConfig().UnmarshalTo(manager))
+			managers = append(managers, manager)
+		}
+	}
+	require.NotEmpty(t, managers)
+
+	vhost := routerCfg.VHosts.Main.Default
+	want := map[string]bool{}
+	for _, method := range []string{"POST", "GET"} {
+		want[xds.GenerateRouteName(method, "/calc/$version", "v1.0", transform.SoapWildcardPath, vhost)] = false
+	}
+	for _, res := range resources[resource.RouteType] {
+		for _, vh := range res.(*route.RouteConfiguration).GetVirtualHosts() {
+			for _, r := range vh.GetRoutes() {
+				if _, ok := want[r.GetName()]; !ok {
+					continue
+				}
+				want[r.GetName()] = true
+				for _, manager := range managers {
+					assert.Equal(t, []string{constants.ExtProcFilterName, constants.LuaFilterName},
+						filtersCreated(t, manager, r), "route %q", r.GetName())
+				}
+			}
+		}
+	}
+	for name, seen := range want {
+		assert.True(t, seen, "no route %q was generated", name)
 	}
 }
 
