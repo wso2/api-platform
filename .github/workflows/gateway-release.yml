@@ -13,7 +13,7 @@ on:
         default: true
         type: boolean
       sync_upstream:
-        description: 'With promote_migrations: also open a promotion PR on the public repo (e.g. wso2/api-platform). Leave blank when running there already.'
+        description: 'With promote_migrations: comma-separated repos to open a promotion PR on. Blank uses wso2/api-platform, which this repo skips as its own.'
         required: false
         default: ''
         type: string
@@ -146,5 +146,10 @@ jobs:
       # Where the promotion COMMIT goes. What is promoted comes from the tag
       # just pushed, which the promote workflow checks this branch against.
       branch: ${{ github.ref_name }}
-      sync_upstream: ${{ inputs.sync_upstream }}
+      # A caller-supplied empty string suppresses the callee default, so it is
+      # spelled here too - otherwise leaving this blank would skip the sync
+      # rather than use it. Running in wso2/api-platform, this self-skips and
+      # syncs nowhere, which is correct: the private repo is unreachable from
+      # here, and a release cut there syncs back in the other direction.
+      sync_upstream: ${{ inputs.sync_upstream || 'wso2/api-platform' }}
     secrets: inherit
