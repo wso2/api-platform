@@ -3,11 +3,6 @@
 {{- $deployment := $controller.deployment -}}
 {{- $serverTls := default (dict) .Values.gateway.config.controller.server.tls -}}
 {{- $restApiTls := $controller.restApiTls -}}
-{{- /* Secret names that may hold templates, such as {{ .Release.Name }}. */ -}}
-{{- $tokenSecretName := include "gateway-operator.tplValue" (list . $controller.controlPlane.token.secretName) -}}
-{{- $encryptionSecretName := include "gateway-operator.tplValue" (list . $controller.encryptionKeys.secretName) -}}
-{{- $listenerTlsSecretName := include "gateway-operator.tplValue" (list . $controller.tls.secret.name) -}}
-{{- $restApiTlsSecretName := include "gateway-operator.tplValue" (list . $restApiTls.secret.name) -}}
 {{- $mountRestApiCerts := and $serverTls.enabled (ne $restApiTls.certificateProvider "none") -}}
 {{- $audit := .Values.gateway.config.controller.audit | default dict -}}
 {{- $auditFileSelected := false -}}
@@ -73,19 +68,14 @@ spec:
     metadata:
       labels:
         {{- include "gateway-operator.componentPodLabels" (list . "controller" $deployment.podLabels) | nindent 8 }}
-      {{- /* String values may hold a template, such as {{ .Release.Name }}; other values keep their type. */}}
-      {{- $tplPodAnnotations := dict }}
-      {{- range $k, $v := default (dict) $deployment.podAnnotations }}
-      {{- if kindIs "string" $v }}{{- $_ := set $tplPodAnnotations $k (tpl $v $) }}{{- else }}{{- $_ := set $tplPodAnnotations $k $v }}{{- end }}
-      {{- end }}
-      {{- $podAnnotations := omit (merge (dict) $tplPodAnnotations (default (dict) .Values.commonAnnotations)) "checksum/config" "checksum/token" "checksum/llm-pricing" }}
+      {{- $podAnnotations := omit (merge (dict) (default (dict) $deployment.podAnnotations) (default (dict) .Values.commonAnnotations)) "checksum/config" }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/gateway/gateway-config.yaml") . | sha256sum }}
-        {{- if and $controller.controlPlane.token.value (not $tokenSecretName) }}
+        {{- if and (not $cpTokenSecret.name) (default (dict) (default (dict) $controller.controlPlane).token).value (not (hasKey $podAnnotations "checksum/token")) }}
         {{- /* The controller reads the token from its environment at startup, so a changed token rolls the pod. */}}
-        checksum/token: {{ $controller.controlPlane.token.value | toString | sha256sum }}
+        checksum/token: {{ (default (dict) (default (dict) $controller.controlPlane).token).value | toString | sha256sum }}
         {{- end }}
-        {{- if and $llmPricing.enabled (not $llmPricing.configMapName) }}
+        {{- if and $llmPricing.enabled (not $llmPricing.configMapName) (not (hasKey $podAnnotations "checksum/llm-pricing")) }}
         {{- /* The bundled price list is mounted from a ConfigMap, which does not roll the pod by itself. */}}
         checksum/llm-pricing: {{ .Files.Get "files/llm-pricing/model_prices.json" | sha256sum }}
         {{- end }}
@@ -162,10 +152,10 @@ spec:
           env:
             {{- if eq $cpTokenSecret.source "env" }}
             - name: APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN
-              {{- if $tokenSecretName }}
+              {{- if $cpTokenSecret.name }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ $tokenSecretName }}
+                  name: {{ $cpTokenSecret.name }}
                   key: {{ $controller.controlPlane.token.key | default "token" }}
               {{- else }}
               value: {{ $controller.controlPlane.token.value | quote }}
@@ -331,7 +321,7 @@ spec:
             {{- if eq $controller.tls.certificateProvider "cert-manager" }}
             secretName: {{ include "gateway-operator.fullname" . }}-controller-tls
             {{- else if eq $controller.tls.certificateProvider "secret" }}
-            secretName: {{ $listenerTlsSecretName }}
+            secretName: {{ include "gateway-operator.tplValue" (list . $controller.tls.secret.name) }}
             {{- end }}
             items:
               - key: {{ if eq $controller.tls.certificateProvider "cert-manager" }}tls.crt{{ else }}{{ $controller.tls.secret.certKey }}{{ end }}
@@ -345,7 +335,7 @@ spec:
             {{- if eq $restApiTls.certificateProvider "cert-manager" }}
             secretName: {{ include "gateway-operator.fullname" . }}-controller-rest-api-tls
             {{- else }}
-            secretName: {{ $restApiTlsSecretName }}
+            secretName: {{ include "gateway-operator.tplValue" (list . $restApiTls.secret.name) }}
             {{- end }}
             items:
               - key: {{ if eq $restApiTls.certificateProvider "cert-manager" }}tls.crt{{ else }}{{ $restApiTls.secret.certKey }}{{ end }}
@@ -367,7 +357,7 @@ spec:
         {{- if $controller.encryptionKeys.enabled }}
         - name: encryption-keys
           secret:
-            secretName: {{ $encryptionSecretName }}
+            secretName: {{ include "gateway-operator.tplValue" (list . $controller.encryptionKeys.secretName) }}
         {{- end }}
         {{- if $auditLogVolume.enabled }}
         {{- /* Per pod, so each replica rotates its own file. Keep sizeLimit above 2 x audit.file.max_size_mb. */}}
