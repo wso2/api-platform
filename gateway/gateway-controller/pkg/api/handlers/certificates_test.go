@@ -1914,6 +1914,78 @@ func TestUpdateCertificate_PublishesCertificateUpdateEvent(t *testing.T) {
 	requireOneCertificateEvent(t, server, "UPDATE", "rotate-identity-1")
 }
 
+// Removing the last upstream CA while the OTLP collector is reached over TLS
+// would leave Envoy holding the bundle it was last delivered, so the collector
+// would keep trusting the deleted CA. The delete is refused instead.
+func TestDeleteCertificate_LastUpstreamCAWithCollectorTLS_Returns409(t *testing.T) {
+	target := &models.StoredCertificate{
+		UUID: "last-upstream-1", Name: "last-backend-ca", Usage: models.CertificateUsageUpstream,
+		Certificate: pki.NewRootCA(t, "Last Upstream CA").PEM(), NotAfter: time.Now().Add(365 * 24 * time.Hour),
+	}
+	mockDB := NewMockStorage()
+	mockDB.certs = []*models.StoredCertificate{target}
+	server := createTestAPIServerWithCertStore(t, mockDB)
+	require.NotNil(t, server.systemConfig)
+	server.systemConfig.TracingConfig.Enabled = true
+	server.systemConfig.TracingConfig.Insecure = false
+
+	w := httptest.NewRecorder()
+	newDeleteCertHandler(server, target.UUID).ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/certificates/"+target.UUID, nil))
+	require.Equal(t, http.StatusConflict, w.Code, "body: %s", w.Body.String())
+
+	var resp map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, "error", resp["status"])
+	assert.Contains(t, resp["message"], "cannot remove the last upstream CA")
+
+	// The delete never reached the database.
+	_, err := mockDB.GetCertificate(target.UUID)
+	assert.NoError(t, err)
+}
+
+// The same last upstream CA deletes when the collector is reached insecurely,
+// because nothing references the bundle then.
+func TestDeleteCertificate_LastUpstreamCAWithInsecureCollector_Deletes(t *testing.T) {
+	target := &models.StoredCertificate{
+		UUID: "last-upstream-2", Name: "last-backend-ca-insecure", Usage: models.CertificateUsageUpstream,
+		Certificate: pki.NewRootCA(t, "Last Upstream CA Insecure").PEM(), NotAfter: time.Now().Add(365 * 24 * time.Hour),
+	}
+	mockDB := NewMockStorage()
+	mockDB.certs = []*models.StoredCertificate{target}
+	server := createTestAPIServerWithCertStore(t, mockDB)
+	require.NotNil(t, server.systemConfig)
+	server.systemConfig.TracingConfig.Enabled = true
+	server.systemConfig.TracingConfig.Insecure = true
+
+	w := httptest.NewRecorder()
+	newDeleteCertHandler(server, target.UUID).ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/certificates/"+target.UUID, nil))
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+}
+
+// A certificate with no usage recorded is upstream trust to the store's bundle
+// filter, so deleting the last explicit upstream CA beside it leaves the bundle
+// non-empty and must not be refused.
+func TestDeleteCertificate_RemainingCertWithEmptyUsageIsStillTrust(t *testing.T) {
+	target := &models.StoredCertificate{
+		UUID: "last-upstream-3", Name: "last-backend-ca-2", Usage: models.CertificateUsageUpstream,
+		Certificate: pki.NewRootCA(t, "Last Upstream CA Two").PEM(), NotAfter: time.Now().Add(365 * 24 * time.Hour),
+	}
+	noUsage := &models.StoredCertificate{
+		UUID: "no-usage-1", Name: "no-usage-ca", Usage: "",
+		Certificate: pki.NewRootCA(t, "No Usage CA").PEM(), NotAfter: time.Now().Add(365 * 24 * time.Hour),
+	}
+	mockDB := NewMockStorage()
+	mockDB.certs = []*models.StoredCertificate{target, noUsage}
+	server := createTestAPIServerWithCertStore(t, mockDB)
+	require.NotNil(t, server.systemConfig)
+	server.systemConfig.TracingConfig.Enabled = true
+	server.systemConfig.TracingConfig.Insecure = false
+
+	w := httptest.NewRecorder()
+	newDeleteCertHandler(server, target.UUID).ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/certificates/"+target.UUID, nil))
+	require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+}
+
 func TestDeleteCertificate_PublishesCertificateDeleteEvent(t *testing.T) {
 	target := &models.StoredCertificate{
 		UUID: "del-unreferenced-1", Name: "unreferenced-backend-ca", Usage: models.CertificateUsageUpstream,
