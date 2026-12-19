@@ -1,0 +1,346 @@
+# Scenario list: Gateway Controller MCP Endpoints (GWMCP).
+#
+# One entry per scenario, kept by hand. A scenario that automates an entry carries its ID
+# as a tag. Each layer (ui, it) records how it covers the ID:
+#   automated    the refs assert the expected result and run in CI
+#   known-issue  the refs assert it but carry @known-issue until `issue` is fixed
+#   exempt       the layer deliberately does not test the ID, for `reason`
+#   planned      not automated in this layer yet
+# Refs are feature paths relative to tests/framework plus the exact scenario name.
+#
+# Covers the gateway controller's management MCP endpoint (POST /api/management/v1/mcp) and
+# admin MCP endpoint (POST /api/admin/v1/mcp). The endpoints have no UI; MCP clients are their
+# only consumers, so every entry's UI layer is exempt.
+code: GWMCP
+title: Gateway Controller MCP Endpoints
+scenarios:
+  - id: GWMCP-001
+    title: "As admin, call tools/list on the management MCP endpoint; every management tool is listed."
+    priority: P2
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "tools/list advertises the management tools"
+  - id: GWMCP-002
+    title: "Deploy a REST API with wso2_apip_gw_deploy_api, call it, then read it with wso2_apip_gw_get_resource; it is created, routes traffic to its upstream and is returned by get_resource."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An API deployed through MCP routes traffic and is readable through MCP"
+  - id: GWMCP-003
+    title: "Update a REST API through wso2_apip_gw_deploy_api with its id and a manifest that adds an operation; the gateway serves the new operation."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An API updated through MCP serves the new operation"
+  - id: GWMCP-004
+    title: "Undeploy a REST API with wso2_apip_gw_undeploy_api (confirm=true); it stops routing (404) and get_resource reports it not found."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An API undeployed through MCP stops routing and can no longer be read"
+  - id: GWMCP-005
+    title: "Deploy a GraphQL API through MCP, query it, read it, then undeploy it; it answers queries while deployed, is returned by get_resource, and is not found after undeploy."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "A GraphQL API deployed through MCP routes traffic, is readable and can be undeployed through MCP"
+  - id: GWMCP-006
+    title: "Deploy a REST API manifest with an invalid upstream through MCP; a tool error (isError) describes the problem, and nothing is deployed."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An invalid manifest is returned as a tool error and nothing is deployed"
+  - id: GWMCP-007
+    title: "As a developer, deploy a REST API through MCP; the deploy is allowed and the API is created."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "A developer may deploy a REST API through MCP"
+  - id: GWMCP-008
+    title: "As a consumer, deploy a REST API through MCP; refused with 403 and an insufficient_scope step-up challenge naming the admin and developer scopes."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "A consumer is refused a REST API deploy at the HTTP layer with a step-up challenge"
+  - id: GWMCP-009
+    title: "Call the management MCP endpoint without credentials; rejected with 401 before the request reaches MCP."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "A request without credentials is rejected before reaching MCP"
+  - id: GWMCP-010
+    title: "Send a request body that is not a single JSON-RPC message; rejected with 400: \"Request body must be a single JSON-RPC message.\""
+    priority: P2
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "A body that is not a single JSON-RPC message is rejected"
+  - id: GWMCP-011
+    title: "As admin, call tools/list on the admin MCP endpoint; only the read-only admin tools are listed."
+    priority: P2
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_admin_mcp.feature
+          scenario: "tools/list advertises the read-only admin tools"
+  - id: GWMCP-012
+    title: "Call wso2_apip_gw_get_gateway_status on the admin MCP endpoint; the controller is reported healthy, with its xDS sync status."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_admin_mcp.feature
+          scenario: "The gateway status tool reports a healthy controller"
+  - id: GWMCP-013
+    title: "As a non-admin, call the admin MCP endpoint; the call is refused (403)."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_admin_mcp.feature
+          scenario: "A non-admin caller is refused the admin MCP endpoint"
+  - id: GWMCP-014
+    title: "Deploy an MCP proxy through MCP, call one of its tools through the gateway, read it, then undeploy it; it serves the tool call while deployed, is returned by get_resource, stops routing (404) after undeploy and is reported not found."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An MCP proxy deployed through MCP serves its tools, is readable and can be undeployed through MCP"
+  - id: GWMCP-015
+    title: "Apply an LLM provider template with wso2_apip_gw_apply_config, read it, then delete it with wso2_apip_gw_delete_config; it is created, returned by get_resource, and reported not found after delete."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An LLM provider template applied through MCP is readable and can be deleted through MCP"
+  - id: GWMCP-016
+    title: "Deploy an LLM provider through MCP, send a chat completion, read it, then undeploy it; it routes the chat completion (200), is returned by get_resource, stops routing (404) after undeploy and is reported not found."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An LLM provider deployed through MCP routes chat completions, is readable and can be undeployed through MCP"
+  - id: GWMCP-017
+    title: "Deploy an LLM proxy on an LLM provider through MCP, send a request, read it, then undeploy it; it routes to its provider (200), is returned by get_resource, stops routing (404) after undeploy and is reported not found."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An LLM proxy deployed through MCP routes chat completions to its provider, is readable and can be undeployed through MCP"
+  - id: GWMCP-018
+    title: "Deploy an Agent through MCP, make an A2A request, read it, then undeploy it; it serves the A2A request (200), is returned by get_resource, stops routing (404) after undeploy and is reported not found."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An Agent deployed through MCP serves A2A requests, is readable and can be undeployed through MCP"
+  - id: GWMCP-019
+    title: "Apply a Secret through MCP, read it with no secretValue, with redact and with reveal, then delete it; apply echoes no value, a read without a choice is refused, redact omits spec.value with a notice, reveal returns the value, and after delete it is reported not found."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "A Secret applied through MCP is read only after a reveal or redact choice and can be deleted through MCP"
+  - id: GWMCP-020
+    title: "Call wso2_apip_gw_undeploy_api with confirm=false on a deployed REST API; the call is refused with a request to confirm with the user, and the API keeps serving (200)."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An undeploy through MCP that is not confirmed is refused and the API keeps serving"
+  - id: GWMCP-021
+    title: "Call wso2_apip_gw_list_resources with kind RestApi; the result lists the API with its full manifest, including its display name."
+    priority: P2
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "Listing one kind through MCP returns the full manifests of its resources"
+  - id: GWMCP-022
+    title: "Call wso2_apip_gw_list_resources with no kind; the result is a cross-kind inventory with a total, a RestApi count and the API in its summary."
+    priority: P2
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "Listing through MCP without a kind returns an inventory across kinds"
+  - id: GWMCP-023
+    title: "On a REST API with api-key-auth, issue a key, call the API with it, list keys, rotate the key, then revoke it; the issued key authenticates (200), the list shows the key name but not its value, after rotation the old value gets 401 and the new one 200, and after revoke the key gets 401."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An API key issued through MCP authenticates traffic, is listed masked, and stops working once rotated and revoked"
+  - id: GWMCP-024
+    title: "Issue, list and revoke an API key on a GraphQL API through MCP; the key is issued with its value, listed, and no longer listed after revoke."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An API key can be issued, listed and revoked through MCP on a GraphQL API"
+  - id: GWMCP-025
+    title: "Issue, list and revoke an API key on an LLM provider through MCP; the key is issued with its value, listed, and no longer listed after revoke."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An API key can be issued, listed and revoked through MCP on an LLM provider"
+  - id: GWMCP-026
+    title: "Issue, list and revoke an API key on an LLM proxy through MCP; the key is issued with its value, listed, and no longer listed after revoke."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An API key can be issued, listed and revoked through MCP on an LLM proxy"
+  - id: GWMCP-027
+    title: "Issue, list and revoke an API key on an Agent through MCP; the key is issued with its value, listed, and no longer listed after revoke."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "An API key can be issued, listed and revoked through MCP on an Agent"
+  - id: GWMCP-028
+    title: "Apply an upstream CA certificate through wso2_apip_gw_manage_certificates, list, reload, then delete it; it is created and listed, still listed after reload, and no longer listed after delete."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "A certificate applied through MCP is listed, survives a reload and can be deleted through MCP"
+  - id: GWMCP-029
+    title: "Create a subscription plan and a subscription on it through wso2_apip_gw_manage_subscriptions, get and list the subscription, then delete both; get returns the plan id without the token, list shows the subscription, and after delete both are reported not found."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_mcp.feature
+          scenario: "A subscription plan and a subscription applied through MCP are readable and can be deleted through MCP"
+  - id: GWMCP-030
+    title: "Call wso2_apip_gw_get_config_dump on the admin MCP endpoint after deploying a REST API whose header uses a Secret; the dump contains the API with the secret shown as ***REDACTED***, and never the secret's value."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The gateway controller's MCP endpoints have no UI; MCP clients are their only consumers.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/mcp-server/controller_admin_mcp.feature
+          scenario: "The config dump tool returns deployed resources with resolved secret values redacted"
