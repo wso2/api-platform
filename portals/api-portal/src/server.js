@@ -39,6 +39,7 @@ const sessionStore = require('./db/sessionStoreConfig');
 const { seedDefaultOrg } = require('./services/seederService');
 const orgContext = require('./utils/orgContext');
 const orgDao = require('./dao/organizationDao');
+const subscriptionDao = require('./dao/subscriptionDao');
 const constants = require('./utils/constants');
 const app = require('./app');
 const { createShutdown } = require('./shutdown');
@@ -209,6 +210,7 @@ async function startServer() {
     // any database), so there is nothing to seed — skip it, matching ensureSchema()
     // above and the designMode branch in app.js.
     if (!config.designMode?.enabled) {
+        await subscriptionDao.checkSubscriptionColumns();
         await seedDefaultOrg();
         await logMultiOrganizationMode();
     }

@@ -611,6 +611,7 @@ Fields are returned at the root of ApiMetadataResponse / ApiMetadataCreateRespon
 |type|WS|
 |type|WebSubApi|
 |type|GRAPHQL|
+|type|Agent|
 |agentVisibility|VISIBLE|
 |agentVisibility|HIDDEN|
 
@@ -682,6 +683,115 @@ Fields are returned at the root of ApiMetadataResponse / ApiMetadataCreateRespon
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
 |**additionalProperties**|string|false|none|none|
+
+## AgentResponse
+
+<a id="schemaagentresponse"></a>
+<a id="schema_AgentResponse"></a>
+<a id="tocSagentresponse"></a>
+<a id="tocsagentresponse"></a>
+
+```json
+{
+  "id": "invoice-agent",
+  "name": "Invoice agent",
+  "version": "1.0.0",
+  "type": "Agent",
+  "status": "PUBLISHED",
+  "agentVisibility": "VISIBLE",
+  "agent": {
+    "types": [
+      "API"
+    ],
+    "interfaces": [
+      {
+        "type": "A2A",
+        "endpoints": {
+          "productionUrl": "https://agents.example.com/invoice"
+        }
+      }
+    ]
+  }
+}
+
+```
+
+An agent, in the MCP server shape plus an `agent` object.
+
+#### Properties
+
+allOf
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|[ApiMetadataResponse](#schemaapimetadataresponse)|false|none|none|
+
+and
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|object|false|none|none|
+|» agent|[AgentInfo](#schemaagentinfo)|false|none|The agent's own fields, from the `kind: Agent` document's `spec` (and `metadata.annotations`). Keys with no value are left out.|
+
+## AgentInfo
+
+<a id="schemaagentinfo"></a>
+<a id="schema_AgentInfo"></a>
+<a id="tocSagentinfo"></a>
+<a id="tocsagentinfo"></a>
+
+```json
+{
+  "types": [
+    "API"
+  ],
+  "interfaces": [
+    {
+      "type": "A2A"
+    }
+  ],
+  "skills": [
+    {}
+  ],
+  "models": [
+    {}
+  ],
+  "provider": {},
+  "agentId": "string",
+  "annotations": {
+    "property1": "string",
+    "property2": "string"
+  }
+}
+
+```
+
+The agent's own fields, from the `kind: Agent` document's `spec` (and `metadata.annotations`). Keys with no value are left out.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|types|[string]|false|none|How the agent is used. API (call it), EVENT (exchange events), LOCAL (run it yourself).|
+|interfaces|[object]|false|none|`spec.interfaces`, at most one per type. Read an interface's definition file with `GET /agents/{agentId}/assets?type=AGENT_CARD`, `API_DEFINITION` or `AGENT_EVENT_DEFINITION`.|
+|» type|string|false|none|none|
+|skills|[object]|false|none|none|
+|models|[object]|false|none|none|
+|provider|object|false|none|none|
+|agentId|string|false|none|The agent's own ID in its identity provider (`spec.agentId`). Shown only.|
+|annotations|object|false|none|none|
+|» **additionalProperties**|string|false|none|none|
+
+#### Enumerated Values
+
+|Property|Value|
+|---|---|
+|types|API|
+|types|EVENT|
+|types|LOCAL|
+|type|A2A|
+|type|REST|
+|type|EVENT|
 
 ## SubscriptionPlanResponse
 
@@ -1214,7 +1324,8 @@ xor
 ```json
 {
   "artifactId": "weather-api-v1",
-  "subscriptionPlanId": "Gold"
+  "subscriptionPlanId": "Gold",
+  "name": "Mobile app"
 }
 
 ```
@@ -1225,6 +1336,7 @@ xor
 |---|---|---|---|---|
 |artifactId|string|true|none|API ID.|
 |subscriptionPlanId|string|true|none|API Portal subscription plan ID.|
+|name|string¦null|false|none|Optional name that tells the subscriber's subscriptions apart, such as the application that uses it. At most 255 characters, and need not be unique. Surrounding spaces are removed; a name of only spaces is refused with `400`. Omitted or null, the subscription has no name.|
 
 ## SubscriptionUpdateRequest
 
@@ -1235,16 +1347,20 @@ xor
 
 ```json
 {
-  "status": "ACTIVE"
+  "status": "ACTIVE",
+  "name": "Mobile app (production)"
 }
 
 ```
+
+Give `status`, `name`, or both.
 
 #### Properties
 
 |Name|Type|Required|Restrictions|Description|
 |---|---|---|---|---|
-|status|string|true|none|none|
+|status|string|false|none|none|
+|name|string¦null|false|none|The subscription's new name. At most 255 characters, and need not be unique. Surrounding spaces are removed; a name of only spaces is refused with `400`. Null removes the name.|
 
 ##### Enumerated Values
 
@@ -1287,8 +1403,11 @@ xor
   "subscriptionId": "sub-12345",
   "artifactId": "weather-api-v1",
   "subscriptionToken": "a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1",
+  "name": "Mobile app",
   "subscriptionPlanName": "Gold",
   "subscriptionPlanId": "gold",
+  "artifactName": "Weather API",
+  "artifactType": "RestApi",
   "subscriptionPlanDeprecated": false,
   "status": "ACTIVE",
   "createdBy": "alice@example.com",
@@ -1308,8 +1427,11 @@ Subscription payload.
 |subscriptionId|string|false|none|none|
 |artifactId|string|false|none|API ID.|
 |subscriptionToken|string¦null|false|none|Plaintext subscription token, decrypted on every read (not just on create). Null if decryption fails (e.g. the encryption key changed since the token was stored).|
-|subscriptionPlanName|string|false|none|none|
+|name|string¦null|false|none|The subscriber's name for the subscription, or null when it has none.|
+|subscriptionPlanName|string|false|none|Display name of the subscription plan.|
 |subscriptionPlanId|string¦null|false|none|Handle of the subscription's plan.|
+|artifactName|string¦null|false|none|Name of the subscribed API or MCP server.|
+|artifactType|string¦null|false|none|Type of the subscribed artifact, such as `RestApi` or `Mcp`.|
 |subscriptionPlanDeprecated|boolean|false|none|Whether the plan is deprecated; the subscription keeps working on it.|
 |status|string|false|none|none|
 |createdBy|string|false|none|Identity of the user who created the subscription, or `deleted_user` if that user's IDP reference no longer exists. Present on single-resource GET responses and list items.|
@@ -2557,6 +2679,141 @@ What a paid subscription plan costs, in one currency and billing period. A plan 
 |pricingType|USAGE_BASED|
 |billingPeriod|MONTH|
 |billingPeriod|YEAR|
+
+## AccessKeyRequest
+
+<a id="schemaaccesskeyrequest"></a>
+<a id="schema_AccessKeyRequest"></a>
+<a id="tocSaccesskeyrequest"></a>
+<a id="tocsaccesskeyrequest"></a>
+
+```json
+{
+  "displayName": "AI Control Plane (production)"
+}
+
+```
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|displayName|string|true|none|A name that says which control plane uses the key.|
+
+## AccessKeyKeyResponse
+
+<a id="schemaaccesskeykeyresponse"></a>
+<a id="schema_AccessKeyKeyResponse"></a>
+<a id="tocSaccesskeykeyresponse"></a>
+<a id="tocsaccesskeykeyresponse"></a>
+
+```json
+{
+  "id": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33",
+  "keyHint": "9f3a",
+  "lastUsedAt": "2019-08-24T14:15:22Z",
+  "createdBy": "string",
+  "createdAt": "2019-08-24T14:15:22Z"
+}
+
+```
+
+One key of an Access Key. The raw key is never included.
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|id|string|false|none|none|
+|keyHint|string|false|none|The key's last four characters, to tell keys apart.|
+|lastUsedAt|string(date-time)¦null|false|none|When a control plane last called the portal with the key (refreshed at most every five minutes); null if never.|
+|createdBy|string|false|none|Display name of the user who created this key (with the Access Key, or in a rotation).|
+|createdAt|string(date-time)|false|none|none|
+
+## AccessKeyResponse
+
+<a id="schemaaccesskeyresponse"></a>
+<a id="schema_AccessKeyResponse"></a>
+<a id="tocSaccesskeyresponse"></a>
+<a id="tocsaccesskeyresponse"></a>
+
+```json
+{
+  "id": "5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43",
+  "orgId": "org-12345",
+  "displayName": "AI Control Plane (production)",
+  "keys": [
+    {
+      "id": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33",
+      "keyHint": "9f3a",
+      "lastUsedAt": "2019-08-24T14:15:22Z",
+      "createdBy": "string",
+      "createdAt": "2019-08-24T14:15:22Z"
+    }
+  ],
+  "createdBy": "string",
+  "createdAt": "2019-08-24T14:15:22Z"
+}
+
+```
+
+An Access Key (a key group): the named credential given to one control plane, with its keys (one, or more during a rotation, newest first).
+
+#### Properties
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|id|string|false|none|none|
+|orgId|string|false|none|none|
+|displayName|string|false|none|none|
+|keys|[[AccessKeyKeyResponse](#schemaaccesskeykeyresponse)]|false|none|[One key of an Access Key. The raw key is never included.]|
+|createdBy|string|false|none|Who created the Access Key, or `deleted_user` if that user no longer exists.|
+|createdAt|string(date-time)|false|none|none|
+
+## AccessKeyCreatedResponse
+
+<a id="schemaaccesskeycreatedresponse"></a>
+<a id="schema_AccessKeyCreatedResponse"></a>
+<a id="tocSaccesskeycreatedresponse"></a>
+<a id="tocsaccesskeycreatedresponse"></a>
+
+```json
+{
+  "id": "5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43",
+  "orgId": "org-12345",
+  "displayName": "AI Control Plane (production)",
+  "keys": [
+    {
+      "id": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33",
+      "keyHint": "9f3a",
+      "lastUsedAt": "2019-08-24T14:15:22Z",
+      "createdBy": "string",
+      "createdAt": "2019-08-24T14:15:22Z"
+    }
+  ],
+  "createdBy": "string",
+  "createdAt": "2019-08-24T14:15:22Z",
+  "key": "ae99168811f41b62a3c6c64f08523f40ab7094155f06c2854839be483bca9f3a",
+  "keyId": "0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33"
+}
+
+```
+
+#### Properties
+
+allOf
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|[AccessKeyResponse](#schemaaccesskeyresponse)|false|none|An Access Key (a key group): the named credential given to one control plane, with its keys (one, or more during a rotation, newest first).|
+
+and
+
+|Name|Type|Required|Restrictions|Description|
+|---|---|---|---|---|
+|*anonymous*|object|false|none|none|
+|» key|string|true|none|The new raw key (64 hexadecimal characters). Shown once; the portal cannot show it again.|
+|» keyId|string|true|none|The `id` of the new key in `keys`.|
 
 ## WebhookSubscriberResponseSchema
 

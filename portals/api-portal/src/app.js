@@ -36,7 +36,9 @@ const billingContent = require('./routes/pages/billingContentRoute');
 const apiKeysOverviewContent = require('./routes/pages/apiKeysOverviewRoute');
 const oauth2KeysContent = require('./routes/pages/oauth2KeysRoute');
 const mcpRegistryRoute = require('./routes/pages/mcpRegistryRoute');
-const { config } = require('./config/configLoader');
+const { config, ORG_HANDLE_PATTERN } = require('./config/configLoader');
+const { loadOrgArdManifest, loadRootArdManifest } = require('./controllers/agentContentController');
+const { orgGuardMiddleware } = require('./middlewares/orgGuard');
 const Handlebars = require('handlebars');
 const constants = require("./utils/constants");
 const designRoute = require('./routes/pages/designModeRoute');
@@ -140,10 +142,19 @@ registerHealthRoutes(app, {
 // of its own, and deliberately gets none — see the sessionMiddleware note above.
 app.get('/', (req, res) => res.redirect(constants.ROUTE.BASE_PATH + '/'));
 
+// An organization's ARD manifest (Agentic Resource Discovery), which lists its agents for AI clients.
+const ardManifestPath = (orgHandle) => `${constants.ROUTE.BASE_PATH}/${orgHandle}/.well-known/ard.json`;
+// A portal of several organizations names none of them here: each is found from its own pages.
+const singleOrgArd = () => util.artifactTypeEnabled('agents') && !orgContext.isMultiOrganizationEnabled();
+
 app.get('/robots.txt', (req, res) => {
     res.type('text/plain').send(
         'User-agent: *\nAllow: /\n\n' +
-        `# AI agent guidance: ${constants.ROUTE.BASE_PATH}/${orgContext.getHandle()}/views/{viewName}/llms.txt\n`
+        `# AI agent guidance: ${constants.ROUTE.BASE_PATH}/${orgContext.getHandle()}/views/{viewName}/llms.txt\n` +
+        // ARD section 5.1: an entry-source directive.
+        (singleOrgArd()
+            ? `Agentmap: ${req.protocol}://${req.get('host')}${ardManifestPath(orgContext.getHandle())}\n`
+            : '')
     );
 });
 
@@ -162,9 +173,19 @@ app.get('/llms.txt', (req, res) => {
         `view-specific index:\n\n` +
         `  ${baseUrl}${constants.ROUTE.BASE_PATH}/${orgHandle}/views/{viewName}/llms.txt\n\n` +
         `If the user has provided a URL that contains the view name, extract it from there.\n` +
-        `If the view name is not specified, use \`default\`.\n`
+        `If the view name is not specified, use \`default\`.\n` +
+        (singleOrgArd()
+            ? `\n## Discovering agents\n\nThe ARD manifest (Agentic Resource Discovery) lists the agents published ` +
+              `for AI clients:\n\n  ${baseUrl}${ardManifestPath(orgHandle)}\n`
+            : '')
     );
 });
+
+// ARD consumers look for a domain's manifest here (section 5.1). Only a single-organization portal
+// answers; behind a proxy that forwards only the base path, the organization's own path still does.
+const ardAgentsEnabled = (req, res, next) => (util.artifactTypeEnabled('agents')
+    ? next() : res.status(404).json({ error: 'not_found' }));
+app.get('/.well-known/ard.json', ardAgentsEnabled, loadRootArdManifest);
 
 // Bound JSON/urlencoded body size (config-sourced).
 const bodyLimit = config.uploads?.maxBytes || 10485760;
@@ -195,6 +216,15 @@ app.use(auditMiddleware({
         `${BP}/styles`, `${BP}/scripts`, `${BP}/images`, `${BP}/technical-styles`, `${BP}/technical-scripts`],
     sensitiveFields: SENSITIVE_FIELDS,
 }));
+
+// An organization's own ARD manifest. Answered before the session and XSRF middleware below: it is
+// publicly cacheable, so it must not carry a visitor's cookies. Design mode has no organization.
+if (!config.designMode?.enabled) {
+    app.get(ardManifestPath(':orgName'), ardAgentsEnabled,
+        orgGuardMiddleware('orgName', (res, err) => res.status(err.status || 500)
+            .json({ error: err.status === 404 ? 'not_found' : 'internal_error' })),
+        loadOrgArdManifest);
+}
 
 // Session and everything that reads it stay scoped to BASE_PATH. passport.session()
 // throws outright without req.session, and the XSRF cookie below is bound to the same
@@ -264,6 +294,15 @@ portal.use(constants.ROUTE.DEFAULT, apiPortalRouter);
 // The page renderers are not given the request. This keeps it available to them while a page
 // request runs, so they offer only the account actions the signed-in user may take (utils/pageAccess).
 portal.use(require('./utils/requestContext').middleware);
+
+// Every page of an organization points AI clients at its ARD manifest (section 5.1, link relation).
+portal.use((req, res, next) => {
+    const orgHandle = /^\/([^/]+)\/views\//.exec(req.path)?.[1];
+    if (req.method === 'GET' && orgHandle && ORG_HANDLE_PATTERN.test(orgHandle) && util.artifactTypeEnabled('agents')) {
+        res.append('Link', `<${ardManifestPath(orgHandle)}>; rel="ard"; type="application/ai-catalog+json"`);
+    }
+    next();
+});
 
 // MCP Server Registry (OpenAPI v0.1)
 portal.use('/registry/:orgHandle', mcpRegistryRoute);

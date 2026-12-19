@@ -110,6 +110,19 @@ const helpers = {
 
     // String helpers
     lowercase: (str) => typeof str === 'string' ? str.toLowerCase() : str,
+    // The kind of artifact, as subscribers read it: MCP, REST, GraphQL and so on.
+    apiTypeLabel: (type) => {
+        const map = { mcp: 'MCP', restapi: 'REST', rest: 'REST', graphql: 'GraphQL', soap: 'SOAP', ws: 'WebSocket', websubapi: 'WebSub' };
+        if (!type) return 'Unknown';
+        return map[String(type).toLowerCase()] || String(type);
+    },
+    isMcpType: (type) => String(type || '').toLowerCase() === 'mcp',
+    // A date without its time, for "since" columns.
+    formatDate: (value) => {
+        if (value == null || value === '') return '';
+        const d = new Date(value);
+        return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleDateString(undefined, { dateStyle: 'medium' });
+    },
     // Display only. Used for identifiers that are lowercase by contract — driver
     // type ids, for one — so it must never be applied to a value being sent back.
     // The product name for a key manager driver `type`. Looked up rather than
@@ -165,6 +178,15 @@ const helpers = {
     isMiddle: (index, length) => index === Math.floor(length / 2),
     maskToken: (token) => (!token || token.length <= 4) ? '****' : '****' + token.slice(-4),
     isCurrentPlan: (planName, subs) => Array.isArray(subs) && !!planName && subs.some(s => (s.policyName || s.subscriptionPlanName) === planName),
+    // Markdown views only: text as a code span. HTML escaping would show in it literally, so the text is kept
+    // as it is, on one line, inside more backticks than it contains.
+    mdCode: (...args) => {
+        const text = args.slice(0, -1).map((part) => String(part ?? '')).join(' ').replace(/\s+/g, ' ').trim();
+        const longest = Math.max(0, ...(text.match(/`+/g) || []).map((run) => run.length));
+        const fence = '`'.repeat(longest + 1);
+        const pad = longest ? ' ' : '';
+        return new Handlebars.SafeString(`${fence}${pad}${text}${pad}${fence}`);
+    },
     // The plan the user is subscribed to on this API, or '' (the Subscribe / Switch plan dialog's data-current).
     currentPlanId: (subs) => (Array.isArray(subs) && subs.length ? (subs[0].policyName || subs[0].subscriptionPlanName || '') : ''),
     // What the Subscribe / Switch plan dialog needs of each plan: its name and description, and whether it is paid.

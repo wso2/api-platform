@@ -18,7 +18,7 @@
 
 'use strict';
 
-const { columnExists } = require('./schemaProbe');
+const { tableExists, columnExists } = require('./schemaProbe');
 
 /*
  * Columns added to tables that SQLite databases from earlier releases already have. The startup
@@ -28,14 +28,27 @@ const { columnExists } = require('./schemaProbe');
  */
 const ADDED_COLUMNS = Object.freeze([
     { table: 'subscription_plans', column: 'deprecated_at', definition: 'DATETIME' },
+    { table: 'subscriptions', column: 'display_name', definition: 'VARCHAR(255)' },
 ]);
 
-/** Adds each column of `columns` its table lacks. Resolves to the columns added, as `table.column`. */
+/**
+ * Adds each column of `columns` its table lacks. Resolves to the columns added, as `table.column`.
+ * A table that doesn't exist is skipped: the schema file creates it with the column.
+ *
+ * Two portals that start together on one database file can both find a column missing; the second
+ * ALTER TABLE then fails. A failed ALTER TABLE is therefore accepted when the column is there
+ * afterwards, and any other failure is thrown.
+ */
 async function ensureColumns(db, columns = ADDED_COLUMNS) {
     const added = [];
     for (const { table, column, definition } of columns) {
-        if (await columnExists(db, table, column, 'sqlite')) continue;
-        await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+        if (!await tableExists(db, table, 'sqlite') || await columnExists(db, table, column, 'sqlite')) continue;
+        try {
+            await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+        } catch (err) {
+            if (await columnExists(db, table, column, 'sqlite')) continue;
+            throw err;
+        }
         added.push(`${table}.${column}`);
     }
     return added;

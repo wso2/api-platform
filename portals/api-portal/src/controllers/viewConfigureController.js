@@ -28,6 +28,7 @@ const labelDao = require('../dao/labelDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
 const planConditions = require('../utils/subscriptionPlanConditions');
 const whDao = require('../dao/webhookSubscriberDao');
+const accessKeyDao = require('../dao/accessKeyDao');
 const meterDao = require('../dao/meterDao');
 const billingConfigurationService = require('../services/billing/billingConfigurationService');
 const { FILTER_PRESETS, filterFieldsLabel, meterTypeLabel } = require('../utils/meterLabels');
@@ -36,6 +37,8 @@ const { pricingSummary } = require('../utils/pricingLabels');
 const { CURRENCIES } = require('../utils/currencies');
 const PlanPricingDTO = require('../dto/planPricingDto');
 const { WebhookSubscriberDTO } = require('../dto/webhookSubscriberDto');
+const accessKeyService = require('../services/accessKeyService');
+const accessKeys = require('../utils/accessKeys');
 const kmDao = require('../dao/keyManagerDao');
 const kmRegistry = require('../services/keyManagerRegistry');
 const kmConfigDao = require('../dao/keyManagerConfigurationDao');
@@ -46,8 +49,11 @@ const { VALID_EVENT_TYPES, HIDDEN_EVENT_TYPES } = require('../services/webhooks/
 const { groupWebhookEventTypes } = require('../utils/webhookEventGroups');
 const apiWorkflowService = require('../services/apiWorkflowService');
 const apiMetadataService = require('../services/apiMetadataService');
+const subscriptionService = require('../services/subscriptionService');
 const util = require('../utils/util');
 const { renderGivenTemplate, loadLayoutFromAPI } = require('../utils/util');
+const { parseJsonColumn } = require('../db/rows');
+const { kindBadges } = require('./agentViewModel');
 const { getSessionCsrfToken } = require('../middlewares/csrfProtection');
 const { config } = require('../config/configLoader');
 const constants = require('../utils/constants');
@@ -168,8 +174,26 @@ const loadSettingsPage = async (req, res) => {
         // MCP servers get their own admin tab; keep REST/WS/GraphQL/SOAP/WebSub in the APIs tab.
         // orgAllAPIs backs the client-side apiMap (edit/drawer lookups) shared by both tables.
         templateContent.orgAllAPIs = mappedAPIs;
-        templateContent.orgAPIs = mappedAPIs.filter(api => api.apiType !== constants.API_TYPE.MCP);
+        templateContent.orgAPIs = mappedAPIs.filter(api => !constants.DEDICATED_FAMILY_TYPES.includes(api.apiType));
         templateContent.orgMCPs = mappedAPIs.filter(api => api.apiType === constants.API_TYPE.MCP);
+        // Newest first, as on the agents listing.
+        templateContent.orgAgents = allAPIs.filter(api => api.type === constants.API_TYPE.AGENT)
+            .sort((x, y) => new Date(y.created_at || 0) - new Date(x.created_at || 0)).map((api) => {
+            const agent = parseJsonColumn(api.metadata_search)?.agent || {};
+            return {
+                apiId: api.handle,
+                apiName: api.name,
+                apiHandle: api.handle,
+                apiVersion: api.version,
+                apiStatus: api.status,
+                kinds: kindBadges(agent).map((badge) => badge.label).join(' + '),
+                existingDocs: docNamesByApiId[api.uuid] || [],
+                thumbnailFileName: thumbnailByApiId[api.uuid] || '',
+                thumbnailUrl: thumbnailByApiId[api.uuid]
+                    ? util.apiImageUrl(orgId, { id: api.handle, type: api.type }, thumbnailByApiId[api.uuid])
+                    : '',
+            };
+        });
 
         let orgLabels = [];
         try {
@@ -187,6 +211,8 @@ const loadSettingsPage = async (req, res) => {
         }));
 
         let orgPlans = [];
+        // Whether the plans, and so their pricing, loaded: until they do, no plan counts as free.
+        let plansLoaded = false;
         try {
             const plansRaw = await subscriptionPlanDao.list(orgId);
             const metersByHandle = new Map((await meterDao.list(orgId)).map(m => [m.handle, m]));
@@ -221,10 +247,35 @@ const loadSettingsPage = async (req, res) => {
                 ...visibleChips(planConditions.conditionChips(p.conditions)),
                 pricingText: pricingSummary(p.pricing, metersByHandle),
             }));
+            plansLoaded = true;
         } catch (err) {
             logger.warn('Failed to load subscription plans for settings page', { error: err.message });
         }
         templateContent.orgPlans = orgPlans;
+
+        // Settings > Subscriptions: every subscription in the organization (the page is admin only), and
+        // the plans each API offers, which its Change plan dialog lists.
+        let orgSubscriptions = [];
+        const subscriptionPlanOffers = {};
+        try {
+            const pricedPlans = new Set(orgPlans.filter(p => p.pricing).map(p => p.planId));
+            for (const api of allAPIs) {
+                subscriptionPlanOffers[api.handle] = (api.subscription_plans || []).map(p => ({
+                    id: p.handle,
+                    name: p.display_name,
+                    paid: pricedPlans.has(p.handle),
+                    // Pricing that didn't load is unknown, not free: the plan can't be picked.
+                    pricingUnknown: !plansLoaded,
+                }));
+            }
+            orgSubscriptions = await subscriptionService.listAllForAdmin(orgId, util.resolveActor(req));
+        } catch (err) {
+            logger.warn('Failed to load subscriptions for settings page', { error: err.message });
+            // Shown as a load error with a reload, not as an empty list.
+            templateContent.subscriptionsLoadError = true;
+        }
+        templateContent.orgSubscriptions = orgSubscriptions;
+        templateContent.subscriptionPlanOffers = subscriptionPlanOffers;
 
         try {
             templateContent.billingConfiguration = await billingConfigurationService.describeConfiguration(orgId);
@@ -272,12 +323,19 @@ const loadSettingsPage = async (req, res) => {
         };
         templateContent.currencies = CURRENCIES;
 
+        // A section in settings.hidden_sections is left out of the page, and its data isn't read.
+        const { hiddenSections } = config.settings;
+        const showWebhooks = !hiddenSections.includes('webhooks');
+        templateContent.showWebhooks = showWebhooks;
+
         let webhookSubscribers = [];
-        try {
-            const webhookSubscriberRecords = await whDao.list(orgId);
-            webhookSubscribers = webhookSubscriberRecords.map(r => new WebhookSubscriberDTO(r));
-        } catch (err) {
-            logger.warn('Failed to load webhook subscribers for settings page', { error: err.message });
+        if (showWebhooks) {
+            try {
+                const webhookSubscriberRecords = await whDao.list(orgId);
+                webhookSubscribers = webhookSubscriberRecords.map(r => new WebhookSubscriberDTO(r));
+            } catch (err) {
+                logger.warn('Failed to load webhook subscribers for settings page', { error: err.message });
+            }
         }
         templateContent.webhookSubscribers = webhookSubscribers;
         // Grouped by event-type prefix so the picker renders as categories rather than a
@@ -285,6 +343,33 @@ const loadSettingsPage = async (req, res) => {
         // shows up without editing the template. Hidden types aren't offered.
         templateContent.webhookEventGroups = groupWebhookEventTypes(
             [...VALID_EVENT_TYPES].filter((type) => !HIDDEN_EVENT_TYPES.has(type)));
+
+        // Access Key groups with their keys: shown by name, last four characters and
+        // last use; never the key. No panel while it is hidden or Access Keys are off.
+        let accessKeyGroups = [];
+        const showAccessKeys = !hiddenSections.includes('access-keys') && accessKeys.isEnabled();
+        let accessKeysLoadError = false;
+        if (showAccessKeys) {
+            try {
+                accessKeyGroups = (await accessKeyService.toDtos(await accessKeyDao.listGroups(orgId)))
+                    .map((dto) => {
+                        // The group's last use: the latest of its keys'.
+                        dto.lastUsedAt = dto.keys.map((k) => k.lastUsedAt).filter(Boolean)
+                            .sort((a, b) => new Date(b) - new Date(a))[0] || null;
+                        return dto;
+                    });
+            } catch (err) {
+                // The panel says the read failed, rather than "no keys yet".
+                accessKeysLoadError = true;
+                logger.warn('Failed to load Access Keys for settings page', { error: err.message });
+            }
+        }
+        templateContent.showAccessKeys = showAccessKeys;
+        // The menu heading over the two, left out when neither is shown.
+        templateContent.showIntegrations = showWebhooks || showAccessKeys;
+        templateContent.accessKeysLoadError = accessKeysLoadError;
+        templateContent.accessKeyLimit = accessKeyService.MAX_GROUPS_PER_ORG;
+        templateContent.accessKeys = accessKeyGroups;
 
         // Both sources, through the one resolver — the same list GET /key-managers
         // returns. Reading kmDao directly here would show only the stored rows, so a

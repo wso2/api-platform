@@ -116,6 +116,8 @@ describe('GraphqlPublishPage', () => {
         resource('/graphql-apis/:graphqlApiId/sdl', { sdl }),
         collection(`/graphql-apis/${API}/gateways`, []),
         collection(`/apis/graphql-api/${API}/docs`, []),
+        // One-click Publish reads the plans, to offer the API's attached ones.
+        collection('/subscription-plans', []),
         mswHttp.get(apiUrl(`/apis/graphql-api/${API}/thumbnail`), () => new HttpResponse(null, { status: 204 })),
         failure('get', `${BASE}/draft`, 404, 'DRAFT_NOT_FOUND'),
         failure('get', `${BASE}/draft/definition`, 404, 'DRAFT_NOT_FOUND'),

@@ -431,6 +431,8 @@ CREATE TABLE dbo.subscriptions (
     -- token is globally unique across the entire database (not just per-portal) so
     -- a subscription token cannot accidentally be reused by another portal on the same DB.
     token VARCHAR(512),
+    -- Optional name the subscriber gives the subscription. A label only: not unique, not required.
+    display_name NVARCHAR(255),
     status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
     created_at DATETIME2(7) DEFAULT SYSUTCDATETIME(),
     updated_by VARCHAR(255) NOT NULL,
@@ -890,6 +892,39 @@ CREATE TABLE dbo.webhook_subscribers (
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_webhook_subscriber_org_handle' AND object_id = OBJECT_ID(N'dbo.webhook_subscribers'))
 CREATE UNIQUE INDEX uq_webhook_subscriber_org_handle ON dbo.webhook_subscribers(org_uuid, handle, portal_id);
 
+-- A key group is one control plane's named Access Key; it holds several keys while rotating.
+-- Only a key's SHA3-256 hash is stored; key_hint is its last 4 characters.
+IF OBJECT_ID(N'dbo.access_key_groups', N'U') IS NULL
+CREATE TABLE dbo.access_key_groups (
+    uuid VARCHAR(40) NOT NULL,
+    org_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    display_name NVARCHAR(255) NOT NULL,
+    created_by VARCHAR(255) NOT NULL,
+    created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
+);
+IF OBJECT_ID(N'dbo.access_keys', N'U') IS NULL
+CREATE TABLE dbo.access_keys (
+    uuid VARCHAR(40) NOT NULL,
+    group_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    key_hash VARCHAR(64) NOT NULL,
+    key_hint VARCHAR(8) NOT NULL,
+    last_used_at DATETIME2(7),
+    created_by VARCHAR(255) NOT NULL,
+    created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, group_uuid) REFERENCES access_key_groups(portal_id, uuid) ON DELETE CASCADE
+);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_access_key_group_org' AND object_id = OBJECT_ID(N'dbo.access_key_groups'))
+CREATE INDEX idx_access_key_group_org ON dbo.access_key_groups(portal_id, org_uuid);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'uq_access_key_hash' AND object_id = OBJECT_ID(N'dbo.access_keys'))
+CREATE UNIQUE INDEX uq_access_key_hash ON dbo.access_keys(portal_id, key_hash);
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_access_key_group' AND object_id = OBJECT_ID(N'dbo.access_keys'))
+CREATE INDEX idx_access_key_group ON dbo.access_keys(portal_id, group_uuid);
+
 -- Meters (monetization): what a paid plan charges for.
 --   - type REQUEST_COUNT counts requests; type TOKENS adds up a number from each request's event,
 --     read at type_key (such as metadata.aiTokenUsage.promptTokens; null for REQUEST_COUNT).
@@ -1035,7 +1070,7 @@ CREATE TABLE dbo.billing_checkouts (
     FOREIGN KEY (portal_id, org_uuid, user_uuid) REFERENCES billing_customers(portal_id, org_uuid, user_uuid) ON DELETE CASCADE,
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
--- A user has at most one open checkout per API (and one subscription per API): starting another
+-- A user has at most one open checkout per API, though any number of subscriptions: starting another
 -- checkout for the API reuses or ends the open one. startCheckout checks this under a lock on the
 -- user's billing_customers row, and this index serves that check and the link to the customer.
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'idx_billing_checkout_user_api' AND object_id = OBJECT_ID(N'dbo.billing_checkouts'))

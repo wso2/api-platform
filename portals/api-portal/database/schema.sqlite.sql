@@ -378,6 +378,8 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     -- token is globally unique across the entire database (not just per-portal) so
     -- a subscription token cannot accidentally be reused by another portal on the same DB.
     token VARCHAR(512),
+    -- Optional name the subscriber gives the subscription. A label only: not unique, not required.
+    display_name VARCHAR(255),
     status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(255) NOT NULL,
@@ -792,6 +794,34 @@ CREATE TABLE IF NOT EXISTS webhook_subscribers (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_webhook_subscriber_org_handle ON webhook_subscribers(org_uuid, handle, portal_id);
 
+-- A key group is one control plane's named Access Key; it holds several keys while rotating.
+-- Only a key's SHA3-256 hash is stored; key_hint is its last 4 characters.
+CREATE TABLE IF NOT EXISTS access_key_groups (
+    uuid VARCHAR(40) NOT NULL,
+    org_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    display_name VARCHAR(255) NOT NULL,
+    created_by VARCHAR(255) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
+);
+CREATE TABLE IF NOT EXISTS access_keys (
+    uuid VARCHAR(40) NOT NULL,
+    group_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    key_hash VARCHAR(64) NOT NULL,
+    key_hint VARCHAR(8) NOT NULL,
+    last_used_at DATETIME,
+    created_by VARCHAR(255) NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, group_uuid) REFERENCES access_key_groups(portal_id, uuid) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_access_key_group_org ON access_key_groups(portal_id, org_uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_access_key_hash ON access_keys(portal_id, key_hash);
+CREATE INDEX IF NOT EXISTS idx_access_key_group ON access_keys(portal_id, group_uuid);
+
 -- Meters (monetization): what a paid plan charges for.
 --   - type REQUEST_COUNT counts requests; type TOKENS adds up a number from each request's event,
 --     read at type_key (such as metadata.aiTokenUsage.promptTokens; null for REQUEST_COUNT).
@@ -927,7 +957,7 @@ CREATE TABLE IF NOT EXISTS billing_checkouts (
     FOREIGN KEY (portal_id, org_uuid, user_uuid) REFERENCES billing_customers(portal_id, org_uuid, user_uuid) ON DELETE CASCADE,
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
--- A user has at most one open checkout per API (and one subscription per API): starting another
+-- A user has at most one open checkout per API, though any number of subscriptions: starting another
 -- checkout for the API reuses or ends the open one. startCheckout checks this under a lock on the
 -- user's billing_customers row, and this index serves that check and the link to the customer.
 CREATE INDEX IF NOT EXISTS idx_billing_checkout_user_api ON billing_checkouts(portal_id, org_uuid, user_uuid, api_uuid);
