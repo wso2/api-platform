@@ -124,7 +124,7 @@ helm install platform-api ./platform-api-helm-chart -n platform-api \
 Install from the published OCI chart:
 ```bash
 helm install platform-api oci://ghcr.io/wso2/api-platform/helm-charts/platform-api \
-  --version 0.16.0 -n platform-api --set secrets.existingSecret=platform-api-secrets
+  --version 0.17.0 -n platform-api --set secrets.existingSecret=platform-api-secrets
 ```
 
 For developers using locally built / `latest` images:
