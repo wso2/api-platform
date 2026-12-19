@@ -689,10 +689,12 @@ func TestDefaultClientCertificate_InternalClustersNeverPresent(t *testing.T) {
 	require.NotEmpty(t, translator.defaultClientCert.SecretName)
 
 	hubURL := &url.URL{Scheme: "https", Host: "hub.internal:8443"}
+	otelCluster, err := translator.createOTELCollectorCluster()
+	require.NoError(t, err)
 	internal := []types.Resource{
 		translator.createPolicyEngineCluster(),
 		translator.createALSCluster(),
-		translator.createOTELCollectorCluster(),
+		otelCluster,
 		translator.CreateCluster("websub_hub", hubURL, nil, nil),
 	}
 	for name, secrets := range clientCertSecrets(t, internal) {
