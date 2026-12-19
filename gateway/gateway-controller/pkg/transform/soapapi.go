@@ -141,7 +141,9 @@ func (t *SoapAPITransformer) Transform(cfg *models.StoredConfig) (*models.Runtim
 	// direct url — see validateSoapAPIConfig — never a ref).
 	if hasSandbox {
 		// The sandbox route keys would collide with the main ones (same METHOD|PATH|VHOST).
-		if sandboxVhost == mainVhost {
+		// Hostnames are case-insensitive and xDS groups virtual hosts that way, so a
+		// case-only difference collides too, as the deployment route check treats it.
+		if strings.EqualFold(strings.TrimSpace(sandboxVhost), strings.TrimSpace(mainVhost)) {
 			return nil, fmt.Errorf("sandbox upstream is configured but resolves to the same vhost %q as the main upstream; configure distinct vhosts to avoid route conflicts", sandboxVhost)
 		}
 		sbUpstream, err := addUpstreamCluster(rdc, "sandbox", apiData.Upstream.Sandbox, nil)

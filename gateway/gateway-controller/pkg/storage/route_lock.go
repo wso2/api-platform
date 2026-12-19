@@ -20,6 +20,8 @@ package storage
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"hash/fnv"
 	"time"
@@ -35,6 +37,10 @@ type RouteLocker interface {
 
 // routeLockTimeout bounds how long a deployment waits for another one's check and write.
 const routeLockTimeout = 30 * time.Second
+
+// routeUnlockTimeout bounds the release of a database route lock. The acquisition deadline
+// has passed by then, and a release that hangs would hold the lock connection forever.
+const routeUnlockTimeout = 5 * time.Second
 
 // localRouteLock is the lock for a backend with no cross-process lock (SQLite, which one
 // controller process owns), and for storage that does not implement RouteLocker. It holds
@@ -93,7 +99,7 @@ func (s *sqlStore) LockRoutes(ctx context.Context) (func(), error) {
 	}
 
 	name := s.routeLockName()
-	var release func()
+	var release func(context.Context) error
 	switch s.backendName {
 	case "postgres":
 		key := routeLockKey(name)
@@ -101,8 +107,15 @@ func (s *sqlStore) LockRoutes(ctx context.Context) (func(), error) {
 			_ = conn.Close()
 			return nil, fmt.Errorf("failed to acquire the route lock: %w", err)
 		}
-		release = func() {
-			_, _ = conn.ExecContext(context.Background(), "SELECT pg_advisory_unlock($1)", key)
+		release = func(ctx context.Context) error {
+			var released bool
+			if err := conn.QueryRowContext(ctx, "SELECT pg_advisory_unlock($1)", key).Scan(&released); err != nil {
+				return err
+			}
+			if !released {
+				return fmt.Errorf("pg_advisory_unlock reported the lock was not held")
+			}
+			return nil
 		}
 	case "sqlserver":
 		var status int
@@ -116,15 +129,33 @@ func (s *sqlStore) LockRoutes(ctx context.Context) (func(), error) {
 			}
 			return nil, fmt.Errorf("failed to acquire the route lock: %w", err)
 		}
-		release = func() {
-			_, _ = conn.ExecContext(context.Background(),
-				"EXEC sp_releaseapplock @Resource = @p1, @LockOwner = 'Session'", name)
+		release = func(ctx context.Context) error {
+			var status int
+			if err := conn.QueryRowContext(ctx,
+				"DECLARE @r int; EXEC @r = sp_releaseapplock @Resource = @p1, @LockOwner = 'Session'; SELECT @r",
+				name).Scan(&status); err != nil {
+				return err
+			}
+			if status < 0 {
+				return fmt.Errorf("sp_releaseapplock returned %d", status)
+			}
+			return nil
 		}
 	}
-	return func() {
-		release()
-		_ = conn.Close()
-	}, nil
+	return func() { releaseRouteLockConn(conn, release) }, nil
+}
+
+// releaseRouteLockConn releases a database route lock within routeUnlockTimeout, then gives
+// the connection back. A session-level lock outlives the pool's session reset, so when the
+// release cannot be confirmed the physical connection is discarded rather than pooled: the
+// server then drops the session and the lock with it.
+func releaseRouteLockConn(conn *sql.Conn, release func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.Background(), routeUnlockTimeout)
+	defer cancel()
+	if err := release(ctx); err != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
+	_ = conn.Close()
 }
 
 // routeLockKey maps a lock name onto the 64-bit key pg_advisory_lock takes.

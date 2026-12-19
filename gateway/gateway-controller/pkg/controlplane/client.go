@@ -1191,7 +1191,6 @@ var apiKeyBulkSyncKinds = []string{
 	models.KindLlmProxy,
 	models.KindAgent,
 	models.KindGraphQLApi,
-	models.KindSoapApi,
 	// A model endpoint's keys: the control plane issues keys on the endpoint a client calls,
 	// not on a Model, so Model keys are not bulk-synced.
 	models.KindModelEndpoint,

@@ -176,6 +176,21 @@ func TestSoapAPITransformer_SandboxSameVhostFails(t *testing.T) {
 	require.Error(t, err)
 }
 
+// Hostnames are case-insensitive, and xDS groups virtual hosts that way, so main and
+// sandbox vhosts that differ only in case collide just like identical ones. This covers a
+// stored config restored at startup, which reaches Transform without the deployment-time
+// route check.
+func TestSoapAPITransformer_SandboxCaseOnlyVhostFails(t *testing.T) {
+	routerCfg := testRouterCfg()
+	routerCfg.VHosts.Main.Default = "soap.example.com"
+	routerCfg.VHosts.Sandbox.Default = "SOAP.example.com"
+	transformer := NewSoapAPITransformer(routerCfg, &config.Config{}, soapDefs(nil))
+
+	_, err := transformer.Transform(makeSoapAPIStoredConfig(ptrStr("http://sandbox-service:8080"), nil))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "same vhost")
+}
+
 func TestSoapAPITransformer_WrongKind(t *testing.T) {
 	transformer := NewSoapAPITransformer(testRouterCfg(), &config.Config{}, soapDefs(nil))
 	_, err := transformer.Transform(makeRestAPIStoredConfig(nil, nil))

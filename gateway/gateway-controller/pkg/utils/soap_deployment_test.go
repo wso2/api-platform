@@ -71,6 +71,19 @@ func TestValidateSoapAPIConfig_Rejects(t *testing.T) {
 		{"sandbox tls", func(c *api.SoapAPI) {
 			c.Spec.Upstream.Sandbox = &api.Upstream{Url: api.Ptr("http://sandbox:8080/svc"), Tls: &map[string]interface{}{}}
 		}, "spec.upstream.sandbox.tls"},
+		// A vhost becomes an Envoy domain matched against the Host header: a URL is refused.
+		{"main vhost with scheme", func(c *api.SoapAPI) {
+			c.Spec.Vhosts = &struct {
+				Main    string  `json:"main" yaml:"main"`
+				Sandbox *string `json:"sandbox,omitempty" yaml:"sandbox,omitempty"`
+			}{Main: "https://soap.example.com"}
+		}, "spec.vhosts.main"},
+		{"sandbox vhost with path", func(c *api.SoapAPI) {
+			c.Spec.Vhosts = &struct {
+				Main    string  `json:"main" yaml:"main"`
+				Sandbox *string `json:"sandbox,omitempty" yaml:"sandbox,omitempty"`
+			}{Main: "soap.example.com", Sandbox: api.Ptr("sb.example.com/soap")}
+		}, "spec.vhosts.sandbox"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -79,6 +92,24 @@ func TestValidateSoapAPIConfig_Rejects(t *testing.T) {
 			_, _, errs := validateSoapAPIConfig(cfg)
 			assert.True(t, containsFieldError(errs, tt.field), "expected an error on %s, got %+v", tt.field, errs)
 		})
+	}
+}
+
+// Hostnames pass, and so do the wildcard forms the router's default vhosts use, which an
+// omitted vhost resolves to before validation.
+func TestValidateSoapAPIConfig_AcceptsHostnamesAndDefaultWildcards(t *testing.T) {
+	for _, vh := range []struct{ main, sandbox string }{
+		{"soap.example.com", "sb-soap.example.com"},
+		{"*", "sandbox-*"},
+		{"*.example.com", "SOAP.Example.com"},
+	} {
+		cfg := validSoapAPI()
+		cfg.Spec.Vhosts = &struct {
+			Main    string  `json:"main" yaml:"main"`
+			Sandbox *string `json:"sandbox,omitempty" yaml:"sandbox,omitempty"`
+		}{Main: vh.main, Sandbox: api.Ptr(vh.sandbox)}
+		_, _, errs := validateSoapAPIConfig(cfg)
+		assert.Empty(t, errs, "vhosts %q / %q", vh.main, vh.sandbox)
 	}
 }
 

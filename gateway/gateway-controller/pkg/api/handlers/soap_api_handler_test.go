@@ -21,9 +21,11 @@ package handlers
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -116,4 +118,111 @@ func TestDeleteSoapAPI_IsAudited(t *testing.T) {
 	assert.Equal(t, [][]string{
 		{"DELETE", "soap-audit", "soap_api", audit.OutcomeSucceeded, "alice"},
 	}, planAuditRows(t, auditPath))
+}
+
+// A caller who neither created a SOAP API key nor holds the admin role is refused with 403,
+// not 500, on update, regenerate and revoke; the creator still succeeds (positive control).
+// A body naming a different key than the path is an invalid request (400).
+func TestSoapAPIKeyHandlers_MapOwnershipAndNameErrors(t *testing.T) {
+	server, _ := newSubscriptionTestServer(t)
+	seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d040", "soap-keys", nil)
+	as := func(r *http.Request, user string) *http.Request {
+		return withAuthContext(r, commonmodels.AuthContext{UserID: user, Roles: []string{"consumer"}})
+	}
+	jsonHdr := map[string]string{"Content-Type": "application/json"}
+	const keyValue = "external-key-123456789012345678901234567890123456"
+
+	body := createTestAPIKeyRequestBody(t, "key-one", "Key One", keyValue)
+	w, r := createTestContextWithHeader("POST", "/soap-apis/soap-keys/api-keys", body, jsonHdr)
+	server.CreateSoapAPIKey(w, as(r, "alice"), "soap-keys")
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	update := []byte(`{"apiKey": "` + keyValue + `-rotated"}`)
+	w, r = createTestContextWithHeader("PUT", "/soap-apis/soap-keys/api-keys/key-one", update, jsonHdr)
+	server.UpdateSoapAPIKey(w, as(r, "bob"), "soap-keys", "key-one")
+	assert.Equal(t, http.StatusForbidden, w.Code, "update by another user: %s", w.Body.String())
+
+	w, r = createTestContextWithHeader("POST", "/soap-apis/soap-keys/api-keys/key-one/regenerate", []byte(`{}`), jsonHdr)
+	server.RegenerateSoapAPIKey(w, as(r, "bob"), "soap-keys", "key-one")
+	assert.Equal(t, http.StatusForbidden, w.Code, "regenerate by another user: %s", w.Body.String())
+
+	w, r = createTestContext("DELETE", "/soap-apis/soap-keys/api-keys/key-one", nil)
+	server.RevokeSoapAPIKey(w, as(r, "bob"), "soap-keys", "key-one")
+	assert.Equal(t, http.StatusForbidden, w.Code, "revoke by another user: %s", w.Body.String())
+	assert.NotContains(t, w.Body.String(), "alice", "the refusal must not name the key's creator")
+
+	mismatch := []byte(`{"name": "key-two", "apiKey": "` + keyValue + `-rotated"}`)
+	w, r = createTestContextWithHeader("PUT", "/soap-apis/soap-keys/api-keys/key-one", mismatch, jsonHdr)
+	server.UpdateSoapAPIKey(w, as(r, "alice"), "soap-keys", "key-one")
+	assert.Equal(t, http.StatusBadRequest, w.Code, "name mismatch: %s", w.Body.String())
+
+	w, r = createTestContextWithHeader("PUT", "/soap-apis/soap-keys/api-keys/key-one", update, jsonHdr)
+	server.UpdateSoapAPIKey(w, as(r, "alice"), "soap-keys", "key-one")
+	assert.Equal(t, http.StatusOK, w.Code, "update by the creator: %s", w.Body.String())
+
+	w, r = createTestContext("DELETE", "/soap-apis/soap-keys/api-keys/key-one", nil)
+	server.RevokeSoapAPIKey(w, as(r, "alice"), "soap-keys", "key-one")
+	assert.Equal(t, http.StatusOK, w.Code, "revoke by the creator: %s", w.Body.String())
+}
+
+// soapAPIUpdateBody is a valid update for the SOAP API seedSoapAPI stores under handle.
+func soapAPIUpdateBody(handle string) []byte {
+	return []byte(`apiVersion: gateway.api-platform.wso2.com/v1alpha1
+kind: SoapApi
+metadata:
+  name: ` + handle + `
+spec:
+  displayName: ` + handle + `
+  version: v1.0
+  context: /` + handle + `
+  upstream:
+    main:
+      url: http://backend-updated:8080/ws
+`)
+}
+
+// An update reports the creation time storage keeps, so the PUT response agrees with the
+// next GET instead of showing the time of the update.
+func TestUpdateSoapAPI_KeepsTheStoredCreationTime(t *testing.T) {
+	server := createTestAPIServer()
+	cfg := seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d050", "soap-created", nil)
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	deployed := created.Add(time.Minute)
+	cfg.CreatedAt, cfg.UpdatedAt, cfg.DeployedAt = created, created, &deployed
+	require.NoError(t, server.db.UpdateConfig(cfg))
+
+	w, r := createTestContextWithHeader("PUT", "/soap-apis/soap-created", soapAPIUpdateBody("soap-created"),
+		map[string]string{"Content-Type": "application/yaml"})
+	server.UpdateSoapAPI(w, r, "soap-created")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var resp struct {
+		Status struct {
+			CreatedAt time.Time `json:"createdAt"`
+			UpdatedAt time.Time `json:"updatedAt"`
+		} `json:"status"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.True(t, resp.Status.CreatedAt.Equal(created), "createdAt = %s, want %s", resp.Status.CreatedAt, created)
+	assert.True(t, resp.Status.UpdatedAt.After(created), "updatedAt still moves with the update")
+}
+
+// An update that loses to a concurrent one (storage already holds a newer deployment, so
+// nothing is written) is reported as a conflict, not as an applied 200.
+func TestUpdateSoapAPI_StaleUpdateIsAConflict(t *testing.T) {
+	server := createTestAPIServer()
+	cfg := seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d051", "soap-stale", nil)
+	newer := time.Now().Add(time.Hour)
+	cfg.DeployedAt = &newer
+	require.NoError(t, server.db.UpdateConfig(cfg))
+
+	w, r := createTestContextWithHeader("PUT", "/soap-apis/soap-stale", soapAPIUpdateBody("soap-stale"),
+		map[string]string{"Content-Type": "application/yaml"})
+	server.UpdateSoapAPI(w, r, "soap-stale")
+	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+
+	stored, err := server.db.GetConfig(cfg.UUID)
+	require.NoError(t, err)
+	soap := stored.Configuration.(api.SoapAPI)
+	assert.Equal(t, "http://backend:8080/ws", *soap.Spec.Upstream.Main.Url, "the newer configuration is kept")
 }

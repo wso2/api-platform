@@ -494,6 +494,11 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		UpdatedAt:           now,
 		DeployedAt:          deployedAt,
 	}
+	// Storage keeps the original created_at on update, so the result carries it too: a
+	// response built from the result then agrees with what a later read returns.
+	if isUpdate && !existingConfig.CreatedAt.IsZero() {
+		storedCfg.CreatedAt = existingConfig.CreatedAt
+	}
 
 	// Resolve gateway-default vhost sentinels before render so the stored vhosts are
 	// immune to future gateway config changes. Sync SourceConfiguration so the resolved

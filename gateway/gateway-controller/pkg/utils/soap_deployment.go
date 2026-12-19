@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 
 	commonconstants "github.com/wso2/api-platform/common/constants"
@@ -139,11 +140,43 @@ func validateSoapAPIConfig(cfg any) (apiName, apiVersion string, validationError
 		errors = append(errors, rejectSoapUpstreamTLS("sandbox", spec.Upstream.Sandbox)...)
 	}
 
+	errors = append(errors, validateSoapAPIVhosts(&soapConfig)...)
+
 	if soapPolicyValidator != nil {
 		errors = append(errors, soapPolicyValidator.ValidateSoapAPIPolicies(&soapConfig)...)
 	}
 
 	return spec.DisplayName, spec.Version, errors
+}
+
+// soapVhostRegex accepts a hostname, as the management schema's vhosts pattern does, plus a
+// single leading or trailing "*": the Envoy wildcard form the router's default vhosts use
+// ("*", "sandbox-*"), which an omitted vhost resolves to.
+var soapVhostRegex = regexp.MustCompile(`^(\*|\*?[a-zA-Z0-9.\-]+|[a-zA-Z0-9.\-]+\*)$`)
+
+// validateSoapAPIVhosts checks the resolved, rendered vhosts before the config is stored. A
+// value such as "https://soap.example.com" would otherwise be persisted and published as an
+// Envoy domain that no request Host header can match.
+func validateSoapAPIVhosts(c *api.SoapAPI) []config.ValidationError {
+	if c.Spec.Vhosts == nil {
+		return nil
+	}
+	var errs []config.ValidationError
+	// An empty value is what a vhost resolves to when the router has no default for it; the
+	// transformer falls back for that itself, so only a value that was set is checked.
+	check := func(field, value string) {
+		if value != "" && !soapVhostRegex.MatchString(value) {
+			errs = append(errs, config.ValidationError{
+				Field:   field,
+				Message: "must be a hostname (letters, digits, '.' and '-')",
+			})
+		}
+	}
+	check("spec.vhosts.main", c.Spec.Vhosts.Main)
+	if c.Spec.Vhosts.Sandbox != nil {
+		check("spec.vhosts.sandbox", *c.Spec.Vhosts.Sandbox)
+	}
+	return errs
 }
 
 // rejectSoapUpstreamTLS rejects a tls block on a SoapApi upstream. Nothing on the SOAP

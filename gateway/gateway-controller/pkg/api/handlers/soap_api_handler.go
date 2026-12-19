@@ -255,6 +255,18 @@ func (s *APIServer) UpdateSoapAPI(w http.ResponseWriter, r *http.Request, id str
 		return
 	}
 
+	// A stale result means a concurrent update committed a newer deployment first and this
+	// one was not written. Reporting it as applied would return a configuration that the
+	// next read contradicts.
+	if result.IsStale {
+		log.Warn("SOAP API update lost to a concurrent update", slog.String("handle", id))
+		httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{
+			Status:  "error",
+			Message: fmt.Sprintf("SoapApi '%s' was changed by a concurrent update; retry the request", id),
+		})
+		return
+	}
+
 	s.pushDeployableSoapArtifact(result, correlationID, log)
 
 	httputil.WriteJSON(w, http.StatusOK, buildResourceResponseFromStored(result.StoredConfig.SourceConfiguration, result.StoredConfig))
@@ -424,7 +436,9 @@ func (s *APIServer) RevokeSoapAPIKey(w http.ResponseWriter, r *http.Request, id 
 
 	result, err := s.apiKeyService.RevokeAPIKey(params)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, utils.ErrAPIKeyNotAuthorized) {
+			httputil.WriteJSON(w, http.StatusForbidden, api.ErrorResponse{Status: "error", Message: "Not authorized to manage this API key"})
+		} else if strings.Contains(err.Error(), "not found") {
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: err.Error()})
 		} else {
 			log.Error("Failed to revoke SOAP API key", slog.String("handle", handle), slog.String("key", apiKeyName), slog.Any("error", err))
@@ -471,7 +485,9 @@ func (s *APIServer) UpdateSoapAPIKey(w http.ResponseWriter, r *http.Request, id 
 
 	result, err := s.apiKeyService.UpdateAPIKey(params)
 	if err != nil {
-		if storage.IsOperationNotAllowedError(err) {
+		if errors.Is(err, utils.ErrAPIKeyNotAuthorized) {
+			httputil.WriteJSON(w, http.StatusForbidden, api.ErrorResponse{Status: "error", Message: "Not authorized to manage this API key"})
+		} else if errors.Is(err, utils.ErrAPIKeyNameMismatch) || storage.IsOperationNotAllowedError(err) {
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
 		} else if strings.Contains(err.Error(), "not found") {
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: err.Error()})
@@ -519,7 +535,9 @@ func (s *APIServer) RegenerateSoapAPIKey(w http.ResponseWriter, r *http.Request,
 
 	result, err := s.apiKeyService.RegenerateAPIKey(params)
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, utils.ErrAPIKeyNotAuthorized) {
+			httputil.WriteJSON(w, http.StatusForbidden, api.ErrorResponse{Status: "error", Message: "Not authorized to manage this API key"})
+		} else if strings.Contains(err.Error(), "not found") {
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: err.Error()})
 		} else if errors.Is(err, utils.ErrAPIKeyExpirationInPast) || errors.Is(err, utils.ErrUnsupportedAPIKeyExpirationUnit) {
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
