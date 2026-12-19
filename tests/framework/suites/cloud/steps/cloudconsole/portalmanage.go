@@ -19,6 +19,7 @@ package cloudconsole
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -108,7 +109,7 @@ func (s *Steps) registerPortalManageSteps(sc stepRegistrar) {
 	sc.Step(`^the organisation has an environment other than the portal's login environment$`, s.findOtherEnvironment)
 	sc.Step(`^the managed API Portal answer should carry its details$`, s.assertPortalDetails)
 	sc.Step(`^the managed API Portal answer should expose no secret$`, s.assertPortalAnswerHasNoSecret)
-	sc.Step(`^the managed API Portal should report no failed change$`, s.assertNoFailedPortalChange)
+	sc.Step(`^the managed API Portal should report that its last change succeeded$`, s.assertLastPortalChangeSucceeded)
 	sc.Step(`^the managed API Portal answer should locate the synthetic managed API Portal$`, s.assertPortalLocation)
 	sc.Step(`^I send a "([^"]*)" request (without a token|with a forged token) to the managed API Portal path "([^"]*)"$`, s.sendWithoutValidToken)
 }
@@ -386,25 +387,40 @@ func (s *Steps) findOtherEnvironment(ctx context.Context) error {
 	return godog.ErrSkip
 }
 
-// assertNoFailedPortalChange checks the published portal answer carries no failed background
-// change. A change the platform could not finish leaves the portal active with its old setting and
-// records why in lastChangeError, so a read that still shows the old setting names the cause here.
-func (s *Steps) assertNoFailedPortalChange(ctx context.Context) error {
+// assertLastPortalChangeSucceeded checks the published portal answer reports that its last
+// operation was a change that succeeded. A change the platform could not finish leaves the portal
+// active with its old setting and reports the failure, with its reason, as the last operation, so a
+// read that still shows the old setting names the cause here.
+func (s *Steps) assertLastPortalChangeSucceeded(ctx context.Context) error {
 	resp, err := httpx.Published(ctx)
 	if err != nil {
 		return err
 	}
-	return requireNoFailedChange(resp.Body)
+	return requireLastChangeSucceeded(resp.Body)
 }
 
-func requireNoFailedChange(body []byte) error {
-	var portal map[string]any
+func requireLastChangeSucceeded(body []byte) error {
+	var portal struct {
+		LastOperation *struct {
+			Type   string `json:"type"`
+			Action string `json:"action"`
+			State  string `json:"state"`
+			Reason string `json:"reason"`
+		} `json:"lastOperation"`
+	}
 	if err := json.Unmarshal(body, &portal); err != nil {
 		return fmt.Errorf("the managed API Portal answer is not a JSON object: %w", err)
 	}
-	failed, _ := portal["lastChangeError"].(map[string]any)
-	if failed == nil {
-		return nil
+	op := portal.LastOperation
+	switch {
+	case op == nil:
+		return errors.New("the managed API Portal answer reports no last operation")
+	case op.Type != "update":
+		return fmt.Errorf("the portal's last operation is a %q, not a change", op.Type)
+	case op.State == "failed":
+		return fmt.Errorf("the portal reports that its last change (%s) failed: %s", op.Action, op.Reason)
+	case op.State != "succeeded":
+		return fmt.Errorf("the portal's last change (%s) is %q, not succeeded", op.Action, op.State)
 	}
-	return fmt.Errorf("the portal reports that its last change (%v) failed: %v", failed["op"], failed["message"])
+	return nil
 }
