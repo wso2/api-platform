@@ -59,7 +59,7 @@ func effectiveAPIMTimeout(timeout time.Duration) time.Duration {
 const (
 	apimScheme            = "https://"
 	apimPublisherBasePath = "/api/am/publisher/v4"
-	apimImportQueryParams = "?preserveProvider=false&overwrite=true&dryRun=false&rotateRevision=true"
+	apimImportQueryParams = "?preserveProvider=false&overwrite=true&dryRun=false&rotateRevision=true&preservePortalConfigurations=true"
 	apimImportPath        = apimPublisherBasePath + "/apis/import" + apimImportQueryParams
 	apimUndeployPath      = apimPublisherBasePath + "/apis/%s/undeploy-revision?revisionId=%s"
 	apimSwaggerPath       = apimPublisherBasePath + "/apis/%s/swagger"
