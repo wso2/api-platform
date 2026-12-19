@@ -13,6 +13,8 @@ resources:
 - bases/gateway.api-platform.wso2.com_llmproxies.yaml
 - bases/gateway.api-platform.wso2.com_managedsecrets.yaml
 - bases/gateway.api-platform.wso2.com_mcps.yaml
+- bases/gateway.api-platform.wso2.com_models.yaml
+- bases/gateway.api-platform.wso2.com_modelendpoints.yaml
 - bases/gateway.api-platform.wso2.com_restapis.yaml
 - bases/gateway.api-platform.wso2.com_subscriptionplans.yaml
 - bases/gateway.api-platform.wso2.com_subscriptions.yaml

@@ -44,20 +44,26 @@ func flattenUpstreamAuthCredentialValue(specMap map[string]interface{}, parentKe
 }
 
 func flattenAdditionalProviderAuthCredentialValue(specMap map[string]interface{}, index int, plaintext string) error {
-	additionalProviders, ok := specMap["additionalProviders"].([]interface{})
+	return flattenListItemAuthCredentialValue(specMap, "additionalProviders", index, plaintext)
+}
+
+// flattenListItemAuthCredentialValue replaces spec[listKey][index].auth.value
+// with a plain string, as flattenUpstreamAuthCredentialValue does for an object.
+func flattenListItemAuthCredentialValue(specMap map[string]interface{}, listKey string, index int, plaintext string) error {
+	items, ok := specMap[listKey].([]interface{})
 	if !ok {
-		return fmt.Errorf("spec.additionalProviders must be an array")
+		return fmt.Errorf("spec.%s must be an array", listKey)
 	}
-	if index < 0 || index >= len(additionalProviders) {
-		return fmt.Errorf("spec.additionalProviders[%d] is out of range", index)
+	if index < 0 || index >= len(items) {
+		return fmt.Errorf("spec.%s[%d] is out of range", listKey, index)
 	}
-	parent, ok := additionalProviders[index].(map[string]interface{})
+	parent, ok := items[index].(map[string]interface{})
 	if !ok {
-		return fmt.Errorf("spec.additionalProviders[%d] must be an object", index)
+		return fmt.Errorf("spec.%s[%d] must be an object", listKey, index)
 	}
 	auth, ok := parent["auth"].(map[string]interface{})
 	if !ok {
-		return fmt.Errorf("spec.additionalProviders[%d].auth must be an object", index)
+		return fmt.Errorf("spec.%s[%d].auth must be an object", listKey, index)
 	}
 	auth["value"] = plaintext
 	return nil

@@ -177,6 +177,8 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - llmproxies
   - mcps
   - agents
+  - models
+  - modelendpoints
   - managedsecrets
   - certificates
   - apikeys
@@ -199,6 +201,8 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - llmproxies/finalizers
   - mcps/finalizers
   - agents/finalizers
+  - models/finalizers
+  - modelendpoints/finalizers
   - managedsecrets/finalizers
   - certificates/finalizers
   - apikeys/finalizers
@@ -215,6 +219,8 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - llmproxies/status
   - mcps/status
   - agents/status
+  - models/status
+  - modelendpoints/status
   - managedsecrets/status
   - certificates/status
   - apikeys/status

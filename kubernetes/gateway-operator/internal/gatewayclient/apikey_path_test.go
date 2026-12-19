@@ -31,6 +31,16 @@ func TestBuildAPIKeysPath_AllParents(t *testing.T) {
 			want: ManagementAPIBasePath + "/llm-proxies/openai-proxy/api-keys/k1",
 		},
 		{
+			name: "model", parentKind: ApiKeyParentKindModel,
+			parent: "gpt-4o", key: "k1",
+			want: ManagementAPIBasePath + "/models/gpt-4o/api-keys/k1",
+		},
+		{
+			name: "model endpoint", parentKind: ApiKeyParentKindModelEndpoint,
+			parent: "partners", key: "k1",
+			want: ManagementAPIBasePath + "/model-endpoints/partners/api-keys/k1",
+		},
+		{
 			name: "url-encoded handle", parentKind: ApiKeyParentKindRestApi,
 			parent: "pet store", key: "ke y",
 			want: ManagementAPIBasePath + "/rest-apis/pet%20store/api-keys/ke%20y",
