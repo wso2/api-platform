@@ -645,7 +645,17 @@ $Pack = Get-Pack
 # The profiles in this pack's docker-compose.yaml, for the messages at the end.
 # The API Portal pack has no ai-workspace service.
 $AvailableProfiles = 'ai-workspace, api-portal, platform-api'
-if ($Pack -eq 'api-portal') { $AvailableProfiles = 'api-portal, platform-api' }
+if ($Pack -eq 'api-portal') {
+    $AvailableProfiles = 'api-portal, platform-api'
+    # A profile with no matching service would start nothing, so stop before writing .env.
+    foreach ($requested in ($ProfilesOverride -split ',')) {
+        $requestedProfile = $requested.Trim()
+        if ($requestedProfile -ne '' -and @('api-portal', 'platform-api') -cnotcontains $requestedProfile) {
+            [Console]::Error.WriteLine("[setup] ERROR: profile '$requestedProfile' is not available in the API Portal pack (available: $AvailableProfiles)")
+            exit 2
+        }
+    }
+}
 
 Write-Log 'Setting default docker compose profiles ...'
 # Resolution order: an explicit --profiles=<...> flag always wins; otherwise

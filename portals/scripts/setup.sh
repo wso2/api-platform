@@ -316,6 +316,19 @@ PACK="$(detect_pack)"
 AVAILABLE_PROFILES="ai-workspace, api-portal, platform-api"
 if [[ "$PACK" == "api-portal" ]]; then
     AVAILABLE_PROFILES="api-portal, platform-api"
+    # A profile with no matching service would start nothing, so stop before writing .env.
+    if [[ -n "$PROFILES_OVERRIDE" ]]; then
+        IFS=',' read -r -a requested_profiles <<< "$PROFILES_OVERRIDE"
+        for profile in "${requested_profiles[@]}"; do
+            case "${profile// /}" in
+                api-portal|platform-api|"") ;;
+                *)
+                    echo "[setup] ERROR: profile '${profile// /}' is not available in the API Portal pack (available: ${AVAILABLE_PROFILES})" >&2
+                    exit 2
+                    ;;
+            esac
+        done
+    fi
 fi
 
 # --- Compose project name -------------------------------------------------------
