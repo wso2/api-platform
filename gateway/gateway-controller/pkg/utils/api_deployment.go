@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -58,6 +58,17 @@ type APIDeploymentParams struct {
 var auditResourceTypes = map[models.ArtifactKind]string{
 	models.KindRestApi:    "rest_api",
 	models.KindGraphQLApi: "graphql_api",
+}
+
+// RestAPIDesiredState returns the state a RestApi asks for in spec.deploymentState:
+// undeployed when it says so, otherwise deployed, the field's default. Create and
+// update both store this state. Pass the rendered configuration: like any spec
+// value, the field may be a template expression.
+func RestAPIDesiredState(cfg api.RestAPI) models.DesiredState {
+	if cfg.Spec.DeploymentState != nil && *cfg.Spec.DeploymentState == api.APIConfigDataDeploymentStateUndeployed {
+		return models.StateUndeployed
+	}
+	return models.StateDeployed
 }
 
 // APIDeploymentResult contains the result of API deployment
@@ -357,6 +368,8 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		// switch above copies c from storedCfg.Configuration, and Validate(&c) mutates
 		// through the pointer, so the mutations stay in c but not in storedCfg yet.
 		storedCfg.Configuration = c
+		// Read from the rendered spec: deploymentState may be a template expression.
+		storedCfg.DesiredState = RestAPIDesiredState(c)
 	default:
 		if fn, ok := kindConfigValidators[kind]; ok {
 			var validationErrors []config.ValidationError
