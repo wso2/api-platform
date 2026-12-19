@@ -46,6 +46,27 @@ export interface ManagedPortalChangeError extends Omit<ManagedPortalChange, 'op'
   at?: string;
 }
 
+/** An operation on a portal: its creation, an update, or its deletion. */
+export type ManagedPortalOperationType = 'create' | 'update' | 'delete';
+
+/** What an update did: an edit of the name or description, or a background change. */
+export type ManagedPortalOperationAction = 'edit' | ManagedPortalChangeOp;
+
+/**
+ * The last operation on a portal and how it went. A later operation replaces
+ * it. `action` is set for updates only; `reason` for failures only, and only
+ * when it can be shown to the user.
+ */
+export interface ManagedPortalOperation {
+  type: ManagedPortalOperationType;
+  /** Absent for an action this UI does not know: the update is still counted. */
+  action?: ManagedPortalOperationAction;
+  state: 'inProgress' | 'succeeded' | 'failed';
+  reason?: string;
+  /** ISO timestamp of when it last changed state. */
+  at?: string;
+}
+
 export interface ManagedPortal {
   /** Portal id; equal to `handle` in the current backend. */
   id: string;
@@ -71,6 +92,12 @@ export interface ManagedPortal {
   change?: ManagedPortalChange;
   /** The last background change, when it failed. On list rows, only for pending and failed portals. */
   lastChangeError?: ManagedPortalChangeError;
+  /**
+   * The last operation on the portal. Lists carry it only for portals that are
+   * not active; a read of one portal carries it always. Older backends send
+   * `change` and `lastChangeError` instead (see utils/change operationOf).
+   */
+  lastOperation?: ManagedPortalOperation;
   /** ISO timestamp of the last row change. */
   updatedAt?: string;
 }

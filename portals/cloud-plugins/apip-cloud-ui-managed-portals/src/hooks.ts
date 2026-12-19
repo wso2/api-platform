@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { usePortalFeature } from './portContext';
-import { isBeingChanged } from './utils/change';
+import { changeFailure, isBeingChanged } from './utils/change';
 import type {
   CreateManagedPortalInput,
   ManagedPortal,
@@ -52,7 +52,7 @@ function notifyUpdated(host: Notifier, port: PortalPort, portal: ManagedPortal) 
     return;
   }
   if (portal.status === 'failed') {
-    const reason = portal.lastChangeError?.message ?? 'the portal is in a failed state';
+    const reason = changeFailure(portal)?.message ?? 'the portal is in a failed state';
     host.notify(`Portal "${portal.name}" was saved, but ${lowerFirst(reason)}`, 'error');
     return;
   }
@@ -237,8 +237,9 @@ export function useManagedPortalList() {
         .get(p.id)
         .then((full) => {
           if (full.status === 'deleting') return;
-          if (full.lastChangeError) {
-            host.notify(`Portal "${full.name}": ${full.lastChangeError.message}`, 'error');
+          const failure = changeFailure(full);
+          if (failure) {
+            host.notify(`Portal "${full.name}": ${failure.message}`, 'error');
           } else {
             host.notify(`Portal "${full.name}" updated`, 'success');
           }

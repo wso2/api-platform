@@ -15,11 +15,13 @@ import type {
   ManagedPortalChange,
   ManagedPortalChangeError,
   ManagedPortalChangeOp,
+  ManagedPortalOperation,
   ManagedPortalStatus,
   OrgEnvironment,
   PortalPort,
   UpdateManagedPortalInput,
 } from './types';
+import { CHANGE_FAILED_FALLBACK } from './utils/change';
 
 const CSRF_HEADER = 'X-Requested-By';
 const CSRF_HEADER_VALUE = 'api-control-plane';
@@ -159,6 +161,7 @@ type WirePortal = {
   status?: string;
   change?: { op?: string; loginEnvironment?: string; selfSignup?: boolean };
   lastChangeError?: { op?: string; loginEnvironment?: string; selfSignup?: boolean; message?: string; at?: string };
+  lastOperation?: { type?: string; action?: string; state?: string; reason?: string; at?: string };
   updatedAt?: string;
 };
 type WirePortalList = { count?: number; list?: WirePortal[] };
@@ -180,6 +183,20 @@ function normalizeChangeOp(raw?: string): ManagedPortalChangeOp | undefined {
   return undefined;
 }
 
+/**
+ * The last operation. One of an unknown type or state from a newer backend
+ * reads as none, so the portal falls back to its status; an unknown action
+ * reads as a generic update.
+ */
+function operationFromWire(w: WirePortal['lastOperation']): ManagedPortalOperation | undefined {
+  if (!w) return undefined;
+  const type = w.type === 'create' || w.type === 'update' || w.type === 'delete' ? w.type : undefined;
+  const state = w.state === 'inProgress' || w.state === 'succeeded' || w.state === 'failed' ? w.state : undefined;
+  if (!type || !state) return undefined;
+  const action = w.action === 'edit' ? 'edit' : normalizeChangeOp(w.action);
+  return { type, action: type === 'update' ? action : undefined, state, reason: w.reason?.trim() || undefined, at: w.at };
+}
+
 function changeFromWire(w: WirePortal['change']): ManagedPortalChange | undefined {
   const op = normalizeChangeOp(w?.op);
   if (!op) return undefined;
@@ -187,7 +204,7 @@ function changeFromWire(w: WirePortal['change']): ManagedPortalChange | undefine
 }
 
 /** Message for a failed change the backend sent without one. */
-export const CHANGE_FAILED_FALLBACK_MESSAGE = 'The last change to this portal did not complete. Try it again.';
+export const CHANGE_FAILED_FALLBACK_MESSAGE = CHANGE_FAILED_FALLBACK;
 
 /**
  * Any lastChangeError means the last change failed, so it is kept even when
@@ -224,6 +241,7 @@ function fromWire(w: WirePortal): ManagedPortal {
     status: normalizeStatus(w.status),
     change: changeFromWire(w.change),
     lastChangeError: changeErrorFromWire(w.lastChangeError),
+    lastOperation: operationFromWire(w.lastOperation),
     updatedAt: w.updatedAt,
   };
 }

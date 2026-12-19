@@ -33,6 +33,7 @@ import { PORTAL_UPDATE_CLICK, yesNo } from './featureUsage';
 import { useManagedPortal, useOrgEnvironments } from './hooks';
 import { usePortalFeature } from './portContext';
 import type { ManagedPortal, UpdateManagedPortalInput } from './types';
+import { changeFailure } from './utils/change';
 import { validatePortalName } from './utils/name';
 import { SELF_SIGNUP_HINT } from './utils/selfSignup';
 
@@ -102,6 +103,9 @@ type EditFormProps = {
 function EditForm({ portal, update, onCancel, onSaved }: EditFormProps) {
   const { host } = usePortalFeature();
   const { environments, isLoading: envsLoading, error: envsError } = useOrgEnvironments();
+  // The last change failed, whether it left the portal failed or was undone; a
+  // later operation, an edit included, replaces it.
+  const lastChangeFailure = changeFailure(portal);
 
   const [name, setName] = useState(portal.name);
   const [description, setDescription] = useState(portal.description ?? '');
@@ -175,10 +179,10 @@ function EditForm({ portal, update, onCancel, onSaved }: EditFormProps) {
         </PageTitle>
       </Stack>
 
-      {portal.lastChangeError && (
+      {lastChangeFailure && (
         <Alert severity="error" sx={{ mt: 2, maxWidth: 820 }}>
-          {portal.lastChangeError.message}
-          {portal.lastChangeError.at && ` (${new Date(portal.lastChangeError.at).toLocaleString()})`}
+          {lastChangeFailure.message}
+          {lastChangeFailure.at && ` (${new Date(lastChangeFailure.at).toLocaleString()})`}
         </Alert>
       )}
 
