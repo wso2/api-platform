@@ -138,6 +138,7 @@ rules:
 - apiGroups:
   - gateway.choreolabs.com
   resources:
+  - backends
   - budgets
   verbs:
   - create
@@ -150,12 +151,14 @@ rules:
 - apiGroups:
   - gateway.choreolabs.com
   resources:
+  - backends/finalizers
   - budgets/finalizers
   verbs:
   - update
 - apiGroups:
   - gateway.choreolabs.com
   resources:
+  - backends/status
   - budgets/status
   verbs:
   - get
