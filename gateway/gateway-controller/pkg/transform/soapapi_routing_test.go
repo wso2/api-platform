@@ -55,7 +55,7 @@ func soapEnvoyRoutesAt(t *testing.T, context, upstreamURL string) map[string]*ro
 	soapT := transform.NewSoapAPITransformer(routerCfg, systemCfg, map[string]models.PolicyDefinition{
 		constants.SOAP_SYSTEM_POLICY_NAME + "|v1.0.0": {Name: constants.SOAP_SYSTEM_POLICY_NAME, Version: "v1.0.0"},
 	})
-	translator.SetTransformers(map[string]models.ConfigTransformer{models.KindSoapApi: transform.NewRegistry(nil, nil, nil, nil, soapT)})
+	translator.SetTransformers(map[string]models.ConfigTransformer{models.KindSoapApi: soapOnlyRegistry(soapT)})
 
 	spec := api.SoapAPIData{DisplayName: "Calculator", Context: context, Version: "v1.0"}
 	spec.Upstream.Main = api.Upstream{Url: api.Ptr(upstreamURL)}
@@ -180,7 +180,7 @@ func TestSoapAPI_CaseOnlyVhostsShareOneVirtualHost(t *testing.T) {
 	soapT := transform.NewSoapAPITransformer(routerCfg, systemCfg, map[string]models.PolicyDefinition{
 		constants.SOAP_SYSTEM_POLICY_NAME + "|v1.0.0": {Name: constants.SOAP_SYSTEM_POLICY_NAME, Version: "v1.0.0"},
 	})
-	translator.SetTransformers(map[string]models.ConfigTransformer{models.KindSoapApi: transform.NewRegistry(nil, nil, nil, nil, soapT)})
+	translator.SetTransformers(map[string]models.ConfigTransformer{models.KindSoapApi: soapOnlyRegistry(soapT)})
 
 	soapOn := func(handle, context, vhost string) *models.StoredConfig {
 		spec := api.SoapAPIData{DisplayName: handle, Context: context, Version: "v1.0"}
@@ -221,4 +221,11 @@ func TestSoapAPI_CaseOnlyVhostsShareOneVirtualHost(t *testing.T) {
 			assert.Equal(t, "soap.example.com", routeHost[name], "route %s", name)
 		}
 	}
+}
+
+// soapOnlyRegistry builds a registry that renders only SoapApi artifacts.
+func soapOnlyRegistry(soapT *transform.SoapAPITransformer) *transform.Registry {
+	registry := transform.NewRegistry(nil, nil, nil, nil)
+	registry.SetSoapAPITransformer(soapT)
+	return registry
 }

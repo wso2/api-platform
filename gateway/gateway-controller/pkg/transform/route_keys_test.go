@@ -35,8 +35,7 @@ import (
 func TestNewArtifactRouteKeys(t *testing.T) {
 	routerCfg := testRouterCfg()
 	sysCfg := &config.Config{}
-	registry := NewRegistry(NewRestAPITransformer(routerCfg, sysCfg, soapDefs(nil)), nil, nil, nil,
-		NewSoapAPITransformer(routerCfg, sysCfg, soapDefs(nil)))
+	registry := restAndSoapRegistry(routerCfg, sysCfg)
 	keysOf := NewArtifactRouteKeys(nil, nil, routerCfg, soapDefs(nil), nil, nil, registry, nil, nil)
 
 	t.Run("SoapApi", func(t *testing.T) {
@@ -70,8 +69,7 @@ func TestNewArtifactRouteKeys(t *testing.T) {
 func TestNewArtifactRouteKeys_IncludesLiveRoutes(t *testing.T) {
 	routerCfg := testRouterCfg()
 	sysCfg := &config.Config{}
-	registry := NewRegistry(NewRestAPITransformer(routerCfg, sysCfg, soapDefs(nil)), nil, nil, nil,
-		NewSoapAPITransformer(routerCfg, sysCfg, soapDefs(nil)))
+	registry := restAndSoapRegistry(routerCfg, sysCfg)
 	live := storage.NewRuntimeConfigStore()
 	keysOf := NewArtifactRouteKeys(nil, nil, routerCfg, soapDefs(nil), nil, nil, registry, live, nil)
 
@@ -108,8 +106,7 @@ func TestNewArtifactRouteKeys_IncludesLiveRoutes(t *testing.T) {
 func TestNewArtifactRouteKeys_KindsOutsideTheTransformers(t *testing.T) {
 	routerCfg := testRouterCfg()
 	sysCfg := &config.Config{}
-	registry := NewRegistry(NewRestAPITransformer(routerCfg, sysCfg, soapDefs(nil)), nil, nil, nil,
-		NewSoapAPITransformer(routerCfg, sysCfg, soapDefs(nil)))
+	registry := restAndSoapRegistry(routerCfg, sysCfg)
 	live := storage.NewRuntimeConfigStore()
 	keysOf := NewArtifactRouteKeys(nil, nil, routerCfg, soapDefs(nil), nil, nil, registry, live, nil)
 
@@ -134,8 +131,7 @@ func TestNewArtifactRouteKeys_KindsOutsideTheTransformers(t *testing.T) {
 func TestNewArtifactRouteKeys_ModelPublishesNoRoutes(t *testing.T) {
 	routerCfg := testRouterCfg()
 	sysCfg := &config.Config{}
-	registry := NewRegistry(NewRestAPITransformer(routerCfg, sysCfg, soapDefs(nil)), nil, nil, nil,
-		NewSoapAPITransformer(routerCfg, sysCfg, soapDefs(nil)))
+	registry := restAndSoapRegistry(routerCfg, sysCfg)
 	keysOf := NewArtifactRouteKeys(nil, nil, routerCfg, soapDefs(nil), nil, nil, registry,
 		storage.NewRuntimeConfigStore(), nil)
 
@@ -143,4 +139,11 @@ func TestNewArtifactRouteKeys_ModelPublishesNoRoutes(t *testing.T) {
 		DesiredState: models.StateDeployed}, true)
 	require.NoError(t, err)
 	assert.Empty(t, keys)
+}
+
+// restAndSoapRegistry builds a registry that renders RestApi and SoapApi artifacts.
+func restAndSoapRegistry(routerCfg *config.RouterConfig, sysCfg *config.Config) *Registry {
+	registry := NewRegistry(NewRestAPITransformer(routerCfg, sysCfg, soapDefs(nil)), nil, nil, nil)
+	registry.SetSoapAPITransformer(NewSoapAPITransformer(routerCfg, sysCfg, soapDefs(nil)))
+	return registry
 }

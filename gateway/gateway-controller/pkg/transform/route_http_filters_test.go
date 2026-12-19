@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -65,7 +65,7 @@ func TestTranslateConfigs_HTTPFiltersCreatedPerRoute(t *testing.T) {
 		"set-headers|v1.0.0": {Name: "set-headers", Version: "v1.0.0"},
 	})
 	translator.SetTransformers(map[string]models.ConfigTransformer{
-		models.KindRestApi: transform.NewRegistry(restT, nil, nil, nil, nil),
+		models.KindRestApi: transform.NewRegistry(restT, nil, nil, nil),
 	})
 
 	spec := api.APIConfigData{
@@ -153,7 +153,7 @@ func TestTranslateConfigs_SoapAPIRoutesKeepThePolicyEngine(t *testing.T) {
 		constants.SOAP_SYSTEM_POLICY_NAME + "|v1.0.0": {Name: constants.SOAP_SYSTEM_POLICY_NAME, Version: "v1.0.0"},
 	})
 	translator.SetTransformers(map[string]models.ConfigTransformer{
-		models.KindSoapApi: transform.NewRegistry(nil, nil, nil, nil, soapT),
+		models.KindSoapApi: soapOnlyRegistry(soapT),
 	})
 
 	spec := api.SoapAPIData{DisplayName: "Calculator", Context: "/calc/$version", Version: "v1.0"}
