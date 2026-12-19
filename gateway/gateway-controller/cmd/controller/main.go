@@ -972,7 +972,9 @@ func main() {
 	}
 
 	if cfg.Controller.Server.MCPServer.Enabled {
-		base := strings.TrimRight(cfg.Controller.Server.ExternalBaseURL, "/")
+		// Trimmed as validateMCPServerConfig trims it, so the published URLs use
+		// the value that passed validation.
+		base := strings.TrimRight(strings.TrimSpace(cfg.Controller.Server.ExternalBaseURL), "/")
 		const mcpRelPath = "/mcp"
 		mcpResource := base + managementAPIBasePath + mcpRelPath
 		// OAuth discovery (RFC 9728 metadata and the Bearer challenge) is only
@@ -1072,7 +1074,8 @@ func main() {
 		// Administrative MCP endpoint. Its handler is built from the API server, so it is
 		// handed to the already running admin server here, after SetAPIServer.
 		if cfg.Controller.AdminServer.MCPServer.Enabled {
-			base := strings.TrimRight(cfg.Controller.AdminServer.ExternalBaseURL, "/")
+			// Trimmed as validateAdminMCPServerConfig trims it.
+			base := strings.TrimRight(strings.TrimSpace(cfg.Controller.AdminServer.ExternalBaseURL), "/")
 			const adminMcpRelPath = "/mcp"
 			adminMcpRoutePatterns := map[string]bool{
 				"POST " + adminAPIBasePath + adminMcpRelPath: true,

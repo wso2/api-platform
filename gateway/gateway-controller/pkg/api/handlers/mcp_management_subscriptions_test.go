@@ -259,6 +259,20 @@ func TestSubscriptionSpecMapping(t *testing.T) {
 		assert.Nil(t, empty.SubscriptionToken)
 	})
 
+	t.Run("an explicit blank status is passed on for the service to refuse", func(t *testing.T) {
+		create, err := (&subscriptionSpec{ApiId: ptr("my-api"), Status: ptr("  ")}).toSubscriptionCreate()
+		require.NoError(t, err)
+		require.NotNil(t, create.Status, "a blank status must not fall back to the ACTIVE default")
+		assert.EqualValues(t, "", *create.Status)
+
+		update := (&subscriptionSpec{Status: ptr("")}).toSubscriptionUpdate()
+		require.NotNil(t, update.Status, "a blank status must not read as no change")
+
+		absent, err := (&subscriptionSpec{ApiId: ptr("my-api")}).toSubscriptionCreate()
+		require.NoError(t, err)
+		assert.Nil(t, absent.Status, "an absent status still takes the service default")
+	})
+
 	t.Run("an empty expiry is refused rather than read as null", func(t *testing.T) {
 		_, err := (&subscriptionSpec{PlanName: ptr("gold"), ExpiryTime: ptr("")}).toPlanCreate()
 		require.Error(t, err)
@@ -525,6 +539,40 @@ func TestManageSubscriptionLifecycle(t *testing.T) {
 	_, err = call(manageSubscriptionsInput{Action: "get", ID: subID})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), fmt.Sprintf("no Subscription with id %q", subID))
+}
+
+// An explicit blank status is refused, as POST /subscriptions refuses it, rather
+// than dropped and replaced by the ACTIVE default. A blank list filter is still no
+// filter, as GET /subscriptions?status= treats it.
+func TestManageSubscriptionsBlankStatus(t *testing.T) {
+	db := NewMockStorage()
+	require.NoError(t, db.SaveConfig(&models.StoredConfig{UUID: "api-uuid-1", Kind: models.KindRestApi, Handle: "petstore"}))
+	h := subscriptionToolsHandler(db)
+	call := func(in manageSubscriptionsInput) (map[string]any, error) {
+		in.Type = "Subscription"
+		_, out, err := h.manageSubscriptions(toolsSkippedCtx, nil, in)
+		if err != nil {
+			return nil, err
+		}
+		return resultMap(t, out), nil
+	}
+
+	_, err := call(manageSubscriptionsInput{Action: "apply", Spec: &subscriptionSpec{
+		ApiId: ptr("petstore"), SubscriptionToken: ptr("tok-123"), Status: ptr(""),
+	}})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid status")
+
+	_, err = call(manageSubscriptionsInput{Action: "apply", Spec: &subscriptionSpec{
+		ApiId: ptr("petstore"), SubscriptionToken: ptr("tok-123"),
+	}})
+	require.NoError(t, err)
+
+	res, err := call(manageSubscriptionsInput{Action: "list", Spec: &subscriptionSpec{
+		ApiId: ptr("petstore"), Status: ptr(""),
+	}})
+	require.NoError(t, err)
+	assert.Equal(t, 1, res["count"], "a blank status filter lists everything, and the refused create stored nothing")
 }
 
 func TestManageSubscriptionFailures(t *testing.T) {

@@ -296,16 +296,22 @@ func TestMcpWriteErrorNeverEchoesInternalDetail(t *testing.T) {
 	}
 }
 
-// A read-back failure means the write was saved; it must not be reported as a
-// failed save, which would send the model into a retry and a conflict.
-func TestMcpWriteErrorReturnsReadBackErrorsUnchanged(t *testing.T) {
+// A read-back failure means the write was saved. It is reported as a completed
+// write, never as a failed save, which would send the model into a retry and a
+// conflict.
+func TestMcpWriteErrorReportsAReadBackFailureAsSaved(t *testing.T) {
 	readBack := &mcpReadBackError{msg: "failed to read stored agent configuration"}
 
-	for _, op := range []mcpWriteOp{mcpWriteOpCreate, mcpWriteOpUpdate} {
-		err := mcpWriteError(models.KindAgent, op, "orders", readBack, toolsDiscard)
-		assert.Equal(t, "failed to read stored agent configuration", err.Error())
-		assert.NotContains(t, err.Error(), "Failed to persist")
-	}
+	err := mcpWriteError(models.KindAgent, mcpWriteOpCreate, "", readBack, toolsDiscard)
+	assert.Equal(t, "the Agent was created, but the response could not be built: "+
+		"failed to read stored agent configuration. The create took effect; do not repeat it", err.Error())
+	assert.NotContains(t, err.Error(), "failed to create")
+
+	err = mcpWriteError(models.KindAgent, mcpWriteOpUpdate, "orders", readBack, toolsDiscard)
+	assert.Equal(t, `Agent "orders" was updated, but the response could not be built: `+
+		"failed to read stored agent configuration. The update took effect; do not repeat it", err.Error())
+	assert.NotContains(t, err.Error(), "failed to update")
+	assert.NotContains(t, err.Error(), "Failed to persist")
 }
 
 // A kind with no mapping fails closed rather than echoing an error it cannot

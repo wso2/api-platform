@@ -323,14 +323,34 @@ func TestGetResourceReturnsTheManifest(t *testing.T) {
 	assert.Equal(t, "orders", f.rest.handle)
 }
 
-func TestGetResourceNotFoundIsGeneric(t *testing.T) {
+// Only a missing resource is reported as not found. A storage failure says the
+// read failed, so the model does not recreate something that exists, and the
+// storage error is not echoed.
+func TestGetResourceReportsNotFoundOnlyForAMissingResource(t *testing.T) {
 	f := newToolsHandler(false)
-	f.rest.getErr = errors.New("storage: row for uuid 8c2f… missing")
 
-	_, _, err := f.h.getResource(toolsCtx("developer"), nil, getInput{Kind: "RestApi", ID: "orders"})
+	f.mcp.getErr = storage.ErrNotFound
+	_, _, err := f.h.getResource(toolsSkippedCtx, nil, getInput{Kind: "Mcp", ID: "weather"})
+	require.Error(t, err)
+	assert.Equal(t, `Mcp with handle "weather" not found`, err.Error())
+
+	f.mcp.getErr = errors.New("sql: database is locked")
+	_, _, err = f.h.getResource(toolsSkippedCtx, nil, getInput{Kind: "Mcp", ID: "weather"})
+	require.Error(t, err)
+	assert.Equal(t, `failed to read Mcp "weather"; this does not mean it is missing, so do not recreate it`, err.Error())
+	assert.NotContains(t, err.Error(), "database is locked")
+}
+
+// A Secret that exists but cannot be decrypted is not reported as missing,
+// although the decryption error's text says "key not found". REST answers 500.
+func TestGetResourceDecryptionFailureIsNotNotFound(t *testing.T) {
+	f := newToolsHandler(false)
+	f.secrets.getErr = errors.New("decryption failed: key not found for version v1")
+
+	_, _, err := f.h.getResource(toolsSkippedCtx, nil, getInput{Kind: "Secret", ID: "db-pass", SecretValue: "reveal"})
 
 	require.Error(t, err)
-	assert.Equal(t, `RestApi with handle "orders" not found`, err.Error())
+	assert.Equal(t, `failed to read Secret "db-pass"; this does not mean it is missing, so do not recreate it`, err.Error())
 }
 
 func TestGetResourceRefusals(t *testing.T) {

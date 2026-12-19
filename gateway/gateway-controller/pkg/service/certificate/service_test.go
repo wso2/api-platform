@@ -33,6 +33,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -952,10 +953,12 @@ func TestExtractMetadata_NoCertificate(t *testing.T) {
 // recordAudit wires a file-backed audit service into the harness and returns a
 // reader for its records: action, resource id, name and type, outcome, actor and
 // correlation ID. The file sink refuses a world-readable file, which every file
-// is on Windows, so these tests run on Linux and macOS only, as the other audit
-// tests do.
+// is on Windows, so the tests that call it are skipped outside Linux and macOS.
 func (h *testHarness) recordAudit(t *testing.T) func() [][]string {
 	t.Helper()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("the audit file sink refuses world-readable files, which every file is on Windows")
+	}
 	path := filepath.Join(t.TempDir(), "audit.log")
 	auditService, err := audit.NewAuditService("gateway-1", config.AuditConfig{
 		Enabled: true,

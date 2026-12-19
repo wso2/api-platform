@@ -319,7 +319,9 @@ func (h *McpHandler) rotateAPIKey(ctx context.Context, _ *mcp.CallToolRequest, i
 		"status": "success", "operation": "regenerate",
 		"kind": ops.Kind, "id": in.ID, "keyName": in.KeyName,
 		"result": resp,
-		"notice": "The previous key value is now invalid. The plaintext key in this response is " +
+		"notice": "The key was regenerated: the new value replaces the previous one, which stops " +
+			"authenticating once the Gateway applies the change. This response does not confirm " +
+			"that the change has reached the Gateway yet. The plaintext key in this response is " +
 			"shown once and cannot be retrieved again.",
 	}, nil
 }

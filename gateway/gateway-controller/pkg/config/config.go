@@ -3014,8 +3014,12 @@ func (c *Config) validateMCPServerConfig() error {
 			"MCP clients bind their tokens to and the base of the RFC 9728 metadata document")
 	}
 	u, err := url.Parse(base)
-	if err != nil || u.Scheme == "" || u.Host == "" || u.Fragment != "" {
-		return fmt.Errorf("controller.server.external_base_url must be an absolute URL with no fragment")
+	// The MCP endpoint is served over HTTP(S), and main.go appends paths to this
+	// value, so a query would end up in the middle of the published URLs.
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("controller.server.external_base_url must be an absolute URL using http or https, " +
+			"with no query or fragment")
 	}
 	if c.Controller.Auth.IDP.Enabled && len(c.Controller.Auth.IDP.Audience) == 0 {
 		return fmt.Errorf("controller.server.mcp_server.enabled=true with auth.idp.enabled=true requires " +
@@ -3051,8 +3055,12 @@ func (c *Config) validateAdminMCPServerConfig() error {
 			"metadata document. It is NOT controller.server.external_base_url, which names the management port")
 	}
 	u, err := url.Parse(base)
-	if err != nil || u.Scheme == "" || u.Host == "" || u.Fragment != "" {
-		return fmt.Errorf("controller.admin_server.external_base_url must be an absolute URL with no fragment")
+	// As for the management endpoint: HTTP(S) only, and no query in a value that
+	// main.go appends paths to.
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("controller.admin_server.external_base_url must be an absolute URL using http or https, " +
+			"with no query or fragment")
 	}
 	if c.Controller.Auth.IDP.Enabled && len(c.Controller.Auth.IDP.Audience) == 0 {
 		return fmt.Errorf("controller.admin_server.mcp_server.enabled=true with auth.idp.enabled=true requires " +

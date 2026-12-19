@@ -314,6 +314,19 @@ func mcpCertError(action, subject string, err error) error {
 
 	var syncErr *certificate.SyncError
 	if errors.As(err, &syncErr) {
+		// The policy-engine step runs after the router already took the new
+		// trust store over SDS, so it is not a router failure, and a reload that
+		// reached it did change something. REST reports it as "... but failed to
+		// update the policy engine".
+		if syncErr.Stage == certificate.StagePolicyEngine {
+			if syncErr.Persisted {
+				return errors.New("the change was stored and the router has the new trust store, but the " +
+					"policy engine did not receive the client-authority update. Do not repeat this call — " +
+					"retry only the push, with action=reload")
+			}
+			return errors.New("the router has the reloaded trust store, but the policy engine did not " +
+				"receive the client-authority update. Call action=reload again to retry")
+		}
 		if syncErr.Persisted {
 			// The stored state is already correct and only the push failed.
 			// Repeating the write would conflict or duplicate; say so.

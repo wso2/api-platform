@@ -112,11 +112,17 @@ var mcpWriteErrorMappers = map[string]mcpWriteErrorMapper{
 // already logged the original.
 func mcpWriteError(kind string, op mcpWriteOp, handle string, err error, log *slog.Logger) error {
 	// The write succeeded and only building the response failed. Running this
-	// through the REST mapping would report the save itself as failed, and the
-	// model would retry into a conflict.
+	// through the REST mapping would report the save itself as failed, so the
+	// message says the write took effect: otherwise the model repeats it and
+	// hits a conflict, or tells the user the change was lost.
 	var readBack *mcpReadBackError
 	if errors.As(err, &readBack) {
-		return readBack
+		if op == mcpWriteOpUpdate {
+			return fmt.Errorf("%s %q was updated, but the response could not be built: %s. "+
+				"The update took effect; do not repeat it", kind, handle, readBack.msg)
+		}
+		return fmt.Errorf("the %s was created, but the response could not be built: %s. "+
+			"The create took effect; do not repeat it", kind, readBack.msg)
 	}
 
 	var msg string
@@ -141,13 +147,26 @@ func mcpWriteError(kind string, op mcpWriteOp, handle string, err error, log *sl
 }
 
 // mcpReadBackError is a failure building a tool's response after the service
-// call succeeded. mcpWriteError returns it unchanged rather than mapping it.
+// call succeeded. mcpWriteError reports it as a completed write, never as a
+// failed save.
 type mcpReadBackError struct {
 	msg string
 }
 
 func (e *mcpReadBackError) Error() string {
 	return e.msg
+}
+
+// mcpIsNotFound reports whether err from a kind's Get means the resource does
+// not exist. It accepts exactly the checks the REST GET handlers use to answer
+// 404: storage.ErrNotFound and the restapi, graphqlapi and agent sentinels.
+// Matching on the error text would also catch failures such as a Secret whose
+// encryption key is missing ("key not found"), which REST reports as 500.
+func mcpIsNotFound(err error) bool {
+	return storage.IsNotFoundError(err) ||
+		errors.Is(err, restapi.ErrNotFound) ||
+		errors.Is(err, graphqlapi.ErrNotFound) ||
+		errors.Is(err, agent.ErrNotFound)
 }
 
 // Shared helpers

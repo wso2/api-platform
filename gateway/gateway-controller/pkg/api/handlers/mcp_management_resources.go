@@ -196,9 +196,18 @@ func (h *McpHandler) getResource(ctx context.Context, _ *mcp.CallToolRequest, in
 
 	resource, err := get(in.ID)
 	if err != nil {
-		h.logger.Warn("MCP "+toolGetResource+" lookup failed",
+		if mcpIsNotFound(err) {
+			h.logger.Warn("MCP "+toolGetResource+" found no resource",
+				slog.String("kind", ops.Kind), slog.String("id", in.ID), slog.Any("error", err))
+			return nil, nil, fmt.Errorf("%s with handle %q not found", ops.Kind, in.ID)
+		}
+		// Not a not-found: telling the model it is missing would lead it to
+		// recreate the resource or tell the user it was deleted. The cause is
+		// logged, never returned.
+		h.logger.Error("MCP "+toolGetResource+" lookup failed",
 			slog.String("kind", ops.Kind), slog.String("id", in.ID), slog.Any("error", err))
-		return nil, nil, fmt.Errorf("%s with handle %q not found", ops.Kind, in.ID)
+		return nil, nil, fmt.Errorf(
+			"failed to read %s %q; this does not mean it is missing, so do not recreate it", ops.Kind, in.ID)
 	}
 
 	out := map[string]any{"kind": ops.Kind, "id": in.ID, "resource": resource}

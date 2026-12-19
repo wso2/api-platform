@@ -130,7 +130,8 @@ func (h *McpHandler) manageSubscription(op subAction, in manageSubscriptionsInpu
 			if spec.ApplicationId != nil && *spec.ApplicationId != "" {
 				filter.ApplicationID = spec.ApplicationId
 			}
-			if status := normalizeSubscriptionStatus(spec.Status); status != nil {
+			// A blank status is no filter, as GET /subscriptions?status= treats it.
+			if status := normalizeSubscriptionStatus(spec.Status); status != nil && *status != "" {
 				filter.Status = status
 			}
 		}
@@ -441,11 +442,11 @@ func errSubscriptionRequestTooLarge(op subAction) error {
 }
 
 // normalizeSubscriptionStatus upper-cases a status so "active" reaches the
-// service as ACTIVE. An unrecognised value is passed through untouched, so the
-// service stays the one place that decides what is valid and produces the
-// message naming the accepted set.
+// service as ACTIVE. Any other value, a blank one included, is passed through
+// untouched, so the service stays the one place that decides what is valid and
+// refuses a blank status as POST/PUT do. Only an absent status is left out.
 func normalizeSubscriptionStatus(raw *string) *string {
-	if raw == nil || strings.TrimSpace(*raw) == "" {
+	if raw == nil {
 		return nil
 	}
 	return ptr(strings.ToUpper(strings.TrimSpace(*raw)))

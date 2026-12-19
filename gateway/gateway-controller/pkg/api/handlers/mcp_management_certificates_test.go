@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -222,6 +223,25 @@ func TestMcpCertErrorWithoutCertStore(t *testing.T) {
 	assert.Contains(t, err.Error(), "Do not repeat this call")
 }
 
+// A policy-engine failure comes after the router took the new trust store over
+// SDS, so it is not reported as a router failure, and a reload that reached it is
+// not reported as having changed nothing. REST names the policy engine too.
+func TestMcpCertErrorPolicyEngineStage(t *testing.T) {
+	stored := mcpCertError(certActionApply, "client-ca", &certificate.SyncError{
+		Stage: certificate.StagePolicyEngine, Persisted: true, Cause: errors.New("boom"),
+	})
+	assert.Equal(t, "the change was stored and the router has the new trust store, but the policy engine "+
+		"did not receive the client-authority update. Do not repeat this call — retry only the push, "+
+		"with action=reload", stored.Error())
+
+	reloaded := mcpCertError(certActionReload, "", &certificate.SyncError{
+		Stage: certificate.StagePolicyEngine, Persisted: false, Cause: errors.New("boom"),
+	})
+	assert.Equal(t, "the router has the reloaded trust store, but the policy engine did not receive the "+
+		"client-authority update. Call action=reload again to retry", reloaded.Error())
+	assert.NotContains(t, reloaded.Error(), "nothing changed")
+}
+
 // stubCertStore and stubSnapshot stand in for the router-side collaborators the
 // certificate service reaches through its XDSResolver, so the MCP certificate
 // tool's success paths are reachable without a real *xds.SnapshotManager.
@@ -316,9 +336,12 @@ func TestManageCertificatesLifecycle(t *testing.T) {
 
 // The certificate tool passes the MCP caller to the service as the actor, so
 // its changes are audited as the user's, like REST's. The file sink refuses a
-// world-readable file, which every file is on Windows, so this runs on Linux and
-// macOS only, as the other audit tests do.
+// world-readable file, which every file is on Windows, so this is skipped
+// outside Linux and macOS.
 func TestManageCertificatesRecordsTheCaller(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("the audit file sink refuses world-readable files, which every file is on Windows")
+	}
 	db := NewMockStorage()
 	h := certToolsHandler(db, &stubCertStore{}, &stubSnapshot{})
 	auditPath := filepath.Join(t.TempDir(), "audit.log")

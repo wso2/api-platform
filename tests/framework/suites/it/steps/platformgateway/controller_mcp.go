@@ -131,7 +131,8 @@ var mcpTrackedKinds = map[string]struct {
 // trackMCPToolResource keeps the cleanup registry in step with a generic tool call, as
 // deployAPIThroughMCP does for its own: a successful create through the deploy tool is
 // registered at once, so a later failed step cannot leak it, and a successful undeploy is
-// deregistered so teardown does not attempt it again.
+// deregistered so teardown does not attempt it again. For a deployed kind it also records what
+// the config dump must show, as deployAPIThroughMCP and undeployAPIThroughMCP do.
 func (g *Gateway) trackMCPToolResource(
 	ctx context.Context, tool string, args map[string]any, resp *httpx.Response,
 ) error {
@@ -170,10 +171,17 @@ func (g *Gateway) trackMCPToolResource(
 			}
 			return fmt.Errorf("registering %s %q for cleanup: %w", kindName, name, err)
 		}
+		// The config dump lists deployed resources only, never the supporting kinds.
+		if !tracked.config {
+			expectInDump(ctx, name, true)
+		}
 	case toolUndeployAPI, toolDeleteConfig:
 		if id != "" {
 			if reg, err := cleanup.Of(ctx); err == nil {
 				reg.Deregister(tracked.kind, id)
+			}
+			if !tracked.config {
+				expectInDump(ctx, id, false)
 			}
 		}
 	}

@@ -3265,6 +3265,18 @@ func TestValidateAdminMCPServerConfig(t *testing.T) {
 		assert.Error(t, c.validateAdminMCPServerConfig())
 	})
 
+	t.Run("rejects a non-http scheme or a query", func(t *testing.T) {
+		for _, base := range []string{"ftp://gw.example.com", "https://gw.example.com?tenant=x"} {
+			c := adminMCPConfig()
+			c.Controller.AdminServer.ExternalBaseURL = base
+
+			err := c.validateAdminMCPServerConfig()
+
+			require.Errorf(t, err, "base URL %q", base)
+			assert.Contains(t, err.Error(), "absolute URL")
+		}
+	})
+
 	t.Run("requires an audience when the IDP is enabled", func(t *testing.T) {
 		c := adminMCPConfig()
 		c.Controller.Auth.IDP.Enabled = true
@@ -3349,13 +3361,16 @@ func TestValidateMCPServerConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects a base URL that is not absolute or has a fragment", func(t *testing.T) {
+	t.Run("rejects a base URL that is not absolute http(s) or has a query or fragment", func(t *testing.T) {
 		for _, base := range []string{
-			"/api/management/v1",            // relative
-			"gateway-controller:9090",       // scheme forgotten: parses with no host
-			"http://",                       // no host
-			"http://[::1",                   // malformed
-			"http://localhost:9090/#anchor", // fragment
+			"/api/management/v1",              // relative
+			"gateway-controller:9090",         // scheme forgotten: parses with no host
+			"http://",                         // no host
+			"http://[::1",                     // malformed
+			"http://localhost:9090/#anchor",   // fragment
+			"ftp://gw.example.com",            // not http or https
+			"https://gw.example.com?tenant=x", // query
+			"https://gw.example.com?",         // empty query
 		} {
 			c := managementMCPConfig()
 			c.Controller.Server.ExternalBaseURL = base
@@ -3364,6 +3379,15 @@ func TestValidateMCPServerConfig(t *testing.T) {
 
 			require.Errorf(t, err, "base URL %q", base)
 			assert.Contains(t, err.Error(), "absolute URL")
+		}
+	})
+
+	t.Run("accepts an http or https base URL", func(t *testing.T) {
+		for _, base := range []string{"https://gw.example.com", "https://gw.example.com/gateway/", "HTTPS://gw.example.com"} {
+			c := managementMCPConfig()
+			c.Controller.Server.ExternalBaseURL = base
+
+			assert.NoErrorf(t, c.validateMCPServerConfig(), "base URL %q", base)
 		}
 	})
 
