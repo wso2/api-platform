@@ -141,6 +141,7 @@ cli/src/tests/target/
 !.claude/
 .claude/*
 !.claude/skills
+!.claude/rules
 
 # Component specific patterns
 # Platform API
