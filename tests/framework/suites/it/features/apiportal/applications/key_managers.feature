@@ -72,7 +72,7 @@ Feature: Administrators register the key managers developers get OAuth2 tokens f
     Then the response status code should be 200
     And the response body should not contain "${CTX:provisioningPassword}"
 
-    # Discovery reads nothing from a URL without a discovery document, and metadata describes each enabled key manager
+    # Discovery reads the endpoints from a discovery document and nothing from a URL without one, and metadata describes each enabled key manager
     Given I generate a unique resource name from "portal-km-metadata" and store it as "kmId"
     And I generate a unique value from "portal-km-password" and store it as "provisioningPassword"
     And a unique API Portal resource is created at "/key-managers" as "admin" with values and stored as "kmId":
@@ -82,6 +82,12 @@ Feature: Administrators register the key managers developers get OAuth2 tokens f
       | provisioning  | {"type":"provision","registrationEndpoint":"http://testbench:3011/${CTX:apiPortalRunnerPartition}/register","auth":{"method":"basic","username":"it-provisioner","password":"${CTX:provisioningPassword}"}} |
     When I send an authenticated API Portal "POST" request to "/key-managers/discovery" as "admin" with JSON values:
       | url | http://testbench:3011/${CTX:apiPortalRunnerPartition}/.well-known/openid-configuration |
+    Then the response status code should be 200
+    And the JSON response field "tokenEndpoint" should be "http://testbench:3011/${CTX:apiPortalRunnerPartition}/oauth2/token"
+    And the JSON response field "registrationEndpoint" should be "http://testbench:3011/${CTX:apiPortalRunnerPartition}/register"
+    And the JSON response field "authorizeEndpoint" should be "http://testbench:3011/${CTX:apiPortalRunnerPartition}/oauth2/authorize"
+    When I send an authenticated API Portal "POST" request to "/key-managers/discovery" as "admin" with JSON values:
+      | url | http://testbench:3011/${CTX:apiPortalRunnerPartition}/no-discovery-document |
     Then the response status code should be 400
     And the response body should not contain "stack"
     And the response body should not contain "testbench"
