@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -92,6 +92,11 @@ type PolicyExecutionContext struct {
 	// Exposed to policies via Request*Context.Downstream and, on the response
 	// path, via Response*Context.Downstream.
 	downstreamHeaders *policy.Headers
+
+	// clientContentType is the request Content-Type the client sent, recorded with
+	// downstreamHeaders. Policies can rewrite that snapshot (SetDownstreamHeader), so a
+	// SOAP Fault's version is negotiated from this value instead.
+	clientContentType string
 
 	// Policy chain for this request
 	policyChain *registry.PolicyChain
@@ -2118,6 +2123,9 @@ func (ec *PolicyExecutionContext) buildRequestContexts(headers *extprocv3.HttpHe
 	// place, so body/stream-phase validators need this pristine copy to inspect
 	// what the client actually sent.
 	ec.downstreamHeaders = cloneHeaders(wrappedHeaders)
+	if values := wrappedHeaders.Get(headerContentType); len(values) > 0 {
+		ec.clientContentType = values[0]
+	}
 	downstream := &policy.DownstreamContext{Request: &policy.DownstreamRequest{
 		Headers:   ec.downstreamHeaders,
 		Path:      path,

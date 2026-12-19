@@ -363,8 +363,8 @@ func TestCheckSoapAPIRoutes_VhostsAreCaseInsensitive(t *testing.T) {
 	assert.True(t, storage.IsConflictError(err), "expected a conflict, got %v", err)
 }
 
-// A deployed artifact whose routes cannot be worked out, for a reason other than serving
-// nothing, refuses the check: what it serves cannot be ruled out.
+// A deployed artifact whose routes cannot be worked out refuses the check: what it serves
+// cannot be ruled out.
 func TestCheckSoapAPIRoutes_RefusesWhenAnotherArtifactsRoutesAreUnknown(t *testing.T) {
 	db := newTestMockDB()
 	other := &models.StoredConfig{
@@ -385,38 +385,6 @@ func TestCheckSoapAPIRoutes_RefusesWhenAnotherArtifactsRoutesAreUnknown(t *testi
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "cannot be determined")
 	assert.NotContains(t, err.Error(), "secret not found", "the reason stays in the log")
-}
-
-// A deployed artifact that serves no routes and cannot be rendered is skipped: it publishes
-// nothing that can collide, so it does not block SOAP deployments. The check still works for
-// the artifacts it can read: a collision with one of those is refused.
-func TestCheckSoapAPIRoutes_SkipsAnArtifactThatServesNoRoutes(t *testing.T) {
-	db := newTestMockDB()
-	broken := &models.StoredConfig{
-		UUID: "0199a1b2-0000-7000-8000-00000000f002", Kind: models.KindModelEndpoint, Handle: "openai",
-		DisplayName: "openai", Version: "v1.0", DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
-	}
-	require.NoError(t, db.SaveConfig(broken))
-	SetArtifactRouteKeys(func(cfg *models.StoredConfig, live bool) (map[string]bool, error) {
-		if cfg.Handle == "openai" {
-			return nil, fmt.Errorf("%w: policy not found", ErrRoutesNotServed)
-		}
-		if cfg.Kind == models.KindSoapApi {
-			if soapCfg, ok := cfg.Configuration.(api.SoapAPI); ok {
-				return soapAPIRouteKeys(soapCfg.Spec, routeCheckRouterConfig().VHosts), nil
-			}
-		}
-		return nil, nil
-	})
-	t.Cleanup(func() { SetArtifactRouteKeys(nil) })
-	h := newRouteCheckHarnessWithDB(t, db)
-
-	_, err := h.deploy(models.KindSoapApi, soapRouteYAML("calc-a", "/calc", ""), "", "")
-	require.NoError(t, err, "the artifact serving nothing does not block the deploy")
-
-	_, err = h.deploy(models.KindSoapApi, soapRouteYAML("calc-b", "/calc", ""), "", "")
-	require.Error(t, err)
-	assert.True(t, storage.IsConflictError(err), "a real collision is still refused, got %v", err)
 }
 
 // The other route-publishing kinds are checked against deployed SoapApis too: an MCP proxy (in
@@ -452,8 +420,10 @@ func TestDeployAPIConfiguration_StrictCheckAcceptsUnquotedScalars(t *testing.T) 
 	require.NoError(t, err)
 }
 
-// A write the timestamp-guarded upsert would discard as stale claims no routes, so it is not
-// refused for a collision it would never make; a newer write on the same routes is.
+// A stale write that would collide is reported as ErrStaleRouteClaim, not a conflict, so its
+// caller completes it as stale without writing it: the upsert's own stale decision can differ,
+// or a delete can remove the stored row first and let the upsert insert. A stale write that does
+// not collide passes, and a newer write on the same routes is refused as a conflict.
 func TestGuardRoutesForUpsert_StaleWritesClaimNoRoutes(t *testing.T) {
 	h := newRouteCheckHarness(t)
 	_, err := h.deploy(models.KindSoapApi, soapRouteYAML("calc-a", "/calc", ""), "", "")
@@ -478,8 +448,21 @@ func TestGuardRoutesForUpsert_StaleWritesClaimNoRoutes(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	candidate.DeployedAt = &older
-	release, err := GuardRoutesForUpsert(h.service.db, routeCheckRouterConfig(), nil, &candidate, logger)
-	require.NoError(t, err, "a stale write is not checked")
+	_, err = GuardRoutesForUpsert(h.service.db, routeCheckRouterConfig(), nil, &candidate, logger)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrStaleRouteClaim, "a stale colliding write is completed as stale, never written")
+
+	// Deleting the stored row does not let the stale write through: it is now checked as new.
+	require.NoError(t, h.service.db.DeleteConfig(stored.UUID))
+	_, err = GuardRoutesForUpsert(h.service.db, routeCheckRouterConfig(), nil, &candidate, logger)
+	require.Error(t, err)
+	assert.True(t, storage.IsConflictError(err), "with the row gone it is a conflict: %v", err)
+	require.NoError(t, h.service.db.SaveConfig(stored))
+
+	elsewhere := candidate
+	elsewhere.Configuration = rest
+	release, err := GuardRoutesForUpsert(h.service.db, routeCheckRouterConfig(), nil, &elsewhere, logger)
+	require.NoError(t, err, "a stale write that does not collide passes")
 	release()
 
 	candidate.DeployedAt = &newer

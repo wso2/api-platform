@@ -459,6 +459,9 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 	}
 	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
 		s.deploymentService.secretResolver, storedCfg, params.Logger)
+	if errors.Is(err, ErrStaleRouteClaim) {
+		return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate, IsStale: true}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -659,6 +662,9 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 	}
 	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
 		s.deploymentService.secretResolver, storedCfg, params.Logger)
+	if errors.Is(err, ErrStaleRouteClaim) {
+		return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate, IsStale: true}, nil
+	}
 	if err != nil {
 		return nil, err
 	}

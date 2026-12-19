@@ -20,6 +20,7 @@ package utils
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -311,20 +312,31 @@ func GuardRoutes(db storage.Storage, routerConfig *config.RouterConfig, secretRe
 	return release, nil
 }
 
-// GuardRoutesForUpsert is GuardRoutes for a write through the timestamp-guarded upsert. That
-// upsert discards a write whose deployed_at is not newer than the stored row's, and a discarded
-// write claims no routes, so such a stale candidate is checked as not deployed: it reports
-// IsStale as before rather than failing on a collision it would never make. Staleness is read
-// under the lock, so it holds for the write that follows.
+// ErrStaleRouteClaim is what GuardRoutesForUpsert returns, wrapped, for a candidate older than
+// the stored row whose routes would collide with another deployed artifact. The caller completes
+// it as a stale write without calling the upsert: the upsert's own stale decision can differ
+// from the guard's (SQLite compares the stored timestamp text, offsets included), and a delete
+// that removes the stored row first makes the upsert insert. Either way the write must not land.
+var ErrStaleRouteClaim = errors.New("stale write whose routes collide with another artifact")
+
+// GuardRoutesForUpsert is GuardRoutes for a write through the timestamp-guarded upsert. A
+// candidate older than the stored row is checked like any other. If it would collide, it gets
+// ErrStaleRouteClaim instead of a conflict: it lost to a newer write, so it reports IsStale as
+// before, but it is never written. Staleness is read under the lock, so it holds for the write
+// that follows.
 func GuardRoutesForUpsert(db storage.Storage, routerConfig *config.RouterConfig, secretResolver funcs.SecretResolver,
 	cfg *models.StoredConfig, logger *slog.Logger) (func(), error) {
 	release, err := LockRoutesForKind(db, cfg.Kind)
 	if err != nil {
 		return nil, err
 	}
-	deployed := cfg.DesiredState == models.StateDeployed && !staleAgainstStored(db, cfg)
+	deployed := cfg.DesiredState == models.StateDeployed
 	if err := CheckRoutes(db, routerConfig, secretResolver, cfg.Kind, cfg, cfg.UUID, deployed, logger); err != nil {
 		release()
+		var listErr *ValidationErrorListError
+		if deployed && !errors.As(err, &listErr) && staleAgainstStored(db, cfg) {
+			return nil, fmt.Errorf("%w: %w", ErrStaleRouteClaim, err)
+		}
 		return nil, err
 	}
 	return release, nil

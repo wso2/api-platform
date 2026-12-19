@@ -22,14 +22,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	commonconstants "github.com/wso2/api-platform/common/constants"
 	commonmodels "github.com/wso2/api-platform/common/models"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
@@ -163,6 +167,50 @@ func TestSoapAPIKeyHandlers_MapOwnershipAndNameErrors(t *testing.T) {
 	w, r = createTestContext("DELETE", "/soap-apis/soap-keys/api-keys/key-one", nil)
 	server.RevokeSoapAPIKey(w, as(r, "alice"), "soap-keys", "key-one")
 	assert.Equal(t, http.StatusOK, w.Code, "revoke by the creator: %s", w.Body.String())
+}
+
+// A SOAP API-key body larger than maxSoapAPIKeyRequestBodyBytes is refused with 413 on create,
+// update and regenerate, before it is read, and the message does not state the limit. A key
+// value outside the configured length is a client error (400), not a server error.
+func TestSoapAPIKeyHandlers_RefuseOversizedBodiesAndInvalidKeys(t *testing.T) {
+	server, _ := newSubscriptionTestServer(t)
+	seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d041", "soap-limits", nil)
+	as := func(r *http.Request) *http.Request {
+		return withAuthContext(r, commonmodels.AuthContext{UserID: "alice", Roles: []string{"consumer"}})
+	}
+	jsonHdr := map[string]string{"Content-Type": "application/json"}
+	big := append([]byte(`{"name":"`), bytes.Repeat([]byte("a"), maxSoapAPIKeyRequestBodyBytes)...)
+
+	w, r := createTestContextWithHeader("POST", "/soap-apis/soap-limits/api-keys", big, jsonHdr)
+	server.CreateSoapAPIKey(w, as(r), "soap-limits")
+	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+	assert.NotContains(t, w.Body.String(), "65536")
+
+	w, r = createTestContextWithHeader("PUT", "/soap-apis/soap-limits/api-keys/k", big, jsonHdr)
+	server.UpdateSoapAPIKey(w, as(r), "soap-limits", "k")
+	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+
+	w, r = createTestContextWithHeader("POST", "/soap-apis/soap-limits/api-keys/k/regenerate", big, jsonHdr)
+	server.RegenerateSoapAPIKey(w, as(r), "soap-limits", "k")
+	assert.Equal(t, http.StatusRequestEntityTooLarge, w.Code)
+
+	tooLong := createTestAPIKeyRequestBody(t, "key-long", "Key Long", strings.Repeat("k", 4096))
+	w, r = createTestContextWithHeader("POST", "/soap-apis/soap-limits/api-keys", tooLong, jsonHdr)
+	server.CreateSoapAPIKey(w, as(r), "soap-limits")
+	assert.Equal(t, http.StatusBadRequest, w.Code, "a key value that is too long: %s", w.Body.String())
+
+	ok := createTestAPIKeyRequestBody(t, "key-ok", "Key OK", "external-key-123456789012345678901234567890123456")
+	w, r = createTestContextWithHeader("POST", "/soap-apis/soap-limits/api-keys", ok, jsonHdr)
+	server.CreateSoapAPIKey(w, as(r), "soap-limits")
+	assert.Equal(t, http.StatusCreated, w.Code, "positive control: %s", w.Body.String())
+}
+
+// An artifact-id annotation that is not a UUID is a client error (400), not a server error.
+func TestCreateSoapAPI_InvalidArtifactIDAnnotationIsABadRequest(t *testing.T) {
+	assert.True(t, isSoapAPICreateBadRequest(fmt.Errorf("invalid %s annotation: %w",
+		commonconstants.AnnotationArtifactID, errors.New("not a UUID"))))
+	assert.False(t, isSoapAPICreateBadRequest(errors.New("failed to save configuration: disk full")),
+		"a storage failure stays a server error")
 }
 
 // soapAPIUpdateBody is a valid update for the SOAP API seedSoapAPI stores under handle.

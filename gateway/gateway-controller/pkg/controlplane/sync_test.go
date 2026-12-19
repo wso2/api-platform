@@ -452,3 +452,20 @@ func TestRemoteDesiredState(t *testing.T) {
 	assert.Equal(t, models.StateDeployed, remoteDesiredState(models.ControlPlaneDeployment{State: "deployed"}))
 	assert.Equal(t, models.StateDeployed, remoteDesiredState(models.ControlPlaneDeployment{State: "bogus"}))
 }
+
+// Status updates apply releases before activations, keeping the control plane's order within
+// each: an activation is refused while another artifact holds its routes, and the control plane
+// lists the newer deployment first, so a handover from A to B would otherwise drop B.
+func TestReleasesFirst(t *testing.T) {
+	deps := []models.ControlPlaneDeployment{
+		{ArtifactID: "b", State: "deployed"},
+		{ArtifactID: "a", State: "undeployed"},
+		{ArtifactID: "c", State: "deployed"},
+		{ArtifactID: "d", State: "undeployed"},
+	}
+	var order []string
+	for _, dep := range releasesFirst(deps) {
+		order = append(order, dep.ArtifactID)
+	}
+	assert.Equal(t, []string{"a", "d", "b", "c"}, order)
+}

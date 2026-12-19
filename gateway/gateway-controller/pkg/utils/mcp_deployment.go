@@ -294,6 +294,9 @@ func (s *MCPDeploymentService) DeployMCPConfiguration(params MCPDeploymentParams
 	// MCP proxies take their vhosts from the spec, not the router defaults, so no router
 	// configuration is passed.
 	releaseRoutes, err := GuardRoutesForUpsert(s.db, nil, s.secretResolver, storedCfg, params.Logger)
+	if errors.Is(err, ErrStaleRouteClaim) {
+		return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate, IsStale: true}, nil
+	}
 	if err != nil {
 		return nil, err
 	}

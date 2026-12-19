@@ -39,6 +39,7 @@ func soapCtx(t *testing.T, contentType string) *PolicyExecutionContext {
 	ec.sharedCtx.APIKind = policy.APIKindSoapApi
 	if contentType != "" {
 		ec.requestHeaderCtx.Headers = policy.NewHeaders(map[string][]string{"content-type": {contentType}})
+		ec.clientContentType = contentType // recorded by buildRequestContexts in production
 	}
 	return ec
 }
@@ -88,13 +89,23 @@ func TestErrorFormat_SoapApiAuthoredBodyIsLeftAlone(t *testing.T) {
 }
 
 // The Fault's SOAP version follows the envelope the client sent. A request policy that rewrote
-// Content-Type on its way upstream (SOAP 1.2 to text/xml here) does not turn the client's
-// SOAP 1.2 Fault into a SOAP 1.1 one: the shape is read from the pre-policy snapshot.
+// Content-Type (SOAP 1.2 to text/xml here), on its way upstream or in the client-request
+// snapshot through SetDownstreamHeader, does not turn the client's SOAP 1.2 Fault into a
+// SOAP 1.1 one: the shape is read from the value recorded before any policy ran.
 func TestErrorFormat_SoapApiFaultFollowsTheClientsOriginalContentType(t *testing.T) {
-	ec := soapCtx(t, "text/xml; charset=utf-8") // the live header, as a policy rewrote it
-	ec.downstreamHeaders = policy.NewHeaders(map[string][]string{
-		"content-type": {"application/soap+xml; charset=utf-8"}, // what the client sent
-	})
+	ec := soapCtx(t, "")
+	ec.buildRequestContexts(httpHeaders(
+		[2]string{":path", "/calc"},
+		[2]string{":method", "POST"},
+		[2]string{"content-type", "application/soap+xml; charset=utf-8"},
+	), RouteMetadata{})
+	ec.sharedCtx.APIKind = policy.APIKindSoapApi
+
+	// A request header policy rewrites both the live header and the snapshot.
+	ec.requestHeaderCtx.Headers = policy.NewHeaders(map[string][]string{"content-type": {"text/xml; charset=utf-8"}})
+	ec.requestHeaderCtx.SetDownstreamHeader("content-type", "text/xml; charset=utf-8")
+	require.Equal(t, []string{"text/xml; charset=utf-8"}, ec.downstreamHeaders.Get("content-type"))
+
 	out := ec.runFaultPoliciesOnRejection(context.Background(), policy.ImmediateResponse{
 		StatusCode: 401,
 		Fault:      &policy.FaultDetails{Code: "900901", Message: "Invalid or expired credentials."},

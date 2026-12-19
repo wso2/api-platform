@@ -19,7 +19,6 @@
 package transform
 
 import (
-	"fmt"
 	"log/slog"
 	"slices"
 
@@ -40,8 +39,7 @@ import (
 // With live set, the keys of the runtime configuration live serves for the artifact are added:
 // those are the committed routes, which a fresh rendering can miss (a secret changed since the
 // artifact was deployed) or fail to produce (a secret was deleted). A failed rendering is then
-// an error only when nothing is live either, and that error wraps utils.ErrRoutesNotServed:
-// the artifact publishes no routes on this gateway.
+// an error only when nothing is live either.
 func NewArtifactRouteKeys(
 	configStore *storage.ConfigStore,
 	db storage.Storage,
@@ -100,9 +98,6 @@ func NewArtifactRouteKeys(
 		if err != nil {
 			if liveFound {
 				return keys, nil
-			}
-			if includeLive && live != nil {
-				return nil, fmt.Errorf("%w: %w", utils.ErrRoutesNotServed, err)
 			}
 			return nil, err
 		}

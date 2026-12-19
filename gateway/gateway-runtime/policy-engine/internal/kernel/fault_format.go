@@ -257,15 +257,13 @@ func (ec *PolicyExecutionContext) requestHeader(name string) string {
 }
 
 // faultContentType is the request Content-Type the fault shape is negotiated from. On a
-// SoapApi route it is the one the client sent, from the snapshot taken before any policy ran:
-// the SOAP version of the Fault must match the client's envelope, even if a request policy
-// rewrote the header on its way upstream. Other kinds read the live request header.
+// SoapApi route it is the one the client sent, recorded before any policy ran: the SOAP
+// version of the Fault must match the client's envelope, even if a request policy rewrote the
+// header on its way upstream or in the client-request snapshot. Other kinds read the live
+// request header.
 func (ec *PolicyExecutionContext) faultContentType() string {
-	if ec.apiKind() == policy.APIKindSoapApi && ec.downstreamHeaders != nil {
-		if values := ec.downstreamHeaders.Get(headerContentType); len(values) > 0 {
-			return values[0]
-		}
-		return ""
+	if ec.apiKind() == policy.APIKindSoapApi {
+		return ec.clientContentType
 	}
 	return ec.requestHeader(headerContentType)
 }

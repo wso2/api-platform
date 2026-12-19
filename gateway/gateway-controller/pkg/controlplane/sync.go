@@ -464,8 +464,10 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 
 // processSyncStatusUpdates handles deployments where only the desired state has
 // changed (e.g. undeploy or redeploy) while the deployment ID remains the same.
+// Releases are applied before activations: an activation is refused while another
+// deployed artifact holds its routes, and a release in the same sync can free them.
 func (c *Client) processSyncStatusUpdates(deployments []models.ControlPlaneDeployment, gatewayID string) {
-	for _, dep := range deployments {
+	for _, dep := range releasesFirst(deployments) {
 		correlationID := syncCorrelationID(dep)
 
 		cfg, err := c.db.GetConfig(dep.ArtifactID)
@@ -495,6 +497,12 @@ func (c *Client) processSyncStatusUpdates(deployments []models.ControlPlaneDeplo
 		// Activating an artifact claims its routes, so it passes the same route check as a
 		// deployment, under the route lock, before the write.
 		releaseRoutes, err := utils.GuardRoutesForUpsert(c.db, nil, nil, cfg, c.logger)
+		if errors.Is(err, utils.ErrStaleRouteClaim) {
+			c.logger.Debug("Skipped stale sync status update (newer version in DB)",
+				slog.String("artifact_id", dep.ArtifactID),
+			)
+			continue
+		}
 		if err != nil {
 			c.logger.Error("Refusing sync status update: route check failed",
 				slog.String("artifact_id", dep.ArtifactID),
@@ -1644,4 +1652,21 @@ func syncEventType(kind string) eventhub.EventType {
 	default:
 		return eventhub.EventTypeAPI
 	}
+}
+
+// releasesFirst returns deployments with every one whose remote state is not deployed
+// ahead of those that are, keeping the control plane's order within each group.
+func releasesFirst(deployments []models.ControlPlaneDeployment) []models.ControlPlaneDeployment {
+	ordered := make([]models.ControlPlaneDeployment, 0, len(deployments))
+	for _, dep := range deployments {
+		if state, ok := models.ParseDesiredState(dep.State); !ok || state != models.StateDeployed {
+			ordered = append(ordered, dep)
+		}
+	}
+	for _, dep := range deployments {
+		if state, ok := models.ParseDesiredState(dep.State); ok && state == models.StateDeployed {
+			ordered = append(ordered, dep)
+		}
+	}
+	return ordered
 }

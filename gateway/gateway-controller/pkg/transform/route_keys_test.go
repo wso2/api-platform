@@ -28,7 +28,6 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 )
 
 // NewArtifactRouteKeys returns the keys the kind's own transformer publishes, from the
@@ -95,21 +94,10 @@ func TestNewArtifactRouteKeys_IncludesLiveRoutes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]bool{"POST|/stockquote-old/*|main.local": true}, keys)
 
-	// With nothing live, it is, and it says the artifact serves no routes, which the route
-	// check skips. The candidate, worked out without live routes, gets the plain error.
+	// With nothing live, it is.
 	broken.Handle = "not-live"
 	_, err = keysOf(&broken, true)
 	require.Error(t, err)
-	assert.ErrorIs(t, err, utils.ErrRoutesNotServed)
-	_, err = keysOf(&broken, false)
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, utils.ErrRoutesNotServed)
-
-	// Without a runtime store, what is live is unknown, so the error does not claim it.
-	noStore := NewArtifactRouteKeys(nil, nil, routerCfg, soapDefs(nil), nil, nil, registry, nil, nil)
-	_, err = noStore(&broken, true)
-	require.Error(t, err)
-	assert.NotErrorIs(t, err, utils.ErrRoutesNotServed)
 }
 
 // A kind the translator does not build from these transformers — the event gateway's

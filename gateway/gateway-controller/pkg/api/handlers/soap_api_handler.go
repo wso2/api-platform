@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	commonconstants "github.com/wso2/api-platform/common/constants"
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
@@ -377,12 +378,7 @@ func (s *APIServer) CreateSoapAPIKey(w http.ResponseWriter, r *http.Request, id 
 	}
 
 	var request api.APIKeyCreationRequest
-	if err := s.bindRequestBody(r, &request); err != nil {
-		log.Error("Failed to parse request body for SOAP API key creation",
-			slog.Any("error", err),
-			slog.String("handle", handle),
-			slog.String("correlation_id", correlationID))
-		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: fmt.Sprintf("Invalid request body: %v", err)})
+	if !s.bindSoapAPIKeyBody(w, r, &request) {
 		return
 	}
 
@@ -401,7 +397,7 @@ func (s *APIServer) CreateSoapAPIKey(w http.ResponseWriter, r *http.Request, id 
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: err.Error()})
 		} else if storage.IsConflictError(err) || strings.Contains(err.Error(), "already exists") {
 			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: err.Error()})
-		} else if errors.Is(err, utils.ErrAPIKeyExpirationInPast) || errors.Is(err, utils.ErrUnsupportedAPIKeyExpirationUnit) {
+		} else if errors.Is(err, utils.ErrAPIKeyExpirationInPast) || errors.Is(err, utils.ErrUnsupportedAPIKeyExpirationUnit) || errors.Is(err, utils.ErrInvalidAPIKeyValue) {
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
 		} else {
 			log.Error("Failed to create SOAP API key", slog.String("handle", handle), slog.Any("error", err))
@@ -463,8 +459,7 @@ func (s *APIServer) UpdateSoapAPIKey(w http.ResponseWriter, r *http.Request, id 
 	}
 
 	var request api.APIKeyCreationRequest
-	if err := s.bindRequestBody(r, &request); err != nil {
-		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: fmt.Sprintf("Invalid request body: %v", err)})
+	if !s.bindSoapAPIKeyBody(w, r, &request) {
 		return
 	}
 
@@ -493,7 +488,7 @@ func (s *APIServer) UpdateSoapAPIKey(w http.ResponseWriter, r *http.Request, id 
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: err.Error()})
 		} else if storage.IsConflictError(err) || strings.Contains(err.Error(), "already exists") {
 			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: err.Error()})
-		} else if errors.Is(err, utils.ErrAPIKeyExpirationInPast) || errors.Is(err, utils.ErrUnsupportedAPIKeyExpirationUnit) {
+		} else if errors.Is(err, utils.ErrAPIKeyExpirationInPast) || errors.Is(err, utils.ErrUnsupportedAPIKeyExpirationUnit) || errors.Is(err, utils.ErrInvalidAPIKeyValue) {
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
 		} else {
 			log.Error("Failed to update SOAP API key", slog.String("handle", handle), slog.String("key", apiKeyName), slog.Any("error", err))
@@ -518,8 +513,7 @@ func (s *APIServer) RegenerateSoapAPIKey(w http.ResponseWriter, r *http.Request,
 	}
 
 	var request api.APIKeyRegenerationRequest
-	if err := s.bindRequestBody(r, &request); err != nil {
-		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: fmt.Sprintf("Invalid request body: %v", err)})
+	if !s.bindSoapAPIKeyBody(w, r, &request) {
 		return
 	}
 
@@ -539,7 +533,7 @@ func (s *APIServer) RegenerateSoapAPIKey(w http.ResponseWriter, r *http.Request,
 			httputil.WriteJSON(w, http.StatusForbidden, api.ErrorResponse{Status: "error", Message: "Not authorized to manage this API key"})
 		} else if strings.Contains(err.Error(), "not found") {
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{Status: "error", Message: err.Error()})
-		} else if errors.Is(err, utils.ErrAPIKeyExpirationInPast) || errors.Is(err, utils.ErrUnsupportedAPIKeyExpirationUnit) {
+		} else if errors.Is(err, utils.ErrAPIKeyExpirationInPast) || errors.Is(err, utils.ErrUnsupportedAPIKeyExpirationUnit) || errors.Is(err, utils.ErrInvalidAPIKeyValue) {
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
 		} else {
 			log.Error("Failed to regenerate SOAP API key", slog.String("handle", handle), slog.String("key", apiKeyName), slog.Any("error", err))
@@ -585,10 +579,6 @@ func (s *APIServer) ListSoapAPIKeys(w http.ResponseWriter, r *http.Request, id s
 	httputil.WriteJSON(w, http.StatusOK, result.Response)
 }
 
-// isSoapAPICreateBadRequest reports whether err is a client-input failure from the
-// shared DeployAPIConfiguration path that CreateSoapAPI's other error mappers don't
-// recognize. SoapApi goes through the same registered-kind path as GraphQLApi, so the
-// failure classes (and their messages) are identical.
 // maxSoapAPIRequestBodyBytes caps SOAP API create and update request bodies, as
 // maxSubscriptionRequestBodyBytes does for subscriptions. A SoapApi definition is a short YAML or
 // JSON document — the WSDL stays on the backend — so 1 MiB is far above any real one.
@@ -619,6 +609,38 @@ func (s *APIServer) readSoapAPIBody(w http.ResponseWriter, r *http.Request, log 
 	return body, true
 }
 
+// maxSoapAPIKeyRequestBodyBytes caps SOAP API-key create, update and regenerate request bodies.
+// Each is a handful of short fields, so 64 KiB is far above any real one.
+const maxSoapAPIKeyRequestBodyBytes = 64 << 10
+
+// bindSoapAPIKeyBody binds a SOAP API-key request body of at most maxSoapAPIKeyRequestBodyBytes
+// into dst. A larger body is refused with 413 before it is held in memory, and a malformed one
+// with 400; the messages never state the limit. It reports whether the handler should go on.
+func (s *APIServer) bindSoapAPIKeyBody(w http.ResponseWriter, r *http.Request, dst any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxSoapAPIKeyRequestBodyBytes)
+	if err := s.bindRequestBody(r, dst); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			httputil.WriteJSON(w, http.StatusRequestEntityTooLarge, api.ErrorResponse{
+				Status:  "error",
+				Message: "the request body is too large",
+			})
+			return false
+		}
+		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: fmt.Sprintf("Invalid request body: %v", err)})
+		return false
+	}
+	return true
+}
+
+// isSoapAPICreateBadRequest reports whether err is a client-input failure from the
+// shared DeployAPIConfiguration path that CreateSoapAPI's other error mappers don't
+// recognize. SoapApi goes through the same registered-kind path as GraphQLApi, so the
+// failure classes (and their messages) are the same, plus an artifact-id annotation
+// that is not a UUID.
 func isSoapAPICreateBadRequest(err error) bool {
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "invalid "+strings.ToLower(commonconstants.AnnotationArtifactID)+" annotation") {
+		return true
+	}
 	return isGraphQLAPICreateBadRequest(err)
 }

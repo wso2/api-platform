@@ -19,7 +19,6 @@
 package utils
 
 import (
-	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -54,11 +53,6 @@ func init() {
 // was deleted) while the live routes stay. The candidate being checked is worked out with
 // live false, from its rendered (and, for a derived kind, hydrated) spec alone.
 type ArtifactRouteKeysFunc func(cfg *models.StoredConfig, live bool) (map[string]bool, error)
-
-// ErrRoutesNotServed is what an ArtifactRouteKeysFunc asked for live keys returns, wrapped,
-// when the runtime store serves nothing for the artifact and a fresh rendering fails too:
-// the artifact publishes no routes on this gateway, so it cannot collide with anything.
-var ErrRoutesNotServed = errors.New("the artifact serves no routes and cannot be rendered")
 
 // artifactRouteKeys is set from main.go, where the transformers and the runtime store are
 // built. Until it is set, only SoapApi and RestApi keys can be worked out
@@ -131,10 +125,8 @@ func checkRoutesAgainstSoapAPIs(rc RouteCheck, cfg any) error {
 }
 
 // refuseShared reports a conflict when a deployed artifact among others, other than the one
-// being checked, publishes one of the keys in own. An artifact that serves no routes and
-// cannot be rendered (ErrRoutesNotServed) is skipped with a warning: nothing it publishes can
-// collide. Its own later redeploy is checked by its kind's route check. Any other failure to
-// work out an artifact's routes refuses the check: what it serves cannot be ruled out.
+// being checked, publishes one of the keys in own. An artifact whose routes cannot be worked
+// out at all refuses the check: what it serves cannot be ruled out.
 func (rc RouteCheck) refuseShared(own map[string]bool, others []*models.StoredConfig) error {
 	if len(own) == 0 {
 		return nil
@@ -145,13 +137,6 @@ func (rc RouteCheck) refuseShared(own map[string]bool, others []*models.StoredCo
 			continue
 		}
 		keys, err := rc.routeKeysOf(other)
-		if errors.Is(err, ErrRoutesNotServed) {
-			if rc.Logger != nil {
-				rc.Logger.Warn("Skipping a deployed artifact in the route check: it serves no routes and cannot be rendered",
-					slog.String("kind", other.Kind), slog.String("handle", other.Handle), slog.Any("error", err))
-			}
-			continue
-		}
 		if err != nil {
 			if rc.Logger != nil {
 				rc.Logger.Warn("Cannot work out the routes of a deployed artifact; refusing the route check",
