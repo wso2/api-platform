@@ -1,6 +1,6 @@
 # Third-party Go License Report
 
-- Generated at: 2026-12-18T05:39:48Z
+- Generated at: 2026-12-18T06:59:25Z
 - Components scanned: 4
 - Internal prefixes ignored: github.com/wso2/,github.com/policy-engine/,platform-api/
 
@@ -20,9 +20,9 @@
 - MIT: 27
 
 ### gateway-runtime
-- Apache-2.0: 26
+- Apache-2.0: 27
 - BSD-2-Clause: 1
-- BSD-3-Clause: 21
+- BSD-3-Clause: 22
 - MIT: 18
 
 ### gateway-builder
