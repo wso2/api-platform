@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -4639,4 +4639,44 @@ func TestJSONFieldIs(t *testing.T) {
 	require.False(t, jsonFieldIs(body, "status.currentPeriod.spent.deeper", "0.0013"), "a value is not an object")
 	require.False(t, jsonFieldIs([]byte(`not json`), "count", "2"))
 	require.False(t, jsonFieldIs([]byte(`[1,2]`), "count", "2"), "an array is not an object body")
+}
+
+// A Backend's name can stay in the config dump after the Backend is deleted, so its delete sets
+// no expectation. It doesn't clear one either: an API with the same name keeps its own, so the
+// dump wait still covers that API. Other deletes still wait for the name to vanish.
+func TestADeletedBackendLeavesNoDumpExpectation(t *testing.T) {
+	ctx := tcontext.WithLocal(
+		tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"),
+	)
+	expectDeletedInDump(ctx, collBackends, "never-created")
+	_, set := tcontext.Get(ctx, keyDumpExpectations)
+	require.False(t, set, "deleting a Backend set a config dump expectation")
+
+	expectInDump(ctx, "orders-eu", true) // an API that shares the Backend's name
+	expectInDump(ctx, "orders-mcp", true)
+	expectDeletedInDump(ctx, collBackends, "orders-eu")
+	expectDeletedInDump(ctx, collMCPProxies, "orders-mcp")
+
+	v, ok := tcontext.Get(ctx, keyDumpExpectations)
+	require.True(t, ok)
+	require.Equal(t, map[string]bool{"orders-eu": true, "orders-mcp": false}, v)
+}
+
+// The controller's config dump lists APIs, so a Backend no API names yet never appears in it:
+// creating or updating one sets no expectation, where creating any other resource does.
+func TestACreatedBackendSetsNoDumpExpectation(t *testing.T) {
+	ctx := tcontext.WithLocal(
+		tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"),
+	)
+	expectCreatedInDump(ctx, collBackends, "orders-eu")
+	_, set := tcontext.Get(ctx, keyDumpExpectations)
+	require.False(t, set, "a Backend was expected in the config dump")
+
+	expectCreatedInDump(ctx, collMCPProxies, "orders-mcp")
+	expectCreatedInDump(ctx, collMCPProxies, "")
+	v, ok := tcontext.Get(ctx, keyDumpExpectations)
+	require.True(t, ok)
+	require.Equal(t, map[string]bool{"orders-mcp": true}, v)
 }

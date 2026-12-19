@@ -425,6 +425,7 @@ func TestCanonicalResourceTemplates(t *testing.T) {
 		"api-portal-agent.yaml":        "Agent",
 		"api-portal-organization.yaml": "Organization",
 		"budget.yaml":                  "Budget",
+		"backend.yaml":                 "Backend",
 		"graphql-api.yaml":             "GraphQLApi",
 		"llm-provider-template.yaml":   "LlmProviderTemplate",
 		"llm-provider.yaml":            "LlmProvider",

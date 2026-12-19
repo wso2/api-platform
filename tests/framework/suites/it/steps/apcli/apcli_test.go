@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -21,6 +21,7 @@ package apcli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -505,6 +506,55 @@ func TestDeployFromTemplateRegistersABudgetWhoseApplyFailed(t *testing.T) {
 	for _, pending := range reg.Pending() {
 		require.NotEqual(t, cleanup.KindBudget, pending.Kind, "the scenario's own delete removes the entry")
 	}
+}
+
+func TestDeployFromTemplateAppliesABackendAndRegistersItForCleanup(t *testing.T) {
+	ctx, reg := testContext(t)
+	t.Setenv(EnvBinary, fakeCLI(t))
+	s := &Steps{topo: &runtime.Topology{}, featureRoot: t.TempDir(), deployed: map[string]cleanup.Kind{}}
+
+	require.NoError(t, s.deployFromTemplate(ctx, "apply", "Backend", "resources/templates/backend.yaml",
+		valueTable(t, "apiVersion", "gateway.choreolabs.com/v1", "name", "orders",
+			"spec.endpoints", `[{"url":"http://testbench:3000"}]`)))
+	require.NoError(t, s.commandOutcome(ctx, "succeed"))
+
+	var registered []string
+	for _, pending := range reg.Pending() {
+		if pending.Kind == cleanup.KindBackend {
+			registered = append(registered, pending.ID)
+		}
+	}
+	require.Equal(t, []string{"orders"}, registered)
+	require.Equal(t, cleanup.KindBackend, s.deployed["backend/orders"])
+}
+
+// The CLI has no command that deletes a Backend. When an applied Backend can't be registered for
+// the sweep, the step says it stays on the gateway instead of running a delete command that
+// doesn't exist; for a kind the CLI can delete, it runs that command.
+func TestRegistrationFailedDoesNotRunACLIDeleteForABackend(t *testing.T) {
+	ctx, _ := testContext(t)
+	cliPath := fakeCLI(t)
+	t.Setenv(EnvBinary, cliPath)
+	s := &Steps{topo: &runtime.Topology{}, featureRoot: t.TempDir(), deployed: map[string]cleanup.Kind{}}
+	session, err := s.ensureSession(ctx)
+	require.NoError(t, err)
+	calls := func() string {
+		data, readErr := os.ReadFile(filepath.Join(session.Home(), "calls.log"))
+		if readErr != nil {
+			return ""
+		}
+		return string(data)
+	}
+	cause := errors.New("no registry")
+
+	err = s.registrationFailed(ctx, "Backend", cliResources["Backend"], "orders", cause)
+	require.ErrorIs(t, err, cause)
+	require.ErrorContains(t, err, "the CLI has no command that deletes it")
+	require.NotContains(t, calls(), "delete")
+
+	err = s.registrationFailed(ctx, "subscription", cliResources["subscription"], "sub-1", cause)
+	require.ErrorIs(t, err, cause)
+	require.Contains(t, calls(), "gateway subscription delete --id sub-1")
 }
 
 func TestCreatedID(t *testing.T) {
