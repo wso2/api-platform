@@ -341,10 +341,10 @@ spec:
 ```
 
 - A Model applied before the endpoints or providers it names reach the gateway is retried, and so is an `ApiKey` applied before its Model or endpoint. The retries follow the operator's `reconciliation` settings: 10 attempts over about four minutes by default. A resource still failing after that stays failed until its `spec` changes or it is re-created.
-- A target's `auth.value` is an object, as on an `LlmProxy` provider: `auth.value.value` for an inline credential, or `auth.value.valueFrom` (`name` and `key`) to read it from a Secret in the resource's namespace. A value in policy, routing or transformer `params` can be read from a Secret or ConfigMap with `valueFrom.secretKeyRef` or `valueFrom.configMapKeyRef`. The operator sends the gateway only the resolved value, and redeploys the resource when a Secret or ConfigMap it reads changes.
+- A target's `auth.value` is an object, as on an `LlmProxy` provider: `auth.value.value` for an inline credential, or `auth.value.valueFrom` (`name` and `key`) to read it from a Secret in the resource's namespace. A value in policy, routing or transformer `params` can be read from a Secret or ConfigMap with `valueFrom.secretKeyRef` or `valueFrom.configMapKeyRef`. The operator sends the gateway only the resolved value, and redeploys a deployed resource when a Secret or ConfigMap it reads changes. Once a deploy has failed because a Secret, ConfigMap or key it reads is missing, adding it does not redeploy the resource: change its `spec` or re-create it.
 - An `ApiKey` resource issues Model and endpoint keys with `parentRef.kind` set to `Model` or `ModelEndpoint`.
 - An `LlmProvider` resource takes `exposure` and `upstream.apiVersion`, as the management API does.
-- Deleting a `ModelEndpoint` resource waits until no deployed Model names the endpoint. A `ModelEndpoint` resource named `openai` edits the endpoint the gateway provisions; deleting it leaves that endpoint on the gateway with the configuration it last had.
+- Deleting a `ModelEndpoint` resource waits until no deployed Model names the endpoint. A `ModelEndpoint` resource named `openai` edits the endpoint the gateway provisions. While `controller.models.endpoint.provision` is on (the default), deleting the resource leaves that endpoint on the gateway with the configuration it last had. With provisioning off, deleting it deletes the endpoint and its API keys, as for any other endpoint.
 
 ## Limits
 
