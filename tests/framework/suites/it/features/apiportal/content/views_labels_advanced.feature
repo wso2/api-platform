@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -71,9 +71,7 @@ Feature: Views are relabelled, renamed and protected through the API Portal REST
     And a unique API Portal resource is created at "/views" as "admin" with values and stored as "otherViewId":
       | id          | ${CTX:otherViewId} |
       | displayName | Other View         |
-    When I send an authenticated API Portal "GET" request to "/labels" as "admin"
-    Then the response status code should be 200
-    And the response body should contain "${CTX:firstLabel}"
+    Then the API Portal label listing seen by "admin" should contain "${CTX:firstLabel}" across all pages
 
     When I send an authenticated API Portal "PUT" request to "/views/${CTX:viewId}" as "admin" with JSON values:
       | displayName | Updated View             |
@@ -278,9 +276,7 @@ Feature: Views are relabelled, renamed and protected through the API Portal REST
     When I send an authenticated API Portal "GET" request to "/labels/${CTX:labelId}" as "admin"
     Then the response status code should be 200
     And the JSON response field "displayName" should be "Premium APIs"
-    When I send an authenticated API Portal "GET" request to "/labels" as "admin"
-    Then the response status code should be 200
-    And the response body should contain "${CTX:labelId}"
+    Then the API Portal label listing seen by "admin" should contain "${CTX:labelId}" across all pages
     When I send an authenticated API Portal "PUT" request to "/labels/${CTX:labelId}" as "admin" with JSON values:
       | id          | ${CTX:labelId} |
       | displayName | Partner APIs   |
