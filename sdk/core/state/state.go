@@ -96,8 +96,9 @@ type Loader func(ctx context.Context) (value any, ttl time.Duration, err error)
 // KeyValue holds byte values with a time-to-live.
 type KeyValue interface {
 	// Get returns a copy of the value. In redis mode it is served from the local copy
-	// when one exists, otherwise from Redis (and then copied locally while the change
-	// feed is healthy).
+	// when one exists, except while the change feed is lost and the store still sends
+	// operations to Redis; otherwise from Redis (and then copied locally while the
+	// change feed is healthy).
 	Get(ctx context.Context, key Key) (value []byte, ok bool, err error)
 
 	// Set writes the value with a TTL (default and clamp as for ObjectCache.Set). It
