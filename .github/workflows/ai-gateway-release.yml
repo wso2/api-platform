@@ -1,16 +1,16 @@
-name: Gateway Release (custom name)
+name: ai-gateway-release
 
-# Publishes the gateway images and the gateway Helm chart under a name of your choice, for example ai-gateway:
+# Publishes the gateway images and the gateway Helm chart as ai-gateway:
 #
-#   ghcr.io/wso2/api-platform/<name>-controller:<version>, <name>-runtime, <name>-builder
-#   oci://ghcr.io/wso2/api-platform/helm-charts/<name>:<chart_version>
+#   ghcr.io/wso2/api-platform/ai-gateway-controller:<version>, ai-gateway-runtime, ai-gateway-builder
+#   oci://ghcr.io/wso2/api-platform/helm-charts/ai-gateway:<chart_version>
 #
 # It is gateway-release.yml (images) and gateway-helm-release.yml (chart) in one run. The name is applied only
 # inside this run's checkout, after `make version-set`; the repository files keep their names, so building from
 # source is unchanged. Like gateway-release.yml, only tags are pushed: nothing is committed to a branch, so there
 # is nothing to revert in git history. The tags point at the commit this run built from, which carries the name.
-# The tags are release/<name>/v<version> and helm-<name>-<chart_version>. The image tag is not <name>/v<version>
-# because gateway-release.yml already pushes ai-gateway/v<version>; the two workflows must not share a tag name.
+# The tags are release/ai-gateway/v<version> and helm-ai-gateway-<chart_version>. The image tag is not
+# ai-gateway/v<version> because gateway-release.yml already pushes that; the two workflows must not share a tag name.
 # Objects the chart renders keep their current names (see "Keep in-cluster names").
 #
 # Start with dry_run (the default): it builds one architecture locally, packages the chart and pushes nothing.
@@ -18,10 +18,6 @@ name: Gateway Release (custom name)
 on:
   workflow_dispatch:
     inputs:
-      name:
-        description: 'Name to publish under, lowercase (e.g. ai-gateway). Images are <name>-controller, <name>-runtime and <name>-builder; the chart is <name>.'
-        required: true
-        type: string
       version:
         description: 'Image version and tag, without a leading v (e.g. 2026.12.18). It is also the chart appVersion.'
         required: true
@@ -49,13 +45,12 @@ env:
   HELM_REGISTRY_USERNAME: api-platform-bot
   HELM_ORGANIZATION: wso2
   HELM_REGISTRY_PATH: api-platform/helm-charts
-  INPUT_NAME: ${{ inputs.name }}
   INPUT_VERSION: ${{ inputs.version }}
   INPUT_CHART_VERSION: ${{ inputs.chart_version }}
 
 # Two dispatches would race on the same tags and packages.
 concurrency:
-  group: gateway-named-release
+  group: ai-gateway-release
   cancel-in-progress: false
 
 permissions:
@@ -72,26 +67,13 @@ jobs:
       - name: Validate inputs and check the tags are free
         run: |
           set -euo pipefail
-          NAME="$(echo "${INPUT_NAME}" | tr -d '[:space:]')"
+          NAME="ai-gateway"
           VERSION="$(echo "${INPUT_VERSION}" | tr -d '[:space:]')"
           VERSION="${VERSION#v}"
           CHART_VERSION="$(echo "${INPUT_CHART_VERSION}" | tr -d '[:space:]')"
           CHART_VERSION="${CHART_VERSION#v}"
           CHART_VERSION="${CHART_VERSION:-${VERSION}}"
 
-          if ! [[ "${NAME}" =~ ^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$ ]]; then
-            echo "::error::name '${NAME}' must be lowercase letters, digits and dashes, start and end with a letter or digit, at most 40 characters."
-            exit 1
-          fi
-          if [ "${NAME}" = "gateway" ]; then
-            echo "::error::name 'gateway' is today's name. Use the Gateway Release and Release Gateway Helm Chart workflows for it."
-            exit 1
-          fi
-          # The event gateway publishes event-gateway-controller and event-gateway-runtime, and this run would move their :latest.
-          if [ "${NAME}" = "event-gateway" ]; then
-            echo "::error::name 'event-gateway' is the event gateway's image name. Choose another name."
-            exit 1
-          fi
           if [[ "${VERSION}" == *-SNAPSHOT ]] || ! [[ "${VERSION}" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$ ]]; then
             echo "::error::version '${VERSION}' must be a release version usable as an image tag (letters, digits, '.', '_', '-'), not -SNAPSHOT."
             exit 1
@@ -101,7 +83,7 @@ jobs:
             exit 1
           fi
 
-          # Not "<name>/v<version>": the Gateway Release workflow already pushes ai-gateway/v<version> after it
+          # Not "ai-gateway/v<version>": the Gateway Release workflow already pushes that after it
           # publishes its images, so a tag in that namespace made here would make a later normal release fail
           # half-way (images pushed, no tag, no version bump).
           IMAGE_TAG="release/${NAME}/v${VERSION}"
