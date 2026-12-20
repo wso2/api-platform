@@ -529,10 +529,11 @@ func main() {
 	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer)
 	// Each model endpoint is compiled from itself and the Models naming it; the
 	// secret resolver renders the credentials of the providers they target.
+	var modelCompiler *transform.ModelGatewayCompiler
 	setModelCompiler := func(resolver funcs.SecretResolver) {
-		transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(
-			transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
-				llmTransformer.ProviderTransformer(), resolver)))
+		modelCompiler = transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
+			llmTransformer.ProviderTransformer(), resolver)
+		transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(modelCompiler))
 	}
 
 	// Wire the transformer into the Envoy xDS translator so Envoy routes are built from the
