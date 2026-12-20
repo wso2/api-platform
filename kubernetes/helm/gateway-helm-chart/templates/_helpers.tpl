@@ -209,7 +209,7 @@ inUse, token (the quoted TOML value config.toml assigns: an env or file token).
 {{- $s := dict -}}
 {{- if eq .which "token" -}}
 {{- $t := default (dict) (default (dict) $c.controlPlane).token -}}
-{{- $s = dict "field" "gateway.controller.controlPlane.token" "nameField" "secretName" "name" (include "gateway-operator.tplValue" (list .root $t.secretName)) "key" (default "token" $t.key) "source" (default "env" $t.source) "mountPath" (default "/secrets/gateway-controller/controlplane" $t.mountPath) "envVar" "APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN" "volume" "controlplane-token" "inUse" true -}}
+{{- $s = dict "field" "gateway.controller.controlPlane.token" "nameField" "secretName" "name" (include "gateway-operator.tplValue" (list .root (default "" $t.secretName))) "key" (default "token" $t.key) "source" (default "env" $t.source) "mountPath" (default "/secrets/gateway-controller/controlplane" $t.mountPath) "envVar" "APIP_GW_CONTROLLER_CONTROLPLANE_TOKEN" "volume" "controlplane-token" "inUse" true -}}
 {{- if and (eq $s.source "file") $t.value -}}
 {{- fail "gateway.controller.controlPlane.token.value cannot be used with token.source=file: only a Secret can be mounted as a file. Put the token in a Secret and set token.secretName, or use token.source=env." -}}
 {{- end -}}
