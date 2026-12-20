@@ -142,6 +142,11 @@ export default ({ mode }: { mode: string }) => {
       hmr: mode === 'test' ? false : undefined,
       proxy: bffProxy(),
       port: 3000,
+      fs: {
+        // The feature usage coverage test reads the cloud plugins' sources
+        // (`?raw`), which sit outside this project.
+        allow: [projectRoot, path.resolve(projectRoot, '../cloud-plugins')],
+      },
     },
     test: {
       environment: 'jsdom',
