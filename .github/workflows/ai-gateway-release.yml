@@ -28,7 +28,7 @@ on:
         default: ''
         type: string
       run_tests:
-        description: 'Run the gateway unit tests before publishing'
+        description: 'Run the gateway unit tests before publishing. A dry run builds with the component build targets, which run the tests themselves.'
         required: false
         default: true
         type: boolean
@@ -74,8 +74,8 @@ jobs:
           CHART_VERSION="${CHART_VERSION#v}"
           CHART_VERSION="${CHART_VERSION:-${VERSION}}"
 
-          if [[ "${VERSION}" == *-SNAPSHOT ]] || ! [[ "${VERSION}" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$ ]]; then
-            echo "::error::version '${VERSION}' must be a release version usable as an image tag (letters, digits, '.', '_', '-'), not -SNAPSHOT."
+          if [[ "${VERSION}" == *-SNAPSHOT ]] || ! [[ "${VERSION}" =~ ^[0-9A-Za-z]([0-9A-Za-z._-]{0,61}[0-9A-Za-z])?$ ]]; then
+            echo "::error::version '${VERSION}' must be 1 to 63 characters (it is also the chart's app version label): letters, digits, '.', '_', '-', starting and ending with a letter or digit, and not -SNAPSHOT."
             exit 1
           fi
           if ! [[ "${CHART_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9._-]+)?$ ]]; then
@@ -187,7 +187,7 @@ jobs:
           done
           # values-local.yaml pins the tags to latest, so give the tags the chart will ship with.
           RENDERED="$(helm template verify "${CHART_DIR}" -f "${CHART_DIR}/values-local.yaml" \
-            --set gateway.controller.image.tag="${RELEASE_VERSION}" --set gateway.gatewayRuntime.image.tag="${RELEASE_VERSION}")"
+            --set-string gateway.controller.image.tag="${RELEASE_VERSION}" --set-string gateway.gatewayRuntime.image.tag="${RELEASE_VERSION}")"
           grep -qE "image: \"?[^ \"]*api-platform/${RELEASE_NAME}-controller:${RELEASE_VERSION}\"?\$" <<<"${RENDERED}" \
             || { echo "::error::the chart does not render the ${RELEASE_NAME}-controller image at ${RELEASE_VERSION}"; exit 1; }
           grep -qE "image: \"?[^ \"]*api-platform/${RELEASE_NAME}-runtime:${RELEASE_VERSION}\"?\$" <<<"${RENDERED}" \
