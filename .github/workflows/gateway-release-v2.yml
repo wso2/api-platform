@@ -87,6 +87,11 @@ jobs:
             echo "::error::name 'gateway' is today's name. Use the Gateway Release and Release Gateway Helm Chart workflows for it."
             exit 1
           fi
+          # The event gateway publishes event-gateway-controller and event-gateway-runtime, and this run would move their :latest.
+          if [ "${NAME}" = "event-gateway" ]; then
+            echo "::error::name 'event-gateway' is the event gateway's image name. Choose another name."
+            exit 1
+          fi
           if [[ "${VERSION}" == *-SNAPSHOT ]] || ! [[ "${VERSION}" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,127}$ ]]; then
             echo "::error::version '${VERSION}' must be a release version usable as an image tag (letters, digits, '.', '_', '-'), not -SNAPSHOT."
             exit 1
@@ -102,6 +107,11 @@ jobs:
           IMAGE_TAG="release/${NAME}/v${VERSION}"
           CHART_TAG="helm-${NAME}-${CHART_VERSION}"
           for TAG in "${IMAGE_TAG}" "${CHART_TAG}"; do
+            # A version Git rejects in a tag name (1..0, a trailing dot, .lock) would fail after the images are pushed.
+            if ! git check-ref-format "refs/tags/${TAG}"; then
+              echo "::error::Tag '${TAG}' is not a valid Git ref. Use a version without '..', a trailing '.' or '.lock'."
+              exit 1
+            fi
             EXISTING="$(git ls-remote --tags origin "refs/tags/${TAG}")"
             if [ -n "${EXISTING}" ]; then
               echo "::error::Tag '${TAG}' already exists. Use another version or delete the tag first."
