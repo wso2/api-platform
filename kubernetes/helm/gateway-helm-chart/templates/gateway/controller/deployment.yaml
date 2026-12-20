@@ -71,6 +71,10 @@ spec:
       {{- $podAnnotations := omit (merge (dict) (default (dict) $deployment.podAnnotations) (default (dict) .Values.commonAnnotations)) "checksum/config" }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/gateway/gateway-config.yaml") . | sha256sum }}
+        {{- if and $llmPricing.enabled (not $llmPricing.configMapName) (not (hasKey $podAnnotations "checksum/llm-pricing")) }}
+        {{- /* The bundled price list is mounted from a ConfigMap, which does not roll the pod by itself. */}}
+        checksum/llm-pricing: {{ .Files.Get "files/llm-pricing/model_prices.json" | sha256sum }}
+        {{- end }}
         {{- with (include "gateway-operator.adminCredentials" . | fromYaml).checksum }}
         {{- /* The controller reads the mounted password only at startup, so a changed
                password rolls the pod. */}}
