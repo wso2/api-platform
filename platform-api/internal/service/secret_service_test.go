@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -465,17 +466,29 @@ func TestSecretService_ValidateSecretRefs_AllExist(t *testing.T) {
 	}
 }
 
-func TestSecretService_ValidateSecretRefs_MissingHandle(t *testing.T) {
+// A handle that is not in the control plane is allowed: the gateway may hold
+// that secret in its own local store (added through the gateway REST API).
+func TestSecretService_ValidateSecretRefs_MissingHandleAllowed(t *testing.T) {
 	repo := newMockRepo()
 	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
 
-	config := `{{ secret "missing-key" }}`
-	err := svc.ValidateSecretRefs("org1", config)
-	if err == nil {
-		t.Fatal("expected error for missing secret handle")
+	config := `{{ secret "gateway-only-key" }}`
+	if err := svc.ValidateSecretRefs("org1", config); err != nil {
+		t.Errorf("expected a handle missing from the control plane to be allowed, got %v", err)
 	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected ErrSecretRefMissing, got %v", err)
+}
+
+// A failed lookup is still an error: the check must not pass a ref it could
+// not look up.
+func TestSecretService_ValidateSecretRefs_LookupErrorReturned(t *testing.T) {
+	repo := newMockRepo()
+	repo.existsFn = func(orgID, handle string) (bool, error) {
+		return false, errors.New("db down")
+	}
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+
+	if err := svc.ValidateSecretRefs("org1", `{{ secret "key1" }}`); err == nil {
+		t.Fatal("expected the lookup error to be returned")
 	}
 }
 
@@ -489,20 +502,6 @@ func TestSecretService_ValidateSecretRefs_JSONEscapedForm(t *testing.T) {
 	config := `{{ secret \"my-key\" }}`
 	if err := svc.ValidateSecretRefs("org1", config); err != nil {
 		t.Errorf("unexpected error for JSON-escaped placeholder: %v", err)
-	}
-}
-
-func TestSecretService_ValidateSecretRefs_JSONEscapedForm_Missing(t *testing.T) {
-	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
-
-	config := `{{ secret \"nonexistent-key\" }}`
-	err := svc.ValidateSecretRefs("org1", config)
-	if err == nil {
-		t.Fatal("expected error for missing JSON-escaped secret handle")
-	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected ErrSecretRefMissing, got %v", err)
 	}
 }
 

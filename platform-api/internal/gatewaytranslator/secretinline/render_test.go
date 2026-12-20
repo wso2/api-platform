@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package secretinline
@@ -161,6 +162,25 @@ func TestRender_UnknownHandleFailsTheWholeRender(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, out, "nothing partially rendered is returned")
 	assert.Contains(t, err.Error(), `"a"`, "the failing handle is named")
+}
+
+// ErrKeepPlaceholder leaves that placeholder as it is, so a gateway that holds
+// the secret in its own store can resolve it. Other placeholders, including
+// one in the same scalar, are still replaced.
+func TestRender_KeepPlaceholderLeavesItForTheGateway(t *testing.T) {
+	resolve := func(handle string) (string, error) {
+		if handle == "a" {
+			return "", ErrKeepPlaceholder
+		}
+		return "v-" + handle, nil
+	}
+	out, err := Render([]byte(artifactWithPlaceholders), resolve)
+	require.NoError(t, err)
+
+	p := params(t, decode(t, out))
+	assert.Equal(t, "v-api-key", p["value"])
+	assert.Equal(t, `{{ secret "a" }}:v-b`, p["pair"])
+	assert.Equal(t, "v-api-key", p["escaped"])
 }
 
 func TestRender_InvalidYAML(t *testing.T) {

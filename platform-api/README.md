@@ -478,7 +478,7 @@ and receives artifacts unchanged, as before. Per-channel handling is tracked in
 
 | Gateway release | What changes for it |
 |---|---|
-| `1.0.0`, `1.1.0` | CRD `apiVersion` becomes `v1alpha1`. LLM provider/proxy `globalPolicies`/`operationPolicies` are flattened into `policies`. LLM proxy `additionalProviders` are dropped. MCP upstream URLs lose their trailing `/mcp` (the gateway appends it). LLM upstream auth `type: none` becomes no auth block. `{{ secret "handle" }}` placeholders are replaced with the plaintext value when the gateway fetches the artifact, because these releases cannot pull secrets from the control plane. |
+| `1.0.0`, `1.1.0` | CRD `apiVersion` becomes `v1alpha1`. LLM provider/proxy `globalPolicies`/`operationPolicies` are flattened into `policies`. LLM proxy `additionalProviders` are dropped. MCP upstream URLs lose their trailing `/mcp` (the gateway appends it). LLM upstream auth `type: none` becomes no auth block. `{{ secret "handle" }}` placeholders are replaced with the plaintext value when the gateway fetches the artifact, because these releases cannot pull secrets from the control plane. A handle that is not in the control plane is left as a placeholder, so 1.1.0 can resolve a secret added to the gateway through its REST API (1.0.0 cannot resolve placeholders at all). |
 | `1.0.0`, `1.1.0`, `1.2.0` | MCP `specVersions` collapse to one `specVersion`. MCP upstream auth `type: none` becomes no auth block: no LTS MCP validator accepts an auth block without a header and value. |
 | `1.2.0` | Everything else ships unchanged; the gateway syncs secrets itself. |
 

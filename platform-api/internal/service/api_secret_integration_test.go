@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 // Integration tests for REST API secret management, backed by a real SQLite
@@ -33,7 +34,6 @@ import (
 	"testing"
 
 	"github.com/wso2/api-platform/platform-api/api"
-	"github.com/wso2/api-platform/platform-api/internal/apperror"
 	"github.com/wso2/api-platform/platform-api/internal/database"
 	"github.com/wso2/api-platform/platform-api/internal/dto"
 	"github.com/wso2/api-platform/platform-api/internal/model"
@@ -234,8 +234,9 @@ func TestAPIServiceSecretLifecycle_Integration(t *testing.T) {
 		t.Errorf("expected secret A to be deletable after rotation freed it, got: %v", err)
 	}
 
-	// --- Validation: a placeholder in upstream.auth that doesn't resolve is rejected ---
-	badUpstreamReq := &api.RESTAPI{
+	// --- A placeholder in upstream.auth that is not in the control plane is accepted ---
+	// (the gateway may hold that secret in its own local store)
+	gatewayOnlyUpstreamReq := &api.RESTAPI{
 		DisplayName: "IT REST API",
 		Context:     "/it-rest-api",
 		Version:     "v1",
@@ -249,15 +250,13 @@ func TestAPIServiceSecretLifecycle_Integration(t *testing.T) {
 			},
 		},
 	}
-	if _, err := apiSvc.UpdateAPIByHandle(*apiUUID, badUpstreamReq, apiSecretITOrgUUID, "alice"); err == nil {
-		t.Fatal("expected update with a nonexistent upstream secret ref to be rejected, got nil error")
-	} else if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected a validation error for missing secret ref, got: %v", err)
+	if _, err := apiSvc.UpdateAPIByHandle(*apiUUID, gatewayOnlyUpstreamReq, apiSecretITOrgUUID, "alice"); err != nil {
+		t.Fatalf("expected update with a gateway-only upstream secret ref to be accepted, got: %v", err)
 	}
 
-	// --- Validation: the same check covers policy params, not just upstream ---
+	// --- The same holds for policy params, such as a basic-auth password ---
 	params := map[string]interface{}{"password": `{{ secret "nonexistent-policy-handle" }}`}
-	badPolicyReq := &api.RESTAPI{
+	gatewayOnlyPolicyReq := &api.RESTAPI{
 		DisplayName: "IT REST API",
 		Context:     "/it-rest-api",
 		Version:     "v1",
@@ -266,9 +265,7 @@ func TestAPIServiceSecretLifecycle_Integration(t *testing.T) {
 		},
 		Policies: &[]api.Policy{{Name: "basic-auth", Version: "v1", Params: &params}},
 	}
-	if _, err := apiSvc.UpdateAPIByHandle(*apiUUID, badPolicyReq, apiSecretITOrgUUID, "alice"); err == nil {
-		t.Fatal("expected update with a nonexistent policy secret ref to be rejected, got nil error")
-	} else if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected a validation error for missing secret ref, got: %v", err)
+	if _, err := apiSvc.UpdateAPIByHandle(*apiUUID, gatewayOnlyPolicyReq, apiSecretITOrgUUID, "alice"); err != nil {
+		t.Fatalf("expected update with a gateway-only policy secret ref to be accepted, got: %v", err)
 	}
 }

@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -880,77 +881,6 @@ func createStatusPtr(s string) *api.CreateRESTAPIRequestLifeCycleStatus {
 }
 
 // Note: contains() and findSubstring() helper functions are defined in gateway_test.go
-
-func TestAPIServiceCreate_MissingSecretRef_Rejected(t *testing.T) {
-	apiRepo := &mockAPIRepository{}
-	secretService := NewSecretService(newMockRepo(), &mockVault{}, newTestIdentityService())
-	service := &APIService{
-		apiRepo:       apiRepo,
-		secretService: secretService,
-		identity:      newTestIdentityService(),
-	}
-
-	params := map[string]interface{}{"value": `{{ secret "nonexistent-api-secret" }}`}
-	req := &api.CreateRESTAPIRequest{
-		DisplayName: "Test API",
-		Context:     "/test",
-		Version:     "v1",
-		ProjectId:   "11111111-1111-1111-1111-111111111111",
-		Upstream:    api.Upstream{},
-		Policies:    &[]api.Policy{{Name: "set-headers", Version: "v1", Params: &params}},
-	}
-
-	_, _, err := service.CreateAPI(req, "org-1", "alice")
-	if err == nil {
-		t.Fatal("expected error for non-existent secret placeholder, got nil")
-	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected a validation error for missing secret ref, got: %v", err)
-	}
-	if apiRepo.created != nil {
-		t.Error("expected API creation to be aborted, but repo.CreateAPI was called")
-	}
-}
-
-func TestAPIServiceUpdate_MissingSecretRef_Rejected(t *testing.T) {
-	apiRepo := &mockAPIRepository{
-		getByUUIDFunc: func(apiUUID, orgUUID string) (*model.API, error) {
-			return &model.API{
-				ID:             apiUUID,
-				Handle:         "pets-api",
-				OrganizationID: orgUUID,
-				ProjectID:      "11111111-1111-1111-1111-111111111111",
-				Version:        "v1",
-				Configuration:  model.RestAPIConfig{},
-			}, nil
-		},
-	}
-	secretService := NewSecretService(newMockRepo(), &mockVault{}, newTestIdentityService())
-	service := &APIService{
-		apiRepo:       apiRepo,
-		secretService: secretService,
-		identity:      newTestIdentityService(),
-	}
-
-	params := map[string]interface{}{"value": `{{ secret "nonexistent-api-secret" }}`}
-	req := &api.RESTAPI{
-		DisplayName: "Test API",
-		Context:     "/test",
-		Version:     "v1",
-		Policies:    &[]api.Policy{{Name: "set-headers", Version: "v1", Params: &params}},
-	}
-
-	_, err := service.UpdateAPI("api-uuid", req, "org-1", "alice")
-	if err == nil {
-		t.Fatal("expected error for non-existent secret placeholder, got nil")
-	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected a validation error for missing secret ref, got: %v", err)
-	}
-	if apiRepo.updated != nil {
-		t.Error("expected API update to be aborted, but repo.UpdateAPI was called")
-	}
-}
 
 // versionsByDisplayName stubs GetAPIVersionsByDisplayName and records its arguments.
 type mockVersionAPIRepository struct {

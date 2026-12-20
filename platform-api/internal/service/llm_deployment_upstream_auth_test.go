@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -23,7 +24,6 @@ import (
 	"testing"
 
 	"github.com/wso2/api-platform/platform-api/api"
-	"github.com/wso2/api-platform/platform-api/internal/apperror"
 	"github.com/wso2/api-platform/platform-api/internal/constants"
 	"github.com/wso2/api-platform/platform-api/internal/dto"
 	"github.com/wso2/api-platform/platform-api/internal/model"
@@ -167,26 +167,20 @@ func TestUpstreamAuthOverride_RefusesAValueThatIsNotAString(t *testing.T) {
 	}
 }
 
-// The reference has to name a secret this organization actually has, so a typo is
-// refused at deploy time rather than reaching the gateway as an unresolvable placeholder.
-func TestUpstreamAuthOverride_RefusesAReferenceToASecretTheOrganizationDoesNotHave(t *testing.T) {
+// A reference to a secret that is not in the control plane is accepted: the
+// gateway may hold that secret in its own local store.
+func TestUpstreamAuthOverride_AcceptsAReferenceToAGatewayOnlySecret(t *testing.T) {
 	svc := &LLMProviderDeploymentService{secretService: NewSecretService(newMockRepo(), nil, nil)}
 	rendered := providerWithUpstreamAuth("api-key", "")
 
 	err := svc.applyUpstreamOverrides(rendered, map[string]interface{}{
-		constants.MetadataKeyUpstreamAuthValue: `{{ secret "missing-key" }}`,
+		constants.MetadataKeyUpstreamAuthValue: `{{ secret "gateway-only-key" }}`,
 	}, "org-1")
-
-	if err == nil {
-		t.Fatal("expected a reference to an unknown secret to be refused")
+	if err != nil {
+		t.Fatalf("expected a gateway-only secret reference to be accepted, got: %v", err)
 	}
-	// The refusal must not carry the handle: it reaches the client verbatim and is
-	// logged with the request, and the caller already knows what it sent.
-	if strings.Contains(err.Error(), "missing-key") {
-		t.Errorf("message %q names the secret handle", err.Error())
-	}
-	if !apperror.LLMProviderDeploymentValidationFailed.Is(err) {
-		t.Errorf("error %v is not a deployment validation failure", err)
+	if got := upstreamValue(rendered); got != `{{ secret "gateway-only-key" }}` {
+		t.Errorf("upstream auth value = %q, want the reference", got)
 	}
 }
 

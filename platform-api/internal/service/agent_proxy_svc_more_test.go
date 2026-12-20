@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -14,7 +14,6 @@
  * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
- *
  */
 
 // Unit coverage for the Agent proxy service's create, list, delete and Agent
@@ -365,20 +364,6 @@ func TestAgentProxyCreate_Rejections(t *testing.T) {
 			check: apperror.ValidationFailed.Is,
 		},
 		{
-			name: "unresolvable secret reference",
-			mutate: func(s *AgentProxyService, _ *apsTRepo, req *api.A2AAgentProxy) {
-				ss, _ := apsTSecretService(nil)
-				s.WithSecretService(ss)
-				bearer := api.Bearer
-				req.Upstream.Main.Auth = &api.UpstreamAuth{
-					Type: &bearer, Header: apsTPtr("Authorization"), Value: apsTPtr(`{{ secret "missing-handle" }}`),
-				}
-			},
-			check: func(err error) bool {
-				return apperror.ValidationFailed.Is(err) && !strings.Contains(err.Error(), "missing-handle")
-			},
-		},
-		{
 			name: "unknown associated gateway",
 			mutate: func(s *AgentProxyService, _ *apsTRepo, req *api.A2AAgentProxy) {
 				s.gatewayRepo = &buildTestGatewayRepo{}
@@ -437,6 +422,27 @@ func TestAgentProxyCreate_ResolvedSecretReferenceIsAccepted(t *testing.T) {
 		t.Fatalf("Create: %v", err)
 	}
 	if got := repo.created.Configuration.Upstream.Main.Auth.Value; got != `{{ secret "agent-token" }}` {
+		t.Fatalf("stored credential = %q, want the placeholder", got)
+	}
+}
+
+// A reference to a secret that is not in the control plane is accepted and
+// stored as is: the gateway may hold that secret in its own local store.
+func TestAgentProxyCreate_GatewayOnlySecretReferenceIsAccepted(t *testing.T) {
+	repo := newAPSTRepo()
+	svc := newAPSTService(repo)
+	ss, _ := apsTSecretService(nil)
+	svc.WithSecretService(ss)
+
+	req := validAgentProxyRequest()
+	bearer := api.Bearer
+	req.Upstream.Main.Auth = &api.UpstreamAuth{
+		Type: &bearer, Header: apsTPtr("Authorization"), Value: apsTPtr(`{{ secret "gateway-only-token" }}`),
+	}
+	if _, err := svc.Create(agentTestOrg, "alice", req); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if got := repo.created.Configuration.Upstream.Main.Auth.Value; got != `{{ secret "gateway-only-token" }}` {
 		t.Fatalf("stored credential = %q, want the placeholder", got)
 	}
 }
@@ -611,14 +617,6 @@ func TestAgentProxyUpdate_Rejections(t *testing.T) {
 		{"changed auth type drops the stored credential", func(_ *AgentProxyService, _ *apsTRepo, req *api.A2AAgentProxy) {
 			apiKey := api.ApiKey
 			req.Upstream.Main.Auth = &api.UpstreamAuth{Type: &apiKey, Header: apsTPtr("X-API-Key")}
-		}, apperror.ValidationFailed.Is},
-		{"unresolvable secret reference", func(s *AgentProxyService, _ *apsTRepo, req *api.A2AAgentProxy) {
-			ss, _ := apsTSecretService(nil)
-			s.WithSecretService(ss)
-			bearer := api.Bearer
-			req.Upstream.Main.Auth = &api.UpstreamAuth{
-				Type: &bearer, Header: apsTPtr("Authorization"), Value: apsTPtr(`{{ secret "nope" }}`),
-			}
 		}, apperror.ValidationFailed.Is},
 		{"unknown associated gateway", func(s *AgentProxyService, _ *apsTRepo, req *api.A2AAgentProxy) {
 			s.gatewayRepo = &buildTestGatewayRepo{}

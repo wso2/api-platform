@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -268,8 +269,13 @@ func (s *SecretService) cleanupRotatedSecret(orgUUID, oldValue, newValue, update
 	}
 }
 
-// ValidateSecretRefs checks that every {{ secret "handle" }} placeholder in configText
-// resolves to an active org-scoped secret.
+// ValidateSecretRefs checks the {{ secret "handle" }} placeholders in configText
+// against the org-scoped secret store.
+//
+// A handle that is not in the store is allowed: it may name a secret that was
+// added to a self-hosted gateway through the gateway REST API, which the
+// gateway resolves from its own local store. Such handles are logged at debug
+// level and skipped. Only a failure to look a handle up is returned.
 func (s *SecretService) ValidateSecretRefs(orgID, configText string) error {
 	matches := constants.SecretPlaceholderRe.FindAllStringSubmatch(configText, -1)
 	if len(matches) == 0 {
@@ -296,8 +302,8 @@ func (s *SecretService) ValidateSecretRefs(orgID, configText string) error {
 	}
 
 	if len(missing) > 0 {
-		return apperror.ValidationFailed.New(fmt.Sprintf(
-			"The following referenced secrets do not exist: %s.", strings.Join(missing, ", ")))
+		slog.Debug("referenced secrets are not in the control plane; expecting the gateway to resolve them locally",
+			"org", orgID, "handles", strings.Join(missing, ", "))
 	}
 	return nil
 }
