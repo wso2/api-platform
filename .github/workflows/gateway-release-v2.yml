@@ -356,7 +356,7 @@ jobs:
             echo "- Source: \`${GITHUB_REF_NAME}\` at \`${GITHUB_SHA}\`"
             echo "- Images: \`${DOCKER_REGISTRY}/${RELEASE_NAME:-?}-{controller,runtime,builder}:${RELEASE_VERSION:-?}\`"
             echo "- Chart: \`oci://${HELM_REGISTRY}/${HELM_ORGANIZATION}/${HELM_REGISTRY_PATH}/${RELEASE_NAME:-?}:${RELEASE_CHART_VERSION:-?}\`"
-            echo "- Tags: \`${RELEASE_IMAGE_TAG:-?}\`, \`${RELEASE_CHART_TAG:-?}\`"
+            echo "- Intended tags (pushed only by a real run; see \"Tags pushed\" above): \`${RELEASE_IMAGE_TAG:-?}\`, \`${RELEASE_CHART_TAG:-?}\`"
           } >> "${GITHUB_STEP_SUMMARY}"
           if [ "${{ inputs.dry_run }}" != "true" ]; then
             cat >> "${GITHUB_STEP_SUMMARY}" <<'EOF'
