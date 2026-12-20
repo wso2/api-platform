@@ -37,8 +37,9 @@ type Store interface {
 
 	// Degraded reports whether the distributed store is degraded: the store is not
 	// sending operations to it (its circuit breaker isn't closed). A lost change feed
-	// alone doesn't set it, because reads then go to the distributed store. The policy
-	// uses it to apply its own security posture. Always false in local mode.
+	// alone doesn't set it: it affects only key-value reads, which then go to the
+	// distributed store, and every other operation works as it does with the feed up.
+	// The policy uses it to apply its own security posture. Always false in local mode.
 	Degraded() bool
 }
 
@@ -189,8 +190,9 @@ type Counters interface {
 	// so may this replica's in a flush that timed out before it. A reset drops this
 	// replica's Batched increments Redis hasn't confirmed before it calls Redis, and
 	// still drops them when the failure mode answers it: if Redis applied its DEL, the
-	// total starts again from zero, and if not, it keeps Redis's total without them.
-	// Either way, the late increments described above can still be added. Under
+	// total starts again from zero, and if not, it keeps whatever Redis holds, which can
+	// already include those of the dropped increments Redis applied without confirming
+	// them. Either way, the late increments described above can still be added. Under
 	// fail_closed, ErrUnavailable means the reset's outcome is unknown. Under
 	// fallback_local, a reset made while the store has stopped calling Redis reads as
 	// zero on this replica, plus what it counts after the reset, until Redis recovers,
