@@ -97,6 +97,8 @@ const loadAPIs = async (req, res, next) => {
             for (const metaData of metaDataList) {
                 const listedApiId = metaData.subscriptionPlans?.length ? await apiDao.getId(orgId, metaData.id) : null;
                 metaData.subscriptionPlanDetails = await util.appendSubscriptionPlanDetails(orgId, metaData.subscriptionPlans, listedApiId);
+                // Subscriptions name the API by its uuid; the card is keyed by handle.
+                metaData.listedApiId = listedApiId;
             }
 
             // Load subscriptions for APIs with subscription plans (single call for all)
@@ -108,7 +110,7 @@ const loadAPIs = async (req, res, next) => {
                     for (const metaData of metaDataList) {
                         const hasPlans = (metaData.subscriptionPlans || []).length > 0;
                         if (hasPlans) {
-                            metaData.hasSubscription = subscribedApiIds.has(metaData.id);
+                            metaData.hasSubscription = subscribedApiIds.has(metaData.listedApiId || metaData.id);
                         }
                     }
                 } catch (err) {
@@ -132,7 +134,7 @@ const loadAPIs = async (req, res, next) => {
             const filteredList = metaDataList.filter(api =>
                 isMcpPage
                     ? api?.type === constants.API_TYPE.MCP
-                    : api?.type !== constants.API_TYPE.MCP
+                    : !constants.DEDICATED_FAMILY_TYPES.includes(api?.type)
             );
 
             const templateContent = {
@@ -252,7 +254,33 @@ const loadAPIContent = async (req, res, next) => {
                 apiId: apiId,
             });
             
-            let subscriptionPlans = await util.appendSubscriptionPlanDetails(orgId, metaData.subscriptionPlans, apiId);
+            // Load subscriptions for APIs with subscription plans
+            let subscriptions = [];
+            // A subscription is shown through its plan's card: one the API offers, deprecated or not, or one the
+            // API no longer offers (appendSubscriptionPlanDetails adds it), so it is read even when none is offered.
+            if (req.user) {
+                try {
+                    const createdBy = req.user && util.resolveActor(req);
+                    const localSubs = await subDao.list(orgId, { apiId: apiId, createdBy });
+                    subscriptions = (localSubs || []).map(sub => ({
+                        subscriptionId: sub.uuid,
+                        // policyName (raw POLICY_NAME) is what isCurrentPlan compares against in the template.
+                        // subscriptionPlanName keeps the human-readable label (DISPLAY_NAME when set).
+                        policyName: sub.subscription_plan?.handle || '',
+                        subscriptionPlanName: sub.subscription_plan?.display_name || '',
+                        status: sub.status,
+                        subscriptionToken: sub.token,
+                        maskedToken: sub.token ? sub.token.slice(0, 4) + '****' + sub.token.slice(-4) : '',
+                        customerName: null
+                    }));
+                } catch (err) {
+                    logger.warn('Failed to load subscriptions', {
+                        error: err.message, orgId, apiId
+                    });
+                }
+            }
+            let subscriptionPlans = await util.appendSubscriptionPlanDetails(orgId, metaData.subscriptionPlans, apiId,
+                subscriptions.map((sub) => sub.policyName));
             //check whether api content exists
             let loadDefault = false
             let apiDetails = "";
@@ -334,30 +362,6 @@ const loadAPIContent = async (req, res, next) => {
                             });
                         }
                     }
-                }
-            }
-            // Load subscriptions for APIs with subscription plans
-            let subscriptions = [];
-            const hasPlans = (subscriptionPlans || []).length > 0;
-            if (req.user && hasPlans) {
-                try {
-                    const createdBy = req.user && util.resolveActor(req);
-                    const localSubs = await subDao.list(orgId, { apiId: apiId, createdBy });
-                    subscriptions = (localSubs || []).map(sub => ({
-                        subscriptionId: sub.uuid,
-                        // policyName (raw POLICY_NAME) is what isCurrentPlan compares against in the template.
-                        // subscriptionPlanName keeps the human-readable label (DISPLAY_NAME when set).
-                        policyName: sub.subscription_plan?.handle || '',
-                        subscriptionPlanName: sub.subscription_plan?.display_name || '',
-                        status: sub.status,
-                        subscriptionToken: sub.token,
-                        maskedToken: sub.token ? sub.token.slice(0, 4) + '****' + sub.token.slice(-4) : '',
-                        customerName: null
-                    }));
-                } catch (err) {
-                    logger.warn('Failed to load subscriptions', {
-                        error: err.message, orgId, apiId
-                    });
                 }
             }
             let profile = null;
@@ -594,7 +598,8 @@ const TRYOUT_CAPABLE_TYPES = new Set([
 ]);
 
 const loadDocument = async (req, res, next) => {
-    const { orgName, apiHandle, viewName, docType, docName } = req.params;
+    const { orgName, apiHandle, viewName, docType } = req.params;
+    const docName = util.docNameParam(req);
 
     if (config.designMode?.enabled) {
         const layoutPath = config.designMode.pathToLayout;
@@ -1152,7 +1157,7 @@ const loadAPIContentMd = async (req, res) => {
 
         // View-scoped like the HTML page — the agent-facing markdown must not expose an
         // artifact the view excludes either.
-        const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName);
+        const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName, { excludeType: constants.API_TYPE.AGENT });
         if (!apiId) {
             return res.status(404).send('# Not Found\n\nThis API is not available in this view.');
         }
@@ -1264,7 +1269,9 @@ const loadAPIContentMd = async (req, res) => {
 };
 
 async function buildLlmsTxtTemplateContent(req, orgId, orgName, viewName, configOverrides = {}) {
-    const metaDataList = await loadAPIMetaDataListFromAPI(req, orgId, orgName, null, null, viewName);
+    const agentsShown = util.artifactTypeEnabled('agents');
+    const metaDataList = (await loadAPIMetaDataListFromAPI(req, orgId, orgName, null, null, viewName))
+        .filter((api) => agentsShown || api.type !== constants.API_TYPE.AGENT);
     const agentVisibleAPIs = metaDataList.filter(api => api.agentVisibility !== 'HIDDEN');
     const hiddenAPICount = metaDataList.length - agentVisibleAPIs.length;
 
@@ -1274,7 +1281,7 @@ async function buildLlmsTxtTemplateContent(req, orgId, orgName, viewName, config
     const typeConstantToEnum = Object.fromEntries(
         Object.entries(constants.API_TYPE).map(([enumKey, storedValue]) => [storedValue, enumKey])
     );
-    const byType = { REST: [], MCP: [], GRAPHQL: [], WS: [], WEBSUB: [] };
+    const byType = { REST: [], MCP: [], GRAPHQL: [], WS: [], WEBSUB: [], AGENT: [] };
     for (const api of agentVisibleAPIs) {
         const type = typeConstantToEnum[api.type];
         if (byType[type]) byType[type].push(api);
@@ -1296,6 +1303,9 @@ async function buildLlmsTxtTemplateContent(req, orgId, orgName, viewName, config
         graphqlAPIs: byType.GRAPHQL.length ? byType.GRAPHQL : null,
         wsAPIs:      byType.WS.length      ? byType.WS      : null,
         websubAPIs:  byType.WEBSUB.length  ? byType.WEBSUB  : null,
+        agents:      byType.AGENT.length   ? byType.AGENT   : null,
+        // The organization's ARD manifest (Agentic Resource Discovery).
+        ardUrl:      byType.AGENT.length ? `${constants.ROUTE.BASE_PATH}/${orgName}/.well-known/ard.json` : null,
         workflows:   publishedWorkflows.length > 0 ? publishedWorkflows : null,
         hiddenAPICount: hiddenAPICount > 0 ? hiddenAPICount : 0,
         hiddenWorkflowCount: hiddenWorkflowCount > 0 ? hiddenWorkflowCount : 0,
@@ -1380,7 +1390,7 @@ const loadAPIsMd = async (req, res) => {
         const agentVisibleAPIs = metaDataList.filter(api => api.agentVisibility !== 'HIDDEN');
         const hiddenAPICount = metaDataList.length - agentVisibleAPIs.length;
 
-        const nonMcpAPIs = agentVisibleAPIs.filter(api => api.type !== constants.API_TYPE.MCP);
+        const nonMcpAPIs = agentVisibleAPIs.filter(api => !constants.DEDICATED_FAMILY_TYPES.includes(api.type));
         // api.type holds the stored constant (e.g. "RestApi", "WebSubApi" — see
         // constants.API_TYPE), not the enum key used below — map it back or every
         // REST/WebSub API silently drops out of this catalog.
@@ -1545,7 +1555,7 @@ const loadDocumentMd = async (req, res) => {
         }
 
         // View-scoped like the raw specification route: a document must not be readable
-        // through a view that doesn't include its API, nor for an unpublished API.
+        // through a view that doesn't include its API, nor for an unpublished API. Agents never resolve here.
         const apiId = await util.resolveApiIdInView(orgId, apiHandle, viewName);
         const docMetaData = await loadAPIMetaData(req, orgId, apiId);
         if (docMetaData?.agentVisibility === 'HIDDEN') {
@@ -1588,4 +1598,5 @@ module.exports = {
     loadDocumentMd,
     loadSpecificationRaw: loadAPIDefinitionRaw,
     resolveShowApiKeysNav,
+    replaceEndpointParams,
 };

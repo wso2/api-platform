@@ -103,6 +103,10 @@ func newObjectListSameType(template client.ObjectList) client.ObjectList {
 		return &apiv1.McpList{}
 	case *apiv1.AgentList:
 		return &apiv1.AgentList{}
+	case *apiv1.ModelList:
+		return &apiv1.ModelList{}
+	case *apiv1.ModelEndpointList:
+		return &apiv1.ModelEndpointList{}
 	case *apiv1.ManagedSecretList:
 		return &apiv1.ManagedSecretList{}
 	case *apiv1.CertificateList:
@@ -152,6 +156,18 @@ func extractItems(list client.ObjectList) []client.Object {
 		}
 		return out
 	case *apiv1.AgentList:
+		out := make([]client.Object, 0, len(v.Items))
+		for i := range v.Items {
+			out = append(out, &v.Items[i])
+		}
+		return out
+	case *apiv1.ModelList:
+		out := make([]client.Object, 0, len(v.Items))
+		for i := range v.Items {
+			out = append(out, &v.Items[i])
+		}
+		return out
+	case *apiv1.ModelEndpointList:
 		out := make([]client.Object, 0, len(v.Items))
 		for i := range v.Items {
 			out = append(out, &v.Items[i])

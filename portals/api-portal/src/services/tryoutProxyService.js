@@ -48,6 +48,7 @@ const { config } = require('../config/configLoader');
 const logger = require('../config/logger');
 const orgDao = require('../dao/organizationDao');
 const apiDao = require('../dao/apiDao');
+const constants = require('../utils/constants');
 const apiMetadataService = require('./apiMetadataService');
 const {
     createGuardedLookup,
@@ -87,6 +88,8 @@ const STRIPPED_RESPONSE_HEADERS = new Set([
     'te', 'trailer', 'transfer-encoding', 'upgrade',
     'content-encoding', 'content-length', 'set-cookie',
     'x-powered-by', 'server', 'via',
+    // The portal sets these for its own origin; a relayed value would replace them.
+    'strict-transport-security', 'referrer-policy', 'x-frame-options',
 ]);
 
 const LEAKY_RESPONSE_HEADER_PREFIXES = ['x-amz-', 'x-amzn-', 'x-vercel-', 'cf-', 'x-azure-', 'x-goog-'];
@@ -147,7 +150,8 @@ function getClient() {
  */
 async function resolveAllowedEndpoints(orgName, apiHandle, viewName) {
     const orgId = await orgDao.getId(orgName);
-    const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName);
+    // Agents have no try-it console, so their endpoints are never proxied.
+    const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName, { excludeType: constants.API_TYPE.AGENT });
     if (!apiId) {
         return [];
     }
@@ -301,4 +305,5 @@ module.exports = {
     resolveAllowedEndpoints,
     selectAllowedTarget,
     getClient,
+    relayableResponseHeaders,
 };

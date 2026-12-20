@@ -37,3 +37,8 @@ roles         = ["ap_publisher"]
 username      = '{{ env "APIP_CP_NARROW_USERNAME" "narrow" }}'
 password_hash = '{{ env "APIP_CP_NARROW_PASSWORD_HASH" }}'
 roles         = ["dp_narrow_it"]
+
+[[platform_api.auth.file.users]]
+username      = '{{ env "APIP_CP_API_WRITER_USERNAME" "api-writer" }}'
+password_hash = '{{ env "APIP_CP_API_WRITER_PASSWORD_HASH" }}'
+roles         = ["dp_api_writer_it"]

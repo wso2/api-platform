@@ -677,6 +677,7 @@ timeout_duration = 60   # seconds before a stuck deployment is timed out
 # ---------------------------------------------------------------------------
 [platform_api.organizations]
 create_default_project = true   # create a "default" project with every new organization
+create_default_subscription_plans = true   # create Requests Bronze/Silver/Gold and Unlimited with every new organization
 
 # ---------------------------------------------------------------------------
 # API Portal publication — limits on the calls made to an API Portal

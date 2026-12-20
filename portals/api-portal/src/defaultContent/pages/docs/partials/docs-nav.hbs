@@ -5,6 +5,13 @@
     <div class="adoc-nav-group">
       <div class="adoc-nav-group-title">SPECIFICATION</div>
       <div class="adoc-nav-items">
+        {{#if ../specItems}}
+        {{#each ../specItems}}
+        <a href="{{url}}" class="adoc-nav-item doc-link{{#if active}} adoc-nav-item--active{{/if}}">
+          <i class="bi bi-code-slash"></i><span>{{label}}</span>
+        </a>
+        {{/each}}
+        {{else}}
         <a href="{{../baseDocUrl}}/docs/specification"
           class="adoc-nav-item doc-link{{#if ../isAPIDefinition}}{{#unless ../isTryout}} adoc-nav-item--active{{/unless}}{{/if}}">
           <i class="bi bi-code-slash"></i>
@@ -16,6 +23,7 @@
           <i class="bi bi-play-circle"></i><span>Tryout</span>
         </a>
         {{/if}}
+        {{/if}}
       </div>
     </div>
 
@@ -24,7 +32,7 @@
       <div class="adoc-nav-group-title">{{type}}</div>
       <div class="adoc-nav-items">
         {{#names}}
-        <a href="{{../../baseDocUrl}}/docs/{{../type}}/{{stripMdExtension this}}"
+        <a href="{{../../baseDocUrl}}/docs/{{urlEncode ../type}}/{{urlEncode (stripMdExtension this)}}"
           class="adoc-nav-item doc-link{{#if (eq ../../currentDocName (stripMdExtension this))}} adoc-nav-item--active{{/if}}">
           <i class="bi bi-file-text"></i>
           <span>{{beforeSeparator this "."}}</span>

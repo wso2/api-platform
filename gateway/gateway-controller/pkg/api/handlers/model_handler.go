@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -72,6 +72,7 @@ func (s *APIServer) CreateModel(w http.ResponseWriter, r *http.Request) {
 		CorrelationID: middleware.GetCorrelationID(r),
 		Logger:        log,
 		Origin:        models.OriginGatewayAPI,
+		Actor:         actorFromRequest(r),
 	})
 	if err != nil {
 		writeModelWriteError(w, log, "create", err)
@@ -134,6 +135,7 @@ func (s *APIServer) UpdateModel(w http.ResponseWriter, r *http.Request, id strin
 		CorrelationID: middleware.GetCorrelationID(r),
 		Logger:        log,
 		Origin:        models.OriginGatewayAPI,
+		Actor:         actorFromRequest(r),
 	})
 	if err != nil {
 		if storage.IsNotFoundError(err) {
@@ -160,7 +162,7 @@ func (s *APIServer) UpdateModel(w http.ResponseWriter, r *http.Request, id strin
 func (s *APIServer) DeleteModel(w http.ResponseWriter, r *http.Request, id string) {
 	log := middleware.GetLogger(r, s.logger)
 
-	cfg, err := s.llmDeploymentService.DeleteModel(id, middleware.GetCorrelationID(r), log)
+	cfg, err := s.llmDeploymentService.DeleteModel(id, middleware.GetCorrelationID(r), actorFromRequest(r), log)
 	if err != nil {
 		if storage.IsNotFoundError(err) {
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
@@ -171,6 +173,9 @@ func (s *APIServer) DeleteModel(w http.ResponseWriter, r *http.Request, id strin
 		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{Status: "error", Message: "Failed to delete Model"})
 		return
 	}
+
+	// The control plane keeps a gateway-created one and marks it undeployed here.
+	s.pushArtifactUndeploy(cfg, log)
 
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",
@@ -189,11 +194,12 @@ func writeModelWriteError(w http.ResponseWriter, log *slog.Logger, operation str
 		log.Error("Model "+operation+" failed - policy definition missing", slog.Any("error", err))
 		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
 			Status: "error", Message: utils.PolicyDefinitionMissingUserMessage})
+	// A conflict first: a duplicate model name is also a validation failure, and answers 409.
+	case storage.IsConflictError(err):
+		httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: err.Error()})
 	case errors.Is(err, utils.ErrModelValidation):
 		log.Warn("Model configuration invalid", slog.Any("error", err))
 		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{Status: "error", Message: err.Error()})
-	case storage.IsConflictError(err):
-		httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{Status: "error", Message: err.Error()})
 	default:
 		log.Error("Failed to "+operation+" Model", slog.Any("error", err))
 		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{

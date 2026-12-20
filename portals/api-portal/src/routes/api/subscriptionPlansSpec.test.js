@@ -31,6 +31,7 @@ let server;
 // Same request-validation settings as apiPortalRouter, minus auth and handlers.
 test.before(async () => {
     const app = express();
+    app.use(express.json());
     app.use(OpenApiValidator.middleware({
         apiSpec: SPEC_PATH,
         validateRequests: { allowUnknownQueryParameters: false },
@@ -38,6 +39,8 @@ test.before(async () => {
         validateSecurity: false,
     }));
     app.get(PLANS_PATH, (req, res) => res.json({}));
+    app.post(PLANS_PATH + '/deprecate', (req, res) => res.json({ operationId: req.openapi?.schema?.operationId }));
+    app.use((err, req, res, next) => res.status(err.status || 500).json({ message: err.message }));
     await new Promise((resolve) => { server = app.listen(0, resolve); });
 });
 
@@ -62,4 +65,24 @@ test('listing subscription plans rejects limit and offset outside their range', 
     for (const query of ['?limit=0', '?limit=101', '?limit=-1', '?limit=abc', '?limit=1.5', '?offset=-1', '?offset=abc', '?offset=1.5']) {
         assert.equal(await getStatus(query), 400, query);
     }
+});
+
+function postDeprecate(body) {
+    return new Promise((resolve, reject) => {
+        const req = http.request({ port: server.address().port, path: PLANS_PATH + '/deprecate', method: 'POST',
+            headers: { 'Content-Type': 'application/json' } }, (res) => {
+            let data = '';
+            res.on('data', (c) => { data += c; });
+            res.on('end', () => resolve({ status: res.statusCode, body: data ? JSON.parse(data) : null }));
+        });
+        req.on('error', reject);
+        req.end(JSON.stringify(body));
+    });
+}
+
+test('POST /subscription-plans/deprecate is its own operation and takes the plan id in the body', async () => {
+    const ok = await postDeprecate({ id: 'gold' });
+    assert.equal(ok.status, 200);
+    assert.equal(ok.body.operationId, 'deprecateSubscriptionPlan');
+    assert.equal((await postDeprecate({})).status, 400);
 });

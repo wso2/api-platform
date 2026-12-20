@@ -29,6 +29,7 @@ import (
 
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/modelgateway"
@@ -64,6 +65,14 @@ func (s *LLMDeploymentService) publishModelEndpointEvent(action, entityID, corre
 // DeployModelEndpointConfiguration parses, validates and persists a model
 // endpoint, then publishes the event every replica recompiles it from.
 func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploymentParams) (*APIDeploymentResult, error) {
+	var secrets []string
+	result, err := s.deployModelEndpointConfiguration(params, &secrets)
+	return result, redactError(err, secrets)
+}
+
+// deployModelEndpointConfiguration is DeployModelEndpointConfiguration, adding to secrets every secret rendering
+// produces, so the error it returns can be redacted.
+func (s *LLMDeploymentService) deployModelEndpointConfiguration(params LLMDeploymentParams, secrets *[]string) (*APIDeploymentResult, error) {
 	if !models.IsValidOrigin(params.Origin) {
 		return nil, fmt.Errorf("invalid or missing origin: %q", params.Origin)
 	}
@@ -106,6 +115,7 @@ func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploy
 	if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, logger); err != nil {
 		return nil, err
 	}
+	*secrets = append(*secrets, renderHolder.SensitiveValues...)
 	rendered, ok := renderHolder.Configuration.(api.ModelEndpointConfiguration)
 	if !ok {
 		return nil, fmt.Errorf("unexpected configuration type %T after rendering model endpoint", renderHolder.Configuration)
@@ -126,8 +136,20 @@ func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploy
 		logger.Warn("Model endpoint configuration warning", slog.String("handle", handle), slog.String("warning", w))
 	}
 
+	// An endpoint's UUID is derived from its handle, except one the control plane
+	// deploys: that is stored under the control plane's id, which every later
+	// event and the deployment sync address it by. An id that names another
+	// endpoint than the one holding this handle is refused, not taken over —
+	// the provisioned default endpoint included.
 	id := models.ModelEndpointUUID(handle)
+	if params.ID != "" {
+		id = params.ID
+	}
 	if existing != nil {
+		if params.ID != "" && existing.UUID != params.ID {
+			return nil, fmt.Errorf("%w: model endpoint '%s' already exists on the gateway under another id",
+				storage.ErrConflict, handle)
+		}
 		id = existing.UUID
 	}
 
@@ -198,18 +220,19 @@ func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploy
 	storedCfg.Configuration = endpoint
 	storedCfg.SensitiveValues = nil
 
+	action := "CREATE"
+	if isUpdate {
+		action = "UPDATE"
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, logger)
 	if err != nil {
+		s.auditService.Record(action, id, handle, "model_endpoint", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, fmt.Errorf("failed to save or update model endpoint configuration: %w", err)
 	}
 	if !affected {
 		return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate, IsStale: true}, nil
 	}
 
-	action := "CREATE"
-	if isUpdate {
-		action = "UPDATE"
-	}
 	logger.Info("Model endpoint configuration saved",
 		slog.String("uuid", id),
 		slog.String("handle", handle),
@@ -217,6 +240,7 @@ func (s *LLMDeploymentService) DeployModelEndpointConfiguration(params LLMDeploy
 		slog.String("action", action),
 		slog.String("correlation_id", params.CorrelationID))
 	s.publishModelEndpointEvent(action, id, params.CorrelationID, logger)
+	s.auditService.Record(action, id, handle, "model_endpoint", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate}, nil
 }
@@ -496,7 +520,12 @@ func (s *LLMDeploymentService) CreateModelEndpoint(params LLMDeploymentParams) (
 			return nil, fmt.Errorf("%w: model endpoint '%s' already exists", storage.ErrConflict, probe.Metadata.Name)
 		}
 	}
-	return s.DeployModelEndpointConfiguration(params)
+	result, err := s.DeployModelEndpointConfiguration(params)
+	if err != nil {
+		return nil, err
+	}
+	s.pushDeployableArtifact(result, params.CorrelationID, params.Logger)
+	return result, nil
 }
 
 // UpdateModelEndpoint updates the model endpoint with the given handle. A
@@ -523,7 +552,12 @@ func (s *LLMDeploymentService) UpdateModelEndpoint(handle string, params LLMDepl
 	}
 	params.ID = existing.UUID
 	params.IsUpdate = true
-	return s.DeployModelEndpointConfiguration(params)
+	result, err := s.DeployModelEndpointConfiguration(params)
+	if err != nil {
+		return nil, err
+	}
+	s.pushDeployableArtifact(result, params.CorrelationID, params.Logger)
+	return result, nil
 }
 
 // GetModelEndpointByHandle returns the model endpoint with the given handle.
@@ -588,7 +622,7 @@ func (s *LLMDeploymentService) ModelsNamingEndpoint(handle string) ([]string, er
 // keys with it. The provisioned endpoint cannot be deleted while provisioning is
 // on — the provisioner would recreate it on the next start — and no endpoint can
 // be deleted while a deployed Model names it.
-func (s *LLMDeploymentService) DeleteModelEndpoint(handle, correlationID string, logger *slog.Logger) (*models.StoredConfig, error) {
+func (s *LLMDeploymentService) DeleteModelEndpoint(handle, correlationID, actor string, logger *slog.Logger) (*models.StoredConfig, error) {
 	cfg, err := s.GetModelEndpointByHandle(handle)
 	if err != nil {
 		return nil, err
@@ -607,9 +641,13 @@ func (s *LLMDeploymentService) DeleteModelEndpoint(handle, correlationID string,
 	}
 	// DeleteConfig removes the endpoint's API keys in the same transaction.
 	if err := s.db.DeleteConfig(cfg.UUID); err != nil {
+		if !storage.IsNotFoundError(err) {
+			s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "model_endpoint", audit.OutcomeFailed, actor, correlationID)
+		}
 		return cfg, fmt.Errorf("failed to delete model endpoint from database: %w", err)
 	}
 	s.publishModelEndpointEvent("DELETE", cfg.UUID, correlationID, logger)
+	s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "model_endpoint", audit.OutcomeSucceeded, actor, correlationID)
 	return cfg, nil
 }
 

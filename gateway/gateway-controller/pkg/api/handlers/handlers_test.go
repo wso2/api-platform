@@ -2078,6 +2078,71 @@ func TestCreateLLMProviderTemplateWithDBAndEventHub(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestUpdateLLMProviderTemplate_FromControlPlane_Conflict(t *testing.T) {
+	server := createTestAPIServer()
+	mockDB := server.db.(*MockStorage)
+	mockHub := &mockEventHub{}
+	attachTestEventHub(server, mockHub, "test-gateway")
+
+	annotations := map[string]string{models.AnnotationTemplateOrigin: string(models.OriginControlPlane)}
+	template := &models.StoredLLMProviderTemplate{
+		UUID: "template-from-control-plane",
+		Configuration: api.LLMProviderTemplate{
+			ApiVersion: api.LLMProviderTemplateApiVersionGatewayApiPlatformWso2Comv1,
+			Kind:       api.LLMProviderTemplateKindLlmProviderTemplate,
+			Metadata:   api.Metadata{Name: "openai", Annotations: &annotations},
+			Spec:       api.LLMProviderTemplateData{DisplayName: "OpenAI Template"},
+		},
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	require.NoError(t, mockDB.SaveLLMProviderTemplate(template))
+
+	body := createLLMTemplateBody(t, "openai", "Updated OpenAI Template")
+	w, r := createTestContextWithHeader("PUT", "/llm-provider-templates/openai", body, map[string]string{
+		"Content-Type": "application/json",
+	})
+
+	server.UpdateLLMProviderTemplate(w, r, "openai")
+
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Contains(t, w.Body.String(), "read-only")
+	assert.Empty(t, mockHub.publishedEvents)
+	stored, err := mockDB.GetLLMProviderTemplate(template.UUID)
+	require.NoError(t, err)
+	assert.Equal(t, "OpenAI Template", stored.Configuration.Spec.DisplayName)
+}
+
+func TestDeleteLLMProviderTemplate_FromControlPlane_Conflict(t *testing.T) {
+	server := createTestAPIServer()
+	mockDB := server.db.(*MockStorage)
+	mockHub := &mockEventHub{}
+	attachTestEventHub(server, mockHub, "test-gateway")
+
+	annotations := map[string]string{models.AnnotationTemplateOrigin: string(models.OriginControlPlane)}
+	template := &models.StoredLLMProviderTemplate{
+		UUID: "template-from-control-plane",
+		Configuration: api.LLMProviderTemplate{
+			ApiVersion: api.LLMProviderTemplateApiVersionGatewayApiPlatformWso2Comv1,
+			Kind:       api.LLMProviderTemplateKindLlmProviderTemplate,
+			Metadata:   api.Metadata{Name: "openai", Annotations: &annotations},
+			Spec:       api.LLMProviderTemplateData{DisplayName: "OpenAI Template"},
+		},
+		CreatedAt: time.Now(),
+		UpdatedAt: time.Now(),
+	}
+	require.NoError(t, mockDB.SaveLLMProviderTemplate(template))
+	w, r := createTestContextWithHeader("DELETE", "/llm-provider-templates/openai", nil, nil)
+
+	server.DeleteLLMProviderTemplate(w, r, "openai")
+
+	assert.Equal(t, http.StatusConflict, w.Code)
+	assert.Contains(t, w.Body.String(), "read-only")
+	assert.Empty(t, mockHub.publishedEvents)
+	_, err := mockDB.GetLLMProviderTemplate(template.UUID)
+	require.NoError(t, err)
+}
+
 func TestUpdateLLMProviderTemplateWithDBAndEventHub(t *testing.T) {
 	server := createTestAPIServer()
 	mockDB := server.db.(*MockStorage)
@@ -4366,4 +4431,8 @@ func TestOpenAPI_WarningCodeEnum_CoversEveryEmittedCode(t *testing.T) {
 			t.Errorf("Warning.code enum is missing %q", code)
 		}
 	}
+}
+
+func (m *MockStorage) DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID string) error {
+	return nil
 }

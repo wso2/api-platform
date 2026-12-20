@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -72,6 +72,7 @@ func (s *APIServer) CreateModelEndpoint(w http.ResponseWriter, r *http.Request) 
 		CorrelationID: middleware.GetCorrelationID(r),
 		Logger:        log,
 		Origin:        models.OriginGatewayAPI,
+		Actor:         actorFromRequest(r),
 	})
 	if err != nil {
 		writeModelEndpointWriteError(w, log, "create", err)
@@ -134,6 +135,7 @@ func (s *APIServer) UpdateModelEndpoint(w http.ResponseWriter, r *http.Request, 
 		CorrelationID: middleware.GetCorrelationID(r),
 		Logger:        log,
 		Origin:        models.OriginGatewayAPI,
+		Actor:         actorFromRequest(r),
 	})
 	if err != nil {
 		if storage.IsNotFoundError(err) {
@@ -160,7 +162,7 @@ func (s *APIServer) UpdateModelEndpoint(w http.ResponseWriter, r *http.Request, 
 func (s *APIServer) DeleteModelEndpoint(w http.ResponseWriter, r *http.Request, id string) {
 	log := middleware.GetLogger(r, s.logger)
 
-	cfg, err := s.llmDeploymentService.DeleteModelEndpoint(id, middleware.GetCorrelationID(r), log)
+	cfg, err := s.llmDeploymentService.DeleteModelEndpoint(id, middleware.GetCorrelationID(r), actorFromRequest(r), log)
 	if err != nil {
 		switch {
 		case storage.IsNotFoundError(err):
@@ -174,6 +176,9 @@ func (s *APIServer) DeleteModelEndpoint(w http.ResponseWriter, r *http.Request, 
 		}
 		return
 	}
+
+	// The control plane keeps a gateway-created one and marks it undeployed here.
+	s.pushArtifactUndeploy(cfg, log)
 
 	httputil.WriteJSON(w, http.StatusOK, map[string]any{
 		"status":  "success",

@@ -110,7 +110,8 @@ Feature: Publishing is refused, and explained, when the control plane or the API
     And the JSON response field "code" should be "PUBLICATION_VALIDATION_FAILED"
     And the API Portal should not list the API "${CTX:apiHandle}"
 
-    # A draft cannot select a subscription plan that is not active
+    # A draft cannot select a subscription plan that is not active. An inactive plan can't be attached
+    # to an API, so the draft is refused because the API doesn't offer it.
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
     And I generate a unique resource name from "publish-project" and store it as "projectHandle"
@@ -131,23 +132,24 @@ Feature: Publishing is refused, and explained, when the control plane or the API
       """
     Then the response status code should be 400
     And the JSON response field "code" should be "PUBLICATION_VALIDATION_FAILED"
-    And the JSON response field "message" should contain "not active"
+    And the JSON response field "message" should contain "not attached"
 
-    # A plan deactivated after the draft was saved blocks the publish
+    # A plan deactivated after the draft was saved blocks the publish. A draft offers only plans attached
+    # to its API, so the API offers the plan the draft lists.
     Given the gateway services are running
     And I authenticate using basic auth as "admin"
     And I generate a unique resource name from "publish-project" and store it as "projectHandle"
     And I create a project "${CTX:projectHandle}" on the control plane
     And I generate a unique resource name from "publish-plan" and store it as "planHandle"
     And I create a subscription plan "${CTX:planHandle}" allowing 10000 requests per hour via the control plane
+    And I generate a unique resource name from "publish-later-plan" and store it as "laterPlan"
+    And I create a subscription plan "${CTX:laterPlan}" allowing 10 requests per hour via the control plane
     And I generate a unique resource name from "publish-api" and store it as "apiHandle"
     And I generate a unique API context from "/publish" and store it as "apiContext"
     And I generate a unique API version from "v" and store it as "apiVersion"
-    And I create a secured REST API "${CTX:apiHandle}" via the control plane in project "${CTX:projectHandle}" with context "${CTX:apiContext}" offering plan "${CTX:planHandle}"
+    And I create a secured REST API "${CTX:apiHandle}" via the control plane in project "${CTX:projectHandle}" with context "${CTX:apiContext}" offering plans "${CTX:planHandle}" and "${CTX:laterPlan}"
     And I generate a unique resource name from "publish-portal" and store it as "portalHandle"
     Given I register the API Portal "${CTX:portalHandle}" with the control plane
-    And I generate a unique resource name from "publish-later-plan" and store it as "laterPlan"
-    And I create a subscription plan "${CTX:laterPlan}" allowing 10 requests per hour via the control plane
     And I save a publishable draft of the "RestApi" "${CTX:apiHandle}" on the API Portal "${CTX:portalHandle}" with values:
       | displayName         | ${CTX:apiHandle}   |
       | version             | ${CTX:apiVersion}  |

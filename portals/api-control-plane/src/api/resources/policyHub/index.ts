@@ -51,5 +51,6 @@ export {
   usePolicyDefinition,
   usePolicyHubCategories,
   usePolicyHubInfinitePolicies,
+  usePolicyHubVersionsByName,
   usePolicyVersions,
 } from './policyHub.hooks';

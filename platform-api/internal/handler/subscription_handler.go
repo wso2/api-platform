@@ -194,7 +194,9 @@ func (h *SubscriptionHandler) ListSubscriptions(w http.ResponseWriter, r *http.R
 	// Bulk-resolve createdBy UUIDs to display names to avoid N+1 lookups.
 	createdByUUIDs := make([]string, 0, len(list))
 	for _, sub := range list {
-		createdByUUIDs = append(createdByUUIDs, sub.CreatedBy)
+		if sub.CreatedBy != model.SubscriptionCreatedByAPIPortal {
+			createdByUUIDs = append(createdByUUIDs, sub.CreatedBy)
+		}
 	}
 	createdByMap, err := h.identity.DisplayNamesForUUIDs(createdByUUIDs)
 	if err != nil {
@@ -445,11 +447,11 @@ func (h *SubscriptionHandler) toSubscriptionResponse(sub *model.Subscription, or
 	if artifactIdForResponse == "" {
 		artifactIdForResponse = sub.ArtifactUUID // fallback to UUID
 	}
-	createdBy, err := h.identity.DisplayNameForUUID(sub.CreatedBy)
+	createdBy, err := h.subscriptionActorName(sub.CreatedBy)
 	if err != nil {
 		return nil, err
 	}
-	updatedBy, err := h.identity.DisplayNameForUUID(sub.UpdatedBy)
+	updatedBy, err := h.subscriptionActorName(sub.UpdatedBy)
 	if err != nil {
 		return nil, err
 	}
@@ -487,6 +489,16 @@ func (h *SubscriptionHandler) toSubscriptionResponse(sub *model.Subscription, or
 	return resp, nil
 }
 
+// subscriptionActorName is what a response shows as a subscription's createdBy or updatedBy:
+// "api-portal" for a subscription the API Portal webhook created, which no user did, and
+// otherwise the user's display name.
+func (h *SubscriptionHandler) subscriptionActorName(id string) (string, error) {
+	if id == model.SubscriptionCreatedByAPIPortal {
+		return id, nil
+	}
+	return h.identity.DisplayNameForUUID(id)
+}
+
 // toSubscriptionResponseWithMaps builds a subscription response using pre-fetched lookup maps.
 // Used by ListSubscriptions to avoid N+1 queries.
 func (h *SubscriptionHandler) toSubscriptionResponseWithMaps(sub *model.Subscription, orgId string, artifactMetaMap map[string]*model.APIMetadata, planNameMap map[string]string, createdByMap map[string]string) map[string]any {
@@ -499,7 +511,9 @@ func (h *SubscriptionHandler) toSubscriptionResponseWithMaps(sub *model.Subscrip
 		kind = meta.Kind
 	}
 	createdBy := createdByMap[sub.CreatedBy]
-	if createdBy == "" {
+	if sub.CreatedBy == model.SubscriptionCreatedByAPIPortal {
+		createdBy = sub.CreatedBy
+	} else if createdBy == "" {
 		createdBy = constants.DeletedUser
 	}
 	resp := map[string]any{

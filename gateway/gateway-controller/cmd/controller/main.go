@@ -1,7 +1,8 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
+
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -857,6 +858,10 @@ func main() {
 			cpClient.ReportStoredCost(inRedis)
 		}
 	}
+	// A Model left off an endpoint after its deploy (by a provider or policy change) is reported to the control
+	// plane, which shows it on the Model; the connect resends every Model's serving.
+	cpClient.SetModelServingSource(modelCompiler)
+	modelCompiler.SetServingObserver(cpClient.ReportModelServing)
 	if err := cpClient.Start(); err != nil {
 		log.Error("Failed to start control plane client", slog.Any("error", err))
 		// Don't fail startup - gateway can run in degraded mode without control plane
@@ -920,6 +925,8 @@ func main() {
 	if budgetUsage != nil {
 		evtListener.SetBudgetResender(budgetUsage)
 	}
+	// An endpoint undeployed on any replica leaves the Models naming it unserved there; the compiler reports them.
+	evtListener.SetModelServingTracker(modelCompiler)
 	if err := evtListener.Start(); err != nil {
 		log.Error("Failed to start event listener", slog.Any("error", err))
 		os.Exit(1)
