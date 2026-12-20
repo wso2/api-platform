@@ -1,4 +1,4 @@
-name: ai-gateway-release
+name: AI Gateway Release
 
 # Publishes the gateway images and the gateway Helm chart as ai-gateway:
 #
