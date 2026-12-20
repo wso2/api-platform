@@ -186,15 +186,15 @@ type Counters interface {
 	// mode up to one flush interval before the reset may still be added after it, and
 	// so may this replica's in a flush that timed out before it. A reset drops this
 	// replica's Batched increments Redis hasn't confirmed before it calls Redis, and
-	// still drops them when the failure mode answers it, so such a reset leaves the
-	// total at zero if Redis applied its DEL, and otherwise at Redis's total without
-	// them: lower than this replica's total before the reset when they were positive,
-	// higher when they gave amounts back. Under fail_closed, ErrUnavailable means the
-	// reset's outcome is unknown. Under fallback_local, a reset made while the store
-	// has stopped calling Redis reads as zero on this replica, plus what it counts after
-	// the reset, until Redis recovers, and is then discarded: the counter reads Redis's
-	// total again, plus what this replica counted after the reset; what it counted
-	// during the outage before the reset is not added.
+	// still drops them when the failure mode answers it: if Redis applied its DEL, the
+	// total starts again from zero, and if not, it keeps Redis's total without them.
+	// Either way, the late increments described above can still be added. Under
+	// fail_closed, ErrUnavailable means the reset's outcome is unknown. Under
+	// fallback_local, a reset made while the store has stopped calling Redis reads as
+	// zero on this replica, plus what it counts after the reset, until Redis recovers,
+	// and is then discarded: the counter reads Redis's total again, plus what this
+	// replica counted after the reset; what it counted during the outage before the
+	// reset is not added.
 	Reset(ctx context.Context, key Key, w Window) error
 }
 
