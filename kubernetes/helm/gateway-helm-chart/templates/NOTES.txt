@@ -26,7 +26,7 @@ Gateway Controller has been deployed:
   - Certificate: {{ include "gateway-operator.fullname" . }}-controller-tls
   {{- else if eq .Values.gateway.controller.tls.certificateProvider "secret" }}
   - Certificate Provider: Kubernetes Secret
-  - Certificate Secret: {{ include "gateway-operator.tplValue" (list . .Values.gateway.controller.tls.secret.name) }}
+  - Certificate Secret: {{ .Values.gateway.controller.tls.secret.name }}
   {{- end }}
 {{- end }}
 

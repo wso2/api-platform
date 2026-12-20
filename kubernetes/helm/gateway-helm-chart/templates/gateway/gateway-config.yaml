@@ -224,7 +224,7 @@ data:
     {{- end }}
 
     [controller.controlplane]
-    host = {{ include "gateway-operator.tplValue" (list . (default "" .Values.gateway.controller.controlPlane.host)) | default "" | quote }}
+    host = {{ .Values.gateway.controller.controlPlane.host | default "" | quote }}
     {{- if eq $cpTokenSecret.source "env" }}
     token = {{ $cpTokenSecret.token }}
     {{- end }}
