@@ -107,41 +107,27 @@ func (l *ModelLookup) Provider(handle string) (*modelgateway.Provider, error) {
 	return provider, err
 }
 
-<<<<<<< HEAD
 // TemporarySecretFailure identifies a failed dependency that can recover
 // without editing a Model or provider. Missing local handles are permanent.
 func TemporarySecretFailure(err error) bool {
-	if errors.Is(err, vault.ErrUnavailable) {
-		return true
-	}
+	if errors.Is(err, vault.ErrUnavailable) { return true }
 	var secretErr *funcs.SecretError
 	return errors.As(err, &secretErr) && !vault.IsExternalRef(secretErr.Key) && !storage.IsNotFoundError(secretErr.Cause)
 }
 
-// SecretReadError preserves the resolver cause which model validation
-// otherwise reduces to a field-level message.
 func (l *ModelLookup) SecretReadError() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for _, entry := range l.providers {
-		if TemporarySecretFailure(entry.err) {
-			return entry.err
-		}
-	}
+	l.mu.Lock(); defer l.mu.Unlock()
+	for _, entry := range l.providers { if TemporarySecretFailure(entry.err) { return entry.err } }
 	return nil
-=======
+}
+
 // SensitiveValues returns the plaintext secrets of the providers this lookup has rendered.
 func (l *ModelLookup) SensitiveValues() []string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.mu.Lock(); defer l.mu.Unlock()
 	var out []string
-	for _, got := range l.providers {
-		if got.provider != nil {
-			out = append(out, got.provider.SensitiveValues...)
-		}
-	}
+	for _, got := range l.providers { if got.provider != nil { out = append(out, got.provider.SensitiveValues...) } }
 	return out
->>>>>>> upstream/main
+}
 }
 
 // renderProvider reads one provider and renders its template expressions.
