@@ -385,7 +385,7 @@ func prepareStartupModels(configs []*models.StoredConfig, secretResolver funcs.S
 		holder := &models.StoredConfig{UUID: cfg.UUID, Kind: cfg.Kind, Handle: cfg.Handle, Configuration: source}
 		if err := templateengine.RenderSpec(holder, secretResolver, nil); err != nil && upstreamguard.IsArtifactRefusal(err) {
 			utils.UndeployRefusedAtStartup(cfg, onRefused, upstreamguard.RefusalReason(err), log)
-		} else if errors.Is(err, vault.ErrUnavailable) && onUnavailable != nil {
+		} else if utils.TemporarySecretFailure(err) && onUnavailable != nil {
 			onUnavailable(cfg)
 		} else if err != nil && onHeldBack != nil && externalRefGone(err) {
 			onHeldBack(cfg)
