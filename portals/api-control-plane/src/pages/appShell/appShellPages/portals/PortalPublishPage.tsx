@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -46,6 +46,7 @@ import { LoadingState } from '@/components/StateViews';
 import { useConsoleScope } from '@/scope/ConsoleScopeProvider';
 import { useCan } from '@/permissions';
 import { parseGraphQLSdl } from '../apis/create/utils/graphqlSchema';
+import { attachedPlanIdsOf, isExpired } from '../develop/usagePlans/usagePlans';
 import { parseSpecText } from '../apis/create/utils/specText';
 import { ApiDetailsTab } from './components/ApiDetailsTab';
 import { DocumentsTab } from './components/DocumentsTab';
@@ -186,6 +187,12 @@ const messages = defineMessages({
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.published',
     defaultMessage: 'Published to {portalName}.',
   },
+  unpublishablePlansSelected: {
+    id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublishablePlansSelected',
+    defaultMessage:
+      '{count, plural, one {{names} is deprecated, inactive or expired. Clear it in Subscription Plans to publish.} other {{names} are deprecated, inactive or expired. Clear them in Subscription Plans to publish.}}',
+    description: 'Publish refused. {names} is a comma-separated list of plan names.',
+  },
   unpublished: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.unpublished',
     defaultMessage: 'Unpublished from {portalName}.',
@@ -226,7 +233,8 @@ const messages = defineMessages({
   apiThumbnailFailed: {
     id: 'apiControlPlane.pages.appShell.appShellPages.portals.PortalPublishPage.apiThumbnailFailed',
     defaultMessage: 'The API\u2019s thumbnail could not be loaded.',
-    description: 'Shown when the publisher asks for the API\u2019s own thumbnail and reading it failed, so nothing changed.',
+    description:
+      'Shown when the publisher asks for the API\u2019s own thumbnail and reading it failed, so nothing changed.',
   },
 });
 
@@ -418,7 +426,10 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
     setStoredLandingPage(data.seed.landingPage?.inDraft ? data.seed.landingPage.text : undefined);
     setLandingPageFailed(data.seed.landingPageFailed);
     setSaved({
-      definition: { format: data.seed.definition?.format ?? defaultFormat, text: data.seed.definition?.text ?? '' },
+      definition: {
+        format: data.seed.definition?.format ?? defaultFormat,
+        text: data.seed.definition?.text ?? '',
+      },
       landingPage: data.seed.landingPage?.text,
       thumbnail: data.seed.thumbnail?.blob,
       values: data.seed.values,
@@ -439,30 +450,87 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
     [],
   );
 
-  // The draft offers active plans only, so a plan deleted or deactivated elsewhere is dropped quietly
-  // rather than submitted (the server refuses an inactive one).
-  // Not while it is being read again (an older cached list may predate a plan activated since), nor when it was cut short.
-  const plansCutShort = plansQuery.isSuccess && plansQuery.data.list.length < plansQuery.data.pagination.total;
-  const activePlanIds = useMemo(
+  // The selection holds only plans the server takes, so the others are dropped quietly rather than submitted:
+  // - a plan attached to the API (when it has Usage Plans): a draft offers only what the API has;
+  // - an active, non-deprecated plan, or an inactive or deprecated one the live listing offers or, once the
+  //   API is published there, the draft already selects: it stays ticked until it is cleared (the server
+  //   keeps those and refuses the rest).
+  // A first publish therefore starts with the API's available plans ticked.
+  // Not while the plans are being read again (an older cached list may predate a plan activated since),
+  // nor when the list was cut short.
+  const plansCutShort =
+    plansQuery.isSuccess && plansQuery.data.list.length < plansQuery.data.pagination.total;
+  const plansListed = plansQuery.isSuccess && !plansQuery.isFetching && !plansCutShort;
+  const availablePlanIds = useMemo(
     () =>
-      plansQuery.isSuccess && !plansQuery.isFetching && !plansCutShort
-        ? new Set(plansQuery.data.list.filter((plan) => plan.status === 'ACTIVE').map((plan) => plan.id))
+      plansListed
+        ? new Set(
+            plansQuery.data.list
+              .filter((plan) => plan.status === 'ACTIVE' && !plan.deprecated && !isExpired(plan))
+              .map((plan) => plan.id),
+          )
         : undefined,
-    [plansCutShort, plansQuery.data, plansQuery.isFetching, plansQuery.isSuccess],
+    [plansListed, plansQuery.data],
   );
+  const knownPlanIds = useMemo(
+    () => new Set(plansListed ? plansQuery.data.list.map((plan) => plan.id) : []),
+    [plansListed, plansQuery.data],
+  );
+  const attachedIds = useMemo(
+    () => (target.usagePlansPath && data.api ? new Set(attachedPlanIdsOf(data.api)) : undefined),
+    [data.api, target.usagePlansPath],
+  );
+  const livePlanIds = useMemo(
+    () => new Set((publication?.subscriptionPlans ?? []).flatMap((plan) => (plan.id ? [plan.id] : []))),
+    [publication],
+  );
+  // Once the API is published on the portal, the draft keeps what it selects; a first draft keeps nothing.
+  const draftPlanIds = useMemo(
+    () =>
+      new Set(
+        publication
+          ? (draft?.subscriptionPlans ?? []).flatMap((plan) => (plan.id ? [plan.id] : []))
+          : [],
+      ),
+    [draft, publication],
+  );
+  const isOfferablePlan = useCallback(
+    (id: string) =>
+      (!attachedIds || attachedIds.has(id)) &&
+      (availablePlanIds === undefined ||
+        availablePlanIds.has(id) ||
+        livePlanIds.has(id) ||
+        (draftPlanIds.has(id) && knownPlanIds.has(id))),
+    [attachedIds, availablePlanIds, draftPlanIds, knownPlanIds, livePlanIds],
+  );
+  // A deprecated plan, or an inactive one the live listing doesn't offer, may stay ticked in the draft, but
+  // the listing can't be published with it (the server refuses it too).
+  const unpublishableSelectedNames = (plansQuery.data?.list ?? [])
+    .filter(
+      (plan) =>
+        plan.id &&
+        values.subscriptionPlanIds.includes(plan.id) &&
+        (plan.deprecated ||
+          ((plan.status !== 'ACTIVE' || isExpired(plan)) && !livePlanIds.has(plan.id))),
+    )
+    .map((plan) => plan.displayName);
   const unusablePlanSelected =
-    activePlanIds !== undefined && values.subscriptionPlanIds.some((id) => !activePlanIds.has(id));
+    availablePlanIds !== undefined && values.subscriptionPlanIds.some((id) => !isOfferablePlan(id));
   useEffect(() => {
-    if (!initialized || !activePlanIds || !unusablePlanSelected) return;
-    dropFromSelection('subscriptionPlanIds', (id) => activePlanIds.has(id));
-  }, [activePlanIds, dropFromSelection, initialized, unusablePlanSelected]);
+    if (!initialized || !availablePlanIds || !unusablePlanSelected) return;
+    dropFromSelection('subscriptionPlanIds', isOfferablePlan);
+  }, [availablePlanIds, dropFromSelection, initialized, isOfferablePlan, unusablePlanSelected]);
 
   // A document deleted elsewhere is not listed but would still be submitted, so drop it quietly.
   // Read only while a selection is held; the Documentation tab shares this query.
-  const documentsQuery = useAllApiDocuments(apiType, values.docIds.length > 0 ? apiHandler : undefined);
+  const documentsQuery = useAllApiDocuments(
+    apiType,
+    values.docIds.length > 0 ? apiHandler : undefined,
+  );
   // A list cut short can't be trusted to hold every document, nor tell a deleted one from one it never loaded.
   const documentsCutShort =
-    documentsQuery.isSuccess && documentsQuery.data.list.length < documentsQuery.data.pagination.total;
+    documentsQuery.isSuccess &&
+    documentsQuery.data.list.length < documentsQuery.data.pagination.total;
   // Not while it is being read again: an older cached list may predate a document added since.
   const knownDocIds = useMemo(
     () =>
@@ -471,7 +539,8 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
         : undefined,
     [documentsCutShort, documentsQuery.data, documentsQuery.isFetching, documentsQuery.isSuccess],
   );
-  const unknownDocumentSelected = knownDocIds !== undefined && values.docIds.some((id) => !knownDocIds.has(id));
+  const unknownDocumentSelected =
+    knownDocIds !== undefined && values.docIds.some((id) => !knownDocIds.has(id));
   useEffect(() => {
     if (!initialized || !knownDocIds || !unknownDocumentSelected) return;
     dropFromSelection('docIds', (id) => knownDocIds.has(id));
@@ -619,7 +688,10 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
         body: definitionDocument,
       }),
     );
-    setSaved((current) => ({ ...current, definition: { format: definitionFormat, text: definitionText } }));
+    setSaved((current) => ({
+      ...current,
+      definition: { format: definitionFormat, text: definitionText },
+    }));
     setSpecBaseline({ format: definitionFormat, text: definitionText });
     return true;
   };
@@ -700,7 +772,10 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
   };
   // Offered once something is saved, unless the API turned out to have no thumbnail.
   const offerThumbnailReload =
-    hasSaved && (data.apiThumbnail.isPending || Boolean(data.apiThumbnail.blob) || Boolean(data.apiThumbnail.error));
+    hasSaved &&
+    (data.apiThumbnail.isPending ||
+      Boolean(data.apiThumbnail.blob) ||
+      Boolean(data.apiThumbnail.error));
 
   /** Takes an image as the thumbnail, unless the server would refuse it. */
   const pickThumbnail = (file: Blob) => {
@@ -769,6 +844,19 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
       // there rather than what the user is looking at.
       if (!(await saveDefinition())) return;
       await saveAssets();
+      // Saved, but not published: the selection holds a plan a listing can't offer.
+      if (unpublishableSelectedNames.length > 0) {
+        setChosenView('draft');
+        setTab('subscriptionPlans');
+        notify(
+          intl.formatMessage(messages.unpublishablePlansSelected, {
+            count: unpublishableSelectedNames.length,
+            names: intl.formatList(unpublishableSelectedNames),
+          }),
+          'error',
+        );
+        return;
+      }
       try {
         await publishMutation.mutateAsync({ apiPortalId, apiType, apiId: apiHandler });
       } catch (error) {
@@ -912,9 +1000,13 @@ export function PortalPublishPageContent({ target }: { target: PublishTarget }) 
       case 'subscriptionPlans':
         return (
           <SubscriptionPlansTab
+            // An API offers the plans attached in its Develop › Usage Plans.
+            attachedPlanIds={target.usagePlansPath ? attachedPlanIdsOf(api) : undefined}
             disabled={busy}
             onChange={handleChange}
+            publishedPlanIds={publishedValues.subscriptionPlanIds}
             savedPlanIds={savedPlanIds}
+            usagePlansPath={target.usagePlansPath}
             values={values}
           />
         );

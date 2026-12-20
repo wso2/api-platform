@@ -158,6 +158,9 @@ The Order API lets you create, retrieve, update, and cancel customer orders.
 - **Order tracking** — retrieve order status for customer-facing apps
 ```
 
+> **Agents.** An agent's landing page is Markdown only (`web/api-content.md`); an `api-content.hbs` in an agent's
+> content ZIP is ignored.
+
 ## Documentation Pages (`docs/`)
 
 Files placed in `docs/` appear as pages in the API's **Documentation** tab. Each Markdown (`.md`) file directly in `docs/` or in one category folder below it becomes a documentation page, following the [rules above](#content-zip-structure). The file name is used as the page title.

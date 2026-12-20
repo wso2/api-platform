@@ -113,6 +113,10 @@ func (l *EventListener) handleModelEndpointCreateOrUpdate(event eventhub.Event) 
 	}
 
 	// The endpoint's own keys, and the Model keys sent under its id.
+	if storedConfig.DesiredState != models.StateDeployed {
+		l.reportEndpointUnavailable(storedConfig.Handle)
+	}
+
 	l.syncAPIKeysForAPI(storedConfig, event.EventID)
 	l.refreshAPIKeyFeed(event.EventID)
 
@@ -161,6 +165,9 @@ func (l *EventListener) handleModelEndpointDelete(event eventhub.Event) {
 				slog.String("endpoint_id", entityID), slog.Any("error", err))
 		}
 	}
+	if existingConfig != nil {
+		l.reportEndpointUnavailable(existingConfig.Handle)
+	}
 	l.refreshAPIKeyFeed(event.EventID)
 
 	l.logger.Info("Successfully processed model endpoint delete event",
@@ -187,4 +194,25 @@ func (l *EventListener) syncModelEndpointTemplateMapping(cfg *models.StoredConfi
 			"template_handle": models.EffectiveInboundTemplate(endpoint.Spec),
 		},
 	}, correlationID)
+}
+
+// reportEndpointUnavailable tells the serving tracker that the endpoint is not deployed here, naming the deployed
+// Models that name it.
+func (l *EventListener) reportEndpointUnavailable(endpoint string) {
+	if l.modelServing == nil {
+		return
+	}
+	var handles []string
+	for _, cfg := range l.store.GetAllByKind(models.KindModel) {
+		if cfg.DesiredState != models.StateDeployed {
+			continue
+		}
+		for _, e := range modelEndpointsOf(cfg) {
+			if e == endpoint {
+				handles = append(handles, cfg.Handle)
+				break
+			}
+		}
+	}
+	l.modelServing.EndpointUnavailable(endpoint, handles)
 }

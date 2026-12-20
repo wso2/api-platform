@@ -1,7 +1,6 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
-#
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -11,9 +10,10 @@
 # Unless required by applicable law or agreed to in writing,
 # software distributed under the License is distributed on an
 # "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-# KIND, either express or implied. See the License for the
+# KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+
 #
 
 openapi: 3.0.3
@@ -45,6 +45,40 @@ tags:
   - name: MCP Servers
   - name: MCP Server Content
   - name: MCP Server Keys
+  - name: Agents
+    description: |
+      ## The flat JSON form
+
+      The `metadata` JSON string of `POST /agents` and `PUT /agents/{agentId}` is the flat form, as for
+      `/mcp-servers`. It maps onto the `kind: Agent` document like this:
+
+      |Flat field|Document field|
+      |---|---|
+      |`id`|`metadata.name`|
+      |`name`|`spec.displayName`|
+      |`version`, `description`, `status`, `agentVisibility`, `labels`, `tags`|the `spec` field of the same name|
+      |`referenceId` (or `refId`)|`spec.referenceId`|
+      |`owners`|`spec.businessInformation`|
+      |`subscriptionPlans` (`{ "id" }` objects, as for MCP servers)|`spec.subscriptionPlans`|
+      |`agent.types`, `agent.interfaces`, `agent.skills`, `agent.models`, `agent.provider`, `agent.agentId`|the `spec` field of the same name|
+      |`agent.annotations`|`metadata.annotations`|
+
+      As for MCP servers:
+
+      - Unknown top-level fields and read-only response fields (`type`, `title`, `remotes`, `apiImageMetadata`,
+        `endPoints`, audit fields, `dataSource`) are ignored, and `refId` is read as `referenceId`, so a
+        `GET /agents/{agentId}` response can be sent back as is. A `type` other than `Agent` is rejected.
+      - `id` is optional. On create the handle is made from `name` and `version`; on update it is the agent's.
+      - `docsToRemove` and `removeThumbnail` may be sent in the JSON.
+      - Without `subscriptionPlans`, an update keeps the agent's plans.
+
+      For agents, `docsToRemove` and `removeThumbnail` may also be sent as their own form fields.
+
+      An unknown field under `agent` is rejected, and so is `kind`: the `kind: Agent` document is uploaded as a
+      file or in a ZIP, not sent as a JSON string. A name, version, description or provider that the Agent Card
+      filled and that is sent back unchanged stays filled from the card; when the update also sends a new Agent
+      Card, a name, version or description sent with it is kept. Both forms are checked by the same rules. Errors in the flat form name the fields as they were sent (`id`, `name`, `owners`, `agent.types`).
+  - name: Agent Content
   - name: Subscription Plans
   - name: Labels
   - name: Applications
@@ -58,6 +92,12 @@ tags:
   - name: Webhook Events
   - name: Webhook Subscribers
   - name: Billing
+  - name: Access Keys
+    description: >-
+      Access Keys: keys an organization admin creates for the control planes that publish into
+      the organization. In this API an Access Key is a key group (`/access-keys`):
+      it holds one key, or more while the key is being rotated. These operations answer 404 when
+      Access Keys are turned off ([api_portal.access_keys] enabled = false).
 paths:
   /organizations:
     post:
@@ -495,7 +535,10 @@ paths:
         update returns `200` when every plan already existed and `201` when at least one plan was created. A plan
         created here may carry its `pricing`, saved with it in the same transaction. Pricing is given only when a plan
         is created: a plan that already exists keeps its pricing when it is updated without `pricing`, and the request
-        is refused with `409` and code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan that already exists.
+        is refused with `409` and code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan that already exists,
+        with `409` and code `PLAN_DEPRECATED` when the plan is deprecated, and with `409` and code `PLAN_SUBSCRIBED`
+        when the plan has subscriptions and the request changes anything but its description (its display name,
+        `refId` or conditions).
       operationId: putSubscriptionPlans
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionPlanBody"
@@ -544,20 +587,74 @@ paths:
       summary: Delete a subscription plan
       operationId: deleteSubscriptionPlan
       description: >-
-        Deletes a subscription plan by `planId`. A plan that an API offers, or that has subscriptions, is kept and
-        the request is refused with `409` and code `PLAN_IN_USE`, naming the plan, such as "The plan Gold is in use
-        and can't be deleted."
+        Deletes a subscription plan by `planId`, only while nothing uses it: no API offers it and it has no
+        subscriptions. Otherwise the plan is kept and the answer is `409` with code `PLAN_IN_USE`; deprecate such a
+        plan instead (`POST /subscription-plans/deprecate`). A deletion is reported with a
+        `subscription_plan.deleted` webhook event. A request from the Platform API (shared key) is the undo of a
+        failed publish and publishes nothing.
       responses:
         "204":
-          description: Subscription plan deleted successfully.
+          description: Subscription plan deleted.
         "400":
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: The plan is offered by an API or has subscriptions, so it is kept (`PLAN_IN_USE`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:subscription_plan:delete
+            - dp:subscription_plan:manage
+  /subscription-plans/deprecate:
+    post:
+      tags:
+        - Subscription Plans
+      summary: Deprecate a subscription plan
+      operationId: deprecateSubscriptionPlan
+      description: >-
+        Deprecates the subscription plan named by `id` in the body: the `planId` that GET and DELETE
+        `/subscription-plans/{planId}` take. A deprecated plan is kept with its conditions, pricing, API
+        offers and subscriptions, which keep working. It can't be edited (`409` with code `PLAN_DEPRECATED`),
+        subscribed to, or added to an API that doesn't offer it yet, and it is listed after the current plans with
+        `deprecated: true`. Deprecating a deprecated plan changes nothing. A deprecation is reported with a
+        `subscription_plan.deprecated` webhook event. Returns `503` when the database has not been upgraded for
+        deprecation yet.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - id
+              properties:
+                id:
+                  type: string
+                  description: The plan's id, as in GET and DELETE `/subscription-plans/{planId}`.
+                  example: gold
+      responses:
+        "204":
+          description: Subscription plan deprecated, or already deprecated.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          description: >-
+            The database has no `subscription_plans.deprecated_at` column yet: run this release's database schema
+            script.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
       security:
         - OAuth2Security:
             - dp:subscription_plan:delete
@@ -733,9 +830,11 @@ paths:
 
         A user has at most one open checkout per API. An open checkout for the same plan is returned again (`201`
         with the same `id`). An open checkout for another plan of the API is ended, and a new one is started. When
-        the earlier checkout turns out to be completed, its subscription is created and the request is refused with
-        `409` ("You already have a subscription to this API."). Also returns `409` when the user already has a
-        subscription to the API.
+        the open checkout turns out to have been paid meanwhile, its subscription is created and the start is refused
+        with `409` and the code `EARLIER_CHECKOUT_PAID`, so the user learns of the payment instead of paying again;
+        starting again then opens a new checkout. A user may hold several subscriptions to an API, paid or free:
+        every paid checkout creates a subscription of its own, without a name, which can be named afterwards with
+        `PUT /subscriptions/{subId}`.
       operationId: createCheckoutSession
       requestBody:
         required: true
@@ -787,7 +886,13 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: >-
+            The user's open checkout for this API was paid meanwhile (`code` is `EARLIER_CHECKOUT_PAID`; its
+            subscription is created), or another checkout for the API is being started.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "500":
           $ref: "#/components/responses/InternalServerError"
         "502":
@@ -1283,9 +1388,15 @@ paths:
         returned as binary content with a media type derived from the file extension.
 
         Image files (`type=IMAGE`) are publicly readable so that an API's icon renders on the public
-        listing and landing pages without a session; the organization is then this instance's own
-        configured one (mirrors `GET /views/{viewId}/asset`). All other content categories require a
-        session: an anonymous request for a non-image type is rejected.
+        listing and landing pages without a session (mirrors `GET /views/{viewId}/asset`). In
+        single-organization mode the image is read from the session's organization, or from this
+        instance's configured one when there is no session. In multi-organization mode `orgId`
+        selects the organization (see the parameter), falling back to the session's and then to the
+        configured one. Unless the session belongs to the organization being read, the API is
+        resolved as the public pages resolve it: it must be published or deprecated and belong to at
+        least one of that organization's views, or the response is `404`, as for an unknown handle.
+        All other content categories require a session: an anonymous request for a non-image type
+        is rejected.
       operationId: getApiContentFile
       security: []
       parameters:
@@ -1294,15 +1405,16 @@ paths:
         - name: orgId
           in: query
           required: false
-          deprecated: true
           schema:
             type: string
           description: >-
-            DEPRECATED and ignored. Accepted only so existing callers (the portal's own image-URL
-            rewrite appends it) are not rejected. The organization is always this instance's own —
-            from the session when there is one, otherwise from `organization.handle` configuration.
-            It was previously honoured on this unauthenticated endpoint, which made it a selector
-            for any organization's API icons in a shared database.
+            Organization uuid of the image to read. Used only for `type=IMAGE`. In multi-organization
+            mode, an `orgId` that names an existing organization selects it, even when the session
+            belongs to another organization. An unknown `orgId` falls back to the session's
+            organization, then to this instance's configured one. In single-organization mode it is
+            ignored: the session's organization is used, or the configured one when there is no
+            session, so on this unauthenticated endpoint it cannot select another organization's
+            icons from a shared database. The portal's own image-URL rewrite appends it.
       responses:
         "200":
           $ref: "#/components/responses/ContentAssetResponse"
@@ -1589,12 +1701,12 @@ paths:
       summary: Create a subscription
       description: >-
         Creates a subscription for an API. The API must exist in the API Portal and have subscription plans
-        enabled. The subscription is owned by the authenticated user. A user has at most one subscription per API:
-        returns `409` ("A subscription for this API already exists") when the user already has one, or, for a paid
-        subscription that is ending, "Your subscription to this API ends on <date>. You can subscribe again after
-        that." A paid plan is subscribed to through `POST /checkout-sessions`; here it gets `409` ("This is a paid
-        plan. Subscribe to it through checkout."). An open checkout the user has for the API is ended first, which
-        returns `502` when the payment provider cannot be reached.
+        enabled. The subscription is owned by the authenticated user. Every request creates a new subscription with
+        its own token: a user may hold several subscriptions to the same API and plan, told apart by their optional
+        `name`. Names need not be unique. A paid plan is subscribed to through `POST /checkout-sessions`; here it
+        gets `409` ("This is a paid plan. Subscribe to it through checkout."). A `name` is refused with `400` when
+        the API Portal's database has not been upgraded for subscription names; a subscription without a name can
+        still be created then.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionCreateBody"
       responses:
@@ -1614,6 +1726,8 @@ paths:
                 subscriptionId: sub-12345
                 artifactId: weather-api-v1
                 subscriptionToken: a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1
+                name: Mobile app
+                subscriptionPlanId: Gold
                 subscriptionPlanName: Gold
                 status: ACTIVE
                 createdBy: alice@example.com
@@ -1626,8 +1740,6 @@ paths:
           $ref: "#/components/responses/Conflict"
         "500":
           $ref: "#/components/responses/InternalServerError"
-        "502":
-          $ref: "#/components/responses/BadGateway"
       security:
         - OAuth2Security:
             - dp:subscription:create
@@ -1638,15 +1750,39 @@ paths:
       operationId: listSubscriptions
       summary: List subscriptions
       description: >-
-        Lists subscriptions owned by the authenticated user. When `artifactId` is provided, results are additionally filtered
-        by the API ID.
+        Lists subscriptions owned by the authenticated user; for an administrator (a portal admin session, or a token
+        with `dp:organization_subscription:read` or `dp:organization_subscription:manage`), every subscription in the organization, with `subscriptionToken` null on those
+        the caller does not own. Use `query` to list one user's subscriptions. When `artifactId` is provided,
+        results are additionally filtered by the API ID.
       parameters:
         - $ref: "#/components/parameters/artifactIdQueryOptional"
+        - name: query
+          in: query
+          required: false
+          schema:
+            type: string
+            example: "user:@me"
+          description: >-
+            Lists only one user's subscriptions, in the form `user:<user>`. Use `user:@me` for the caller's own
+            subscriptions. Any other `<user>` matches a user's ID or display name. Only an administrator can list
+            another user's subscriptions.
         - $ref: "#/components/parameters/limit"
         - $ref: "#/components/parameters/offset"
       responses:
         "200":
           $ref: "#/components/responses/SubscriptionListResponse"
+        "400":
+          description: Returned when `query` is not of the form `user:<user>`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: Returned when someone other than an administrator asks for another user's subscriptions.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "404":
           description: Returned when `artifactId` is provided but does not match an existing API.
           content:
@@ -1663,6 +1799,8 @@ paths:
         - OAuth2Security:
             - dp:subscription:read
             - dp:subscription:manage
+            - dp:organization_subscription:read
+            - dp:organization_subscription:manage
   /subscriptions/{subId}:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -1671,7 +1809,9 @@ paths:
         - Subscriptions
       operationId: getSubscription
       summary: Get a subscription
-      description: Retrieves a single subscription by subscription ID.
+      description: >-
+        Retrieves a single subscription by subscription ID: one the caller owns, or, for an administrator (see
+        `dp:organization_subscription:read`), any in the organization, without another user's token.
       responses:
         "200":
           $ref: "#/components/responses/SubscriptionResponse"
@@ -1683,14 +1823,20 @@ paths:
         - OAuth2Security:
             - dp:subscription:read
             - dp:subscription:manage
+            - dp:organization_subscription:read
+            - dp:organization_subscription:manage
     put:
       tags:
         - Subscriptions
       operationId: updateSubscription
       summary: Update a subscription
       description: >-
-        Updates the subscription status. Accepts only `ACTIVE` or `INACTIVE`. The status of a paid subscription cannot
-        be changed (409); it is stopped by deleting it.
+        Updates the subscription's status, its name, or both. `status` accepts only `ACTIVE` or `INACTIVE` (suspends
+        the token at the gateways until it is set back to `ACTIVE`). The status of a paid subscription cannot be changed
+        (409); it is stopped by deleting it, but it can be renamed. `name` null removes the name. A status change, a name
+        change, or both publish one `subscription.updated` webhook event with the current status and name. An
+        administrator (see `dp:organization_subscription:manage`) can change the status and name of any subscription in
+        the organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionUpdateBody"
       responses:
@@ -1708,6 +1854,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:update
             - dp:subscription:manage
+            - dp:organization_subscription:manage
     delete:
       tags:
         - Subscriptions
@@ -1719,7 +1866,8 @@ paths:
         now and is deleted, and the provider issues a final invoice for the usage reported so far. A flat rate plan
         runs to the end of the period already paid for: the answer carries `endsAt`, and the subscription stays
         active until then and is removed when the provider ends it. Unsubscribing again before then gives the same
-        answer, unless `immediate` is true.
+        answer, unless `immediate` is true. An administrator (see `dp:organization_subscription:manage`) can delete any
+        subscription in the organization.
       parameters:
         - name: immediate
           in: query
@@ -1757,6 +1905,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:delete
             - dp:subscription:manage
+            - dp:organization_subscription:manage
   /subscriptions/{subId}/change-plan:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -1770,7 +1919,8 @@ paths:
         only the plan is updated. A `subscription.plan_changed` webhook event is published to
         the organization's configured webhook subscribers. A subscription cannot move to or from a
         paid plan here: `409` ("Paid plans cannot be changed here. Unsubscribe, then subscribe to
-        the new plan.").
+        the new plan."). An administrator (see `dp:organization_subscription:manage`) can change the plan of any
+        subscription in the organization.
       requestBody:
         $ref: "#/components/requestBodies/SubscriptionChangePlanBody"
       responses:
@@ -1788,6 +1938,7 @@ paths:
         - OAuth2Security:
             - dp:subscription:update
             - dp:subscription:manage
+            - dp:organization_subscription:manage
   /subscriptions/{subId}/regenerate-token:
     parameters:
       - $ref: "#/components/parameters/subId"
@@ -1797,7 +1948,8 @@ paths:
       operationId: regenerateSubscriptionToken
       summary: Regenerate subscription token
       description: >-
-        Regenerates the subscription token, immediately invalidating the old one. A
+        Regenerates the subscription token, immediately invalidating the old one. Only the subscription's
+        owner can regenerate its token, administrators included. A
         `subscription.token_regenerated` webhook event is published to the organization's
         configured webhook subscribers so they can update the token at the gateway.
         The new plaintext token is returned in the response.
@@ -2518,6 +2670,271 @@ paths:
         - OAuth2Security:
             - dp:mcp_server_key:update
             - dp:mcp_server_key:manage
+  /agents:
+    post:
+      tags:
+        - Agents
+      summary: Create an agent
+      description: >-
+        Creates an agent from a `metadata` JSON string in the flat form `/mcp-servers` takes, with the
+        agent fields under `agent`, or from a `kind: Agent` document (apiVersion
+        `api-portal.api-platform.wso2.com/v1alpha1`) uploaded as a `metadata` file (`agent.yaml`) or in
+        an `artifact` ZIP. An agent has at most one interface per type (A2A, REST,
+        EVENT). Definition files are uploaded beside the document, one field per kind (see the
+        request body): an Agent Card for A2A, an OpenAPI document for REST, an AsyncAPI 2/3 document
+        for EVENT (required there), and for LOCAL a Markdown file that says how to run it yourself
+        (required there). Unknown fields are rejected and every problem is listed in
+        `errors`, naming the field. As for APIs and MCP servers, `spec.subscriptionPlans` names the
+        plans the agent is offered with (allowed only when `spec.types` includes API).
+        Responds with the same shape as MCP servers, plus an `agent` object.
+        Answers 404 when agents are not enabled on the portal, once the request has passed the
+        usual checks (sign-in, scopes, request shape), which fail first with 401, 403 or 400.
+      operationId: createAgent
+      requestBody:
+        $ref: "#/components/requestBodies/AgentMultipartBody"
+      responses:
+        "201":
+          $ref: "#/components/responses/AgentCreateResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:create
+            - dp:agent:manage
+    get:
+      tags:
+        - Agents
+      summary: List agents
+      description: >-
+        Lists the organization's agents. Mirrors `GET /api-portal/api/v0.9/mcp-servers`; each item
+        also carries an `agent` object.
+      operationId: getAllAgentsForOrganization
+      parameters:
+        - $ref: "#/components/parameters/searchQuery"
+        - $ref: "#/components/parameters/nameQuery"
+        - $ref: "#/components/parameters/versionQuery"
+        - $ref: "#/components/parameters/tagsQuery"
+        - $ref: "#/components/parameters/viewQuery"
+        - $ref: "#/components/parameters/agentTypeQuery"
+        - $ref: "#/components/parameters/agentProtocolQuery"
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentListResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:read
+            - dp:agent:manage
+  /agents/{agentId}:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    get:
+      tags:
+        - Agents
+      summary: Get an agent
+      description: >-
+        Retrieves an agent, in the same shape as an MCP server plus an `agent` object. The response
+        can be sent back as the `metadata` JSON string of `PUT /agents/{agentId}`.
+      operationId: getAgent
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:read
+            - dp:agent:manage
+    put:
+      tags:
+        - Agents
+      summary: Update an agent
+      description: >-
+        Replaces an agent's document, in the same formats as create. `metadata.name` (`id` in the
+        flat form) must be the agent's handle. A definition field not sent keeps the stored file; removing an interface
+        (or LOCAL) removes its file.
+      operationId: updateAgent
+      requestBody:
+        $ref: "#/components/requestBodies/AgentMultipartBody"
+      responses:
+        "200":
+          $ref: "#/components/responses/AgentResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:update
+            - dp:agent:manage
+    delete:
+      tags:
+        - Agents
+      summary: Delete an agent
+      description: Deletes agent metadata when the agent has no active subscriptions.
+      operationId: deleteAgent
+      responses:
+        "200":
+          $ref: "#/components/responses/TextMessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent:delete
+            - dp:agent:manage
+  /agents/{agentId}/assets:
+    parameters:
+      - $ref: "#/components/parameters/agentId"
+    post:
+      tags:
+        - Agent Content
+      summary: Add agent content
+      description: >-
+        Adds new content (documents, landing page, images) to an agent; existing content is never
+        changed or removed, and any clash rejects the whole request with `409`. The agent page shows
+        `web/api-content.md` as its landing page; `web/api-content.hbs` is stored but not shown. Mirrors
+        `POST /api-portal/api/v0.9/mcp-servers/{mcpServerId}/assets`.
+      operationId: createAgentContent
+      requestBody:
+        $ref: "#/components/requestBodies/ContentZipMultipartBody"
+      responses:
+        "201":
+          $ref: "#/components/responses/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/ContentConflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_content:create
+            - dp:agent_content:manage
+    put:
+      tags:
+        - Agent Content
+      summary: Replace agent content
+      description: >-
+        Replaces all of an agent's content (documents, landing page, images) with the upload; anything not in
+        it is removed, and an empty ZIP with no `docMetadata` links removes all content. The definition files
+        are never changed. Returns `201` when the agent had no content and the
+        upload adds some, and `200` otherwise. Mirrors the MCP server operation.
+      operationId: replaceAgentContent
+      requestBody:
+        $ref: "#/components/requestBodies/ContentZipMultipartBody"
+      responses:
+        "200":
+          $ref: "#/components/responses/MessageResponse"
+        "201":
+          $ref: "#/components/responses/MessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_content:update
+            - dp:agent_content:manage
+    get:
+      tags:
+        - Agent Content
+      summary: Get an agent content file
+      description: >-
+        Retrieves one stored agent content file. Image files (`type=IMAGE`) are publicly readable, as
+        for `GET /apis/{apiId}/assets`; every other type requires a session. The definition files are read by type alone
+        (one per agent): `AGENT_CARD`, `API_DEFINITION` (OpenAPI), `AGENT_EVENT_DEFINITION`
+        (AsyncAPI) and `AGENT_LOCAL_DEFINITION` (Markdown), with `X-Content-Type-Options: nosniff`. Each
+        file is stored exactly as uploaded.
+      operationId: getAgentContentFile
+      security: []
+      parameters:
+        - $ref: "#/components/parameters/contentTypeQuery"
+        - name: fileName
+          in: query
+          required: false
+          schema:
+            type: string
+            example: getting-started.md
+          description: The stored file name. Required except for the definition types.
+        - name: orgId
+          in: query
+          required: false
+          schema:
+            type: string
+          description: >-
+            Organization uuid of the image to read. Used only for `type=IMAGE`. In multi-organization
+            mode, an `orgId` that names an existing organization selects it, even when the session
+            belongs to another organization. An unknown `orgId` falls back to the session's
+            organization, then to this instance's configured one. In single-organization mode it is
+            ignored: the session's organization is used, or the configured one when there is no session.
+      responses:
+        "200":
+          $ref: "#/components/responses/ContentAssetResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+    delete:
+      tags:
+        - Agent Content
+      summary: Delete agent content files
+      description: >-
+        Deletes stored agent content, matching `type` exactly. Mirrors
+        `DELETE /api-portal/api/v0.9/mcp-servers/{mcpServerId}/assets`.
+      operationId: deleteAgentContentFile
+      parameters:
+        - $ref: "#/components/parameters/contentTypeQuery"
+        - $ref: "#/components/parameters/fileNameQuery"
+      responses:
+        "204":
+          description: Agent content deleted.
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:agent_content:delete
+            - dp:agent_content:manage
   /applications/{applicationId}/api-keys:
     parameters:
       - $ref: "#/components/parameters/applicationId"
@@ -3402,6 +3819,192 @@ paths:
         - OAuth2Security:
             - dp:oauth2_key:read
             - dp:oauth2_key:manage
+  /access-keys:
+    post:
+      tags:
+        - Access Keys
+      summary: Create an Access Key
+      description: >-
+        Creates an Access Key (a key group) with its first key, for a control plane (an AI Control Plane
+        or a Platform API) that publishes into this organization. The control plane sends the key as
+        `Authorization: SharedKey <key>`, and every such call acts in this organization: the key decides
+        it, not a header or the body. The raw key is in this response only; the portal keeps just its
+        SHA3-256 hash. To replace a key, rotate it (both the old and the new key work), switch the control plane to it, then
+        remove the old one. An Access Key can only use the operations the `platform-api-system`
+        role grants (publishing APIs and MCP servers, their content, subscription plans, meters
+        and webhook subscribers, across the whole organization); it cannot manage Access Keys.
+        An organization can have up to 10 Access Keys; creating one more answers 409.
+      operationId: createAccessKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AccessKeyRequest"
+            example:
+              displayName: AI Control Plane (production)
+      responses:
+        "201":
+          description: The Access Key and its first key were created. `key` is the raw key, returned only here.
+          headers:
+            Location:
+              description: URL of the created Access Key.
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyCreatedResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:create
+            - dp:access_key:manage
+    get:
+      tags:
+        - Access Keys
+      summary: List Access Keys
+      description: Returns the organization's Access Keys (key groups) with their keys. Raw keys are never included.
+      operationId: getAccessKeys
+      parameters:
+        - $ref: "#/components/parameters/limit"
+        - $ref: "#/components/parameters/offset"
+      responses:
+        "200":
+          $ref: "#/components/responses/AccessKeyListResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:read
+            - dp:access_key:manage
+  /access-keys/{accessKeyId}:
+    parameters:
+      - $ref: "#/components/parameters/accessKeyId"
+    get:
+      tags:
+        - Access Keys
+      summary: Get an Access Key
+      description: Returns one Access Key (key group) with its keys. Raw keys are never included.
+      operationId: getAccessKey
+      responses:
+        "200":
+          description: The Access Key.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:read
+            - dp:access_key:manage
+    delete:
+      tags:
+        - Access Keys
+      summary: Delete an Access Key
+      description: >-
+        Deletes an Access Key and every key in it. Calls made with those keys are refused
+        from then on. What the control plane already published stays.
+      operationId: deleteAccessKey
+      responses:
+        "204":
+          description: The Access Key and its keys were deleted.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:delete
+            - dp:access_key:manage
+  /access-keys/{accessKeyId}/rotate:
+    parameters:
+      - $ref: "#/components/parameters/accessKeyId"
+    post:
+      tags:
+        - Access Keys
+      summary: Rotate an Access Key
+      description: >-
+        Adds a new key to an Access Key, so the control plane can switch to it without
+        downtime: every key works until it is removed. An Access Key holds at most three keys by default
+        ([api_portal.access_keys] max_keys_per_group); rotating a full one answers 409. The raw key is
+        in this response only.
+      operationId: rotateAccessKey
+      responses:
+        "201":
+          description: The key was added. `key` is the raw key, returned only here.
+          headers:
+            Location:
+              description: URL of the Access Key the key was added to.
+              schema:
+                type: string
+                format: uri
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AccessKeyCreatedResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/AccessKeyRotationLimit"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:create
+            - dp:access_key:manage
+  /access-keys/{accessKeyId}/keys/{keyId}:
+    parameters:
+      - $ref: "#/components/parameters/accessKeyId"
+      - $ref: "#/components/parameters/accessKeyKeyId"
+    delete:
+      tags:
+        - Access Keys
+      summary: Remove a key from an Access Key
+      description: >-
+        Removes (revokes) one key of an Access Key, typically the old key after a rotation.
+        Calls made with it are refused from then on. The last key can't be removed (409): delete the
+        Access Key instead.
+      operationId: removeKeyFromAccessKey
+      responses:
+        "204":
+          description: The key was removed.
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+      security:
+        - OAuth2Security:
+            - dp:access_key:delete
+            - dp:access_key:manage
   /webhook-subscribers:
     post:
       tags:
@@ -3676,6 +4279,16 @@ components:
             dp:mcp_server_content:update: Update MCP server content.
             dp:mcp_server_content:delete: Delete MCP server content.
             dp:mcp_server_content:manage: Manage MCP server content.
+            dp:agent:read: Read agent metadata.
+            dp:agent:create: Create agent metadata.
+            dp:agent:update: Update agent metadata.
+            dp:agent:delete: Delete agent metadata.
+            dp:agent:manage: Manage agent metadata.
+            dp:agent_content:read: Read agent content.
+            dp:agent_content:create: Create agent content.
+            dp:agent_content:update: Update agent content.
+            dp:agent_content:delete: Delete agent content.
+            dp:agent_content:manage: Manage agent content.
             dp:mcp_server_key:read: Read MCP server API keys.
             dp:mcp_server_key:create: Generate MCP server API keys.
             dp:mcp_server_key:update: Regenerate MCP server API keys.
@@ -3701,6 +4314,13 @@ components:
             dp:subscription:update: Update subscriptions.
             dp:subscription:delete: Delete subscriptions.
             dp:subscription:manage: Manage subscriptions.
+            dp:organization_subscription:read: >-
+              Read every subscription in the organization, not only the caller's own. Another user's subscription
+              token is never returned.
+            dp:organization_subscription:manage: >-
+              Read, suspend, resume, move to another plan and delete every subscription in the organization, not
+              only the caller's own. Another user's subscription token is never returned, and only its owner can
+              regenerate it.
             dp:api_key:read: Read API keys.
             dp:api_key:create: Generate API keys.
             dp:api_key:update: Regenerate API keys.
@@ -3740,6 +4360,10 @@ components:
             dp:webhook_subscriber:update: Update webhook subscriber configurations.
             dp:webhook_subscriber:delete: Delete webhook subscriber configurations.
             dp:webhook_subscriber:manage: Manage webhook subscriber configurations (including creating, updating, and deleting).
+            dp:access_key:read: List Access Keys.
+            dp:access_key:create: Create Access Keys.
+            dp:access_key:delete: Delete Access Keys.
+            dp:access_key:manage: Manage Access Keys (including creating and deleting).
             dp:billing_configuration:read: Read the billing configuration.
             dp:billing_configuration:create: Set up the billing configuration.
             dp:billing_configuration:delete: Remove the billing configuration.
@@ -3776,6 +4400,31 @@ components:
         type: string
         example: weather-api-v1
       description: The API's handle (unique per org). Resolves only to REST/SOAP/WS/WebSub/GraphQL APIs — MCP servers are addressed via `/mcp-servers`.
+    agentId:
+      name: agentId
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 255
+        example: invoice-triage-agent
+      description: The agent's handle (`metadata.name`), unique per org.
+    agentTypeQuery:
+      name: type
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: [API, EVENT, LOCAL, A2A, REST]
+      description: Only agents with this use type (API, EVENT, LOCAL) or interface type (A2A, REST; EVENT matches both).
+    agentProtocolQuery:
+      name: protocol
+      in: query
+      required: false
+      schema:
+        type: string
+        maxLength: 64
+      description: Only agents with a REST interface of this protocol label (matched case-insensitively).
     mcpServerId:
       name: mcpServerId
       in: path
@@ -3835,6 +4484,22 @@ components:
         type: string
         example: Asgardeo
       description: The key manager's handle (its `id` in request/response payloads), not the internal database uuid.
+    accessKeyId:
+      name: accessKeyId
+      in: path
+      required: true
+      schema:
+        type: string
+        example: 5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43
+      description: The Access Key's `id` (its key group).
+    accessKeyKeyId:
+      name: keyId
+      in: path
+      required: true
+      schema:
+        type: string
+        example: 0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33
+      description: The `id` of one key in the Access Key (from its `keys`).
     subscriberId:
       name: subscriberId
       in: path
@@ -4086,8 +4751,11 @@ components:
         create/upsert; each object carries its rate/quota rules in `limits`. Alternatively, upload a YAML file in
         the `subscriptionPlan` multipart field; use `kind: SubscriptionPlan` for a single plan or
         `kind: SubscriptionPlanList` with an `items` array for bulk operations. YAML uploads may use the legacy
-        `type: requestcount` or `type: eventcount` shorthand, which is converted into `limits` before storage. A
-        paid plan's `spec.pricing` takes the same fields as `pricing` in JSON and follows the same rules.
+        `type: requestcount` shorthand, which is converted into `limits` before storage (a per-minute
+        request-count condition); `type: eventcount` has no condition and is not read. A
+        paid plan's `spec.pricing` takes the same fields as `pricing` in JSON and follows the same rules. A plan
+        without a `displayName` (`spec.displayName` in YAML), or a multipart request without the `subscriptionPlan`
+        field, is refused with `400`.
       content:
         application/json:
           schema:
@@ -4136,15 +4804,23 @@ components:
           example:
             artifactId: weather-api-v1
             subscriptionPlanId: Gold
+            name: Mobile app
     SubscriptionUpdateBody:
       required: true
-      description: Subscription status update payload.
+      description: Subscription status and name update payload. Give `status`, `name`, or both.
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/SubscriptionUpdateRequest"
-          example:
-            status: ACTIVE
+          examples:
+            rename:
+              summary: Rename the subscription
+              value:
+                name: Mobile app
+            suspend:
+              summary: Suspend the subscription
+              value:
+                status: INACTIVE
     SubscriptionChangePlanBody:
       required: true
       description: Subscription plan change payload. `planId` is the API Portal subscription plan ID.
@@ -4535,6 +5211,99 @@ components:
                   "status":"PUBLISHED","tags":["weather"],"labels":["default"],"endPoints":{
                   "productionURL":"https://api.example.com/weather",
                   "sandboxURL":"https://sandbox.example.com/weather"},"subscriptionPlans":[{"id":"Gold"}]}
+    AgentMultipartBody:
+      required: true
+      description: >-
+        Agent upload, in exactly one form: a `metadata` JSON string (the flat form); a `metadata` file
+        holding the `kind: Agent` document (`agent.yaml`, `agent.yml`, `metadata.yaml`,
+        `metadata.json`); or an `artifact` ZIP holding `agent.yaml`, the definition files
+        at the ZIP root under fixed names (`agent-card.json`; `openapi.yaml`, `openapi.yml` or
+        `openapi.json`; `asyncapi.yaml`, `asyncapi.yml` or `asyncapi.json`; `run-locally.md`), and optional `docs/` and `web/` folders. With the
+        first two forms, send each definition file in the field for its kind; every interface needs
+        its file: `a2aDefinition` (Agent Card, with an A2A interface), `restDefinition` (OpenAPI, with
+        a REST interface), `eventDefinition` (AsyncAPI, with an EVENT interface) and `localDefinition`
+        (Markdown, when `spec.types` has LOCAL). A file needs its interface (or LOCAL). On update, a
+        field not sent keeps the stored file; removing an interface removes its file.
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            properties:
+              artifact:
+                type: string
+                format: binary
+                description: Full agent ZIP artifact.
+              metadata:
+                type: string
+                description: >-
+                  The agent, as a JSON string in the flat form `/mcp-servers` takes, or as an uploaded
+                  YAML or JSON file holding the `kind: Agent` document. The flat form: `id`, `name`,
+                  `version`, `description`, `referenceId` (or `refId`), `status`, `agentVisibility`,
+                  `tags`, `labels`, `owners`, `subscriptionPlans` (`{ "id" }` objects), and
+                  `agent` with `types`, `interfaces`, `skills`, `models`, `provider`, `agentId` and
+                  `annotations`. A JSON string with `kind` is rejected: the document is uploaded as a
+                  file or in a ZIP. As for MCP servers, in the flat form unknown top-level fields and read-only
+                  response fields (`type`, `title`, `remotes`, `apiImageMetadata`, `endPoints`, audit
+                  fields, `dataSource`) are ignored, and `refId` is read as `referenceId`, so a
+                  `GET /agents/{agentId}` response can be sent back as is; a `type` other than `Agent` is rejected; `id` is optional (on create the
+                  handle is made from `name` and `version`, on update it is the agent's); `docsToRemove`
+                  and `removeThumbnail` may be sent in it; and without `subscriptionPlans` an update keeps
+                  the agent's plans. An unknown field under `agent` is rejected. A name, version,
+                  description or provider that the Agent Card filled and that is sent back unchanged
+                  stays filled from the card; when the update also sends a new Agent Card, a name, version or
+                  description sent with it is kept. Both forms are checked by the same rules. Errors in the
+                  flat form name the fields as they were sent (`id`, `name`, `owners`, `agent.types`).
+                example: >-
+                  {"id":"invoice-agent","name":"Invoice agent","version":"1.0.0","description":"Sorts
+                  invoices.","agentVisibility":"VISIBLE","status":"PUBLISHED","tags":["finance"],
+                  "labels":["default"],"subscriptionPlans":[{"id":"Gold"}],"agent":{"types":["API"],
+                  "interfaces":[{"type":"A2A","endpoints":{"productionUrl":"https://agents.example.com/invoice"}}]}}
+              a2aDefinition:
+                type: string
+                format: binary
+                description: The A2A interface's Agent Card (JSON). Required with an A2A interface.
+              restDefinition:
+                type: string
+                format: binary
+                description: The REST interface's OpenAPI document (YAML or JSON). Required with a REST interface.
+              eventDefinition:
+                type: string
+                format: binary
+                description: The EVENT interface's AsyncAPI 2 or 3 document (YAML or JSON).
+              localDefinition:
+                type: string
+                format: binary
+                description: The Markdown file that says how to run the agent yourself (LOCAL).
+              docs:
+                description: >-
+                  Markdown (`.md`) document files to add. Repeat the part for several documents. Each is stored as
+                  a document of category Other; a file with the name of an existing document replaces it. Any other
+                  file is rejected with `400`, naming it, and nothing is saved.
+                oneOf:
+                  - type: string
+                    format: binary
+                  - type: array
+                    items:
+                      type: string
+                      format: binary
+              thumbnail:
+                type: string
+                format: binary
+                description: >-
+                  The agent's thumbnail, PNG or JPEG. The type is read from the file's content; the file name
+                  is not used, and the thumbnail is stored as `api-icon.png` or `api-icon.jpg`. It replaces the
+                  current thumbnail. At most one part; a part with no file name (an empty file input) is
+                  ignored. Cannot be sent with `removeThumbnail: true`.
+              removeThumbnail:
+                type: string
+                description: >-
+                  `true` or `false`. `true` deletes the thumbnail on update and has no effect on create. Sending a `thumbnail`
+                  part together with `removeThumbnail: true` is a `400`.
+              docsToRemove:
+                type: string
+                description: >-
+                  On update, a JSON list of documents to delete: a file name removes it from every category,
+                  `{ "fileName", "type" }` only from that `DOC_<Category>`, e.g. `["overview.md"]`.
     McpServerMultipartBody:
       required: true
       description: >-
@@ -4860,8 +5629,17 @@ components:
     ContentAssetResponse:
       description: >-
         Stored API content asset. The concrete media type depends on the stored file extension or whether the content is
-        an external document link.
+        an external document link. An agent's definition files come as `application/json` (Agent Card, JSON
+        OpenAPI/AsyncAPI), `application/x-yaml` (YAML OpenAPI/AsyncAPI) or `text/markdown` (run-it-yourself guide).
       content:
+        text/markdown:
+          schema:
+            type: string
+          example: "# Run it yourself"
+        application/x-yaml:
+          schema:
+            type: string
+          example: "openapi: 3.1.0"
         text/css:
           schema:
             type: string
@@ -4969,10 +5747,25 @@ components:
             errors:
               - message: "Content already exists: A.md (DOC_HowTo)"
               - message: "Content already exists: image slot api-icon"
+    AccessKeyRotationLimit:
+      description: >-
+        The Access Key already holds the most keys it can. Code `ACCESS_KEY_ROTATION_LIMIT`.
+        Remove a key first.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            status: error
+            code: ACCESS_KEY_ROTATION_LIMIT
+            message: >-
+              "AI Control Plane (production)" already has 3 keys, the most it can hold. Remove one the control
+              plane no longer uses first.
     SubscriptionPlanPutConflict:
       description: >-
         The request conflicts with an existing plan. Code `PLAN_PRICING_LOCKED` when `pricing` is sent for a plan
-        that already exists.
+        that already exists, `PLAN_DEPRECATED` when the plan is deprecated and so can't be edited, and
+        `PLAN_SUBSCRIBED` when the plan has subscriptions and the request changes anything but its description.
       content:
         application/json:
           schema:
@@ -4984,6 +5777,18 @@ components:
                 status: error
                 code: PLAN_PRICING_LOCKED
                 message: The plan gold already exists; its pricing can't be updated once a plan is created.
+            planDeprecated:
+              summary: The plan is deprecated
+              value:
+                status: error
+                code: PLAN_DEPRECATED
+                message: The plan Gold is deprecated and can't be edited.
+            planSubscribed:
+              summary: The plan has subscriptions and the request changes more than its description
+              value:
+                status: error
+                code: PLAN_SUBSCRIBED
+                message: The plan Gold has subscriptions, so only its description can be changed.
     UnsupportedMediaType:
       description: Unsupported request media type.
       content:
@@ -5153,6 +5958,12 @@ components:
               total: 1
               limit: 20
               offset: 0
+    PayloadTooLarge:
+      description: An uploaded file or document is larger than the portal accepts.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
     McpServerCreateResponse:
       description: Created MCP server metadata payload returned by the service. Always typed `MCP`.
       headers:
@@ -5240,6 +6051,107 @@ components:
                 endPoints:
                   sandboxURL: https://sandbox.example.com/weather
                   productionURL: https://api.example.com/weather
+            count: 1
+            pagination:
+              total: 1
+              limit: 20
+              offset: 0
+    AgentCreateResponse:
+      description: The created agent, in the MCP server shape plus an `agent` object. Always typed `Agent`.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/ApiMetadataCreateResponse"
+              - type: object
+                properties:
+                  agent:
+                    $ref: "#/components/schemas/AgentInfo"
+          example:
+            id: invoice-agent
+            name: Invoice agent
+            version: "1.0.0"
+            status: PUBLISHED
+            description: Sorts invoices.
+            type: Agent
+            agentVisibility: VISIBLE
+            labels:
+              - default
+            agent:
+              types:
+                - API
+              interfaces:
+                - type: A2A
+                  endpoints:
+                    productionUrl: https://agents.example.com/invoice
+              provider:
+                organization: Example Corp
+    AgentResponse:
+      description: An agent, in the MCP server shape plus an `agent` object. Always typed `Agent`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/AgentResponse"
+          example:
+            id: invoice-agent
+            refId: null
+            name: Invoice agent
+            title: null
+            remotes: []
+            version: "1.0.0"
+            status: PUBLISHED
+            description: Sorts invoices.
+            type: Agent
+            agentVisibility: VISIBLE
+            labels:
+              - default
+            endPoints:
+              productionURL: https://agents.example.com/invoice
+            subscriptionPlans: []
+            agent:
+              types:
+                - API
+              interfaces:
+                - type: A2A
+                  endpoints:
+                    productionUrl: https://agents.example.com/invoice
+              provider:
+                organization: Example Corp
+    AgentListResponse:
+      description: A page of agents, each in the MCP server shape plus an `agent` object.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              list:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AgentResponse"
+              count:
+                type: integer
+                description: Number of items returned in this page.
+                example: 1
+              pagination:
+                $ref: "#/components/schemas/Pagination"
+          example:
+            list:
+              - id: invoice-agent
+                name: Invoice agent
+                version: "1.0.0"
+                status: PUBLISHED
+                description: Sorts invoices.
+                type: Agent
+                agentVisibility: VISIBLE
+                labels:
+                  - default
+                agent:
+                  types:
+                    - API
+                  interfaces:
+                    - type: A2A
+                      endpoints:
+                        productionUrl: https://agents.example.com/invoice
             count: 1
             pagination:
               total: 1
@@ -5388,6 +6300,8 @@ components:
             subscriptionId: sub-12345
             artifactId: weather-api-v1
             subscriptionToken: a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1
+            name: Mobile app
+            subscriptionPlanId: Gold
             subscriptionPlanName: Gold
             status: ACTIVE
             createdBy: alice@example.com
@@ -5416,6 +6330,8 @@ components:
               - subscriptionId: sub-12345
                 artifactId: weather-api-v1
                 subscriptionToken: a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1
+                name: Mobile app
+                subscriptionPlanId: Gold
                 subscriptionPlanName: Gold
                 status: ACTIVE
                 createdBy: alice@example.com
@@ -5558,6 +6474,23 @@ components:
                 type: array
                 items:
                   $ref: "#/components/schemas/WebhookSubscriberResponseSchema"
+              count:
+                type: integer
+                description: Number of items returned in this page.
+                example: 1
+              pagination:
+                $ref: "#/components/schemas/Pagination"
+    AccessKeyListResponse:
+      description: The organization's Access Keys.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              list:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AccessKeyResponse"
               count:
                 type: integer
                 description: Number of items returned in this page.
@@ -6139,6 +7072,7 @@ components:
             - WS
             - WebSubApi
             - GRAPHQL
+            - Agent
         referenceId:
           type: string
           nullable: true
@@ -6194,6 +7128,55 @@ components:
       type: object
       additionalProperties:
         type: string
+    AgentResponse:
+      description: An agent, in the MCP server shape plus an `agent` object.
+      allOf:
+        - $ref: "#/components/schemas/ApiMetadataResponse"
+        - type: object
+          properties:
+            agent:
+              $ref: "#/components/schemas/AgentInfo"
+    AgentInfo:
+      type: object
+      description: >-
+        The agent's own fields, from the `kind: Agent` document's `spec` (and `metadata.annotations`).
+        Keys with no value are left out.
+      properties:
+        types:
+          type: array
+          description: How the agent is used. API (call it), EVENT (exchange events), LOCAL (run it yourself).
+          items:
+            type: string
+            enum: [API, EVENT, LOCAL]
+        interfaces:
+          type: array
+          description: >-
+            `spec.interfaces`, at most one per type. Read an interface's definition file with
+            `GET /agents/{agentId}/assets?type=AGENT_CARD`, `API_DEFINITION` or `AGENT_EVENT_DEFINITION`.
+          items:
+            type: object
+            properties:
+              type:
+                type: string
+                enum: [A2A, REST, EVENT]
+            additionalProperties: true
+        skills:
+          type: array
+          items:
+            type: object
+        models:
+          type: array
+          items:
+            type: object
+        provider:
+          type: object
+        agentId:
+          type: string
+          description: The agent's own ID in its identity provider (`spec.agentId`). Shown only.
+        annotations:
+          type: object
+          additionalProperties:
+            type: string
     SubscriptionPlanResponse:
       type: object
       properties:
@@ -6204,9 +7187,18 @@ components:
           type: string
         description:
           type: string
+        conditions:
+          type: array
+          description: >-
+            The plan's conditions. A plan saved before conditions shows its REQUEST_COUNT limits as its
+            request-count condition and its TOTAL_TOKEN_COUNT limits as a token-count condition.
+          items:
+            $ref: "#/components/schemas/SubscriptionPlanCondition"
         limits:
           type: array
-          description: Rate/quota limits enforced for this plan. Empty when the plan is unlimited.
+          description: >-
+            The windows of the plan's request-count condition as REQUEST_COUNT limits, kept for older clients.
+            Empty when the plan has no request-count condition.
           items:
             type: object
             properties:
@@ -6251,6 +7243,15 @@ components:
             - $ref: "#/components/schemas/PlanPricing"
           description: >-
             What the plan costs; absent for a free plan. Given when the plan is created and can't be updated after that.
+        deprecated:
+          type: boolean
+          description: >-
+            Whether the plan is deprecated (`POST /subscription-plans/deprecate`). A deprecated plan is kept, read-only,
+            for its subscriptions and the APIs that offer it; it is not offered for new subscriptions.
+        deprecatedAt:
+          type: string
+          format: date-time
+          description: When the plan was deprecated; absent for a current plan.
         createdBy:
           type: string
           description: >-
@@ -6450,6 +7451,41 @@ components:
           type: object
           description: Free-form organization configuration.
           additionalProperties: true
+    SubscriptionPlanCondition:
+      type: object
+      required:
+        - type
+        - params
+      description: >-
+        One condition of a subscription plan. A built-in condition (request-count, tool-call-count,
+        token-count) has the id its type fixes (requests, tool-calls, tokens) and its windows as params: `{"limits": [{"count", "timeAmount",
+        "timeUnit"}], "onExceed", "tokenType"}`, with timeUnit one of MINUTE, HOUR, DAY or MONTH, onExceed reject
+        (default) or allow, and tokenType total (default), prompt or completion for a token-count condition only. A
+        custom condition has an id of its own (lowercase letters, digits and hyphens) and key-value pairs as params,
+        at most 4 KB.
+      properties:
+        id:
+          type: string
+          example: requests
+        type:
+          type: string
+          enum:
+            - request-count
+            - tool-call-count
+            - token-count
+            - custom
+        params:
+          type: object
+          additionalProperties: true
+      example:
+        id: requests
+        type: request-count
+        params:
+          limits:
+            - count: 100
+              timeAmount: 1
+              timeUnit: MINUTE
+          onExceed: reject
     SubscriptionPlanRequest:
       type: object
       example:
@@ -6457,11 +7493,15 @@ components:
         refId: string
         displayName: string
         description: string
-        limits:
-          - limitType: REQUEST_COUNT
-            limitCount: 10000
-            timeUnit: MINUTE
-            timeAmount: 1
+        conditions:
+          - id: requests
+            type: request-count
+            params:
+              limits:
+                - count: 10000
+                  timeAmount: 1
+                  timeUnit: MINUTE
+              onExceed: reject
       required:
         - displayName
       properties:
@@ -6491,11 +7531,23 @@ components:
           type: string
         description:
           type: string
+        conditions:
+          type: array
+          maxItems: 20
+          description: >-
+            The plan's conditions: at most one of each built-in type (request-count, tool-call-count,
+            token-count) and any number of custom conditions, up to 20. Replaces all of them on update, and [] removes them all;
+            omit it to keep them.
+          items:
+            $ref: "#/components/schemas/SubscriptionPlanCondition"
         limits:
           type: array
           description: >-
-            Rate/quota limits enforced for this plan. Omit or leave empty for an unlimited plan. Replaces the
-            whole limit set on update.
+            Kept for older clients: use `conditions` instead. Sent without `conditions`, the REQUEST_COUNT limits
+            that have a timeUnit set the plan's request-count condition, and its other conditions are kept; with
+            no such limits the request-count condition is removed. Unlimited (-1) limits and other limit types are
+            not kept. Ignored when
+            `conditions` is sent.
           items:
             type: object
             required:
@@ -6545,7 +7597,7 @@ components:
           oneOf:
             - type: integer
             - type: string
-          description: "Legacy YAML shorthand paired with `type: eventcount`. Use -1 for unlimited."
+          description: "Legacy YAML shorthand paired with `type: eventcount`. Not read: there is no event-count condition."
     LabelRequest:
       type: object
       required:
@@ -6592,11 +7644,21 @@ components:
           type: string
           description: API Portal subscription plan ID.
           example: Gold
+        name:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 255
+          description: >-
+            Optional name that tells the subscriber's subscriptions apart, such as the application that uses it. At
+            most 255 characters, and need not be unique. Surrounding spaces are removed; a name of only spaces is
+            refused with `400`. Omitted or null, the subscription has no name.
+          example: Mobile app
       additionalProperties: false
     SubscriptionUpdateRequest:
       type: object
-      required:
-        - status
+      minProperties: 1
+      description: Give `status`, `name`, or both.
       properties:
         status:
           type: string
@@ -6604,6 +7666,15 @@ components:
             - ACTIVE
             - INACTIVE
           example: ACTIVE
+        name:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 255
+          description: >-
+            The subscription's new name. At most 255 characters, and need not be unique. Surrounding spaces are
+            removed; a name of only spaces is refused with `400`. Null removes the name.
+          example: Mobile app (production)
       additionalProperties: false
     SubscriptionChangePlanRequest:
       type: object
@@ -6641,9 +7712,34 @@ components:
             Plaintext subscription token, decrypted on every read (not just on create). Null if decryption fails
             (e.g. the encryption key changed since the token was stored).
           example: a3f1e8b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1b3c5d7e9f10b2c4d6e8f0a1
+        name:
+          type: string
+          nullable: true
+          description: The subscriber's name for the subscription, or null when it has none.
+          example: Mobile app
         subscriptionPlanName:
           type: string
+          description: Display name of the subscription plan.
           example: Gold
+        subscriptionPlanId:
+          type: string
+          nullable: true
+          description: Handle of the subscription's plan.
+          example: gold
+        artifactName:
+          type: string
+          nullable: true
+          description: Name of the subscribed API or MCP server.
+          example: Weather API
+        artifactType:
+          type: string
+          nullable: true
+          description: Type of the subscribed artifact, such as `RestApi` or `Mcp`.
+          example: RestApi
+        subscriptionPlanDeprecated:
+          type: boolean
+          description: Whether the plan is deprecated; the subscription keeps working on it.
+          example: false
         status:
           type: string
           enum:
@@ -7814,6 +8910,80 @@ components:
           type: string
           format: date-time
           readOnly: true
+    AccessKeyRequest:
+      type: object
+      required:
+        - displayName
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 255
+          description: A name that says which control plane uses the key.
+          example: AI Control Plane (production)
+    AccessKeyKeyResponse:
+      type: object
+      description: One key of an Access Key. The raw key is never included.
+      properties:
+        id:
+          type: string
+          example: 0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33
+        keyHint:
+          type: string
+          description: The key's last four characters, to tell keys apart.
+          example: 9f3a
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: When a control plane last called the portal with the key (refreshed at most every five minutes); null if never.
+        createdBy:
+          type: string
+          description: Display name of the user who created this key (with the Access Key, or in a rotation).
+        createdAt:
+          type: string
+          format: date-time
+    AccessKeyResponse:
+      type: object
+      description: >-
+        An Access Key (a key group): the named credential given to one control plane, with its
+        keys (one, or more during a rotation, newest first).
+      properties:
+        id:
+          type: string
+          example: 5d2e8a10-7c4b-4f3e-a1b2-9c8d7e6f5a43
+        orgId:
+          type: string
+          example: org-12345
+        displayName:
+          type: string
+          example: AI Control Plane (production)
+        keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/AccessKeyKeyResponse"
+        createdBy:
+          type: string
+          description: Who created the Access Key, or `deleted_user` if that user no longer exists.
+        createdAt:
+          type: string
+          format: date-time
+    AccessKeyCreatedResponse:
+      allOf:
+        - $ref: "#/components/schemas/AccessKeyResponse"
+        - type: object
+          required:
+            - key
+            - keyId
+          properties:
+            key:
+              type: string
+              description: The new raw key (64 hexadecimal characters). Shown once; the portal cannot show it again.
+              example: ae99168811f41b62a3c6c64f08523f40ab7094155f06c2854839be483bca9f3a
+            keyId:
+              type: string
+              description: The `id` of the new key in `keys`.
+              example: 0b7a5c1e-3f2d-4c8b-9a61-2d4e8f1a7c33
     WebhookSubscriberResponseSchema:
       type: object
       description: Webhook subscriber configuration. The secret is never included.

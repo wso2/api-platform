@@ -239,7 +239,7 @@ every key below with `api-portal-ui.`.
   auto-created subscription plans, and `portalId` (the identifier this portal instance is
   pinned to; required, default `portal_id`).
 - `config.artifacts.enabledTypes` — allowlist of served types (`apis`, `mcp-servers`,
-  `api-workflows`).
+  `api-workflows`, `agents`; all by default).
 - `config.webhooksDelivery.*`, `config.uploads.*`, `config.tryout.*` — webhook delivery
   tuning, upload/archive limits, and the "Try It" console, whose destinations are restricted. Private endpoints
   are denied by default.

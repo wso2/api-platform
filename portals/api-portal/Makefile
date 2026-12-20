@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -341,6 +341,7 @@ dist: clean-dist ## Build standalone API Portal distribution zip
 	@mkdir -p $(DIST_DIR)/configs
 	@mkdir -p $(DIST_DIR)/resources/api-portal/db-scripts
 	@cp -R database/* $(DIST_DIR)/resources/api-portal/db-scripts
+	@cp -R migrations $(DIST_DIR)/resources/api-portal/db-scripts/migrations
 # Both components ship a role-to-scope-mapping.yaml, so each goes under its own
 # resources/<component>/ dir (matching db-scripts) rather than colliding on one
 # resources/role-to-scope-mapping.yaml. The in-container mount paths are unchanged.
@@ -349,8 +350,9 @@ dist: clean-dist ## Build standalone API Portal distribution zip
 	@mkdir -p $(DIST_DIR)/resources/samples
 	@cp -R samples/apis $(DIST_DIR)/resources/samples/
 	@cp -R samples/mcps $(DIST_DIR)/resources/samples/
+	@cp -R samples/agents $(DIST_DIR)/resources/samples/
 # subscription-plans.yaml and applications.yaml complete the design-mode sample
-# set (seed-samples.sh only needs apis/ + mcps/, but design mode reads these too).
+# set (seed-samples.sh only needs apis/, mcps/ + agents/, but design mode reads these too).
 	@cp samples/subscription-plans.yaml $(DIST_DIR)/resources/samples/
 	@cp samples/applications.yaml $(DIST_DIR)/resources/samples/
 # Stage platform-api configs + db-scripts (from tag or working tree) for the merge below.

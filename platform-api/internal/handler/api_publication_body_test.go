@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package handler
@@ -70,10 +71,12 @@ func TestSourceStatus(t *testing.T) {
 		sel  model.PublicationSelection
 		want api.PublicationSelectionSourceStatus
 	}{
-		{name: "unchanged", sel: model.PublicationSelection{}, want: api.UNCHANGED},
-		{name: "updated", sel: model.PublicationSelection{Edited: true}, want: api.UPDATED},
-		{name: "deleted", sel: model.PublicationSelection{Deleted: true}, want: api.DELETED},
-		{name: "deleted wins over updated", sel: model.PublicationSelection{Deleted: true, Edited: true}, want: api.DELETED},
+		{name: "unchanged", sel: model.PublicationSelection{}, want: api.PublicationSelectionSourceStatusUNCHANGED},
+		{name: "updated", sel: model.PublicationSelection{Edited: true}, want: api.PublicationSelectionSourceStatusUPDATED},
+		{name: "deleted", sel: model.PublicationSelection{Deleted: true}, want: api.PublicationSelectionSourceStatusDELETED},
+		{name: "deleted wins over updated", sel: model.PublicationSelection{Deleted: true, Edited: true}, want: api.PublicationSelectionSourceStatusDELETED},
+		{name: "deprecated", sel: model.PublicationSelection{Deprecated: true}, want: api.PublicationSelectionSourceStatusDEPRECATED},
+		{name: "deprecated wins over updated", sel: model.PublicationSelection{Deprecated: true, Edited: true}, want: api.PublicationSelectionSourceStatusDEPRECATED},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

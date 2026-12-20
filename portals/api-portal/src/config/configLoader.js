@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -443,7 +443,7 @@ function validateInternalAuthConfig(cfg) {
             'Refusing to start with a malformed shared-key hash. Regenerate the hash file ' +
             'with portals/scripts/setup.sh (or --rotate-internal-key) and reference it from ' +
             "configs/config.toml, e.g. hash = '{{ file \"/etc/api-portal/keys/api-portal-internal-key-hash\" }}'. " +
-            'Leave the value empty to disable shared-key auth.\n'
+            'Leave the value empty to disable the instance key.\n'
         );
         process.exit(1);
     }
@@ -932,6 +932,55 @@ function validateMultiOrganizationConfig(cfg) {
 validateMultiOrganizationConfig(config);
 
 /**
+ * access_keys.enabled must be true or false: a misspelt value silently reading as
+ * "off" (or "on") would change which keys this portal accepts. max_keys_per_group must be
+ * a whole number, at least 2: with 1 a key could never be rotated without downtime.
+ */
+function validateAccessKeysConfig(cfg) {
+    const raw = cfg.accessKeys?.enabled;
+    if (typeof raw !== 'boolean') {
+        process.stderr.write(`[FATAL] access_keys.enabled must be true or false, got ${JSON.stringify(raw)}.\n`);
+        process.exit(1);
+    }
+    const maxKeys = cfg.accessKeys.maxKeysPerGroup;
+    if (!Number.isInteger(maxKeys) || maxKeys < 2) {
+        process.stderr.write(`[FATAL] access_keys.max_keys_per_group must be a whole number, at least 2, got ${JSON.stringify(maxKeys)}.\n`);
+        process.exit(1);
+    }
+}
+
+validateAccessKeysConfig(config);
+
+// The Settings sections that settings.hidden_sections can hide.
+const SETTINGS_SECTIONS = ['webhooks', 'access-keys'];
+
+/**
+ * settings.hidden_sections: a TOML array, or a comma-separated string (from an environment
+ * variable); kept as an array. An unknown entry aborts startup, so a typo can't leave a
+ * section showing that was meant to be hidden.
+ */
+function normalizeHiddenSections(cfg) {
+    const raw = cfg.settings?.hiddenSections;
+    const list = typeof raw === 'string' ? raw.split(',').map((s) => s.trim()).filter(Boolean) : raw;
+    const valid = SETTINGS_SECTIONS.map((s) => `"${s}"`).join(', ');
+    if (!Array.isArray(list)) {
+        process.stderr.write(`[FATAL] settings.hidden_sections must be a list, got ${JSON.stringify(raw)}. Valid entries are ${valid}.\n`);
+        process.exit(1);
+    }
+    const unknown = list.filter((s) => !SETTINGS_SECTIONS.includes(s));
+    if (unknown.length) {
+        process.stderr.write(
+            `[FATAL] settings.hidden_sections contains unknown ${unknown.length === 1 ? 'entry' : 'entries'}: ` +
+            `${unknown.map((s) => JSON.stringify(s)).join(', ')}. Valid entries are ${valid}.\n`
+        );
+        process.exit(1);
+    }
+    cfg.settings.hiddenSections = list;
+}
+
+normalizeHiddenSections(config);
+
+/**
  * auth.idp.issuer_template / jwks_url_template: each, when set, must
  * carry exactly one {org} placeholder — without it every organization would share one
  * key set (or one issuer), and with two the extracted organization would be ambiguous.
@@ -993,7 +1042,7 @@ normalizeIdpAudience(config);
 
 // Every artifact type this portal knows how to serve. `artifacts.enabled_types`
 // is an allowlist drawn from this set.
-const KNOWN_ARTIFACT_TYPES = ['apis', 'mcp-servers', 'api-workflows'];
+const KNOWN_ARTIFACT_TYPES = ['apis', 'mcp-servers', 'api-workflows', 'agents'];
 
 /**
  * Validates artifacts.enabledTypes against KNOWN_ARTIFACT_TYPES and aborts on

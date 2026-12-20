@@ -34,6 +34,7 @@ const db = require('../db/driver');
 const apiDao = require('../dao/apiDao');
 const subscriptionPlanDao = require('../dao/subscriptionPlanDao');
 const subscriptionPlanDTO = require('../dto/subscriptionPlanDto');
+const planConditions = require('./subscriptionPlanConditions');
 const billingVisibility = require('../services/billing/billingVisibility');
 const { currentRequest } = require('./requestContext');
 const { pageAccess } = require('./pageAccess');
@@ -90,6 +91,16 @@ function viewAssetEndpoint(orgId, viewName) {
 }
 
 /**
+ * `orgId=<org>&` when an organization is known, else nothing. orgPath() ignores its
+ * argument, so the organization travels only in this parameter. Without it, an asset that a
+ * stylesheet references resolves against the session or configured organization, not the
+ * organization whose page is being rendered (see orgContext.resolvePublicContentOrg).
+ */
+function viewAssetOrgQuery(orgId) {
+    return orgId ? `orgId=${encodeURIComponent(orgId)}&` : '';
+}
+
+/**
  * Rewrite `{{basePath}}/styles/` (or a legacy bare `/styles/`) reference in a layout
  * or stylesheet to the view asset endpoint, carrying orgId so the PUBLIC endpoint can
  * resolve the view's theme even without a session — e.g. anonymous view pages and the
@@ -139,7 +150,7 @@ function rewriteViewStyleImports(content, orgId, viewName) {
         'g'
     );
     return content.replace(pattern, (_match, _quote, fileName) =>
-        `@import url("${viewAssetEndpoint(orgId, viewName)}fileType=style&fileName=${fileName}");`);
+        `@import url("${viewAssetEndpoint(orgId, viewName)}${viewAssetOrgQuery(orgId)}fileType=style&fileName=${fileName}");`);
 }
 
 /**
@@ -156,7 +167,7 @@ function rewriteViewStyleImports(content, orgId, viewName) {
  * a root-absolute `/images/x` used to do off the static mount.
  */
 function rewriteViewImages(content, orgId, viewName) {
-    const target = `${viewAssetEndpoint(orgId, viewName)}fileType=image&fileName=$1`;
+    const target = `${viewAssetEndpoint(orgId, viewName)}${viewAssetOrgQuery(orgId)}fileType=image&fileName=$1`;
     let out = content;
     for (const quote of ['"', "'"]) {
         out = out.replace(
@@ -172,6 +183,7 @@ const ARTIFACT_TYPE_LABELS = {
     'apis': 'APIs',
     'mcp-servers': 'MCP servers',
     'api-workflows': 'workflows',
+    'agents': 'agents',
 };
 
 const artifactTypeEnabled = (type) => (config.artifacts?.enabledTypes || []).includes(type);
@@ -199,6 +211,7 @@ function artifactFlags() {
         showApisNav: artifactTypeEnabled('apis'),
         showMcpServersNav: artifactTypeEnabled('mcp-servers'),
         showApiWorkflowsNav: artifactTypeEnabled('api-workflows'),
+        showAgentsNav: artifactTypeEnabled('agents'),
         artifactTypesLabel,
     };
 }
@@ -373,7 +386,10 @@ async function renderTemplateFromAPI(templateContent, orgId, orgName, filePath, 
     const aiEnabled = await resolveAiEnabled(orgId, viewName);
     const billingEnabled = await resolveBillingEnabled(orgId);
     const access = await resolvePageAccess();
-    const enrichedContent = { ...flags, ...templateContent, aiEnabled, billingEnabled, access, slots };
+    // The organization's ARD manifest, linked from every page head (rel="ard").
+    const ardUrl = flags.showAgentsNav && orgName
+        ? `${constants.ROUTE.BASE_PATH}/${encodeURIComponent(orgName)}/.well-known/ard.json` : null;
+    const enrichedContent = { ...flags, ...templateContent, aiEnabled, billingEnabled, access, slots, ardUrl };
     return layout({
         ...enrichedContent,
         body: template(enrichedContent),
@@ -1042,6 +1058,14 @@ const validateRequestParameters = () => {
     return validations;
 }
 
+// validateRequestParameters HTML-escapes every route parameter. A document is looked up by
+// the name it was stored under, so its name is read back without that escaping.
+const PARAM_ESCAPES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#x27;': "'", '&#x2F;': '/', '&#x5C;': '\\', '&#96;': '`' };
+const docNameParam = (req) => {
+    const value = req.params?.docName;
+    return typeof value === 'string' ? value.replace(/&(?:amp|lt|gt|quot|#x27|#x2F|#x5C|#96);/g, (m) => PARAM_ESCAPES[m]) : value;
+};
+
 const rejectExtraProperties = (allowedKeys, payload) => {
 
     const extraKeys = Object.keys(payload).filter(
@@ -1204,6 +1228,7 @@ function validateScripts(strContent) {
             "<script src='/technical-scripts/mcp-landing.js' defer></script>",
             "<script src='/technical-scripts/api-subscription-plans.js' defer></script>",
             "<script src='/technical-scripts/mcp-subscription-plans.js' defer></script>",
+            "<script src='/technical-scripts/agent-landing.js' defer></script>",
             "<script src='/technical-scripts/dev-reload.js' defer></script>",
             '<script src="https://cdn.jsdelivr.net/npm/@jentic/arazzo-ui@1.0.0-alpha.30/dist/arazzo-ui.js" integrity="sha256-OYzURPQLK+lup5rGo+IQmVbjWOjVgjURBWDDtMHIOaw=" crossorigin="anonymous"></script>',
             '<script src="https://cdn.jsdelivr.net/npm/js-yaml@4.1.0/dist/js-yaml.min.js" integrity="sha256-Rdw90D3AegZwWiwpibjH9wkBPwS9U4bjJ51ORH8H69c=" crossorigin="anonymous"></script>',
@@ -1226,6 +1251,8 @@ function validateScripts(strContent) {
             // AI agent data island, MCP variant (pages/mcp-landing/page.hbs) — same island
             // plus the resourcePath that points the prompt at /mcp/{handle}.md.
             "<script type=\"application/json\" id=\"apiAgentData\">{\"baseUrl\":\"{{baseUrl}}\",\"id\":\"{{apiMetadata.id}}\",\"resourcePath\":\"mcp\"}</script>",
+            // AI agent data island, agent variant (pages/agent-landing/page.hbs).
+            "<script type=\"application/json\" id=\"apiAgentData\">{\"baseUrl\":\"{{baseUrl}}\",\"id\":\"{{apiMetadata.id}}\",\"resourcePath\":\"agent\"}</script>",
             // Home discover data island (pages/home/page.hbs)
             "<script type=\"application/json\" id=\"homeDiscoverData\">{\"baseUrl\":\"{{baseUrl}}\"}</script>",
             // Existing-subs bootstrap (api-landing/partials/api-subscription-plans.hbs)
@@ -1397,7 +1424,9 @@ function validateTemplateExpressions(strContent) {
  * with no session — mirrors getOrgAsset.
  */
 function apiImageUrl(orgId, api, fileName) {
-    const base = api.type === constants.API_TYPE.MCP ? '/mcp-servers/' : constants.ROUTE.API_FILE_PATH;
+    const base = api.type === constants.API_TYPE.MCP ? '/mcp-servers/'
+        : api.type === constants.API_TYPE.AGENT ? '/agents/'
+            : constants.ROUTE.API_FILE_PATH;
     return `${constants.API_PORTAL_API.orgPath(orgId)}${base}${encodeURIComponent(api.id)}${constants.API_TEMPLATE_FILE_NAME}${encodeURIComponent(fileName)}${constants.ORG_ID_PARAM}${orgId}`;
 }
 
@@ -1412,14 +1441,17 @@ function appendAPIImageURL(subList, req, orgId) {
 }
 
 /**
- * The plans an API offers, with their details, for its pages. A paid plan is left out unless
- * the API can sell it now (see services/billing/billingVisibility.js).
+ * The plans an API offers, with their details, for its pages. A deprecated plan is left out, unless
+ * it is one of `subscribedPlanIds`: the user's subscription to it is shown through its card, marked
+ * `deprecated` so it isn't offered. A paid plan is left out unless the API can sell it now (see
+ * services/billing/billingVisibility.js) or the user is subscribed to it.
  *
  * @param {string} orgId
  * @param {Array<{id: string}>} subscriptionPlans  the API's plans, by handle
  * @param {string} [apiUuid]  the API; without it no paid plan is offered
+ * @param {string[]} [subscribedPlanIds]  the plans, by handle, the user is subscribed to on the API
  */
-async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) {
+async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid, subscribedPlanIds = []) {
     const enrichedPlans = [];
     if (subscriptionPlans) {
         let sellable;
@@ -1432,8 +1464,12 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) 
                 });
                 continue;
             }
+            const subscribed = subscribedPlanIds.includes(plan.id);
+            // A deprecated plan keeps its subscriptions but is not offered for new ones.
+            const deprecated = subscriptionPlanDao.isDeprecated(planRow);
+            if (deprecated && !subscribed) continue;
             const subscriptionPlan = new subscriptionPlanDTO(planRow);
-            if (subscriptionPlan.paid) {
+            if (subscriptionPlan.paid && !subscribed) {
                 // Loaded once, and only when the API offers a paid plan.
                 sellable = sellable || await billingVisibility.sellablePlanUuids(orgId, apiUuid);
                 if (!sellable.has(planRow.uuid)) continue;
@@ -1442,11 +1478,35 @@ async function appendSubscriptionPlanDetails(orgId, subscriptionPlans, apiUuid) 
                 id: subscriptionPlan.id,
                 displayName: subscriptionPlan.displayName,
                 description: subscriptionPlan.description,
-                limits: subscriptionPlan.limits || [],
+                limits: planConditions.displayLimits(subscriptionPlan.conditions),
+                limitLines: planConditions.limitLines(subscriptionPlan.conditions),
+                conditions: subscriptionPlan.conditions,
                 paid: subscriptionPlan.paid,
                 pricing: subscriptionPlan.pricing,
+                deprecated,
             });
         }
+    }
+    // A plan the user is subscribed to that the API no longer offers: the subscription stays on it, so its
+    // card is shown to them (withdrawn), but it can't be picked again.
+    const listed = new Set((subscriptionPlans || []).map((plan) => plan && plan.id));
+    for (const planId of new Set(subscribedPlanIds)) {
+        if (!planId || listed.has(planId)) continue;
+        const planRow = await subscriptionPlanDao.getByName(orgId, planId);
+        if (!planRow) continue;
+        const subscriptionPlan = new subscriptionPlanDTO(planRow);
+        enrichedPlans.push({
+            id: subscriptionPlan.id,
+            displayName: subscriptionPlan.displayName,
+            description: subscriptionPlan.description,
+            limits: planConditions.displayLimits(subscriptionPlan.conditions),
+            limitLines: planConditions.limitLines(subscriptionPlan.conditions),
+            conditions: subscriptionPlan.conditions,
+            paid: subscriptionPlan.paid,
+            pricing: subscriptionPlan.pricing,
+            deprecated: subscriptionPlanDao.isDeprecated(planRow),
+            withdrawn: true,
+        });
     }
     return enrichedPlans;
 }
@@ -1493,15 +1553,18 @@ function resolveApiType(apiType) {
     const keyword = apiType.replace(/\s+/g, '').toUpperCase();
     if (!Object.prototype.hasOwnProperty.call(constants.API_TYPE, keyword)) {
         throw new ValidationError(
-            "Invalid api type. Supported values: REST, WS, GRAPHQL, SOAP, WEBSUB, MCP"
+            "Invalid api type. Supported values: REST, WS, GRAPHQL, SOAP, WEBSUB, MCP, AGENT"
         );
     }
     return constants.API_TYPE[keyword];
 }
 
-/** The path segment of an artifact's page in a view: "mcp" for an MCP server, "api" for any API. */
+/** The path segment of an artifact's page in a view: "mcp" for an MCP server, "agent" for an agent, "api" for any API. */
 function artifactPageSection(apiType) {
-    return apiType === constants.API_TYPE.MCP ? 'mcp' : 'api';
+    if (apiType === constants.API_TYPE.MCP) {
+        return 'mcp';
+    }
+    return apiType === constants.API_TYPE.AGENT ? 'agent' : 'api';
 }
 
 function filterAllowedAPIs(searchResults, allowedAPIs) {
@@ -1533,7 +1596,8 @@ function filterAllowedAPIs(searchResults, allowedAPIs) {
  */
 const resolveApiIdInView = async (orgId, apiHandle, viewName) => {
     const apiDao = require('../dao/apiDao');
-    const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName);
+    // Agents are never resolved as an API or MCP server.
+    const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName, { excludeType: constants.API_TYPE.AGENT });
     if (!apiId) {
         const err = new Error('API not found in this view');
         err.status = 404;
@@ -1563,6 +1627,22 @@ const requireArtifactType = (type) => (req, res, next) => {
     next(err);
 };
 
+/**
+ * Admin REST counterpart of requireArtifactType: answers 404 for a resource family
+ * whose artifact type is not in [api_portal.artifacts] enabled_types.
+ */
+const requireArtifactTypeForApi = (type) => (req, res, next) => {
+    if (type && artifactTypeEnabled(type)) {
+        return next();
+    }
+    return res.status(404).json({
+        status: 'error',
+        code: 'RESOURCE_NOT_FOUND',
+        message: 'Resource Not Found',
+        errors: [],
+    });
+};
+
 // Artifact type carried in the path (`/{apiType}/{handle}/...`) rather than fixed
 // by the route. The routes below reject anything outside this map before the guard
 // runs, so an unmapped value can't reach here — but requireArtifactType treats a
@@ -1585,7 +1665,10 @@ async function isAiDisabledForPortal(orgId, viewName) {
 }
 
 module.exports = {
+    artifactTypeEnabled,
     loadMarkdown,
+    rewriteViewImages,
+    rewriteViewStyleImports,
     renderTemplate,
     renderTemplateWithView,
     rewriteViewStyles,
@@ -1606,6 +1689,7 @@ module.exports = {
     validateOrganization,
     getErrors,
     validateRequestParameters,
+    docNameParam,
     rejectExtraProperties,
     readFilesInDirectory,
     validateTemplateExpressions,
@@ -1618,6 +1702,8 @@ module.exports = {
     readDirTree,
     filterAllowedAPIs,
     requireArtifactType,
+    requireArtifactTypeForApi,
+    artifactFlags,
     requireArtifactTypeFromPath,
     isAiDisabledForPortal,
     resolveAiEnabled,

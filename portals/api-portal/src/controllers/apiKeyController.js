@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -40,16 +40,15 @@ function normalizeOptionalId(value) {
 }
 
 /**
- * Resolves a handle to its uuid, scoped by whether the caller is operating on the
- * `/apis` family (excludes MCP-typed records) or the `/mcp-servers` family (only
- * MCP-typed records). `req.__forceApiType` is set by mcpServerKeysHandler when it
- * delegates into these shared handlers so they can be reused for both resource
- * families without duplicating their logic.
+ * Resolves a handle to its uuid, scoped by the resource family the caller is on:
+ * `/apis` excludes every type with its own family (MCP servers, agents); a family's
+ * own key handlers (such as `/mcp-servers`) set `req.__forceApiType` and match only
+ * their own type.
  */
 async function resolveApiId(orgId, apiHandle, req) {
-    return req?.__forceApiType === constants.API_TYPE.MCP
-        ? apiDao.getIdByType(orgId, apiHandle, constants.API_TYPE.MCP)
-        : apiDao.getIdExcludingType(orgId, apiHandle, constants.API_TYPE.MCP);
+    return constants.DEDICATED_FAMILY_TYPES.includes(req?.__forceApiType)
+        ? apiDao.getIdByType(orgId, apiHandle, req.__forceApiType)
+        : apiDao.getIdExcludingType(orgId, apiHandle, constants.DEDICATED_FAMILY_TYPES);
 }
 
 async function resolveApiIdOrRespond(orgId, apiHandle, res, req) {

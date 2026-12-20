@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License. You may obtain a copy of the
 # License at http://www.apache.org/licenses/LICENSE-2.0
@@ -170,6 +170,20 @@ SCOPES=(
   "dp:mcp_server_key:revoke"
   "dp:mcp_server_key:manage"
 
+  # agents
+  "dp:agent:create"
+  "dp:agent:read"
+  "dp:agent:update"
+  "dp:agent:delete"
+  "dp:agent:manage"
+
+  # agent content
+  "dp:agent_content:create"
+  "dp:agent_content:read"
+  "dp:agent_content:update"
+  "dp:agent_content:delete"
+  "dp:agent_content:manage"
+
   # applications
   "dp:application:create"
   "dp:application:read"
@@ -208,6 +222,12 @@ SCOPES=(
   "dp:webhook_subscriber:update"
   "dp:webhook_subscriber:delete"
   "dp:webhook_subscriber:manage"
+
+  # Access Keys
+  "dp:access_key:create"
+  "dp:access_key:read"
+  "dp:access_key:delete"
+  "dp:access_key:manage"
 
   # webhook events
   "dp:event:read"

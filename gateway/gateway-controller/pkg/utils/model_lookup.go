@@ -105,6 +105,19 @@ func (l *ModelLookup) Provider(handle string) (*modelgateway.Provider, error) {
 	return provider, err
 }
 
+// SensitiveValues returns the plaintext secrets of the providers this lookup has rendered.
+func (l *ModelLookup) SensitiveValues() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var out []string
+	for _, got := range l.providers {
+		if got.provider != nil {
+			out = append(out, got.provider.SensitiveValues...)
+		}
+	}
+	return out
+}
+
 // renderProvider reads one provider and renders its template expressions.
 func (l *ModelLookup) renderProvider(handle string) (*modelgateway.Provider, error) {
 	cfg, err := l.providerByHandle(handle)

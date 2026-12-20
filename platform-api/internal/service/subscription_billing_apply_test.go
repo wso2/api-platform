@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -44,19 +45,23 @@ func (billingApplyArtifacts) GetAPIMetadataByHandleAndKind(handle, kind, orgUUID
 	return nil, nil
 }
 
-// billingApplySubscriptions holds alice's subscription to the API.
+// billingApplySubscriptions holds alice's subscription "sub-1" to the API.
 type billingApplySubscriptions struct {
 	repository.SubscriptionRepository
 }
 
-func (billingApplySubscriptions) ListByFilters(orgUUID string, apiUUID, subscriberID, applicationID, status *string,
-	limit, offset int) ([]*model.Subscription, error) {
-	if subscriberID == nil || *subscriberID != "alice" {
-		return nil, nil
+func (billingApplySubscriptions) GetByID(subscriptionID, orgUUID string) (*model.Subscription, error) {
+	if subscriptionID != "sub-1" {
+		return nil, apperror.SubscriptionNotFound.New()
 	}
 	plan, app := "gold", "app-1"
-	return []*model.Subscription{{UUID: "sub-1", ArtifactUUID: *apiUUID, SubscriberID: "alice", SubscriptionToken: "token-1",
-		SubscriptionPlanID: &plan, ApplicationID: &app, Status: model.SubscriptionStatusActive}}, nil
+	return &model.Subscription{UUID: "sub-1", ArtifactUUID: "api-1", SubscriberID: "alice", SubscriptionToken: "token-1",
+		SubscriptionPlanID: &plan, ApplicationID: &app, Status: model.SubscriptionStatusActive}, nil
+}
+
+func (billingApplySubscriptions) ListSyncedByAPISubscriberAndApplication(apiUUID, subscriberID string, applicationID *string,
+	orgUUID string, limit int) ([]*model.Subscription, error) {
+	return nil, nil
 }
 
 // billingApplyStore keeps one billing state; readErr and writeErr fail its reads and writes.
@@ -118,7 +123,7 @@ func unpaid(at time.Time) *model.SubscriptionBilling {
 func TestApplyBillingFromWebhook_RefusesWhatItCannotApply(t *testing.T) {
 	now := time.Now()
 	withoutBilling, _ := newBillingApplyService(nil, billingApplyGateways{})
-	if err := withoutBilling.ApplyBillingFromWebhook("org-1", "weather", "RestApi", "alice", unpaid(now)); !apperror.ValidationFailed.Is(err) {
+	if err := withoutBilling.ApplyBillingFromWebhook("org-1", "sub-1", "weather", "RestApi", "alice", nil, unpaid(now)); !apperror.ValidationFailed.Is(err) {
 		t.Errorf("without billing: err = %v, want a validation failure", err)
 	}
 	svc, _ := newBillingApplyService(&billingApplyStore{}, billingApplyGateways{})
@@ -126,17 +131,17 @@ func TestApplyBillingFromWebhook_RefusesWhatItCannotApply(t *testing.T) {
 		"no state":       nil,
 		"unknown status": {Status: "OVERDUE", UpdatedAt: now},
 	} {
-		if err := svc.ApplyBillingFromWebhook("org-1", "weather", "RestApi", "alice", billing); !apperror.ValidationFailed.Is(err) {
+		if err := svc.ApplyBillingFromWebhook("org-1", "sub-1", "weather", "RestApi", "alice", nil, billing); !apperror.ValidationFailed.Is(err) {
 			t.Errorf("%s: err = %v, want a validation failure", name, err)
 		}
 	}
-	if err := svc.ApplyBillingFromWebhook("org-1", "missing", "RestApi", "alice", unpaid(now)); !apperror.ArtifactNotFound.Is(err) {
+	if err := svc.ApplyBillingFromWebhook("org-1", "sub-1", "missing", "RestApi", "alice", nil, unpaid(now)); !apperror.ArtifactNotFound.Is(err) {
 		t.Errorf("unknown API: err = %v, want artifact not found", err)
 	}
-	if err := svc.ApplyBillingFromWebhook("org-1", "broken", "RestApi", "alice", unpaid(now)); err == nil {
+	if err := svc.ApplyBillingFromWebhook("org-1", "sub-1", "broken", "RestApi", "alice", nil, unpaid(now)); err == nil {
 		t.Error("an API that can't be read: want an error")
 	}
-	if err := svc.ApplyBillingFromWebhook("org-1", "weather", "RestApi", "bob", unpaid(now)); !apperror.SubscriptionNotFound.Is(err) {
+	if err := svc.ApplyBillingFromWebhook("org-1", "sub-1", "weather", "RestApi", "bob", nil, unpaid(now)); !apperror.SubscriptionNotFound.Is(err) {
 		t.Errorf("no subscription: err = %v, want subscription not found", err)
 	}
 }
@@ -147,7 +152,7 @@ func TestApplyBillingFromWebhook_StoresTheStateAndTellsTheGateways(t *testing.T)
 	now := time.Now()
 	store := &billingApplyStore{}
 	svc, hub := newBillingApplyService(store, billingApplyGateways{})
-	if err := svc.ApplyBillingFromWebhook("org-1", "weather", "RestApi", "alice", unpaid(now)); err != nil {
+	if err := svc.ApplyBillingFromWebhook("org-1", "sub-1", "weather", "RestApi", "alice", nil, unpaid(now)); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
 	if store.writes != 1 || store.stored.SubscriptionUUID != "sub-1" || store.stored.OrganizationUUID != "org-1" {
@@ -168,7 +173,7 @@ func TestApplyBillingFromWebhook_StoresTheStateAndTellsTheGateways(t *testing.T)
 		t.Errorf("event = %+v, want sub-1 on gold for app-1, billed to cus_1 and stopped", event)
 	}
 
-	if err := svc.ApplyBillingFromWebhook("org-1", "weather", "RestApi", "alice", unpaid(now.Add(-time.Hour))); err != nil {
+	if err := svc.ApplyBillingFromWebhook("org-1", "sub-1", "weather", "RestApi", "alice", nil, unpaid(now.Add(-time.Hour))); err != nil {
 		t.Fatalf("a stale state: %v", err)
 	}
 	if store.writes != 1 || len(hub.published) != 2 {
@@ -182,7 +187,7 @@ func TestApplyBillingFromWebhook_Failures(t *testing.T) {
 	now := time.Now()
 	store := &billingApplyStore{}
 	svc, hub := newBillingApplyService(store, billingApplyGateways{err: errors.New("gateways unavailable")})
-	if err := svc.ApplyBillingFromWebhook("org-1", "weather", "RestApi", "alice", unpaid(now)); err != nil {
+	if err := svc.ApplyBillingFromWebhook("org-1", "sub-1", "weather", "RestApi", "alice", nil, unpaid(now)); err != nil {
 		t.Fatalf("apply with the gateways unavailable: %v", err)
 	}
 	if store.writes != 1 || len(hub.published) != 0 {
@@ -191,12 +196,12 @@ func TestApplyBillingFromWebhook_Failures(t *testing.T) {
 
 	readErr := errors.New("billing read failed")
 	failing, _ := newBillingApplyService(&billingApplyStore{readErr: readErr}, billingApplyGateways{})
-	if err := failing.ApplyBillingFromWebhook("org-1", "weather", "RestApi", "alice", unpaid(now)); !errors.Is(err, readErr) {
+	if err := failing.ApplyBillingFromWebhook("org-1", "sub-1", "weather", "RestApi", "alice", nil, unpaid(now)); !errors.Is(err, readErr) {
 		t.Errorf("read failure: err = %v, want it", err)
 	}
 	writeErr := errors.New("billing write failed")
 	failing, _ = newBillingApplyService(&billingApplyStore{writeErr: writeErr}, billingApplyGateways{})
-	if err := failing.ApplyBillingFromWebhook("org-1", "weather", "RestApi", "alice", unpaid(now)); !errors.Is(err, writeErr) {
+	if err := failing.ApplyBillingFromWebhook("org-1", "sub-1", "weather", "RestApi", "alice", nil, unpaid(now)); !errors.Is(err, writeErr) {
 		t.Errorf("write failure: err = %v, want it", err)
 	}
 }

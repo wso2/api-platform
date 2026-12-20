@@ -399,13 +399,11 @@ issuer = "api-platform-devportal"
 level = '{{ env "APIP_GW_CONTROLLER_LOGGING_LEVEL" "info" }}'
 format = "text"
 
-# Off by default. enabled = true records changes made through the management API
-# to REST and GraphQL APIs, LLM providers, proxies and provider templates, MCP
-# proxies, agents, API keys, certificates, subscriptions, subscription plans and
-# budgets to the outputs below. Secrets and certificate reloads are not recorded.
-# Deleting an API also removes its API keys and subscriptions; only the API's
-# DELETE is recorded. While it is false, nothing is recorded. Changes pushed from
-# the control plane are never recorded.
+# Off by default. enabled = true records management API changes to REST and
+# GraphQL APIs, LLM providers, proxies and provider templates, Models, model
+# endpoints, MCP proxies, agents, API keys, certificates, subscription plans,
+# subscriptions and budgets; not secrets, certificate reloads, control-plane
+# pushes, startup changes, or the keys and subscriptions a delete removes.
 [controller.audit]
 enabled = false
 # true writes "****" instead of the sensitive fields in the output lines: the
@@ -1820,6 +1818,9 @@ append_resource_path_to_backend = false
 
 [tracing]
 enabled = false
+# OTLP transport: "grpc" (port 4317) or "http" (OTLP/HTTP protobuf, port 4318). Match
+# the endpoint's port to the protocol.
+protocol = "grpc"
 endpoint = "otel-collector:4317"
 insecure = true
 service_version = "1.0.0"
@@ -1832,3 +1833,15 @@ max_export_batch_size = 512
 # the router's decision for a request, so its spans are kept or dropped together with
 # the router's.
 sampling_rate = 1.0
+
+# GenAI, MCP and A2A client spans, following the OpenTelemetry GenAI semantic
+# conventions. Applies only when tracing is enabled. To report token usage, the
+# policy engine reads the request and response bodies of LLM provider and MCP
+# routes even when no policy needs them.
+[tracing.genai]
+enabled = true
+# Record prompts, completions and tool arguments and results on the spans. They can
+# hold personal or confidential data, so this is off by default.
+capture_content = false
+# Truncate each captured content attribute to this many bytes.
+max_content_bytes = 16384

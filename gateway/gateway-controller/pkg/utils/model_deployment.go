@@ -28,6 +28,7 @@ import (
 
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/modelgateway"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -38,6 +39,11 @@ import (
 var (
 	// ErrModelValidation is returned when a Model fails parsing or validation.
 	ErrModelValidation = errors.New("model configuration invalid")
+
+	// ErrModelRouteAccessDenied is returned, alongside ErrModelValidation, when a
+	// routed target's provider refuses through its accessControl a path the target
+	// is called on, so a deploy ack can say why the Model was refused.
+	ErrModelRouteAccessDenied = errors.New("a provider route's accessControl refuses a path the Model needs")
 )
 
 // SetModelsConfig sets the [controller.models] configuration the Model and model
@@ -71,6 +77,14 @@ func ModelResolveOptions(routerConfig *config.RouterConfig, strict bool) modelga
 // DeployModelConfiguration parses, validates, resolves and persists a Model, then
 // publishes the event every replica recompiles the Model's endpoints from.
 func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentParams) (*APIDeploymentResult, error) {
+	var secrets []string
+	result, err := s.deployModelConfiguration(params, &secrets)
+	return result, redactError(err, secrets)
+}
+
+// deployModelConfiguration is DeployModelConfiguration, adding to secrets every secret rendering produces, so the
+// error it returns can be redacted.
+func (s *LLMDeploymentService) deployModelConfiguration(params LLMDeploymentParams, secrets *[]string) (*APIDeploymentResult, error) {
 	if !models.IsValidOrigin(params.Origin) {
 		return nil, fmt.Errorf("invalid or missing origin: %q", params.Origin)
 	}
@@ -93,6 +107,7 @@ func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentPara
 	if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, params.Logger); err != nil {
 		return nil, err
 	}
+	*secrets = append(*secrets, renderHolder.SensitiveValues...)
 	rendered, ok := renderHolder.Configuration.(api.ModelConfiguration)
 	if !ok {
 		return nil, fmt.Errorf("unexpected configuration type %T after rendering Model", renderHolder.Configuration)
@@ -111,7 +126,9 @@ func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentPara
 	if err != nil {
 		return nil, err
 	}
-	resolved, err := modelgateway.Resolve(&rendered, s.modelLookup(), ModelResolveOptions(s.routerConfig, true))
+	lookup := s.modelLookup()
+	resolved, err := modelgateway.Resolve(&rendered, lookup, ModelResolveOptions(s.routerConfig, true))
+	*secrets = append(*secrets, lookup.SensitiveValues()...)
 	if err != nil {
 		var resolveErrs modelgateway.Errors
 		if errors.As(err, &resolveErrs) {
@@ -130,12 +147,16 @@ func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentPara
 	// A deployed Model must be servable on every endpoint it names. An undeployed
 	// one is a draft: it is checked when it is next saved as deployed.
 	if desiredState == models.StateDeployed {
-		bindErrs, err := s.modelEndpointBindingErrors(resolved, rendered.Spec)
+		bindErrs, accessDenied, err := s.modelEndpointBindingErrors(resolved, rendered.Spec)
 		if err != nil {
 			return nil, err
 		}
 		if len(bindErrs) > 0 {
-			return nil, s.modelValidationError(params.Logger, rendered.Metadata.Name, bindErrs)
+			verr := s.modelValidationError(params.Logger, rendered.Metadata.Name, bindErrs)
+			if accessDenied {
+				verr = fmt.Errorf("%w: %w", ErrModelRouteAccessDenied, verr)
+			}
+			return nil, verr
 		}
 	}
 
@@ -197,18 +218,19 @@ func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentPara
 	storedCfg.Configuration = modelConfig
 	storedCfg.SensitiveValues = nil
 
+	action := "CREATE"
+	if isUpdate {
+		action = "UPDATE"
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
 	if err != nil {
+		s.auditService.Record(action, apiID, storedCfg.Handle, "model", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, fmt.Errorf("failed to save or update Model configuration: %w", err)
 	}
 	if !affected {
 		return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate, IsStale: true}, nil
 	}
 
-	action := "CREATE"
-	if isUpdate {
-		action = "UPDATE"
-	}
 	params.Logger.Info("Model configuration saved",
 		slog.String("model_uuid", apiID),
 		slog.String("handle", storedCfg.Handle),
@@ -216,6 +238,7 @@ func (s *LLMDeploymentService) DeployModelConfiguration(params LLMDeploymentPara
 		slog.String("action", action),
 		slog.String("correlation_id", params.CorrelationID))
 	s.publishModelEvent(action, apiID, params.CorrelationID, params.Logger)
+	s.auditService.Record(action, apiID, storedCfg.Handle, "model", audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
 
 	return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate}, nil
 }
@@ -248,40 +271,43 @@ func ModelEndpointTemplateParams(tmpl *models.StoredLLMProviderTemplate, dispatc
 // entry's params or upstreamPaths that the provider does not fill, or a path a
 // routed target's provider refuses through its accessControl. Without this the
 // Model would be saved, and left out of that endpoint with only a log line.
+// accessDenied reports whether any of them is an accessControl refusal.
 func (s *LLMDeploymentService) modelEndpointBindingErrors(m *modelgateway.Model,
-	spec api.ModelConfigData) ([]config.ValidationError, error) {
-	var errs []config.ValidationError
+	spec api.ModelConfigData) (errs []config.ValidationError, accessDenied bool, err error) {
 	for i, handle := range spec.Endpoints {
 		field := fmt.Sprintf("spec.endpoints[%d]", i)
-		cfg, err := s.db.GetConfigByKindAndHandle(models.KindModelEndpoint, handle)
-		if err != nil {
-			return nil, fmt.Errorf("failed to look up model endpoint '%s': %w", handle, err)
+		cfg, lookupErr := s.db.GetConfigByKindAndHandle(models.KindModelEndpoint, handle)
+		if lookupErr != nil {
+			return nil, false, fmt.Errorf("failed to look up model endpoint '%s': %w", handle, lookupErr)
 		}
 		endpoint, ok := cfg.SourceConfiguration.(api.ModelEndpointConfiguration)
 		if !ok {
-			return nil, fmt.Errorf("stored model endpoint '%s' has unexpected configuration %T", handle,
+			return nil, false, fmt.Errorf("stored model endpoint '%s' has unexpected configuration %T", handle,
 				cfg.SourceConfiguration)
 		}
-		view, err := s.endpointBindingView(handle, endpoint.Spec)
-		if err != nil {
+		view, viewErr := s.endpointBindingView(handle, endpoint.Spec)
+		if viewErr != nil {
 			errs = append(errs, config.ValidationError{Field: field,
-				Message: fmt.Sprintf("model endpoint '%s' cannot serve Models: %s", handle, err.Error())})
+				Message: fmt.Sprintf("model endpoint '%s' cannot serve Models: %s", handle, viewErr.Error())})
 			continue
 		}
-		_, err = modelgateway.Bind(m, view)
-		if err == nil {
+		_, bindErr := modelgateway.Bind(m, view)
+		if bindErr == nil {
 			continue
 		}
 		var bindErrs modelgateway.Errors
-		if !errors.As(err, &bindErrs) {
-			return nil, fmt.Errorf("failed to bind Model to model endpoint '%s': %w", handle, err)
+		if !errors.As(bindErr, &bindErrs) {
+			return nil, false, fmt.Errorf("failed to bind Model to model endpoint '%s': %w", handle, bindErr)
 		}
 		// Every message names the endpoint; the field says which entry of the Model's.
 		for _, be := range bindErrs {
+			if modelgateway.IsRouteAccessDenial(be) {
+				accessDenied = true
+			}
 			errs = append(errs, config.ValidationError{Field: field, Message: be.Message})
 		}
 	}
-	return errs, nil
+	return errs, accessDenied, nil
 }
 
 // unknownModelEndpoints returns an error for every handle in spec.endpoints that
@@ -323,7 +349,10 @@ func (s *LLMDeploymentService) validateModelNameUnique(currentID, modelName stri
 			continue
 		}
 		if other.Spec.ModelName == modelName {
-			return fmt.Errorf("%w: Model '%s' already serves model name '%s'", storage.ErrConflict, cfg.Handle, modelName)
+			// A refusal of the definition, so the deployment ack reports MODEL_VALIDATION_FAILED; still a conflict,
+			// so the REST API answers 409.
+			return fmt.Errorf("%w: %w: Model '%s' already serves model name '%s'", ErrModelValidation, storage.ErrConflict,
+				cfg.Handle, modelName)
 		}
 	}
 	return nil
@@ -331,7 +360,12 @@ func (s *LLMDeploymentService) validateModelNameUnique(currentID, modelName stri
 
 // CreateModel creates a Model.
 func (s *LLMDeploymentService) CreateModel(params LLMDeploymentParams) (*APIDeploymentResult, error) {
-	return s.DeployModelConfiguration(params)
+	result, err := s.DeployModelConfiguration(params)
+	if err != nil {
+		return nil, err
+	}
+	s.pushDeployableArtifact(result, params.CorrelationID, params.Logger)
+	return result, nil
 }
 
 // UpdateModel updates the Model with the given handle. A deploymentState of
@@ -358,7 +392,12 @@ func (s *LLMDeploymentService) UpdateModel(handle string, params LLMDeploymentPa
 	}
 	params.ID = existing.UUID
 	params.IsUpdate = true
-	return s.DeployModelConfiguration(params)
+	result, err := s.DeployModelConfiguration(params)
+	if err != nil {
+		return nil, err
+	}
+	s.pushDeployableArtifact(result, params.CorrelationID, params.Logger)
+	return result, nil
 }
 
 // GetModelByHandle returns the Model with the given handle.
@@ -397,15 +436,19 @@ func (s *LLMDeploymentService) ListModels(params api.ListModelsParams) []*models
 
 // DeleteModel deletes the Model with the given handle. Its model name stops
 // resolving on every endpoint once replicas consume the event.
-func (s *LLMDeploymentService) DeleteModel(handle, correlationID string, logger *slog.Logger) (*models.StoredConfig, error) {
+func (s *LLMDeploymentService) DeleteModel(handle, correlationID, actor string, logger *slog.Logger) (*models.StoredConfig, error) {
 	cfg, err := s.GetModelByHandle(handle)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.db.DeleteConfig(cfg.UUID); err != nil {
+		if !storage.IsNotFoundError(err) {
+			s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "model", audit.OutcomeFailed, actor, correlationID)
+		}
 		return cfg, fmt.Errorf("failed to delete Model from database: %w", err)
 	}
 	s.publishModelEvent("DELETE", cfg.UUID, correlationID, logger)
+	s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "model", audit.OutcomeSucceeded, actor, correlationID)
 	return cfg, nil
 }
 
