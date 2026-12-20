@@ -242,12 +242,18 @@ func computeSyncDiff(remote []models.ControlPlaneDeployment, local []*models.Sto
 // processSyncFetches fetches deployment artifacts in chunked batches, ordered by
 // dependency: LLM Providers first, then LLM Proxies, then REST APIs.
 func (c *Client) processSyncFetches(deployments []models.ControlPlaneDeployment, gatewayID string) {
-	// Sort by dependency order: providers → proxies → REST APIs/MCP proxies/agents/GraphQL APIs
-	var providers, proxies, restAPIs, mcpProxies, agents, graphqlAPIs []models.ControlPlaneDeployment
+	// Sort by dependency order: providers → model endpoints → Models → proxies →
+	// REST APIs/MCP proxies/agents/GraphQL APIs. A Model names endpoints and
+	// providers that must already be on the gateway.
+	var providers, modelEndpoints, modelDeps, proxies, restAPIs, mcpProxies, agents, graphqlAPIs []models.ControlPlaneDeployment
 	for _, dep := range deployments {
 		switch dep.Kind {
 		case models.KindLlmProvider:
 			providers = append(providers, dep)
+		case models.KindModelEndpoint:
+			modelEndpoints = append(modelEndpoints, dep)
+		case models.KindModel:
+			modelDeps = append(modelDeps, dep)
 		case models.KindLlmProxy:
 			proxies = append(proxies, dep)
 		case models.KindRestApi:
@@ -264,6 +270,8 @@ func (c *Client) processSyncFetches(deployments []models.ControlPlaneDeployment,
 	// Process in dependency order
 	ordered := make([]models.ControlPlaneDeployment, 0, len(deployments))
 	ordered = append(ordered, providers...)
+	ordered = append(ordered, modelEndpoints...)
+	ordered = append(ordered, modelDeps...)
 	ordered = append(ordered, proxies...)
 	ordered = append(ordered, restAPIs...)
 	ordered = append(ordered, mcpProxies...)
@@ -318,6 +326,10 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 		return
 	}
 
+	// Templates refreshed in this batch, so a template shared by several
+	// providers is fetched once.
+	refreshedTemplates := map[string]struct{}{}
+
 	// Process each deployment in the batch
 	for _, dep := range batch {
 		yamlData, ok := yamlMap[dep.DeploymentID]
@@ -331,6 +343,9 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 
 		correlationID := syncCorrelationID(dep)
 		deployedAt := dep.DeployedAt
+		// A Model or model endpoint is saved in the state the control plane holds, so one fetched while undeployed
+		// is never served first and undeployed afterwards. An unknown state is saved as deployed, as before.
+		remoteState, _ := models.ParseDesiredState(dep.State)
 
 		switch dep.Kind {
 		case models.KindLlmProvider:
@@ -340,6 +355,7 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 				)
 				continue
 			}
+			c.ensureLLMProviderTemplateFromYAML(yamlData, correlationID, refreshedTemplates)
 			_, err = c.apiUtilsService.CreateLLMProviderFromYAML(context.Background(), yamlData, dep.ArtifactID,
 				dep.DeploymentID, &deployedAt, correlationID, c.llmDeploymentService)
 
@@ -352,6 +368,26 @@ func (c *Client) processSyncFetchBatch(batch []models.ControlPlaneDeployment, ga
 			}
 			_, err = c.apiUtilsService.CreateLLMProxyFromYAML(context.Background(), yamlData, dep.ArtifactID,
 				dep.DeploymentID, &deployedAt, correlationID, c.llmDeploymentService)
+
+		case models.KindModelEndpoint:
+			if c.llmDeploymentService == nil {
+				c.logger.Warn("Skipping model endpoint sync: llmDeploymentService is nil",
+					slog.String("artifact_id", dep.ArtifactID),
+				)
+				continue
+			}
+			_, err = c.apiUtilsService.CreateModelEndpointFromYAML(yamlData, dep.ArtifactID,
+				dep.DeploymentID, &deployedAt, remoteState, correlationID, c.llmDeploymentService)
+
+		case models.KindModel:
+			if c.llmDeploymentService == nil {
+				c.logger.Warn("Skipping Model sync: llmDeploymentService is nil",
+					slog.String("artifact_id", dep.ArtifactID),
+				)
+				continue
+			}
+			_, err = c.apiUtilsService.CreateModelFromYAML(yamlData, dep.ArtifactID,
+				dep.DeploymentID, &deployedAt, remoteState, correlationID, c.llmDeploymentService)
 
 		case models.KindRestApi:
 			_, err = c.apiUtilsService.CreateAPIFromYAML(context.Background(), yamlData, dep.ArtifactID,
@@ -559,7 +595,7 @@ func (c *Client) processSyncDeletions(artifactIDs []string, gatewayID string) {
 		kind string
 	}
 
-	var restAPIs, proxies, providers, mcpProxies, agents, graphqlAPIs, unknown []deletionEntry
+	var restAPIs, proxies, providers, modelEntries, modelEndpoints, mcpProxies, agents, graphqlAPIs, unknown []deletionEntry
 
 	for _, id := range artifactIDs {
 		cfg, err := c.db.GetConfig(id)
@@ -580,6 +616,10 @@ func (c *Client) processSyncDeletions(artifactIDs []string, gatewayID string) {
 			providers = append(providers, entry)
 		case models.KindLlmProxy:
 			proxies = append(proxies, entry)
+		case models.KindModel:
+			modelEntries = append(modelEntries, entry)
+		case models.KindModelEndpoint:
+			modelEndpoints = append(modelEndpoints, entry)
 		case models.KindRestApi:
 			restAPIs = append(restAPIs, entry)
 		case models.KindMcp:
@@ -591,7 +631,9 @@ func (c *Client) processSyncDeletions(artifactIDs []string, gatewayID string) {
 		}
 	}
 
-	// Reverse dependency order: agents/MCP proxies/REST APIs/GraphQL APIs → proxies → providers
+	// Reverse dependency order: agents/MCP proxies/REST APIs/GraphQL APIs → proxies →
+	// Models → model endpoints → providers. A model endpoint or a provider cannot be
+	// deleted while a Model still names it.
 	ordered := make([]deletionEntry, 0, len(artifactIDs))
 	ordered = append(ordered, agents...)
 	ordered = append(ordered, mcpProxies...)
@@ -599,6 +641,8 @@ func (c *Client) processSyncDeletions(artifactIDs []string, gatewayID string) {
 	ordered = append(ordered, graphqlAPIs...)
 	ordered = append(ordered, unknown...)
 	ordered = append(ordered, proxies...)
+	ordered = append(ordered, modelEntries...)
+	ordered = append(ordered, modelEndpoints...)
 	ordered = append(ordered, providers...)
 
 	for _, entry := range ordered {
@@ -675,6 +719,32 @@ func (c *Client) processSyncDeletion(artifactID, kind, gatewayID string) {
 			return
 		}
 		c.performFullAPIDeletion(artifactID, apiConfig, correlationID)
+
+	case models.KindModel, models.KindModelEndpoint:
+		if c.llmDeploymentService != nil {
+			cfg, err := c.findAPIConfig(artifactID)
+			if err != nil {
+				c.logger.Error("Failed to find config for sync deletion",
+					slog.String("artifact_id", artifactID),
+					slog.String("kind", kind),
+					slog.Any("error", err),
+				)
+				return
+			}
+			if kind == models.KindModel {
+				_, err = c.llmDeploymentService.DeleteModel(cfg.Handle, correlationID, "", c.logger)
+			} else {
+				_, err = c.llmDeploymentService.DeleteModelEndpoint(cfg.Handle, correlationID, "", c.logger)
+			}
+			if err != nil {
+				c.logger.Error("Failed to delete artifact during sync",
+					slog.String("artifact_id", artifactID),
+					slog.String("kind", kind),
+					slog.Any("error", err),
+				)
+				return
+			}
+		}
 
 	case models.KindMcp:
 		if c.mcpDeploymentService != nil {
@@ -770,17 +840,17 @@ func (c *Client) pushGatewayArtifacts() {
 		return
 	}
 
-	// The query returns metadata only; load each full config to push. A kind the
-	// control plane cannot import yet is left out rather than pushed.
+	// The query returns metadata only; load each full config to push. A control plane
+	// that cannot import a kind fails that item alone, so every kind is pushed.
 	full := make([]*models.StoredConfig, 0, len(configs))
 	for _, meta := range configs {
-		if !models.IsControlPlaneSyncedKind(meta.Kind) {
-			continue
-		}
 		cfg, err := c.db.GetConfig(meta.UUID)
 		if err != nil || cfg == nil {
 			c.logger.Warn("Failed to load full config for control plane push",
 				slog.String("artifact_id", meta.UUID), slog.Any("error", err))
+			continue
+		}
+		if isTemplateFromControlPlane(cfg) {
 			continue
 		}
 		full = append(full, cfg)
@@ -809,7 +879,7 @@ func (c *Client) pushGatewayArtifacts() {
 			continue
 		}
 		if item.Error != "" {
-			if dbErr := c.db.UpdateCPSyncStatus(cfg.UUID, "", models.CPSyncStatusFailed, item.Error); dbErr != nil {
+			if dbErr := c.db.UpdateCPSyncStatus(cfg.UUID, cfg.CPArtifactID, models.CPSyncStatusFailed, item.Error); dbErr != nil {
 				c.logger.Warn("Failed to record artifact CP sync failure",
 					slog.String("artifact_id", cfg.UUID), slog.Any("error", dbErr))
 			}
@@ -1523,6 +1593,10 @@ func syncEventType(kind string) eventhub.EventType {
 		return eventhub.EventTypeMCPProxy
 	case models.KindAgent:
 		return eventhub.EventTypeAgent
+	case models.KindModel:
+		return eventhub.EventTypeModel
+	case models.KindModelEndpoint:
+		return eventhub.EventTypeModelEndpoint
 	default:
 		return eventhub.EventTypeAPI
 	}

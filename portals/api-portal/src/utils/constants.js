@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,10 +11,11 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
+
 const path = require('node:path');
 
 // Hardcoded URL prefix the whole portal mounts itself under (see ROUTE.BASE_PATH).
@@ -102,6 +103,52 @@ module.exports = {
         WS: "WS",
         WEBSUB: "WebSubApi",
         GRAPHQL: "GRAPHQL",
+        AGENT: "Agent",
+    },
+    // Types with their own REST family (/mcp-servers, /agents). /apis never serves them.
+    DEDICATED_FAMILY_TYPES: ["Mcp", "Agent"],
+    // kind: Agent values. spec.types says how an agent is used; an interface type says
+    // how it is called.
+    AGENT_USE_TYPES: {
+        API: "API",
+        EVENT: "EVENT",
+        LOCAL: "LOCAL",
+    },
+    AGENT_INTERFACE_TYPES: {
+        A2A: "A2A",
+        REST: "REST",
+        EVENT: "EVENT",
+    },
+    // kind: Agent document format version.
+    AGENT_API_VERSION: "api-portal.api-platform.wso2.com/v1alpha1",
+    // Display labels for well-known REST agent protocols, matched case-insensitively.
+    // Presentation only: an unknown protocol is accepted and shown as written.
+    AGENT_PROTOCOL_LABELS: {
+        OPENAI_CHAT_COMPLETIONS: "OpenAI Chat Completions",
+        OPENAI_CHAT: "OpenAI Chat Completions",
+        OPENAI_RESPONSES: "OpenAI Responses",
+        AGENT_PROTOCOL: "Agent Protocol",
+        AG_UI: "AG-UI",
+    },
+    // Length limits for kind: Agent fields (columns or display). Never echoed in errors.
+    AGENT_FIELD_LIMITS: {
+        handle: 255,
+        skillId: 128,
+        displayName: 255,
+        version: 30,
+        description: 1023,
+        url: 255,
+        protocol: 64,
+        protocolVersion: 32,
+        modelField: 128,
+        referenceId: 255,
+        agentId: 255,
+        // Most values walked in one document (scalars included), counting each alias expansion.
+        documentNodes: 100000,
+        // Deepest nesting allowed in the agent document.
+        documentDepth: 64,
+        // Total length of all keys and text values in the agent document, each alias copy counted.
+        documentText: 1000000,
     },
     DOC_TYPES: {
         DOC_ID: 'DOC_',
@@ -109,6 +156,12 @@ module.exports = {
         API_LANDING: 'MARKETING',
         API_DEFINITION: 'API_DEFINITION',
         SCHEMA_DEFINITION: 'SCHEMA_DEFINITION',
+        // A2A Agent Card of an agent interface (stored as uploaded).
+        AGENT_CARD: 'AGENT_CARD',
+        // AsyncAPI document of an agent's EVENT interface (stored as uploaded).
+        AGENT_EVENT_DEFINITION: 'AGENT_EVENT_DEFINITION',
+        // Markdown that says how to run a LOCAL agent yourself (upload field localDefinition).
+        AGENT_LOCAL_DEFINITION: 'AGENT_LOCAL_DEFINITION',
         IMAGES: 'IMAGE',
         DOCUMENT: 'DOCUMENT',
         LINK: "DOC_LINK",
@@ -287,36 +340,44 @@ module.exports = {
         WEB: 'web',
         DOCS: 'docs',
     },
+    // Created for each new organization when auto_create_subscription_plans is on. A plan with no
+    // conditions is unlimited.
     DEFAULT_SUBSCRIPTION_PLANS: [
         {
             "handle": "Bronze",
             "displayName": "Bronze",
             "description": "Allows 1000 requests per minute",
-            "limits": [{ "limitType": "REQUEST_COUNT", "timeUnit": "MINUTE", "timeAmount": 1, "limitCount": 1000 }],
+            "conditions": [
+                { "id": "requests", "type": "request-count", "params": { "limits": [{ "count": 1000, "timeAmount": 1, "timeUnit": "MINUTE" }], "onExceed": "reject" } },
+            ],
         },
         {
             "handle": "Silver",
             "displayName": "Silver",
             "description": "Allows 2000 requests per minute",
-            "limits": [{ "limitType": "REQUEST_COUNT", "timeUnit": "MINUTE", "timeAmount": 1, "limitCount": 2000 }],
+            "conditions": [
+                { "id": "requests", "type": "request-count", "params": { "limits": [{ "count": 2000, "timeAmount": 1, "timeUnit": "MINUTE" }], "onExceed": "reject" } },
+            ],
         },
         {
             "handle": "Gold",
             "displayName": "Gold",
             "description": "Allows 5000 requests per minute",
-            "limits": [{ "limitType": "REQUEST_COUNT", "timeUnit": "MINUTE", "timeAmount": 1, "limitCount": 5000 }],
+            "conditions": [
+                { "id": "requests", "type": "request-count", "params": { "limits": [{ "count": 5000, "timeAmount": 1, "timeUnit": "MINUTE" }], "onExceed": "reject" } },
+            ],
         },
         {
             "handle": "Unlimited",
             "displayName": "Unlimited",
             "description": "Allows unlimited requests",
-            "limits": [{ "limitType": "REQUEST_COUNT", "timeUnit": null, "timeAmount": 1, "limitCount": -1 }],
+            "conditions": [],
         },
         {
             "handle": "AsyncUnlimited",
             "displayName": "AsyncUnlimited",
             "description": "Allows unlimited requests for Async APIs",
-            "limits": [{ "limitType": "EVENT_COUNT", "timeUnit": null, "timeAmount": 1, "limitCount": -1 }],
+            "conditions": [],
         }
     ],
     ERROR_MESSAGE: {
@@ -387,10 +448,15 @@ module.exports = {
         WEBHOOK_SUBSCRIBER_DELETE_ERROR: "Error while deleting webhook subscriber",
         WEBHOOK_SUBSCRIBER_RETRIEVE_ERROR: "Error while retrieving webhook subscriber",
         WEBHOOK_SUBSCRIBER_NOT_FOUND: "Webhook subscriber not found",
+        ACCESS_KEY_CREATE_ERROR: "Error while creating the Access Key",
+        ACCESS_KEY_DELETE_ERROR: "Error while deleting the Access Key",
+        ACCESS_KEY_RETRIEVE_ERROR: "Error while retrieving Access Keys",
+        ACCESS_KEY_NOT_FOUND: "Key not found in this Access Key",
+        ACCESS_KEY_GROUP_NOT_FOUND: "Access Key not found",
+        ACCESS_KEY_ORG_NOT_FOUND: "Organization not found",
         ERR_SUB_EXIST: "ERR_SUB_EXIST",
         ERR_KEY_EXIST: "ERR_KEY_EXIST",
         ERR_BILLING_CATALOG: "ERR_BILLING_CATALOG",
-        ERR_PLAN_SUB_EXIST: "ERR_PLAN_SUB_EXIST",
         ERR_WORKFLOW_EXIST: "ERR_WORKFLOW_EXIST",
         UNAUTHORIZED_ORG: "You are not authorized to access this organization",
         UNAUTHORIZED_API: "You are not authorized to access this API",

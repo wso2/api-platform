@@ -66,6 +66,16 @@ request them at login.
 |`dp:mcp_server_content:update`|Update MCP server content.|
 |`dp:mcp_server_content:delete`|Delete MCP server content.|
 |`dp:mcp_server_content:manage`|Manage MCP server content.|
+|`dp:agent:read`|Read agent metadata.|
+|`dp:agent:create`|Create agent metadata.|
+|`dp:agent:update`|Update agent metadata.|
+|`dp:agent:delete`|Delete agent metadata.|
+|`dp:agent:manage`|Manage agent metadata.|
+|`dp:agent_content:read`|Read agent content.|
+|`dp:agent_content:create`|Create agent content.|
+|`dp:agent_content:update`|Update agent content.|
+|`dp:agent_content:delete`|Delete agent content.|
+|`dp:agent_content:manage`|Manage agent content.|
 |`dp:mcp_server_key:read`|Read MCP server API keys.|
 |`dp:mcp_server_key:create`|Generate MCP server API keys.|
 |`dp:mcp_server_key:update`|Regenerate MCP server API keys.|
@@ -124,3 +134,7 @@ request them at login.
 |`dp:webhook_subscriber:update`|Update webhook subscriber configurations.|
 |`dp:webhook_subscriber:delete`|Delete webhook subscriber configurations.|
 |`dp:webhook_subscriber:manage`|Manage webhook subscriber configurations (including creating, updating, and deleting).|
+|`dp:access_key:read`|List Access Keys.|
+|`dp:access_key:create`|Create Access Keys.|
+|`dp:access_key:delete`|Delete Access Keys.|
+|`dp:access_key:manage`|Manage Access Keys (including creating and deleting).|

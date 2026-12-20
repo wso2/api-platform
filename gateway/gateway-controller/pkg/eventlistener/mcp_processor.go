@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -122,6 +122,7 @@ func (l *EventListener) handleMCPProxyCreateOrUpdate(event eventhub.Event) {
 
 	l.updateSnapshot(entityID, event.EventID, "Failed to update xDS snapshot after MCP proxy replica sync")
 	l.updatePoliciesForAPI(storedConfig, event.EventID)
+	l.refreshSubscriptions(entityID, event.EventID)
 
 	l.clearRetry(event)
 	l.logger.Info("Successfully processed MCP proxy create/update event",
@@ -146,6 +147,8 @@ func (l *EventListener) handleMCPProxyDelete(event eventhub.Event) {
 	}
 
 	l.updateSnapshot(entityID, event.EventID, "Failed to update xDS snapshot after MCP proxy deletion")
+
+	l.deleteSubscriptionsOf(existingConfig, entityID, event.EventID)
 
 	if l.policyManager != nil && existingConfig != nil {
 		if err := l.policyManager.DeleteAPIConfig(existingConfig.Kind, existingConfig.Handle); err != nil {

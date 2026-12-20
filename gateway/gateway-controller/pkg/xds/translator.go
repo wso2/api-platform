@@ -597,15 +597,11 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 // nothing to do. Both overrides are built before either is set, so a route never ends up
 // with Lua off and the engine still on.
 func disablePolicyEngineFilters(r *route.Route) error {
-	extProcOff, err := anypb.New(&extproc.ExtProcPerRoute{
-		Override: &extproc.ExtProcPerRoute_Disabled{Disabled: true},
-	})
+	extProcOff, err := disabledFilterConfig()
 	if err != nil {
 		return fmt.Errorf("ext_proc per-route override: %w", err)
 	}
-	luaOff, err := anypb.New(&luav3.LuaPerRoute{
-		Override: &luav3.LuaPerRoute_Disabled{Disabled: true},
-	})
+	luaOff, err := disabledFilterConfig()
 	if err != nil {
 		return fmt.Errorf("lua per-route override: %w", err)
 	}
@@ -615,6 +611,15 @@ func disablePolicyEngineFilters(r *route.Route) error {
 	r.TypedPerFilterConfig[constants.ExtProcFilterName] = extProcOff
 	r.TypedPerFilterConfig[constants.LuaFilterName] = luaOff
 	return nil
+}
+
+// disabledFilterConfig returns the per-route config that turns an HTTP filter off for one
+// route. Envoy then never creates the filter for that route's requests. A filter's own
+// override, such as ExtProcPerRoute or LuaPerRoute with disabled set, has the same effect
+// on the request but leaves Envoy to create the filter for every request first, only for
+// it to step aside, and that costs CPU on every request.
+func disabledFilterConfig() (*anypb.Any, error) {
+	return anypb.New(&route.FilterConfig{Disabled: true})
 }
 
 // buildMatchHeaders builds the Envoy header matchers for a route: the mandatory :method matcher
@@ -1663,9 +1668,9 @@ func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.Virtual
 	// Build HTTP filters chain
 	httpFilters := make([]*hcm.HttpFilter, 0)
 
-	// RBAC runs first, with no rules: only routes that enable it per route (the
-	// gateway health routes) are restricted, and a request it refuses never
-	// reaches the policy engine.
+	// RBAC comes first, with no rules and disabled by default: it runs only on routes
+	// that enable it per route (the gateway health routes), and a request it refuses
+	// there never reaches the policy engine.
 	rbacFilter, err := createRBACFilter()
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create rbac filter: %w", err)
@@ -2596,25 +2601,7 @@ func (t *Translator) createOTELCollectorCluster() *cluster.Cluster {
 		return nil
 	}
 
-	// Parse endpoint to extract host and port
-	otelEndpoint := t.config.TracingConfig.Endpoint
-	if otelEndpoint == "" {
-		otelEndpoint = "otel-collector:4317"
-	}
-
-	// Split host:port
-	host, port := otelEndpoint, uint32(4317)
-	if colonIdx := strings.LastIndex(otelEndpoint, ":"); colonIdx != -1 {
-		host = otelEndpoint[:colonIdx]
-		portStr := otelEndpoint[colonIdx+1:]
-		if parsedPort, err := strconv.ParseUint(portStr, 10, 16); err != nil {
-			t.logger.Warn("Invalid OTEL collector port, using default 4317",
-				slog.String("endpoint", otelEndpoint))
-			port = 4317
-		} else {
-			port = uint32(parsedPort)
-		}
-	}
+	otelEndpoint, host, port := t.otelCollectorEndpoint()
 
 	// Build the endpoint address
 	address := &core.Address{
@@ -2643,7 +2630,6 @@ func (t *Translator) createOTELCollectorCluster() *cluster.Cluster {
 		LbEndpoints: []*endpoint.LbEndpoint{lbEndpoint},
 	}
 
-	// Create the cluster with HTTP/2 support for gRPC
 	c := &cluster.Cluster{
 		Name:                 OTELCollectorClusterName,
 		ConnectTimeout:       durationpb.New(5 * time.Second),
@@ -2654,8 +2640,10 @@ func (t *Translator) createOTELCollectorCluster() *cluster.Cluster {
 			ClusterName: OTELCollectorClusterName,
 			Endpoints:   []*endpoint.LocalityLbEndpoints{localityLbEndpoints},
 		},
-		// Enable HTTP/2 for gRPC (OTLP uses gRPC)
-		Http2ProtocolOptions: &core.Http2ProtocolOptions{},
+	}
+	// OTLP/gRPC needs HTTP/2; OTLP/HTTP is plain HTTP/1.1.
+	if !t.otelOverHTTP() {
+		c.Http2ProtocolOptions = &core.Http2ProtocolOptions{}
 	}
 
 	t.logger.Info("Created OTEL collector cluster",
@@ -2663,6 +2651,39 @@ func (t *Translator) createOTELCollectorCluster() *cluster.Cluster {
 		slog.String("endpoint", otelEndpoint))
 
 	return c
+}
+
+// otelOverHTTP reports whether spans are exported with OTLP/HTTP rather than OTLP/gRPC.
+func (t *Translator) otelOverHTTP() bool {
+	return t.config.TracingConfig.Protocol == config.TracingProtocolHTTP
+}
+
+// otelCollectorEndpoint splits the configured collector endpoint into host and port,
+// defaulting to the protocol's standard OTLP port. An IPv6 host is returned without
+// brackets ("[::1]:4318" and "::1" are both host "::1"), as the socket address and
+// net.JoinHostPort expect.
+func (t *Translator) otelCollectorEndpoint() (endpoint, host string, port uint32) {
+	defaultPort := uint32(4317)
+	if t.otelOverHTTP() {
+		defaultPort = 4318
+	}
+	endpoint = t.config.TracingConfig.Endpoint
+	if endpoint == "" {
+		endpoint = fmt.Sprintf("otel-collector:%d", defaultPort)
+	}
+	splitHost, splitPort, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		// No port: a hostname, a bare IPv6 address, or a bracketed one.
+		return endpoint, strings.TrimSuffix(strings.TrimPrefix(endpoint, "["), "]"), defaultPort
+	}
+	host, port = splitHost, defaultPort
+	if parsedPort, err := strconv.ParseUint(splitPort, 10, 16); err != nil {
+		t.logger.Warn("Invalid OTEL collector port, using the protocol default",
+			slog.String("endpoint", endpoint), slog.Uint64("port", uint64(defaultPort)))
+	} else {
+		port = uint32(parsedPort)
+	}
+	return endpoint, host, port
 }
 
 // createUpstreamTLSContext creates an upstream TLS context. tlsOpts carries a
@@ -3657,15 +3678,28 @@ func (t *Translator) createTracingConfig() (*hcm.HttpConnectionManager_Tracing, 
 
 	// Create OpenTelemetry tracing configuration
 	otelConfig := &tracev3.OpenTelemetryConfig{
-		GrpcService: &core.GrpcService{
+		ServiceName:       serviceName,
+		ResourceDetectors: resourceDetectors,
+	}
+	if t.otelOverHTTP() {
+		// The cluster carries the address; Envoy takes the request's authority and
+		// path from the URI.
+		_, host, port := t.otelCollectorEndpoint()
+		otelConfig.HttpService = &core.HttpService{
+			HttpUri: &core.HttpUri{
+				Uri:              fmt.Sprintf("http://%s/v1/traces", net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10))),
+				HttpUpstreamType: &core.HttpUri_Cluster{Cluster: OTELCollectorClusterName},
+				Timeout:          durationpb.New(5 * time.Second),
+			},
+		}
+	} else {
+		otelConfig.GrpcService = &core.GrpcService{
 			TargetSpecifier: &core.GrpcService_EnvoyGrpc_{
 				EnvoyGrpc: &core.GrpcService_EnvoyGrpc{
 					ClusterName: OTELCollectorClusterName,
 				},
 			},
-		},
-		ServiceName:       serviceName,
-		ResourceDetectors: resourceDetectors,
+		}
 	}
 
 	// Marshal to Any
@@ -3694,6 +3728,7 @@ func (t *Translator) createTracingConfig() (*hcm.HttpConnectionManager_Tracing, 
 	t.logger.Info("Tracing configuration created",
 		slog.String("service_name", serviceName),
 		slog.Float64("sampling_rate", samplingRate),
+		slog.String("protocol", t.config.TracingConfig.Protocol),
 		slog.String("collector_cluster", OTELCollectorClusterName))
 
 	return tracingConfig, nil
@@ -3951,8 +3986,9 @@ func (t *Translator) createLuaFilter() (*hcm.HttpFilter, error) {
 	}, nil
 }
 
-// createRBACFilter returns the RBAC HTTP filter with no rules. It enforces nothing on its
-// own; a route that needs access control enables it with per-route config.
+// createRBACFilter returns the RBAC HTTP filter with no rules, disabled by default. With no
+// rules it would enforce nothing, so Envoy creates it only on routes that enable it with
+// per-route RBAC config (the gateway health routes); every other request skips it.
 func createRBACFilter() (*hcm.HttpFilter, error) {
 	rbacAny, err := anypb.New(&rbacv3.RBAC{})
 	if err != nil {
@@ -3961,6 +3997,7 @@ func createRBACFilter() (*hcm.HttpFilter, error) {
 	return &hcm.HttpFilter{
 		Name:       constants.RBACFilterName,
 		ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: rbacAny},
+		Disabled:   true,
 	}, nil
 }
 

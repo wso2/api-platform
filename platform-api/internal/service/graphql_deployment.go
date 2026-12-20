@@ -52,6 +52,9 @@ import (
 // tables) are reused as-is; only the REST-specific artifact lookup and YAML
 // builder are kind-specific, exactly as they are for LLM Provider/Proxy.
 type GraphQLAPIDeploymentService struct {
+	// subscriptionBackfill sends the artifact's subscriptions, each after its plan, to a gateway it is
+	// deployed to (nil: not sent; the gateway gets them when it next connects).
+	subscriptionBackfill SubscriptionBackfiller
 	graphqlRepo          repository.GraphQLAPIRepository
 	deploymentRepo       repository.DeploymentRepository
 	gatewayRepo          repository.GatewayRepository
@@ -62,6 +65,11 @@ type GraphQLAPIDeploymentService struct {
 	cfg                  *config.Server
 	slogger              *slog.Logger
 	auditService         repository.AuditRepository
+}
+
+// SetSubscriptionBackfiller sets what sends the artifact's subscriptions to a gateway it is deployed to.
+func (s *GraphQLAPIDeploymentService) SetSubscriptionBackfiller(b SubscriptionBackfiller) {
+	s.subscriptionBackfill = b
 }
 
 // NewGraphQLAPIDeploymentService creates a new GraphQL API deployment service.
@@ -169,7 +177,7 @@ func generateGraphQLAPIDeploymentYAML(apiModel *model.GraphQLAPI, projectHandle 
 			DisplayName:       apiModel.Name,
 			Version:           apiModel.Version,
 			Context:           contextValue,
-			SubscriptionPlans: apiModel.Configuration.SubscriptionPlans,
+			SubscriptionPlans: apiModel.Configuration.SubscriptionPlans.Handles(),
 			Upstream:          upstream,
 			Policies:          policies,
 		},
@@ -379,6 +387,10 @@ func (s *GraphQLAPIDeploymentService) DeployGraphQLAPI(apiID string, req *api.De
 		// Push existing active API keys for this artifact to the (possibly newly
 		// associated) gateway — see BackfillAPIKeysToGateway.
 		BackfillAPIKeysToGateway(s.apiKeyRepo, s.gatewayRepo, s.gatewayEventsService, s.slogger, apiModel.ID, gatewayID, createdBy)
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(apiModel.ID, orgUUID, gatewayID)
+		}
 	}
 
 	if s.auditService != nil {
@@ -472,6 +484,10 @@ func (s *GraphQLAPIDeploymentService) RestoreGraphQLAPIDeployment(apiID, deploym
 			s.slogger.Warn("Failed to broadcast GraphQL API deployment event", "error", err)
 		}
 		BackfillAPIKeysToGateway(s.apiKeyRepo, s.gatewayRepo, s.gatewayEventsService, s.slogger, apiModel.ID, targetDeployment.GatewayID, "")
+		// And its subscriptions, each after its plan (see SubscriptionBackfiller).
+		if s.subscriptionBackfill != nil {
+			s.subscriptionBackfill.BackfillSubscriptionsToGateway(apiModel.ID, orgUUID, targetDeployment.GatewayID)
+		}
 	}
 
 	if s.auditService != nil {
@@ -586,6 +602,11 @@ func (s *GraphQLAPIDeploymentService) DeleteGraphQLAPIDeployment(apiID, deployme
 	}
 	if apiModel == nil {
 		return apperror.GraphQLAPINotFound.New()
+	}
+	// A DP-originated artifact's deployment history is the data plane's
+	// record, and is read-only here like the rest of it.
+	if err := ensureOriginMutable(apiModel.Origin); err != nil {
+		return err
 	}
 
 	deployment, err := s.deploymentRepo.GetWithState(deploymentID, apiModel.ID, orgUUID)

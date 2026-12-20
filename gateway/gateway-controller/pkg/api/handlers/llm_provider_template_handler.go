@@ -166,7 +166,15 @@ func (s *APIServer) UpdateLLMProviderTemplate(w http.ResponseWriter, r *http.Req
 			})
 			return
 		}
+<<<<<<< HEAD
 		if mapRenderError(w, "update", err) {
+=======
+		if errors.Is(err, utils.ErrLLMTemplateReadOnly) {
+			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{
+				Status:  "error",
+				Message: utils.ErrLLMTemplateReadOnly.Error(),
+			})
+>>>>>>> upstream/main
 			return
 		}
 		if errors.Is(err, utils.ErrLLMTemplateValidation) {
@@ -205,6 +213,13 @@ func (s *APIServer) DeleteLLMProviderTemplate(w http.ResponseWriter, r *http.Req
 			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
 				Status:  "error",
 				Message: fmt.Sprintf("Template with id '%s' not found", id),
+			})
+			return
+		}
+		if errors.Is(err, utils.ErrLLMTemplateReadOnly) {
+			httputil.WriteJSON(w, http.StatusConflict, api.ErrorResponse{
+				Status:  "error",
+				Message: utils.ErrLLMTemplateReadOnly.Error(),
 			})
 			return
 		}

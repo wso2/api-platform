@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package repository
@@ -146,7 +147,11 @@ func isSubscriptionUniqueViolation(err error) bool {
 	if strings.Contains(s, "Duplicate entry") || strings.Contains(s, "1062") {
 		return true
 	}
-	return false
+	// SQL Server: error 2627 (PRIMARY KEY or UNIQUE KEY) or 2601 (unique index), as for a
+	// subscription ID that is already stored.
+	return strings.Contains(s, "Violation of PRIMARY KEY constraint") ||
+		strings.Contains(s, "Violation of UNIQUE KEY constraint") ||
+		strings.Contains(s, "Cannot insert duplicate key")
 }
 
 // GetByID retrieves a subscription by ID and organization.
@@ -363,6 +368,56 @@ func (r *SubscriptionRepo) Delete(subscriptionID, orgUUID string) error {
 		return apperror.SubscriptionNotFound.New()
 	}
 	return nil
+}
+
+// ListSyncedByAPISubscriberAndApplication returns up to limit of the subscriber's subscriptions to
+// the API that the API Portal webhook created before it reused the portal's subscription ID: those
+// with an empty created_by. The REST API always records its caller, and the webhook now records
+// model.SubscriptionCreatedByAPIPortal, so neither is returned. It matches the subscriptions bound
+// to applicationID, or those without an application when applicationID is nil or empty. Newest
+// first. Decrypts subscription_token for the caller.
+func (r *SubscriptionRepo) ListSyncedByAPISubscriberAndApplication(apiUUID, subscriberID string, applicationID *string, orgUUID string, limit int) ([]*model.Subscription, error) {
+	query := `
+		SELECT uuid, artifact_uuid, subscriber_id, application_id, subscription_token, subscription_plan_uuid,
+			organization_uuid, status, created_by, updated_by, created_at, updated_at
+		FROM subscriptions
+		WHERE artifact_uuid = ? AND organization_uuid = ? AND subscriber_id = ?
+			AND (created_by IS NULL OR created_by = '')
+	`
+	args := []interface{}{apiUUID, orgUUID, subscriberID}
+	if applicationID != nil && *applicationID != "" {
+		query += ` AND application_id = ?`
+		args = append(args, *applicationID)
+	} else {
+		query += ` AND application_id IS NULL`
+	}
+	query += ` ORDER BY created_at DESC ` + r.db.FetchFirstClause(limit)
+
+	rows, err := r.db.Query(r.db.Rebind(query), args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list subscriptions: %w", err)
+	}
+	defer rows.Close()
+
+	var subs []*model.Subscription
+	for rows.Next() {
+		sub := &model.Subscription{}
+		var storedToken string
+		var createdBy, updatedBy sql.NullString
+		if err := rows.Scan(
+			&sub.UUID, &sub.ArtifactUUID, &sub.SubscriberID, &sub.ApplicationID, &storedToken,
+			&sub.SubscriptionPlanID, &sub.OrganizationUUID, &sub.Status,
+			&createdBy, &updatedBy,
+			&sub.CreatedAt, &sub.UpdatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("failed to scan subscription: %w", err)
+		}
+		sub.CreatedBy = createdBy.String
+		sub.UpdatedBy = updatedBy.String
+		sub.SubscriptionToken = r.decryptSubscriptionToken(storedToken)
+		subs = append(subs, sub)
+	}
+	return subs, rows.Err()
 }
 
 // ExistsByAPIAndSubscriber returns true if a subscription exists for the given API and subscriber.

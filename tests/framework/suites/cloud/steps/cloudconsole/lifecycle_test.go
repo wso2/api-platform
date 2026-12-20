@@ -12524,6 +12524,74 @@ func TestWebhookReceiverStepsWaitForTheScenariosEventAndItsSignature(t *testing.
 	require.ErrorContains(t, steps.assertWebhookSigned(ctx, "apikey.generated", "key-1", ""), "against a secret")
 }
 
+func TestAssertNoWebhookEventWatchesOnlyTheQuietWindow(t *testing.T) {
+	delivered := []webhookDelivery{{Body: json.RawMessage(`{"event_type":"apikey.regenerated","data":{"handle":"key-1"}}`)}}
+	var mu sync.Mutex
+	requests := 0
+	// answer returns the mock's reply to its n-th read, counted from 1.
+	var answer func(n int) (int, []webhookDelivery)
+	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		status, deliveries := answer(requests)
+		mu.Unlock()
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			return
+		}
+		writeJSON(w, status, deliveries)
+	}))
+	defer mock.Close()
+	t.Setenv(webhookReceiverEnv, mock.URL)
+	webhookPollInterval = 10 * time.Millisecond
+	webhookQuietWindow = 500 * time.Millisecond
+	t.Cleanup(func() {
+		webhookPollInterval = 2 * time.Second
+		webhookQuietWindow = 20 * time.Second
+	})
+	steps, ctx, _, _ := cloudSteps(t, nil)
+	steps.funnel = httpx.NewFunnel(httpx.NewClient(httpx.Options{Timeout: 5 * time.Second, InsecureSkipVerify: true}), 0, 0)
+	steps.client = steps.funnel.Client()
+	require.NoError(t, steps.useWebhookReceiver(ctx))
+	watch := func(reply func(n int) (int, []webhookDelivery)) error {
+		mu.Lock()
+		requests, answer = 0, reply
+		mu.Unlock()
+		return steps.assertNoWebhookEvent(ctx, "apikey.regenerated", "key-1")
+	}
+
+	start := time.Now()
+	require.NoError(t, watch(func(int) (int, []webhookDelivery) { return http.StatusOK, nil }), "an empty receiver passes")
+	elapsed := time.Since(start)
+	require.GreaterOrEqual(t, elapsed, webhookQuietWindow, "the whole window is watched")
+	require.Less(t, elapsed, 5*time.Second, "the window is not raised to the retry ceiling")
+
+	require.ErrorContains(t, watch(func(n int) (int, []webhookDelivery) {
+		if n == 1 {
+			return http.StatusOK, nil
+		}
+		return http.StatusOK, delivered
+	}), "was delivered", "a delivery seen on a later read fails")
+
+	require.ErrorContains(t, watch(func(int) (int, []webhookDelivery) { return http.StatusBadGateway, nil }),
+		"could not be checked", "an unreadable mock never passes")
+
+	require.ErrorContains(t, watch(func(n int) (int, []webhookDelivery) {
+		if n == 1 {
+			return http.StatusOK, nil
+		}
+		return http.StatusBadGateway, nil
+	}), "last read failed", "a window whose end was not observed fails")
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	mu.Lock()
+	requests, answer = 0, func(int) (int, []webhookDelivery) { return http.StatusOK, nil }
+	mu.Unlock()
+	require.ErrorIs(t, steps.assertNoWebhookEvent(cancelled, "apikey.regenerated", "key-1"), context.Canceled,
+		"a cancelled watch never passes")
+}
+
 func TestStoreResponseValueKeepsAHeaderOrAField(t *testing.T) {
 	steps, ctx, _, _ := cloudSteps(t, nil)
 	headers := http.Header{}
@@ -14650,6 +14718,79 @@ func TestReadPortalUntilReportedKeepsTheErrorThatStoppedIt(t *testing.T) {
 	require.ErrorContains(t, err, "the answer before it")
 }
 
+// Plan conditions steps.
+func decodePlan(t *testing.T, raw string) map[string]any {
+	t.Helper()
+	var plan map[string]any
+	if err := json.Unmarshal([]byte(raw), &plan); err != nil {
+		t.Fatalf("decoding %s: %v", raw, err)
+	}
+	return plan
+}
+
+func TestPlanLimitsProblem(t *testing.T) {
+	cases := []struct {
+		name, plan, want string
+	}{
+		{"windows match, custom condition ignored",
+			`{"conditions":[{"type":"custom","params":{"a":1}},{"type":"request-count","params":{"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"},{"count":5000,"timeUnit":"DAY"}]}}],
+			  "limits":[{"limitCount":100,"timeAmount":1,"timeUnit":"MINUTE"},{"limitCount":5000,"timeAmount":1,"timeUnit":"DAY"}]}`, ""},
+		{"unlimited plan", `{"conditions":[],"limits":[]}`, ""},
+		{"no request-count condition and no limits", `{"conditions":[{"type":"token-count","params":{"limits":[{"count":9,"timeUnit":"HOUR"}]}}]}`, ""},
+		{"missing conditions", `{"limits":[]}`, "no conditions array"},
+		{"null conditions", `{"conditions":null,"limits":[]}`, "no conditions array"},
+		{"limits without a request-count condition",
+			`{"conditions":[],"limits":[{"limitCount":10,"timeAmount":1,"timeUnit":"MINUTE"}]}`, "limits are [10/1/MINUTE]"},
+		{"different count",
+			`{"conditions":[{"type":"request-count","params":{"limits":[{"count":20,"timeAmount":1,"timeUnit":"MINUTE"}]}}],
+			  "limits":[{"limitCount":10,"timeAmount":1,"timeUnit":"MINUTE"}]}`, "the request-count windows are [20/1/MINUTE]"},
+		{"different order",
+			`{"conditions":[{"type":"request-count","params":{"limits":[{"count":1,"timeUnit":"MINUTE"},{"count":2,"timeUnit":"DAY"}]}}],
+			  "limits":[{"limitCount":2,"timeUnit":"DAY"},{"limitCount":1,"timeUnit":"MINUTE"}]}`, "limits are [2/1/DAY,1/1/MINUTE]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := planLimitsProblem(decodePlan(t, tc.plan))
+			if tc.want == "" && got != "" {
+				t.Fatalf("got %q, want no problem", got)
+			}
+			if tc.want != "" && !strings.Contains(got, tc.want) {
+				t.Fatalf("got %q, want it to contain %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPlanBodyWith(t *testing.T) {
+	ctx := context.Background()
+	body, err := planBodyWith(ctx, "syn-plan-1", valuesTable(t,
+		[]string{"description", "Requests and regions"},
+		[]string{"conditions", `[{"type":"request-count","params":{"limits":[{"count":5,"timeUnit":"MINUTE"}]}}]`},
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body["id"] != "syn-plan-1" || body["status"] != "ACTIVE" || body["displayName"] != publicationTitle+"syn-plan-1" {
+		t.Fatalf("unexpected identity fields: %v", body)
+	}
+	if body["description"] != "Requests and regions" {
+		t.Fatalf("description = %v", body["description"])
+	}
+	if conditions, ok := body["conditions"].([]any); !ok || len(conditions) != 1 {
+		t.Fatalf("conditions = %v", body["conditions"])
+	}
+	if _, present := body["limits"]; present {
+		t.Fatalf("limits sent though the table left them out: %v", body)
+	}
+
+	if _, err := planBodyWith(ctx, "syn-plan-1", valuesTable(t, []string{"status", "INACTIVE"})); err == nil {
+		t.Fatal("a table setting status was accepted")
+	}
+	if _, err := planBodyWith(ctx, "syn-plan-1", valuesTable(t, []string{"limits", `{"count":1}`})); err == nil {
+		t.Fatal("limits that are not an array were accepted")
+	}
+}
+
 // The restore puts back what the organization had, as the portal writes an update: every field it
 // names, an absent one as NULL, and the configuration only when it is sent.
 func TestOrganizationRestoreKeepsEmptyAndNullSettings(t *testing.T) {
@@ -14677,4 +14818,60 @@ func TestPortalAnswerHeaderChecksEveryValue(t *testing.T) {
 		"a later value of a repeated header counts too")
 	require.NoError(t, steps.assertPortalAnswerHeader(ctx, "Link", "/UNDEFINED/b"))
 	require.NoError(t, steps.assertPortalAnswerHeaderOmits(ctx, "Link", "/c"))
+}
+
+// TestDeleteOrDeprecatePlan checks the plan cleanup: an unused plan is deleted, a plan in use is
+// deprecated instead, and any other refusal is an error.
+func TestDeleteOrDeprecatePlan(t *testing.T) {
+	cases := []struct {
+		name       string
+		deleteCode int
+		deleteBody string
+		want       []string
+		wantErr    bool
+	}{
+		{name: "unused plan is deleted", deleteCode: http.StatusNoContent, want: []string{"DELETE /subscription-plans/p1"}},
+		{name: "absent plan counts as deleted", deleteCode: http.StatusNotFound, want: []string{"DELETE /subscription-plans/p1"}},
+		{name: "plan in use is deprecated", deleteCode: http.StatusConflict, deleteBody: `{"code":"SUBSCRIPTION_PLAN_IN_USE"}`,
+			want: []string{"DELETE /subscription-plans/p1", `POST /subscription-plans/deprecate {"id":"p1"}`}},
+		{name: "another conflict is an error", deleteCode: http.StatusConflict, deleteBody: `{"code":"SOMETHING_ELSE"}`,
+			want: []string{"DELETE /subscription-plans/p1"}, wantErr: true},
+		{name: "a server error is an error", deleteCode: http.StatusInternalServerError, deleteBody: `{"code":"internal_error"}`,
+			want: []string{"DELETE /subscription-plans/p1"}, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				entry := r.Method + " " + r.URL.Path
+				if len(body) > 0 {
+					entry += " " + string(body)
+				}
+				got = append(got, entry)
+				if r.Method == http.MethodDelete {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(tc.deleteCode)
+					_, _ = io.WriteString(w, tc.deleteBody)
+					return
+				}
+				var req map[string]string
+				if json.Unmarshal(body, &req) != nil || req["id"] != "p1" {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+
+			client := httpx.NewClient(httpx.Options{Timeout: 5 * time.Second})
+			err := deleteOrDeprecatePlan(context.Background(), client, server.URL, "token", "p1")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error = %v, want error %v", err, tc.wantErr)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("requests = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

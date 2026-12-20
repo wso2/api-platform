@@ -980,3 +980,7 @@ func TestSecretParams(t *testing.T) {
 	assert.Equal(t, "corr-123", params.CorrelationID)
 	assert.NotNil(t, params.Logger)
 }
+
+func (m *minimalStorage) DeleteSubscriptionsOfRemovedArtifact(apiID, artifactUUID string) error {
+	return nil
+}

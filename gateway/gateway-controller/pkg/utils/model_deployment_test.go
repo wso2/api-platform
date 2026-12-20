@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -47,17 +47,20 @@ type modelServiceFixture struct {
 	hub    *mockLLMEventHub
 	logger *slog.Logger
 	models config.ModelsConfig
+	// writes fails the database writes a test names; it passes every other call on.
+	writes *modelWriteFailingDB
 }
 
 func newModelServiceFixture(t *testing.T) *modelServiceFixture {
 	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	metrics.Init()
-	db, err := storage.NewStorage(storage.BackendConfig{
+	sqlite, err := storage.NewStorage(storage.BackendConfig{
 		Type: "sqlite", SQLitePath: filepath.Join(t.TempDir(), "gw.db"), GatewayID: testGatewayID,
 	}, logger)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() { _ = sqlite.Close() })
+	db := &modelWriteFailingDB{Storage: sqlite, fail: map[string]error{}}
 
 	templates, err := NewLLMTemplateLoader(logger).LoadTemplatesFromDirectory("../../default-llm-provider-templates")
 	require.NoError(t, err)
@@ -89,7 +92,7 @@ func newModelServiceFixture(t *testing.T) *modelServiceFixture {
 		NewLoadedPolicyVersionResolver(defs), config.NewPolicyValidator(defs, nil))
 	mc := config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Provision: true, Context: config.DefaultModelsContext}}
 	svc.SetModelsConfig(mc)
-	return &modelServiceFixture{t: t, svc: svc, db: db, store: store, hub: hub, logger: logger, models: mc}
+	return &modelServiceFixture{t: t, svc: svc, db: db, store: store, hub: hub, logger: logger, models: mc, writes: db}
 }
 
 func (f *modelServiceFixture) params(body any) LLMDeploymentParams {
@@ -216,6 +219,8 @@ func TestModelService_CreateUpdateDelete(t *testing.T) {
 	_, err = f.svc.CreateModel(f.params(modelBody("gpt-copy", "gpt-4o", modelTarget("a", "openai", "gpt-4o"))))
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err), "got %v", err)
+	// It is also a refusal of the definition, so the control plane's ack says MODEL_VALIDATION_FAILED.
+	assert.True(t, errors.Is(err, ErrModelValidation), "got %v", err)
 
 	updated := modelBody("gpt", "gpt-4o-latest", modelTarget("a", "openai", "gpt-4o"))
 	stepPastLastWrite()
@@ -228,7 +233,7 @@ func TestModelService_CreateUpdateDelete(t *testing.T) {
 	list := f.svc.ListModels(api.ListModelsParams{ModelName: ptrTo("gpt-4o-latest")})
 	assert.Len(t, list, 1)
 
-	_, err = f.svc.DeleteModel("gpt", "", f.logger)
+	_, err = f.svc.DeleteModel("gpt", "", "", f.logger)
 	require.NoError(t, err)
 	_, err = f.svc.GetModelByHandle("gpt")
 	assert.True(t, storage.IsNotFoundError(err))
@@ -321,7 +326,7 @@ func TestModelService_ReferencedProviderCannotBeDeletedOrUndeployed(t *testing.T
 	assert.True(t, storage.IsConflictError(err))
 
 	// With the Model gone, the provider can be deleted.
-	_, err = f.svc.DeleteModel("gpt", "", f.logger)
+	_, err = f.svc.DeleteModel("gpt", "", "", f.logger)
 	require.NoError(t, err)
 	_, err = f.svc.DeleteLLMProvider("openai", "", "", f.logger)
 	require.NoError(t, err)
@@ -464,7 +469,7 @@ func TestModelEndpointService_CreateUpdateListDelete(t *testing.T) {
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrModelEndpointValidation))
 
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.NoError(t, err)
 	_, err = f.svc.GetModelEndpointByHandle("partners")
 	assert.True(t, storage.IsNotFoundError(err))
@@ -541,14 +546,14 @@ func TestModelEndpointService_DefaultEndpointRules(t *testing.T) {
 	assert.Equal(t, "Renamed Endpoint", cfg.DisplayName)
 
 	// It cannot be deleted while provisioning is on.
-	_, err = f.svc.DeleteModelEndpoint("openai", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("openai", "", "", f.logger)
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err))
 	assert.Contains(t, err.Error(), "provisioned by the gateway")
 
 	// With provisioning off it is an ordinary endpoint.
 	f.svc.SetModelsConfig(config.ModelsConfig{Endpoint: config.ModelEndpointConfig{Context: config.DefaultModelsContext}})
-	_, err = f.svc.DeleteModelEndpoint("openai", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("openai", "", "", f.logger)
 	require.NoError(t, err)
 	_, err = f.svc.CreateModelEndpoint(f.params(endpointBody("openai", "")))
 	require.NoError(t, err)
@@ -600,14 +605,14 @@ func TestModelEndpointService_DeleteRefusedWhileAModelNamesIt(t *testing.T) {
 	_, err = f.svc.CreateModel(f.params(body))
 	require.NoError(t, err)
 
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.Error(t, err)
 	assert.True(t, storage.IsConflictError(err))
 	assert.Contains(t, err.Error(), "gpt")
 
-	_, err = f.svc.DeleteModel("gpt", "", f.logger)
+	_, err = f.svc.DeleteModel("gpt", "", "", f.logger)
 	require.NoError(t, err)
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.NoError(t, err)
 }
 
@@ -783,7 +788,7 @@ func TestModelService_HandleOfADeletedEndpointMustBeRemoved(t *testing.T) {
 	_, err = f.svc.UpdateModel("gpt", f.params(body))
 	require.NoError(t, err)
 
-	_, err = f.svc.DeleteModelEndpoint("partners", "", f.logger)
+	_, err = f.svc.DeleteModelEndpoint("partners", "", "", f.logger)
 	require.NoError(t, err, "an undeployed Model does not hold its endpoints")
 
 	delete(spec, "deploymentState")
@@ -957,6 +962,7 @@ func TestModelService_RefusedWhenAProviderLeavesAPlaceholderEmpty(t *testing.T) 
 	_, err = f.svc.CreateModel(f.params(body))
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrModelValidation))
+	assert.False(t, errors.Is(err, ErrModelRouteAccessDenied), "a binding refusal other than access control")
 	assert.Contains(t, err.Error(), "spec.endpoints[0]: endpoint 'versioned', provider 'claude-prod'")
 	assert.Contains(t, err.Error(), "must set spec.upstream.apiVersion")
 
@@ -1000,6 +1006,7 @@ func TestModelService_RefusedWhereARoutedProviderRefusesThePath(t *testing.T) {
 	_, err = f.svc.CreateModel(f.params(modelBody("gpt", "gpt-4o", target)))
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrModelValidation))
+	assert.True(t, errors.Is(err, ErrModelRouteAccessDenied), "the refusal says it is the route's access control")
 	assert.Contains(t, err.Error(), "spec.endpoints[0]: provider 'locked' does not allow POST /chat/completions")
 	assert.Contains(t, err.Error(), "on endpoint 'openai'")
 }
@@ -1077,5 +1084,60 @@ func TestModelEndpointProvisioning_KeepsAnUndeployedEndpointUndeployed(t *testin
 	cfg, err := f.db.GetConfigByKindAndHandle(models.KindModelEndpoint, models.DefaultModelEndpointHandle)
 	require.NoError(t, err)
 	assert.Equal(t, "/llm/v1", *cfg.SourceConfiguration.(api.ModelEndpointConfiguration).Spec.Context)
+	assert.Equal(t, models.StateUndeployed, cfg.DesiredState)
+}
+
+// An endpoint the control plane deploys is stored under the control plane's id;
+// one already on the gateway under another id is not taken over.
+func TestModelEndpointService_ControlPlaneIDIsKept(t *testing.T) {
+	f := newModelServiceFixture(t)
+	const cpID = "7d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f60"
+
+	params := f.params(endpointBody("partners", "/partners/v1"))
+	params.ID = cpID
+	params.Origin = models.OriginControlPlane
+	result, err := f.svc.DeployModelEndpointConfiguration(params)
+	require.NoError(t, err)
+	assert.Equal(t, cpID, result.StoredConfig.UUID)
+
+	_, err = f.svc.CreateModelEndpoint(f.params(endpointBody("local", "/local/v1")))
+	require.NoError(t, err)
+	params = f.params(endpointBody("local", "/local/v1"))
+	params.ID = "8e4f5a6b-7c8d-4e9f-0a1b-2c3d4e5f6071"
+	params.Origin = models.OriginControlPlane
+	_, err = f.svc.DeployModelEndpointConfiguration(params)
+	require.Error(t, err)
+	assert.True(t, storage.IsConflictError(err), "got %v", err)
+}
+
+// A Model or model endpoint the control plane holds undeployed is saved undeployed when sync fetches it, not served
+// first and undeployed afterwards.
+func TestModelFromControlPlane_KeepsTheRemoteState(t *testing.T) {
+	f := newModelServiceFixture(t)
+	f.provisionDefaultEndpoint()
+	f.createDirectProvider("openai")
+	utilsSvc := NewAPIUtilsService(PlatformAPIConfig{}, nil, f.logger)
+	deployedAt := time.Now().Truncate(time.Millisecond)
+
+	data, err := json.Marshal(modelBody("gpt", "gpt-4o", modelTarget("a", "openai", "gpt-4o")))
+	require.NoError(t, err)
+	_, err = utilsSvc.CreateModelFromYAML(data, "0000-model", "dep-1", &deployedAt, models.StateUndeployed, "corr", f.svc)
+	require.NoError(t, err)
+	stored, err := f.svc.GetModelByHandle("gpt")
+	require.NoError(t, err)
+	assert.Equal(t, models.StateUndeployed, stored.DesiredState)
+
+	endpoint, err := json.Marshal(map[string]any{
+		"apiVersion": "gateway.api-platform.wso2.com/v1", "kind": "ModelEndpoint",
+		"metadata": map[string]any{"name": "partners"},
+		"spec": map[string]any{"displayName": "partners", "version": "v1.0", "context": "/partners/v1",
+			"inboundTemplate": "openai"},
+	})
+	require.NoError(t, err)
+	_, err = utilsSvc.CreateModelEndpointFromYAML(endpoint, "0000-endpoint", "dep-2", &deployedAt, models.StateUndeployed,
+		"corr", f.svc)
+	require.NoError(t, err)
+	cfg, err := f.db.GetConfig("0000-endpoint")
+	require.NoError(t, err)
 	assert.Equal(t, models.StateUndeployed, cfg.DesiredState)
 }
