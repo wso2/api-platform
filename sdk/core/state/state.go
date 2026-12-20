@@ -35,9 +35,10 @@ type Store interface {
 	// resolved when the policy loads; this call never grants access.
 	Shared(name string) (State, error)
 
-	// Degraded reports whether the distributed store is degraded (circuit open or
-	// change feed down). The policy uses it to apply its own security posture.
-	// Always false in local mode.
+	// Degraded reports whether the distributed store is degraded: the store is not
+	// sending operations to it (its circuit breaker isn't closed). A lost change feed
+	// alone doesn't set it, because reads then go to the distributed store. The policy
+	// uses it to apply its own security posture. Always false in local mode.
 	Degraded() bool
 }
 
