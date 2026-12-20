@@ -318,3 +318,66 @@ func llmProxyReferencesValueFromKind(cr *apiv1.LlmProxy, kind, targetNS, targetN
 	}
 	return false
 }
+
+// enqueueReferencingObjects returns a mapper for a Secret or ConfigMap watch: it
+// lists every object of template's kind and enqueues those references reports
+// as reading the mutated object.
+func enqueueReferencingObjects(c client.Client, template client.ObjectList, references func(cr client.Object, targetNS, targetName string) bool) handlerMapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		list := newObjectListSameType(template)
+		if list == nil {
+			return nil
+		}
+		if err := c.List(ctx, list); err != nil {
+			return nil
+		}
+		var reqs []reconcile.Request
+		for _, cr := range extractItems(list) {
+			if references(cr, obj.GetNamespace(), obj.GetName()) {
+				reqs = append(reqs, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: cr.GetNamespace(), Name: cr.GetName()}})
+			}
+		}
+		return reqs
+	}
+}
+
+func enqueueModelsForSecret(c client.Client) handlerMapFunc {
+	return enqueueReferencingObjects(c, &apiv1.ModelList{}, func(cr client.Object, ns, name string) bool {
+		return modelReferencesSecret(cr.(*apiv1.Model), ns, name)
+	})
+}
+
+func enqueueModelsForConfigMap(c client.Client) handlerMapFunc {
+	return enqueueReferencingObjects(c, &apiv1.ModelList{}, func(cr client.Object, ns, name string) bool {
+		m := cr.(*apiv1.Model)
+		return paramsRefsReferenceValueFromKind(modelParamsRefs(&m.Spec), configMapKeyRefKey, m.Namespace, ns, name)
+	})
+}
+
+func enqueueModelEndpointsForSecret(c client.Client) handlerMapFunc {
+	return enqueueReferencingObjects(c, &apiv1.ModelEndpointList{}, func(cr client.Object, ns, name string) bool {
+		e := cr.(*apiv1.ModelEndpoint)
+		return paramsRefsReferenceValueFromKind(modelEndpointParamsRefs(&e.Spec), secretKeyRefKey, e.Namespace, ns, name)
+	})
+}
+
+func enqueueModelEndpointsForConfigMap(c client.Client) handlerMapFunc {
+	return enqueueReferencingObjects(c, &apiv1.ModelEndpointList{}, func(cr client.Object, ns, name string) bool {
+		e := cr.(*apiv1.ModelEndpoint)
+		return paramsRefsReferenceValueFromKind(modelEndpointParamsRefs(&e.Spec), configMapKeyRefKey, e.Namespace, ns, name)
+	})
+}
+
+// modelReferencesSecret reports whether a Model reads the Secret: through a
+// target's auth credential or a valueFrom in any params object.
+func modelReferencesSecret(cr *apiv1.Model, secretNS, secretName string) bool {
+	if cr.Namespace == secretNS {
+		for i := range cr.Spec.Targets {
+			auth := cr.Spec.Targets[i].Auth
+			if auth != nil && auth.Value.ValueFrom != nil && strings.TrimSpace(auth.Value.ValueFrom.Name) == secretName {
+				return true
+			}
+		}
+	}
+	return paramsRefsReferenceValueFromKind(modelParamsRefs(&cr.Spec), secretKeyRefKey, cr.Namespace, secretNS, secretName)
+}

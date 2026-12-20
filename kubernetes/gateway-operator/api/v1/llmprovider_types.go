@@ -78,6 +78,16 @@ type LLMProviderUpstream struct {
 	// +optional
 	Ref *string `json:"ref,omitempty"`
 
+	// ApiVersion is the provider API version the gateway speaks when it
+	// translates a Model request for this provider: the Azure OpenAI
+	// api-version (required for an Azure OpenAI provider that Models target),
+	// the Gemini API version or the Anthropic version header. Not used by the
+	// provider's own route.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	ApiVersion *string `json:"apiVersion,omitempty"`
+
 	// HostRewrite controls how the Host header is handled when routing.
 	// +optional
 	// +kubebuilder:validation:Enum=auto;manual
@@ -89,6 +99,7 @@ type LLMProviderUpstream struct {
 }
 
 // LLMProviderConfigData mirrors the management-API LLMProviderConfigData.
+// +kubebuilder:validation:XValidation:rule="has(self.accessControl) != (has(self.exposure) && self.exposure == 'none')",message="accessControl is required, except when exposure is none, which does not allow it"
 type LLMProviderConfigData struct {
 	// DisplayName is a human-readable LLM provider name.
 	// +kubebuilder:validation:Required
@@ -103,9 +114,18 @@ type LLMProviderConfigData struct {
 	// +kubebuilder:validation:Required
 	Template string `json:"template"`
 
-	// AccessControl configures path-level access control.
-	// +kubebuilder:validation:Required
-	AccessControl LLMAccessControl `json:"accessControl"`
+	// Exposure is route (the default), which serves the provider at its own
+	// context, or none, which publishes no route: the provider is reachable only
+	// through the Models that target it, and takes no context, vhost,
+	// accessControl or policies.
+	// +optional
+	// +kubebuilder:validation:Enum=route;none
+	Exposure *string `json:"exposure,omitempty"`
+
+	// AccessControl configures path-level access control. Required unless
+	// exposure is none.
+	// +optional
+	AccessControl *LLMAccessControl `json:"accessControl,omitempty"`
 
 	// UpstreamDefinitions is the list of reusable upstream definitions (with optional
 	// connect timeout) that upstream.ref can reference.

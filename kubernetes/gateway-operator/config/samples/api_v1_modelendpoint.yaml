@@ -1,0 +1,36 @@
+---
+# ModelEndpoint — an inbound LLM API (context, authentication and wire format)
+# that serves the Models naming it.
+#
+# The operator flattens this CR into an `apiVersion/kind/metadata/spec` envelope
+# and POSTs (or PUTs on update) it to /api/management/v1/model-endpoints.
+# Deleting the CR deletes the endpoint once no deployed Model names it.
+#
+# The gateway provisions an endpoint named `openai` itself, so a Model can name
+# `openai` without a ModelEndpoint CR.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: ModelEndpoint
+metadata:
+  name: partners
+spec:
+  displayName: Partner Model Endpoint
+  version: v1.0
+  context: /partners/v1
+  # Without a policies list the endpoint authenticates with api-key-auth on
+  # `Authorization: Bearer <key>`. A list is used as given, so `policies: []`
+  # serves the endpoint without authentication.
+  policies:
+    - name: api-key-auth
+      version: v1
+      params:
+        key: Authorization
+        in: header
+        valuePrefix: Bearer
+  # Clients send the OpenAI format (inboundTemplate defaults to openai). A
+  # provider on another template needs a transformer to its format.
+  transformers:
+    - template: anthropic
+      type: openai-to-anthropic-transformer
+      version: v1
+      upstreamPaths:
+        - /v1/messages
