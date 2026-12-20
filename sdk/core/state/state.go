@@ -109,8 +109,30 @@ type KeyValue interface {
 	Delete(ctx context.Context, key Key) error
 
 	// SetIfAbsent writes only when the key is absent and reports whether it wrote. It
-	// is atomic across the fleet in redis mode and usable as an exclusive lease. Like
-	// Set, it keeps its own copy of value.
+	// is atomic across the fleet in redis mode and usable as an exclusive lease, within
+	// four limits a lease holder must allow for:
+	//   - Under the fallback_local failure mode, a replica grants the lease from its
+	//     own memory while the circuit breaker refuses calls, which lasts until just
+	//     after Redis comes back, so several replicas can hold it at once during an
+	//     outage and around its end. Degraded() doesn't tell whether a particular
+	//     lease came from Redis: it can turn false just after this replica granted one
+	//     from memory, which recovery then discards. A policy that needs a single
+	//     holder documents that it needs redis mode with fail_closed; in local mode
+	//     each replica keeps its own leases.
+	//   - The lease ends with its TTL whether or not the holder has finished, so work
+	//     that runs past the TTL can overlap the next holder's. Choose a TTL well beyond
+	//     the work.
+	//   - Delete removes the key whoever holds it, so a holder whose lease has expired
+	//     deletes the next holder's. A holder that may have run past its TTL lets the
+	//     lease expire instead of deleting it.
+	//   - The lease lasts only as long as Redis keeps it, under every failure mode. A
+	//     failover in a sentinel or cluster deployment can lose a lease not yet copied
+	//     to the new master, and so can a Redis restart that loses its data or an
+	//     eviction; another caller can then take it while this one still holds it.
+	// A call Redis fails or doesn't answer in time may still have taken the lease
+	// there; it reports false under fallback_local and fail_open, so then nobody holds
+	// the lease until its TTL ends, and never two callers. Like Set, it keeps its own
+	// copy of value.
 	SetIfAbsent(ctx context.Context, key Key, value []byte, opts ...EntryOption) (written bool, err error)
 }
 
@@ -142,8 +164,10 @@ const (
 type Counters interface {
 	// IncrBy adds n to the counter for the window that contains now, and returns the
 	// window total as this replica knows it: exact for Strict; for Batched, the last
-	// flushed total plus this replica's unflushed increments. An increment that would
-	// take the total past the int64 range returns ErrOverflow and changes nothing.
+	// total read from the distributed store plus every increment of this replica the
+	// store hasn't confirmed, including one a flush has sent and awaits a reply for, so
+	// the total never drops while a flush is in flight. An increment that would take the
+	// total past the int64 range returns ErrOverflow and changes nothing.
 	IncrBy(ctx context.Context, key Key, w Window, n int64, c Consistency) (total int64, err error)
 
 	// Get returns the current window total, on the same basis as IncrBy. A Strict
@@ -159,7 +183,18 @@ type Counters interface {
 
 	// Reset sets the current window's total to zero. It is exact for a counter used
 	// only in Strict mode. In redis mode, increments other replicas made in Batched
-	// mode up to one flush interval before the reset may still be added after it.
+	// mode up to one flush interval before the reset may still be added after it, and
+	// so may this replica's in a flush that timed out before it. A reset drops this
+	// replica's Batched increments Redis hasn't confirmed before it calls Redis, and
+	// still drops them when the failure mode answers it, so such a reset leaves the
+	// total at zero if Redis applied its DEL, and otherwise at Redis's total without
+	// them: lower than this replica's total before the reset when they were positive,
+	// higher when they gave amounts back. Under fail_closed, ErrUnavailable means the
+	// reset's outcome is unknown. Under fallback_local, a reset made while the store
+	// has stopped calling Redis reads as zero on this replica, plus what it counts after
+	// the reset, until Redis recovers, and is then discarded: the counter reads Redis's
+	// total again, plus what this replica counted after the reset; what it counted
+	// during the outage before the reset is not added.
 	Reset(ctx context.Context, key Key, w Window) error
 }
 

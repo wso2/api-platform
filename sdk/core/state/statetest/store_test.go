@@ -882,3 +882,50 @@ func TestImportsOnlyStandardLibrary(t *testing.T) {
 		}
 	}
 }
+
+// T133 (finding 13): entry options are resolved before the store's lock is taken, so
+// an option that reads the store doesn't deadlock it, for every call that takes
+// options.
+func TestOptionThatReadsTheStoreDoesNotDeadlock(t *testing.T) {
+	st := NewTestStore().Private()
+	key := state.NewKey("k")
+	other := state.NewKey("other")
+	if err := st.KV().Set(ctx, other, []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	reads := func(o *state.EntryOptions) {
+		if _, _, err := st.KV().Get(ctx, other); err != nil {
+			t.Error(err)
+		}
+		o.TTL = time.Minute
+	}
+	calls := map[string]func() error{
+		"KV.Set": func() error { return st.KV().Set(ctx, key, []byte("v"), reads) },
+		"KV.SetIfAbsent": func() error {
+			_, err := st.KV().SetIfAbsent(ctx, state.NewKey("lease"), []byte("v"), reads)
+			return err
+		},
+		"Objects.Set": func() error { return st.Objects().Set(ctx, key, 1, reads) },
+		"Objects.GetOrLoad": func() error {
+			_, err := st.Objects().GetOrLoad(ctx, state.NewKey("loaded"), func(context.Context) (any, time.Duration, error) {
+				return 1, 0, nil
+			}, reads)
+			return err
+		},
+	}
+	for name, call := range calls {
+		done := make(chan error, 1)
+		go func() { done <- call() }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s deadlocked on an option that reads the store", name)
+		}
+	}
+	if _, ok, _ := st.KV().Get(ctx, key); !ok {
+		t.Error("the write with the option was stored")
+	}
+}

@@ -241,10 +241,11 @@ func encode(key state.Key) (string, error) {
 	return b.String(), nil
 }
 
-// expiry returns when an entry written now with opts expires: a TTL <= 0 gets
-// defaultTTL, one above maxTTL is clamped, then a random 0..jitter is added.
-func (s *store) expiry(opts []state.EntryOption) time.Time {
-	o := state.ResolveOptions(opts...)
+// expiry returns when an entry written now with the resolved options o expires: a
+// TTL <= 0 gets defaultTTL, one above maxTTL is clamped, then a random 0..jitter is
+// added. Callers resolve the options before taking s.mu, since an option is the
+// policy's own code and may call the store.
+func (s *store) expiry(o state.EntryOptions) time.Time {
 	ttl := o.TTL
 	if ttl <= 0 {
 		ttl = defaultTTL
@@ -290,9 +291,10 @@ func (c *objectCache) Set(_ context.Context, key state.Key, value any, opts ...s
 	if err != nil {
 		return err
 	}
+	o := state.ResolveOptions(opts...)
 	c.s.mu.Lock()
 	defer c.s.mu.Unlock()
-	c.objects[k] = objEntry{value: value, expires: c.s.expiry(opts)}
+	c.objects[k] = objEntry{value: value, expires: c.s.expiry(o)}
 	return nil
 }
 
@@ -360,6 +362,7 @@ type loadResult struct {
 func (c *objectCache) run(k string, ld *load, fn state.Loader, opts []state.EntryOption) {
 	ctx, cancel := context.WithTimeout(context.Background(), c.s.loaderTimeout)
 	defer cancel()
+	o := state.ResolveOptions(opts...)
 
 	results := make(chan loadResult, 1)
 	go func() {
@@ -395,9 +398,9 @@ func (c *objectCache) run(k string, ld *load, fn state.Loader, opts []state.Entr
 	default:
 		ld.val = r.val
 		if r.ttl != 0 {
-			opts = append(opts[:len(opts):len(opts)], state.WithTTL(r.ttl))
+			o.TTL = r.ttl
 		}
-		c.objects[k] = objEntry{value: r.val, expires: c.s.expiry(opts)}
+		c.objects[k] = objEntry{value: r.val, expires: c.s.expiry(o)}
 	}
 	delete(c.loads, k)
 	c.s.mu.Unlock()
@@ -466,6 +469,7 @@ func (kv *keyValue) write(key state.Key, value []byte, opts []state.EntryOption,
 	if len(value) > maxValueBytes {
 		return false, state.ErrValueTooLarge
 	}
+	o := state.ResolveOptions(opts...)
 	kv.s.mu.Lock()
 	defer kv.s.mu.Unlock()
 	if onlyIfAbsent {
@@ -473,7 +477,7 @@ func (kv *keyValue) write(key state.Key, value []byte, opts []state.EntryOption,
 			return false, nil
 		}
 	}
-	kv.kv[k] = kvEntry{value: append([]byte{}, value...), expires: kv.s.expiry(opts)}
+	kv.kv[k] = kvEntry{value: append([]byte{}, value...), expires: kv.s.expiry(o)}
 	return true, nil
 }
 
