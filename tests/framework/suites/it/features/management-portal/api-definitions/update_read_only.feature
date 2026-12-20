@@ -63,3 +63,8 @@ Feature: A gateway-originated API keeps its operations when its definition is re
     And I send a "GET" request to "${CTX:apiContext}/pets/42" and it never returns status 200
     When I send a "GET" request to "${CTX:apiContext}/store/inventory"
     Then the response status code should be 200
+    When I send a "GET" request to the control plane at "/rest-apis/${CTX:api}/deployments"
+    And I store the JSON response field "list[0].deploymentId" as "dpDeploymentId"
+    And I send a "DELETE" request to the control plane at "/rest-apis/${CTX:api}/deployments/${CTX:dpDeploymentId}"
+    Then the response status code should be 403
+    And the JSON response field "code" should be "ARTIFACT_READ_ONLY"

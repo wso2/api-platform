@@ -19,7 +19,7 @@ wso2apip-api-portal-<version>/
 └── resources/
     ├── api-portal/
     │   ├── role-to-scope-mapping.yaml           # API Portal role-to-scope mapping (dp:* scopes; used when auth.authorization.mode = "role")
-    │   └── db-scripts/                          # API Portal PostgreSQL schema (reference copy)
+    │   └── db-scripts/                          # API Portal database schemas (reference copy), and migrations/ for upgrades
     ├── platform-api/
     │   ├── role-to-scope-mapping.yaml           # Platform API role-to-scope mapping (edit to change what a role grants)
     │   └── db-scripts/                          # Platform API database schemas (reference copy)
@@ -219,7 +219,9 @@ The API Portal uses **SQLite** by default (data persisted in a Docker volume) �
 
 The Platform API likewise defaults to SQLite; switch it with `configs/config.toml`'s `[platform_api.database]` block.
 
-`resources/api-portal/db-scripts/` and `resources/platform-api/db-scripts/` contain reference copies of each component's schema and query files (also bundled inside the images) — provided for inspection; no manual SQL execution is required.
+`resources/api-portal/db-scripts/` and `resources/platform-api/db-scripts/` contain reference copies of each component's schema and query files (also bundled inside the images). Both components create their tables on first start only with SQLite. Before starting either against a new PostgreSQL or SQL Server database, apply its schema to that database: `schema.postgres.sql` or `schema.sqlserver.sql` from `resources/api-portal/db-scripts/` for the API Portal, and the file of the same name from `resources/platform-api/db-scripts/` for the Platform API.
+
+When you upgrade an API Portal that uses an existing PostgreSQL or SQL Server database, apply the release's step from `resources/api-portal/db-scripts/migrations/storage/` (`postgres.sql` or `sqlserver.sql`) before starting it. Each statement is guarded, so applying a step twice changes nothing.
 
 ## License
 

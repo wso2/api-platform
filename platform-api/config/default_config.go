@@ -314,7 +314,8 @@ func defaultConfig() *Server {
 			MaxRequestBytes: 1 << 20,
 		},
 		Organizations: Organizations{
-			CreateDefaultProject: true,
+			CreateDefaultProject:           true,
+			CreateDefaultSubscriptionPlans: true,
 		},
 	}
 }

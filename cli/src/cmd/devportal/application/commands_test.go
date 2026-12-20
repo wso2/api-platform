@@ -24,6 +24,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
 	"github.com/wso2/api-platform/cli/internal/config"
 	"github.com/wso2/api-platform/cli/test/testutil"
 	"github.com/wso2/api-platform/cli/utils"
@@ -62,12 +63,12 @@ func TestRunCreateCommand_SendsJSONPayload(t *testing.T) {
 	if err := runCreateCommand(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if gotBody != `{"name":"Weather App","type":"WEB","description":"Calls the Weather APIs"}` {
+	if gotBody != `{"displayName":"Weather App","description":"Calls the Weather APIs"}` {
 		t.Fatalf("unexpected request body %q", gotBody)
 	}
 }
 
-func TestRunCreateCommand_OmitsDescriptionWhenEmpty(t *testing.T) {
+func TestRunCreateCommand_SendsEmptyDescription(t *testing.T) {
 	testutil.WithTempHome(t)
 
 	var gotBody string
@@ -94,7 +95,7 @@ func TestRunCreateCommand_OmitsDescriptionWhenEmpty(t *testing.T) {
 	if err := runCreateCommand(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if gotBody != `{"name":"Weather App","type":"WEB"}` {
+	if gotBody != `{"displayName":"Weather App","description":""}` {
 		t.Fatalf("unexpected request body %q", gotBody)
 	}
 }
@@ -132,7 +133,7 @@ func TestRunUpdateCommand_SendsJSONPayload(t *testing.T) {
 	if err := runUpdateCommand(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if gotBody != `{"name":"Weather App","type":"WEB"}` {
+	if gotBody != `{"displayName":"Weather App","description":""}` {
 		t.Fatalf("unexpected request body %q", gotBody)
 	}
 }
@@ -213,16 +214,21 @@ func TestRunDeleteCommand_SendsDelete(t *testing.T) {
 }
 
 func TestBuildApplicationPayload_MissingName(t *testing.T) {
-	_, err := buildApplicationPayload("", "WEB", "")
+	_, err := buildApplicationPayload("", "")
 	if err == nil || !strings.Contains(err.Error(), "application name is required") {
 		t.Fatalf("expected name validation error, got %v", err)
 	}
 }
 
-func TestBuildApplicationPayload_MissingType(t *testing.T) {
-	_, err := buildApplicationPayload("Weather App", "", "")
-	if err == nil || !strings.Contains(err.Error(), "application type is required") {
-		t.Fatalf("expected type validation error, got %v", err)
+func TestTypeFlagIsOptional(t *testing.T) {
+	for _, cmd := range []*cobra.Command{createCmd, updateCmd} {
+		flag := cmd.Flags().Lookup(utils.FlagType)
+		if flag == nil || flag.Deprecated == "" {
+			t.Fatalf("%s: expected a deprecated --type flag", cmd.Name())
+		}
+		if _, required := flag.Annotations[cobra.BashCompOneRequiredFlag]; required {
+			t.Fatalf("%s: --type must not be required", cmd.Name())
+		}
 	}
 }
 

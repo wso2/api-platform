@@ -19,8 +19,14 @@
 package tracing
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -356,6 +362,47 @@ func TestInitTracerConfig_SamplingRates(t *testing.T) {
 			shutdown, err := InitTracer(cfg)
 			require.NoError(t, err)
 			shutdown()
+		})
+	}
+}
+
+func TestTraceLogHandler(t *testing.T) {
+	traceID, _ := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+	withSpan := func(flags trace.TraceFlags) context.Context {
+		return trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID:    traceID,
+			SpanID:     spanID,
+			TraceFlags: flags,
+		}))
+	}
+
+	for _, tc := range []struct {
+		name    string
+		log     func(*slog.Logger)
+		stamped bool
+	}{
+		{"error with a sampled span", func(l *slog.Logger) { l.ErrorContext(withSpan(trace.FlagsSampled), "boom") }, true},
+		{"error with an unsampled span", func(l *slog.Logger) { l.ErrorContext(withSpan(0), "boom") }, true},
+		{"error through a derived logger", func(l *slog.Logger) {
+			l.With("component", "test").ErrorContext(withSpan(trace.FlagsSampled), "boom")
+		}, true},
+		{"error without a span", func(l *slog.Logger) { l.Error("boom") }, false},
+		{"warn with a span", func(l *slog.Logger) { l.WarnContext(withSpan(trace.FlagsSampled), "boom") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tc.log(slog.New(NewTraceLogHandler(slog.NewJSONHandler(&buf, nil))))
+
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &record))
+			if !tc.stamped {
+				assert.NotContains(t, record, "trace_id")
+				assert.NotContains(t, record, "span_id")
+				return
+			}
+			assert.Equal(t, traceID.String(), record["trace_id"])
+			assert.Equal(t, spanID.String(), record["span_id"])
 		})
 	}
 }
@@ -851,6 +898,40 @@ func TestInitTracer_SecureConnectionWithoutCerts(t *testing.T) {
 	defer shutdown()
 }
 
+// With protocol "http" the engine exports OTLP/HTTP protobuf to POST /v1/traces.
+func TestNewExporter_HTTP(t *testing.T) {
+	type received struct{ method, path, contentType string }
+	got := make(chan received, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case got <- received{r.Method, r.URL.Path, r.Header.Get("Content-Type")}:
+		default:
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	exporter, err := newExporter(context.Background(), config.TracingConfig{
+		Endpoint: strings.TrimPrefix(srv.URL, "http://"),
+		Protocol: config.TracingProtocolHTTP,
+		Insecure: true,
+	})
+	require.NoError(t, err)
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	_, span := tp.Tracer("test").Start(context.Background(), "op")
+	span.End()
+	require.NoError(t, tp.Shutdown(context.Background()))
+
+	select {
+	case r := <-got:
+		assert.Equal(t, http.MethodPost, r.method)
+		assert.Equal(t, "/v1/traces", r.path)
+		assert.Equal(t, "application/x-protobuf", r.contentType)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no OTLP/HTTP export reached the collector")
+	}
+}
+
 func TestExtractTraceContextFromMetadata(t *testing.T) {
 	setupPropagator()
 	const tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
@@ -957,4 +1038,22 @@ func TestInitTracer_UsesParentBasedSampler(t *testing.T) {
 	}
 	assert.True(t, start(trace.FlagsSampled).SpanContext().IsSampled(), "sampled parent must be sampled")
 	assert.False(t, start(0).SpanContext().IsSampled(), "unsampled parent must be dropped at sampling_rate 1.0")
+}
+
+// The engine reads the collector endpoint the way the router does: a missing or
+// non-numeric port takes the protocol's standard one, so both export to the same port.
+func TestCollectorEndpoint(t *testing.T) {
+	for _, tc := range []struct{ endpoint, defaultPort, want string }{
+		{"collector:9999", "4318", "collector:9999"},
+		{"collector", "4318", "collector:4318"},
+		{"collector", "4317", "collector:4317"},
+		{"collector:abc", "4318", "collector:4318"},
+		{"10.0.0.5:4318", "4318", "10.0.0.5:4318"},
+		{"[::1]:4318", "4318", "[::1]:4318"},
+		{"[fd00::5]", "4318", "[fd00::5]:4318"},
+		{"::1", "4317", "[::1]:4317"},
+		{"", "4317", "otel-collector:4317"},
+	} {
+		assert.Equal(t, tc.want, collectorEndpoint(tc.endpoint, tc.defaultPort), "endpoint %q", tc.endpoint)
+	}
 }

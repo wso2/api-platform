@@ -89,6 +89,7 @@ func (s *Steps) publicationStepDefinitions() []stepDefinition {
 		{`^I create another synthetic subscription plan$`, s.createSecondPlan},
 		{`^I deactivate the synthetic subscription plan$`, s.deactivatePlan},
 		{`^I try to delete the synthetic subscription plan$`, s.tryDeletePlan},
+		{`^I deprecate the synthetic subscription plan$`, s.deprecatePlan},
 		{`^I create a synthetic GraphQL API in the APIP test project$`, s.createGraphQLAPI},
 		{`^I create a synthetic document for the synthetic REST API$`, s.createDocument},
 		{`^I save a publication draft of the ` + subjectPattern + `$`, s.saveDraft},
@@ -111,6 +112,7 @@ func (s *Steps) publicationStepDefinitions() []stepDefinition {
 		{`^the publication of the synthetic REST API should have a landing page and a thumbnail$`, s.assertPublicationLandingPageAndThumbnail},
 		{`^the publication draft of the ` + subjectPattern + ` should still exist$`, s.assertDraftExists},
 		{`^the publication draft of the synthetic REST API should keep its details and definition$`, s.assertDraftDetails},
+		{`^the publication draft of the synthetic REST API should offer the synthetic subscription plan$`, s.assertDraftOffersPlan},
 		{`^the landing page of the publication draft of the synthetic REST API should have no raw HTML$`, s.assertDraftLandingPageSanitized},
 	}
 }
@@ -296,6 +298,17 @@ func (s *Steps) tryDeletePlan(ctx context.Context) error {
 		deregister(ctx, cleanup.KindSubscriptionPlan, id)
 	}
 	return nil
+}
+
+// deprecatePlan deprecates the synthetic plan with POST /subscription-plans/deprecate and its id in the
+// body. The answer is left for the steps that follow to assert.
+func (s *Steps) deprecatePlan(ctx context.Context) error {
+	id, err := requiredValue(ctx, keyPlanID)
+	if err != nil {
+		return err
+	}
+	_, err = s.doAuthenticated(ctx, http.MethodPost, "/subscription-plans/deprecate", map[string]string{"id": id})
+	return err
 }
 
 func documentsPath(apiType, apiID string) string {
@@ -938,6 +951,27 @@ func (s *Steps) assertDraftExists(ctx context.Context, subject string) error {
 	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("expected the draft of %q to exist, got %s", target.api, resp.Describe())
+	}
+	return nil
+}
+
+// assertDraftOffersPlan reads the synthetic REST API's draft and requires it to offer the synthetic
+// plan, and only that plan.
+func (s *Steps) assertDraftOffersPlan(ctx context.Context) error {
+	plan, err := requiredValue(ctx, keyPlanID)
+	if err != nil {
+		return err
+	}
+	resp, err := s.readDraftPart(ctx, "/draft")
+	if err != nil {
+		return err
+	}
+	var draft map[string]any
+	if err := json.Unmarshal(resp.Body, &draft); err != nil {
+		return fmt.Errorf("decoding the draft: %w", err)
+	}
+	if plans := selectionIDs(draft, "subscriptionPlans"); !slices.Equal(plans, []string{plan}) {
+		return fmt.Errorf("draft offers %v, want [%s]", plans, plan)
 	}
 	return nil
 }

@@ -157,6 +157,12 @@ func NewAPIDeploymentService(
 // TODO: (VirajSalaka) We do not need gatewayID in the event as it is part of the publishEvent.
 // publishEvent publishes an event to the EventHub for async processing.
 func (s *APIDeploymentService) publishEvent(eventType eventhub.EventType, action, entityID, correlationID string, logger *slog.Logger) {
+	_ = s.tryPublishEvent(eventType, action, entityID, correlationID, logger)
+}
+
+// tryPublishEvent is publishEvent for a caller that must know whether the event hub took the event: it logs a failure
+// the same way and also returns it.
+func (s *APIDeploymentService) tryPublishEvent(eventType eventhub.EventType, action, entityID, correlationID string, logger *slog.Logger) error {
 	event := eventhub.Event{
 		GatewayID:           s.gatewayID,
 		OriginatedTimestamp: time.Now(),
@@ -172,7 +178,9 @@ func (s *APIDeploymentService) publishEvent(eventType eventhub.EventType, action
 			slog.String("action", action),
 			slog.String("entity_id", entityID),
 			slog.Any("error", err))
+		return err
 	}
+	return nil
 }
 
 // KindDeployParser parses raw deployment payload bytes into a typed config for

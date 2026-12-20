@@ -21,6 +21,7 @@ package kernel
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"testing"
 
@@ -328,6 +329,54 @@ func TestTraceContextCarrier(t *testing.T) {
 
 		assert.Empty(t, traceContextCarrier(req).Keys())
 	})
+}
+
+// headerPhasesPolicy takes part in both header phases and nothing else.
+type headerPhasesPolicy struct{}
+
+func (p *headerPhasesPolicy) Mode() policy.ProcessingMode {
+	return policy.ProcessingMode{
+		RequestHeaderMode:  policy.HeaderModeProcess,
+		RequestBodyMode:    policy.BodyModeSkip,
+		ResponseHeaderMode: policy.HeaderModeProcess,
+		ResponseBodyMode:   policy.BodyModeSkip,
+	}
+}
+
+func (p *headerPhasesPolicy) OnRequestHeaders(context.Context, *policy.RequestHeaderContext, map[string]interface{}) policy.RequestHeaderAction {
+	return policy.UpstreamRequestHeaderModifications{}
+}
+
+func (p *headerPhasesPolicy) OnResponseHeaders(context.Context, *policy.ResponseHeaderContext, map[string]interface{}) policy.ResponseHeaderAction {
+	return policy.DownstreamResponseHeaderModifications{}
+}
+
+func TestProcess_PolicySpansNestUnderTheirPhase(t *testing.T) {
+	server, k, sr := newSpanStatusServer(t)
+	registerTestRoute(k, "test-route", buildChainWithPolicy(t, "header-policy", &headerPhasesPolicy{}, map[string]interface{}{}))
+
+	require.NoError(t, server.Process(newMockStream([]*extprocv3.ProcessingRequest{
+		requestHeadersReq("test-route", "GET", "/pets"),
+		responseHeadersReq("200"),
+	})))
+
+	spans := sr.Ended()
+	root := spanByName(spans, constants.SpanExternalProcessingProcess)
+	require.NotNil(t, root)
+
+	for phase, policySpan := range map[string]string{
+		constants.SpanProcessRequestHeaders:  fmt.Sprintf(constants.SpanPolicyRequestFormat, "header-policy"),
+		constants.SpanProcessResponseHeaders: fmt.Sprintf(constants.SpanPolicyResponseFormat, "header-policy"),
+	} {
+		phaseSpan := spanByName(spans, phase)
+		pol := spanByName(spans, policySpan)
+		require.NotNil(t, phaseSpan, phase)
+		require.NotNil(t, pol, policySpan)
+		assert.Equal(t, phaseSpan.SpanContext().SpanID(), pol.Parent().SpanID(),
+			"%s must be a child of %s", policySpan, phase)
+		assert.Equal(t, root.SpanContext().SpanID(), phaseSpan.Parent().SpanID(),
+			"%s must be a child of the root", phase)
+	}
 }
 
 func TestProcess_UnknownRequestType(t *testing.T) {

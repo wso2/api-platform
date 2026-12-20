@@ -1,6 +1,6 @@
--- Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+-- Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 --
--- WSO2 LLC. licenses this file to you under the Apache License,
+-- Choreo Labs licenses this file to you under the Apache License,
 -- Version 2.0 (the "License"); you may not use this file except
 -- in compliance with the License.
 -- You may obtain a copy of the License at
@@ -220,7 +220,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_api_tag_mappings_tag_api ON api_tag_mapping
 CREATE INDEX IF NOT EXISTS idx_api_tag_mappings_api_uuid ON api_tag_mappings(api_uuid, portal_id);
 
 -- Subscription Plans table (portal-scoped rate/billing plans)
--- Throttling limits live in subscription_plan_limits (one row per limit).
+-- A plan's limits are in subscription_plan_conditions.
 CREATE TABLE IF NOT EXISTS subscription_plans (
     uuid VARCHAR(40) NOT NULL,
     handle VARCHAR(255) NOT NULL,
@@ -234,12 +234,17 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(255) NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- Set when the plan is deprecated (POST /subscription-plans/deprecate). A deprecated plan is kept,
+    -- read-only, for its subscriptions, and is not offered for new ones. NULL: the plan is current.
+    deprecated_at TIMESTAMPTZ,
     PRIMARY KEY (portal_id, uuid),
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_org_handle ON subscription_plans(org_uuid, handle, portal_id);
 
--- Subscription Plan Limits table (throttling limits for a plan)
+-- Legacy plan limits, from releases before plan conditions. Kept so the previous release keeps
+-- working against this database and its plans are still read. This release writes conditions to
+-- subscription_plan_conditions and never adds rows here.
 CREATE TABLE IF NOT EXISTS subscription_plan_limits (
     uuid VARCHAR(40) NOT NULL,
     plan_uuid VARCHAR(40) NOT NULL,
@@ -259,6 +264,23 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_limits
     ON subscription_plan_limits(plan_uuid, limit_type, time_amount, time_unit, portal_id) WHERE time_unit IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_limits_null_unit
     ON subscription_plan_limits(plan_uuid, limit_type, time_amount, portal_id) WHERE time_unit IS NULL;
+
+-- Subscription Plan Conditions table: a plan's conditions in order. condition_type is request-count,
+-- tool-call-count, token-count or custom. params is JSON, for example
+-- {"limits":[{"count":100,"timeAmount":1,"timeUnit":"MINUTE"}],"onExceed":"reject"}.
+-- Replaces subscription_plan_limits. A plan with no rows here is read from that table.
+CREATE TABLE IF NOT EXISTS subscription_plan_conditions (
+    uuid VARCHAR(40) NOT NULL,
+    plan_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    condition_id VARCHAR(63) NOT NULL,
+    condition_type VARCHAR(40) NOT NULL,
+    params BYTEA NOT NULL,
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, plan_uuid) REFERENCES subscription_plans(portal_id, uuid) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_subscription_plan_conditions
+    ON subscription_plan_conditions(plan_uuid, condition_id, portal_id);
 
 -- API-Subscription Plan mappings (many-to-many: which plans an API offers)
 CREATE TABLE IF NOT EXISTS api_subscription_plan_mappings (
@@ -355,6 +377,8 @@ CREATE TABLE IF NOT EXISTS subscriptions (
     -- token is globally unique across the entire database (not just per-portal) so
     -- a subscription token cannot accidentally be reused by another portal on the same DB.
     token VARCHAR(512),
+    -- Optional name the subscriber gives the subscription. A label only: not unique, not required.
+    display_name VARCHAR(255),
     status VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_by VARCHAR(255) NOT NULL,
@@ -769,6 +793,34 @@ CREATE TABLE IF NOT EXISTS webhook_subscribers (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_webhook_subscriber_org_handle ON webhook_subscribers(org_uuid, handle, portal_id);
 
+-- A key group is one control plane's named Access Key; it holds several keys while rotating.
+-- Only a key's SHA3-256 hash is stored; key_hint is its last 4 characters.
+CREATE TABLE IF NOT EXISTS access_key_groups (
+    uuid VARCHAR(40) NOT NULL,
+    org_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    display_name VARCHAR(255) NOT NULL,
+    created_by VARCHAR(255) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
+);
+CREATE TABLE IF NOT EXISTS access_keys (
+    uuid VARCHAR(40) NOT NULL,
+    group_uuid VARCHAR(40) NOT NULL,
+    portal_id VARCHAR(255) NOT NULL DEFAULT 'portal_id',
+    key_hash VARCHAR(64) NOT NULL,
+    key_hint VARCHAR(8) NOT NULL,
+    last_used_at TIMESTAMPTZ,
+    created_by VARCHAR(255) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (portal_id, uuid),
+    FOREIGN KEY (portal_id, group_uuid) REFERENCES access_key_groups(portal_id, uuid) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_access_key_group_org ON access_key_groups(portal_id, org_uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_access_key_hash ON access_keys(portal_id, key_hash);
+CREATE INDEX IF NOT EXISTS idx_access_key_group ON access_keys(portal_id, group_uuid);
+
 -- Meters (monetization): what a paid plan charges for.
 --   - type REQUEST_COUNT counts requests; type TOKENS adds up a number from each request's event,
 --     read at type_key (such as metadata.aiTokenUsage.promptTokens; null for REQUEST_COUNT).
@@ -904,7 +956,7 @@ CREATE TABLE IF NOT EXISTS billing_checkouts (
     FOREIGN KEY (portal_id, org_uuid, user_uuid) REFERENCES billing_customers(portal_id, org_uuid, user_uuid) ON DELETE CASCADE,
     FOREIGN KEY (portal_id, org_uuid) REFERENCES organizations(portal_id, uuid) ON DELETE NO ACTION
 );
--- A user has at most one open checkout per API (and one subscription per API): starting another
+-- A user has at most one open checkout per API, though any number of subscriptions: starting another
 -- checkout for the API reuses or ends the open one. startCheckout checks this under a lock on the
 -- user's billing_customers row, and this index serves that check and the link to the customer.
 CREATE INDEX IF NOT EXISTS idx_billing_checkout_user_api ON billing_checkouts(portal_id, org_uuid, user_uuid, api_uuid);

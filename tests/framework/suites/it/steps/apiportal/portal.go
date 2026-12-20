@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -273,7 +273,7 @@ func Register(
 		s.uploadAPIContent)
 	sc.Step(`^I upload API Portal content "([^"]*)" for API "([^"]*)" as "([^"]*)"$`,
 		s.uploadAPIContentVariant)
-	sc.Step(`^I (POST|PUT) API Portal content "([^"]*)" for MCP server "([^"]*)" as "([^"]*)"$`,
+	sc.Step(`^I (POST|PUT) API Portal content "([^"]*)" for (MCP server|agent) "([^"]*)" as "([^"]*)"$`,
 		s.uploadMCPContentMethodVariant)
 	sc.Step(`^I send an API Portal session "([^"]*)" request to "([^"]*)" as "([^"]*)" with JSON values:$`,
 		s.sendCSRFSessionRequestWithValues)
@@ -287,6 +287,8 @@ func Register(
 		s.uploadTheme)
 	sc.Step(`^a developer subscription for API "([^"]*)" using plan "([^"]*)" is created and stored as "([^"]*)"$`,
 		s.createSubscription)
+	sc.Step(`^a developer subscription for API "([^"]*)" using plan "([^"]*)" named "([^"]*)" is created and stored as "([^"]*)"$`,
+		s.createNamedSubscription)
 	sc.Step(`^a publisher API key for API "([^"]*)" is generated and stored as "([^"]*)"$`,
 		s.createAPIKey)
 	sc.Step(`^a "([^"]*)" API key for API "([^"]*)" is generated and stored as "([^"]*)"$`,
@@ -316,6 +318,7 @@ func Register(
 	sc.Step(`^the subscription "([^"]*)" status is set to "([^"]*)" in the API Portal$`, s.setSubscriptionStatus)
 	sc.Step(`^the subscription "([^"]*)" is removed in the API Portal$`, s.removeSubscription)
 	s.registerAPITemplateSteps(sc)
+	s.registerAgentSteps(sc)
 	s.registerMultiOrganizationSteps(sc)
 	s.registerBillingSteps(sc)
 	s.registerSecuritySteps(sc)
@@ -529,7 +532,11 @@ func (s *Steps) storeResponseHeader(ctx context.Context, name, key string) error
 	if err != nil {
 		return err
 	}
-	return tcontext.Set(ctx, key, response.Headers.Get(name))
+	if err := tcontext.Set(ctx, key, response.Headers.Get(name)); err != nil {
+		return err
+	}
+	stepscommon.ForgetStoredJSON(ctx, key)
+	return nil
 }
 
 func (s *Steps) responseHeaderEqualsStored(ctx context.Context, name, key string) error {
@@ -705,7 +712,11 @@ func (s *Steps) storeResponseBody(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	return tcontext.Set(ctx, key, string(response.Body))
+	if err := tcontext.Set(ctx, key, string(response.Body)); err != nil {
+		return err
+	}
+	stepscommon.ForgetStoredJSON(ctx, key)
+	return nil
 }
 
 func (s *Steps) responseBodyEqualsStored(ctx context.Context, key string) error {
@@ -2150,6 +2161,8 @@ func portalDefinition(kind string) ([]byte, string, string, error) {
 const (
 	uploadNearLimitBytes = 10<<20 - 256<<10
 	uploadOversizedBytes = 10<<20 + 256<<10
+	// Past the default 100 KiB limit on an agent's Markdown files.
+	agentMarkdownOverLimitBytes = 100<<10 + 1
 )
 
 // paddedRESTDefinition returns the REST fixture definition padded with a long description to
@@ -2452,8 +2465,14 @@ func (s *Steps) uploadAPIContentMethodVariant(ctx context.Context, method, varia
 	return s.uploadAPIContentRequest(ctx, strings.ToUpper(method), variant, "/apis", apiID, role)
 }
 
-func (s *Steps) uploadMCPContentMethodVariant(ctx context.Context, method, variant, mcpID, role string) error {
-	return s.uploadAPIContentRequest(ctx, strings.ToUpper(method), variant, "/mcp-servers", mcpID, role)
+// uploadMCPContentMethodVariant sends a content archive to an MCP server (/mcp-servers) or an
+// agent (/agents).
+func (s *Steps) uploadMCPContentMethodVariant(ctx context.Context, method, variant, kind, artifactID, role string) error {
+	collection := "/mcp-servers"
+	if kind == "agent" {
+		collection = "/agents"
+	}
+	return s.uploadAPIContentRequest(ctx, strings.ToUpper(method), variant, collection, artifactID, role)
 }
 
 // uploadAPIContentRequest sends a content archive to the assets endpoint of an API (/apis) or an
@@ -2526,6 +2545,7 @@ const (
 //	skips                     default plus a nested web/nested/deep.md and an unsupported web/run.sh
 //	no-content-dirs           only bundle/readme.txt, with neither web/ nor docs/
 //	replace-and-add           the alternate icon and docs/HowTo/extra.md, without the landing page
+//	guide                     only docs/Guide.md
 //	near-limit, oversized     default plus a stored web/large.png just under or just over the upload limit
 func contentZip(variant string) ([]byte, error) {
 	icon, err := hex.DecodeString(contentIconPNG)
@@ -2561,6 +2581,12 @@ func contentZip(variant string) ([]byte, error) {
 			{name: "bundle/web/api-icon.png", content: alternate},
 			{name: "bundle/docs/HowTo/extra.md", content: []byte(contentExtraDoc)},
 		}
+	case "agent-landing":
+		entries = []zipEntry{{name: "bundle/web/api-content.md", content: []byte("# Our own landing page\n\n" + agentScript + "\n")}}
+	case "guide":
+		entries = []zipEntry{{name: "bundle/docs/Guide.md", content: []byte("# Guide\n")}}
+	case "large-markdown":
+		entries = []zipEntry{{name: "bundle/docs/Large.md", content: []byte("# Large\n" + strings.Repeat("a", agentMarkdownOverLimitBytes))}}
 	case "near-limit":
 		entries = append(base, zipEntry{name: "bundle/web/large.png", content: make([]byte, uploadNearLimitBytes), stored: true})
 	case "oversized":
@@ -2726,6 +2752,12 @@ func themeZip(variant string) ([]byte, error) {
 // createSubscription subscribes the developer to the API on the plan and registers the subscription
 // for cleanup.
 func (s *Steps) createSubscription(ctx context.Context, apiID, plan, storeAs string) error {
+	return s.createNamedSubscription(ctx, apiID, plan, "", storeAs)
+}
+
+// createNamedSubscription creates a developer subscription with the given name; an empty name
+// sends none.
+func (s *Steps) createNamedSubscription(ctx context.Context, apiID, plan, name, storeAs string) error {
 	apiID, err := stepscommon.Expand(ctx, apiID)
 	if err != nil {
 		return err
@@ -2734,17 +2766,19 @@ func (s *Steps) createSubscription(ctx context.Context, apiID, plan, storeAs str
 	if err != nil {
 		return err
 	}
+	name, err = stepscommon.Expand(ctx, name)
+	if err != nil {
+		return err
+	}
 	base, token, err := s.authedAs(ctx, "developer")
 	if err != nil {
 		return err
 	}
-	var created struct {
-		ID    string `json:"subscriptionId"`
-		Token string `json:"subscriptionToken"`
+	body := map[string]any{"artifactId": apiID, "subscriptionPlanId": plan}
+	if name != "" {
+		body["name"] = name
 	}
-	response, err := s.doJSON(ctx, base, token, http.MethodPost, "/subscriptions", map[string]any{
-		"artifactId": apiID, "subscriptionPlanId": plan,
-	})
+	response, err := s.doJSON(ctx, base, token, http.MethodPost, "/subscriptions", body)
 	if err != nil {
 		return err
 	}
@@ -2754,15 +2788,29 @@ func (s *Steps) createSubscription(ctx context.Context, apiID, plan, storeAs str
 	if !response.Succeeded() {
 		return fmt.Errorf("POST /subscriptions failed: %s", response.Describe())
 	}
+	return s.recordCreatedDeveloperSubscription(ctx, response, storeAs)
+}
+
+// recordCreatedDeveloperSubscription registers the developer's new subscription for cleanup and
+// stores its ID as storeAs and its token as subscriptionToken. It registers the subscription
+// before checking the token, so one created with an incomplete response is still deleted.
+func (s *Steps) recordCreatedDeveloperSubscription(ctx context.Context, response *httpx.Response, storeAs string) error {
+	var created struct {
+		ID    string `json:"subscriptionId"`
+		Token string `json:"subscriptionToken"`
+	}
 	if err := decodeJSON(response, "/subscriptions", &created); err != nil {
 		return err
 	}
-	if created.ID == "" || created.Token == "" {
-		return fmt.Errorf("API Portal subscription response was incomplete")
+	if created.ID == "" {
+		return fmt.Errorf("API Portal subscription response has no subscriptionId")
 	}
 	if err := s.registerPortalResource(ctx, portalSubscriptionKind, created.ID, cleanup.ScenarioScope,
 		portalCleanupRequest{method: http.MethodDelete, path: "/subscriptions", role: "developer"}); err != nil {
 		return err
+	}
+	if created.Token == "" {
+		return fmt.Errorf("API Portal subscription response has no subscriptionToken")
 	}
 	if err := tcontext.Set(ctx, storeAs, created.ID); err != nil {
 		return err
@@ -2896,6 +2944,8 @@ func portalResourceKind(path string) cleanup.Kind {
 		return portalWebhookKind
 	case strings.HasPrefix(path, "/mcp-servers"):
 		return portalMCPServerKind
+	case strings.HasPrefix(path, "/agents"):
+		return portalAgentKind
 	default:
 		return cleanup.Kind{Name: "api-portal-resource", Order: 40}
 	}
@@ -3167,11 +3217,32 @@ func (s *Steps) sendPortalWithHeaders(ctx context.Context, method, path, role st
 	if len(body) > 0 {
 		request.ContentType = "application/json"
 	}
-	_, err = s.portalFunnel().Send(ctx, request)
+	response, err := s.portalFunnel().Send(ctx, request)
 	if err != nil {
 		return fmt.Errorf("API Portal %s %s: %w", method, path, err)
 	}
-	return nil
+	return s.registerCreatedSubscription(ctx, request.Method, path, role, response)
+}
+
+// registerCreatedSubscription registers for cleanup a subscription that a raw POST /subscriptions
+// created, as the role that sent it. Scenarios send such requests to assert a refusal, so a create
+// is a failure the assertion that follows reports, and the subscription must still not outlive the
+// scenario (it would also block deleting the scenario's API).
+func (s *Steps) registerCreatedSubscription(ctx context.Context, method, path, role string, response *httpx.Response) error {
+	if method != http.MethodPost || response == nil || response.StatusCode != http.StatusCreated {
+		return nil
+	}
+	if strings.SplitN(path, "?", 2)[0] != "/subscriptions" {
+		return nil
+	}
+	var created struct {
+		ID string `json:"subscriptionId"`
+	}
+	if err := json.Unmarshal(response.Body, &created); err != nil || created.ID == "" {
+		return fmt.Errorf("API Portal POST /subscriptions created a subscription without a readable subscriptionId: %s", response.Describe())
+	}
+	return s.registerPortalResource(ctx, portalSubscriptionKind, created.ID, cleanup.ScenarioScope,
+		portalCleanupRequest{method: http.MethodDelete, path: "/subscriptions", role: role})
 }
 
 // sendPortalMultipart sends metadata, and a definition part when one is given, through the
@@ -3314,8 +3385,12 @@ func portalActor(role string) (actor.Credentials, error) {
 		return actor.Publisher(), nil
 	case "developer":
 		return actor.Developer(), nil
+	case "second developer":
+		return actor.SecondDeveloper(), nil
 	case "narrow":
 		return actor.Narrow(), nil
+	case "api-writer":
+		return actor.APIWriter(), nil
 	default:
 		return actor.Credentials{}, fmt.Errorf("unsupported API Portal actor %q", role)
 	}

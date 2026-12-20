@@ -23,6 +23,7 @@ import {
   buildAiWorkspaceIframeSrc,
   buildBasicIframeSrc,
   buildBasicProjectIframeSrc,
+  parseMoesifOrigins,
   pickAllowlistedMoesifAppUrl,
   resolveInsightsScopeLevel,
   resolveMoesifEmbeddingOrigin,
@@ -84,6 +85,27 @@ describe('moesifEmbed helpers', () => {
     expect(pickAllowlistedMoesifAppUrl('https://web-dev.moesif.com')).toBe(
       'https://web-dev.moesif.com'
     );
+  });
+
+  it('accepts an https host listed in extraOrigins', () => {
+    expect(
+      pickAllowlistedMoesifAppUrl('https://moesif.example.com/wrap', [
+        'https://moesif.example.com',
+      ])
+    ).toBe('https://moesif.example.com');
+    expect(
+      pickAllowlistedMoesifAppUrl('http://moesif.example.com', [
+        'http://moesif.example.com',
+      ])
+    ).toBeUndefined();
+  });
+
+  it('parses only https origins from a comma-separated list', () => {
+    expect(
+      parseMoesifOrigins(
+        ' https://a.example.com/wrap ,http://b.example.com,not a url,,https://c.example.com:8443'
+      )
+    ).toEqual(['https://a.example.com', 'https://c.example.com:8443']);
   });
 });
 

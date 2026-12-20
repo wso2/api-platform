@@ -16,9 +16,11 @@
  * under the License.
  */
 
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query';
 
-import { isPolicyHubConfigured } from './policyHub.endpoints';
+import { ApiError } from '@/api/core/errors';
+import { staleTimes } from '@/api/core/queryClient';
+import { isPolicyHubConfigured, listPolicyVersions } from './policyHub.endpoints';
 import { policyHubQueries } from './policyHub.queries';
 
 /**
@@ -81,3 +83,41 @@ export const usePolicyDefinition = (
     ...policyHubQueries.definition(name!, version!),
     enabled: enabled && isPolicyHubConfigured() && Boolean(name) && Boolean(version),
   });
+
+/**
+ * The versions the Policy Hub lists for each of `names`: `null` for a policy the hub does not
+ * have (it answers 404, or no hub is configured); a name is absent while its answer is unknown
+ * (loading, or the hub failed some other way). A 404 is an answer, not a failure, so it is cached
+ * like one instead of being fetched again on every mount.
+ */
+export const usePolicyHubVersionsByName = (
+  names: readonly string[],
+): ReadonlyMap<string, readonly string[] | null> => {
+  const configured = isPolicyHubConfigured();
+  const unique = [...new Set(names.filter(Boolean))];
+  const results = useQueries({
+    queries: unique.map((name) => {
+      const versions = policyHubQueries.versions(name);
+      return {
+        staleTime: staleTimes.static,
+        queryKey: [...versions.queryKey, 'orMissing'] as const,
+        queryFn: ({ signal }: { signal: AbortSignal }) =>
+          listPolicyVersions(name, { signal }).then(
+            (list) => (list.length > 0 ? list.map((policy) => policy.version) : null),
+            (error: unknown) => {
+              if (error instanceof ApiError && error.status === 404) return null;
+              throw error;
+            },
+          ),
+        enabled: configured,
+      };
+    }),
+  });
+  const byName = new Map<string, readonly string[] | null>();
+  unique.forEach((name, index) => {
+    const result = results[index];
+    if (!configured) byName.set(name, null);
+    else if (result?.isSuccess) byName.set(name, result.data);
+  });
+  return byName;
+};

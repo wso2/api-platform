@@ -49,4 +49,5 @@ func init() {
 	SubPlanCmd.AddCommand(listCmd)
 	SubPlanCmd.AddCommand(getCmd)
 	SubPlanCmd.AddCommand(deleteCmd)
+	SubPlanCmd.AddCommand(deprecateCmd)
 }
