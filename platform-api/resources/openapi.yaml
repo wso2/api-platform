@@ -13342,8 +13342,9 @@ components:
             `upstreamAuthValue` — the credential that deployment authenticates to the
             provider's upstream with, so one provider can run on several gateways
             against different accounts with the same vendor. It must be given as a
-            `{{ secret "handle" }}` reference naming a secret of this organization,
-            never the credential itself. Like the provider's own `auth.value` it is
+            `{{ secret "handle" }}` reference, never the credential itself. The handle
+            names a secret of this organization or one added to the gateway itself
+            through the gateway REST API. Like the provider's own `auth.value` it is
             write-only: it is never returned by any read of a deployment, so replacing
             it means giving a new one rather than editing what came back. Omitting it
             leaves the provider's own credential in place.
@@ -13500,8 +13501,10 @@ components:
             Error code explaining the failure reason. Null unless status is FAILED (e.g.
             DEPLOYMENT_TIMEOUT, GATEWAY_PROCESSING_ERROR). Always a code, never free text.
             SECRET_RESOLUTION_FAILED means a gateway that needs secrets inlined fetched this
-            deployment and a referenced secret could not be resolved (missing, deprecated or not
-            decryptable); the gateway does not hold the deployment, restore the secret and redeploy.
+            deployment and a referenced secret could not be resolved (deprecated or not
+            decryptable); the gateway does not hold the deployment, fix the secret and redeploy. A
+            secret that is not in the control plane is not refused: the gateway gets the
+            placeholder and resolves it from its own store, or reports its own processing failure.
             Agent proxy deployments may also report AGENT_VALIDATION_FAILED,
             AGENT_CONFIG_RENDER_FAILED, AGENT_CONFLICT, AGENT_ARTIFACT_FETCH_FAILED and
             DEPLOYMENT_ID_MISMATCH. UPSTREAM_URL_NOT_ALLOWED means the gateway's network access

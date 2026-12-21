@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -59,9 +60,11 @@ func (s *GatewayInternalAPIService) gatewayForDelivery(orgID, gatewayID string) 
 
 // renderContentForGateway returns content as the gateway must receive it.
 // A gateway that syncs secrets gets the stored bytes unchanged. An older
-// gateway gets every placeholder replaced with the decrypted value. A secret
-// that cannot be resolved (missing, deprecated or not decryptable) fails the
-// render with apperror.DeploymentSecretResolutionFailed; any other failure
+// gateway gets every placeholder replaced with the decrypted value. A handle
+// that is not in the control plane is left as a placeholder, since the
+// gateway may hold that secret locally. A secret that cannot be resolved
+// (deprecated or not decryptable) fails the render with
+// apperror.DeploymentSecretResolutionFailed; any other failure
 // (the secret store unreachable or not configured) fails it with a plain
 // error, because a placeholder shipped to such a gateway can never resolve
 // but the deployment itself is not at fault.
@@ -78,6 +81,12 @@ func (s *GatewayInternalAPIService) renderContentForGateway(orgID string, gatewa
 	return secretinline.Render(content, func(handle string) (string, error) {
 		value, err := s.secretService.Decrypt(orgID, handle)
 		if err != nil {
+			// Not in the control plane: the secret may have been added to the
+			// gateway itself through its REST API, so ship the placeholder and
+			// let the gateway resolve it from its own store.
+			if apperror.SecretNotFound.Is(err) {
+				return "", secretinline.ErrKeepPlaceholder
+			}
 			if SecretUnresolvable(err) {
 				return "", apperror.DeploymentSecretResolutionFailed.Wrap(err)
 			}

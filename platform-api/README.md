@@ -478,7 +478,7 @@ and receives artifacts unchanged, as before. Per-channel handling is tracked in
 
 | Gateway release | What changes for it |
 |---|---|
-| `1.0.0`, `1.1.0` | CRD `apiVersion` becomes `v1alpha1`. LLM provider/proxy `globalPolicies`/`operationPolicies` are flattened into `policies`. LLM proxy `additionalProviders` are dropped. MCP upstream URLs lose their trailing `/mcp` (the gateway appends it). LLM upstream auth `type: none` becomes no auth block. `{{ secret "handle" }}` placeholders are replaced with the plaintext value when the gateway fetches the artifact, because these releases cannot pull secrets from the control plane. |
+| `1.0.0`, `1.1.0` | CRD `apiVersion` becomes `v1alpha1`. LLM provider/proxy `globalPolicies`/`operationPolicies` are flattened into `policies`. LLM proxy `additionalProviders` are dropped. MCP upstream URLs lose their trailing `/mcp` (the gateway appends it). LLM upstream auth `type: none` becomes no auth block. `{{ secret "handle" }}` placeholders are replaced with the plaintext value when the gateway fetches the artifact, because these releases cannot pull secrets from the control plane. A handle that is not in the control plane is left as a placeholder, so 1.1.0 can resolve a secret added to the gateway through its REST API (1.0.0 cannot resolve placeholders at all). |
 | `1.0.0`, `1.1.0`, `1.2.0` | MCP `specVersions` collapse to one `specVersion`. MCP upstream auth `type: none` becomes no auth block: no LTS MCP validator accepts an auth block without a header and value. |
 | `1.2.0` | Everything else ships unchanged; the gateway syncs secrets itself. |
 
@@ -495,14 +495,16 @@ Rules the translator follows:
   `Deployment artifact adapted for older gateway`, with `kind`, `field`, `deploymentID`,
   `gatewayID` and `gatewayVersion`.
 - Stored deployment content always keeps its `{{ secret }}` placeholders; plaintext is produced
-  only in the response to the gateway's fetch. A deployment whose secret cannot be resolved
-  (missing, deprecated, or not decryptable with this instance's `security.encryption_key`) is not
+  only in the response to the gateway's fetch. A handle that is not in the control plane is
+  delivered as a placeholder, since the secret may have been added to the gateway through its
+  REST API (`1.1.0` resolves it locally). A deployment whose secret cannot be resolved
+  (deprecated, or not decryptable with this instance's `security.encryption_key`) is not
   delivered: a single fetch is refused with `422` and logged at `WARN` as
   `Refused deployment fetch: secret could not be resolved for gateway`; in a startup-sync batch
-  the deployment is left out, so one missing secret cannot block the whole sync. On both paths
+  the deployment is left out, so one bad secret cannot block the whole sync. On both paths
   its status is set to `FAILED` with reason `SECRET_RESOLUTION_FAILED`, and the gateway's own
   failed ack for that deploy event is discarded so the reason is not replaced by
-  `GATEWAY_PROCESSING_ERROR` (the released gateways do not retry a missing batch entry): restore
+  `GATEWAY_PROCESSING_ERROR` (the released gateways do not retry a missing batch entry): fix
   the secret and redeploy. A failure to look a secret up at all (the secret store unreachable)
   is not the deployment's fault and is not recorded: the single fetch is a plain `500` and a
   batch fails as a whole. A rotated secret therefore reaches a `1.0.0`/`1.1.0`
