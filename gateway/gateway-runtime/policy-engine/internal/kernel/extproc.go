@@ -327,10 +327,13 @@ func traceContextCarrier(req *extprocv3.ProcessingRequest) propagation.MapCarrie
 // root. When tracing is disabled the returned span is a no-op and all extraction
 // is skipped. req is nil on the pre-first-message error path, where only the
 // metadata parent is available.
-var noopSpan = noop.Span{}
+var (
+	noopSpan         trace.Span   = noop.Span{}
+	legacyNoopTracer trace.Tracer = trace.NewNoopTracerProvider().Tracer("")
+)
 
 func isNoopTracer(t trace.Tracer) bool {
-	if t == nil {
+	if t == nil || t == legacyNoopTracer {
 		return true
 	}
 	_, ok := t.(noop.Tracer)

@@ -27,6 +27,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
@@ -218,7 +219,7 @@ func assertConditionEvalFailure(t *testing.T, span sdktrace.ReadOnlySpan) {
 func TestChainExecutor_DisabledTracingFastPath(t *testing.T) {
 	spec := newPolicySpec("reqhdr", "v1.0.0", true, nil)
 
-	t.Run("nil tracer skips span creation", func(t *testing.T) {
+	t.Run("nil tracer skips span creation with zero allocations", func(t *testing.T) {
 		exec := NewChainExecutor(nil, nil, nil)
 		assert.False(t, exec.tracingEnabled)
 		ctx := context.Background()
@@ -227,6 +228,22 @@ func TestChainExecutor_DisabledTracingFastPath(t *testing.T) {
 		assert.Equal(t, noopSpan, span)
 		assert.False(t, span.IsRecording())
 		span.End()
+		allocs := testing.AllocsPerRun(100, func() {
+			_, s := exec.startPolicySpan(ctx, constants.SpanPolicyRequestFormat, spec)
+			s.End()
+		})
+		assert.Equal(t, float64(0), allocs)
+	})
+
+	t.Run("legacy NewNoopTracerProvider tracer is detected as noop", func(t *testing.T) {
+		exec := NewChainExecutor(nil, nil, trace.NewNoopTracerProvider().Tracer("test"))
+		assert.False(t, exec.tracingEnabled)
+		ctx := context.Background()
+		allocs := testing.AllocsPerRun(100, func() {
+			_, s := exec.startPolicySpan(ctx, constants.SpanPolicyRequestFormat, spec)
+			s.End()
+		})
+		assert.Equal(t, float64(0), allocs)
 	})
 
 	t.Run("noop tracer skips span creation while executing policies", func(t *testing.T) {

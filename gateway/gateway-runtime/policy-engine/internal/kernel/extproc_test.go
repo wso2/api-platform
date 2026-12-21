@@ -33,6 +33,7 @@ import (
 	"go.opentelemetry.io/otel"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -716,7 +717,7 @@ func TestExtractDownstreamTLS_PeerCertValid_FalsePointer(t *testing.T) {
 }
 
 func TestExternalProcessorServer_DisabledTracingFastPath(t *testing.T) {
-	t.Run("disabled uses noop tracer and skips span creation", func(t *testing.T) {
+	t.Run("disabled uses noop tracer and skips span creation with zero allocations", func(t *testing.T) {
 		server := NewExternalProcessorServer(NewKernel(), executor.NewChainExecutor(nil, nil, nil), config.TracingConfig{Enabled: false}, "", testMaxDecompressedBytes, testMaxDecompressedBytes, nil)
 		assert.True(t, isNoopTracer(server.tracer))
 
@@ -732,6 +733,22 @@ func TestExternalProcessorServer_DisabledTracingFastPath(t *testing.T) {
 		assert.Equal(t, noopSpan, intSpan)
 		assert.False(t, intSpan.IsRecording())
 		intSpan.End()
+
+		rootAllocs := testing.AllocsPerRun(100, func() {
+			_, s := server.startRootSpan(ctx, nil)
+			s.End()
+		})
+		assert.Equal(t, float64(0), rootAllocs)
+
+		intAllocs := testing.AllocsPerRun(100, func() {
+			_, s := server.startInternalSpan(ctx, constants.SpanProcessRequestHeaders)
+			s.End()
+		})
+		assert.Equal(t, float64(0), intAllocs)
+	})
+
+	t.Run("legacy NewNoopTracerProvider tracer is detected as noop", func(t *testing.T) {
+		assert.True(t, isNoopTracer(trace.NewNoopTracerProvider().Tracer("test")))
 	})
 
 	t.Run("enabled or injected SDK tracer records spans", func(t *testing.T) {

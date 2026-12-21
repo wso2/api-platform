@@ -38,7 +38,10 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 )
 
-var noopSpan = noop.Span{}
+var (
+	noopSpan         trace.Span   = noop.Span{}
+	legacyNoopTracer trace.Tracer = trace.NewNoopTracerProvider().Tracer("")
+)
 
 // ─── Request header phase ─────────────────────────────────────────────────────
 
@@ -1208,7 +1211,7 @@ type ChainExecutor struct {
 }
 
 func isNoopTracer(t trace.Tracer) bool {
-	if t == nil {
+	if t == nil || t == legacyNoopTracer {
 		return true
 	}
 	_, ok := t.(noop.Tracer)
