@@ -5699,8 +5699,6 @@ Feature: APIP cloud managed API Portal and consumer sign-in
       | PUT    | with a forged token | /managed-api-portals/absent-portal |
       | DELETE | with a forged token | /managed-api-portals/absent-portal |
 
-  # wso2cloud-deployment: the dev apip-platform-api allowlist has no POST /managed-api-portals/{apiPortalId}/rotate-key route, so the gateway answers 404 instead of 401.
-  @known-issue
   @ID_APIP_PORTAL_046 @layer:cloud-owned
   Scenario Outline: The rotate-key route refuses a request <credential>
     Given I obtain an APIP cloud console token

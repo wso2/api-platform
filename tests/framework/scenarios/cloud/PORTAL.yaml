@@ -403,8 +403,7 @@ scenarios:
     priority: P1
     layer: cloud-owned
     cloud:
-      status: known-issue
-      issue: "wso2cloud-deployment: the dev apip-platform-api component allowlist (controlplane/common/domains/developers/namespaces/wso2cloud/projects/apip/components/apip-platform-api/component.yaml on upstream/main) has no POST /api/v0.9/managed-api-portals/{apiPortalId}/rotate-key route, so the gateway answers 404 {\"error\":\"Not Found\"} instead of 401 (observed on dev 2026-11-17). The local fork's allowlist has the route. No tracker link yet."
+      status: automated
       refs:
         - feature: suites/cloud/features/apip_portal.feature
           scenario: "The rotate-key route refuses a request <credential>"
