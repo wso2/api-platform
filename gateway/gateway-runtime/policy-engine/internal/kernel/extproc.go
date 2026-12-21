@@ -40,6 +40,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	grpccodes "google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/prototext"
@@ -244,10 +245,17 @@ func NewExternalProcessorServer(kernel *Kernel, chainExecutor *executor.ChainExe
 		maxResponseDecompressedBytes = config.DefaultMaxDecompressedBytes
 	}
 
+	var tracer trace.Tracer
+	if tracingConfig.Enabled {
+		tracer = otel.Tracer(serviceName)
+	} else {
+		tracer = noop.NewTracerProvider().Tracer(serviceName)
+	}
+
 	srv := &ExternalProcessorServer{
 		kernel:                       kernel,
 		executor:                     chainExecutor,
-		tracer:                       otel.Tracer(serviceName),
+		tracer:                       tracer,
 		tracingEnabled:               tracingConfig.Enabled,
 		maxRequestDecompressedBytes:  maxRequestDecompressedBytes,
 		maxResponseDecompressedBytes: maxResponseDecompressedBytes,
@@ -319,12 +327,32 @@ func traceContextCarrier(req *extprocv3.ProcessingRequest) propagation.MapCarrie
 // root. When tracing is disabled the returned span is a no-op and all extraction
 // is skipped. req is nil on the pre-first-message error path, where only the
 // metadata parent is available.
+var noopSpan = noop.Span{}
+
+func isNoopTracer(t trace.Tracer) bool {
+	if t == nil {
+		return true
+	}
+	_, ok := t.(noop.Tracer)
+	return ok
+}
+
+func (s *ExternalProcessorServer) startInternalSpan(ctx context.Context, name string) (context.Context, trace.Span) {
+	if isNoopTracer(s.tracer) {
+		return ctx, noopSpan
+	}
+	return s.tracer.Start(ctx, name, trace.WithSpanKind(trace.SpanKindInternal))
+}
+
 func (s *ExternalProcessorServer) startRootSpan(ctx context.Context, req *extprocv3.ProcessingRequest) (context.Context, trace.Span) {
 	if s.tracingEnabled {
 		ctx = tracing.ExtractTraceContextFromMetadata(ctx) // Envoy ext_proc span (preferred)
 		if !trace.SpanContextFromContext(ctx).IsValid() && req != nil {
 			ctx = tracing.ExtractTraceContext(ctx, traceContextCarrier(req)) // client headers fallback
 		}
+	}
+	if isNoopTracer(s.tracer) {
+		return ctx, noopSpan
 	}
 	return s.tracer.Start(ctx, constants.SpanExternalProcessingProcess,
 		trace.WithSpanKind(trace.SpanKindServer),
@@ -481,14 +509,16 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 			ctx, span = s.startRootSpan(ctx, req)
 		}
 
-		kind := reflect.TypeOf(req.GetRequest())
-		if !lastSentAt.IsZero() && kind != lastKind {
-			_, waitSpan := s.tracer.Start(ctx, constants.SpanAwaitNextMessage,
-				trace.WithSpanKind(trace.SpanKindInternal),
-				trace.WithTimestamp(lastSentAt))
-			waitSpan.End(trace.WithTimestamp(recvAt))
+		if s.tracingEnabled {
+			kind := reflect.TypeOf(req.GetRequest())
+			if !lastSentAt.IsZero() && kind != lastKind {
+				_, waitSpan := s.tracer.Start(ctx, constants.SpanAwaitNextMessage,
+					trace.WithSpanKind(trace.SpanKindInternal),
+					trace.WithTimestamp(lastSentAt))
+				waitSpan.End(trace.WithTimestamp(recvAt))
+			}
+			lastKind = kind
 		}
-		lastKind = kind
 
 		// Handle the request based on phase
 		resp, err := s.handleProcessingPhase(ctx, req, &execCtx, span)
@@ -580,15 +610,13 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		startTime := time.Now()
 
 		// Create span for request headers processing - NoOp if tracing disabled
-		ctx, span := s.tracer.Start(ctx, constants.SpanProcessRequestHeaders,
-			trace.WithSpanKind(trace.SpanKindInternal))
+		ctx, span := s.startInternalSpan(ctx, constants.SpanProcessRequestHeaders)
 		defer span.End()
 
 		// Initialize execution context for this request. Spanned separately: route
 		// lookup, chain binding and context construction run before any policy does
 		// and were the unattributed majority of this phase.
-		bindCtx, bindSpan := s.tracer.Start(ctx, constants.SpanBindRoute,
-			trace.WithSpanKind(trace.SpanKindInternal))
+		bindCtx, bindSpan := s.startInternalSpan(ctx, constants.SpanBindRoute)
 		rm, outcome, denial := s.initializeExecutionContext(bindCtx, req, execCtx)
 		bindSpan.End()
 		if *execCtx != nil {
@@ -817,8 +845,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		startTime := time.Now()
 
 		// Create span for response headers processing - NoOp if tracing disabled
-		ctx, span := s.tracer.Start(ctx, constants.SpanProcessResponseHeaders,
-			trace.WithSpanKind(trace.SpanKindInternal))
+		ctx, span := s.startInternalSpan(ctx, constants.SpanProcessResponseHeaders)
 		defer span.End()
 
 		if *execCtx == nil {

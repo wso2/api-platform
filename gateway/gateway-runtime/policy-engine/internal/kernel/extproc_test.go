@@ -31,6 +31,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/structpb"
 
@@ -711,4 +713,45 @@ func TestExtractDownstreamTLS_PeerCertValid_FalsePointer(t *testing.T) {
 	assert.True(t, tls.MTLS)
 	require.NotNil(t, tls.PeerCertValid)
 	assert.False(t, *tls.PeerCertValid)
+}
+
+func TestExternalProcessorServer_DisabledTracingFastPath(t *testing.T) {
+	t.Run("disabled uses noop tracer and skips span creation", func(t *testing.T) {
+		server := NewExternalProcessorServer(NewKernel(), executor.NewChainExecutor(nil, nil, nil), config.TracingConfig{Enabled: false}, "", testMaxDecompressedBytes, testMaxDecompressedBytes, nil)
+		assert.True(t, isNoopTracer(server.tracer))
+
+		ctx := context.Background()
+		rootCtx, rootSpan := server.startRootSpan(ctx, nil)
+		assert.Equal(t, ctx, rootCtx)
+		assert.Equal(t, noopSpan, rootSpan)
+		assert.False(t, rootSpan.IsRecording())
+		rootSpan.End()
+
+		intCtx, intSpan := server.startInternalSpan(ctx, constants.SpanProcessRequestHeaders)
+		assert.Equal(t, ctx, intCtx)
+		assert.Equal(t, noopSpan, intSpan)
+		assert.False(t, intSpan.IsRecording())
+		intSpan.End()
+	})
+
+	t.Run("enabled or injected SDK tracer records spans", func(t *testing.T) {
+		sr := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr))
+		t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+		server := NewExternalProcessorServer(NewKernel(), executor.NewChainExecutor(nil, nil, nil), config.TracingConfig{Enabled: true}, "", testMaxDecompressedBytes, testMaxDecompressedBytes, nil)
+		server.tracer = tp.Tracer("test")
+
+		ctx, rootSpan := server.startRootSpan(context.Background(), nil)
+		assert.True(t, rootSpan.IsRecording())
+		_, intSpan := server.startInternalSpan(ctx, constants.SpanProcessRequestHeaders)
+		assert.True(t, intSpan.IsRecording())
+		intSpan.End()
+		rootSpan.End()
+
+		ended := sr.Ended()
+		require.Len(t, ended, 2)
+		assert.Equal(t, constants.SpanProcessRequestHeaders, ended[0].Name())
+		assert.Equal(t, constants.SpanExternalProcessingProcess, ended[1].Name())
+	})
 }
