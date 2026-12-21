@@ -1,12 +1,30 @@
+/*
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package embeddings
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"time"
 )
 
@@ -16,7 +34,7 @@ type OpenAIEmbeddingProvider struct {
 	openAiAPIKey   string
 	endpointURL    string
 	model          string
-	client         *http.Client
+	timeout        time.Duration
 }
 
 // Init initializes the OpenAI embedding provider with configuration
@@ -29,14 +47,7 @@ func (o *OpenAIEmbeddingProvider) Init(config EmbeddingProviderConfig) error {
 	o.endpointURL = config.EmbeddingEndpoint
 	o.model = config.EmbeddingModel
 	o.authHeaderName = config.AuthHeaderName
-	timeout := DefaultRequestTimeout // Use DefaultRequestTimeout (in seconds)
-	if v, err := strconv.Atoi(config.TimeOut); err == nil {
-		timeout = v
-	}
-
-	o.client = &http.Client{
-		Timeout: time.Duration(timeout) * time.Second,
-	}
+	o.timeout = requestTimeout(config.TimeOut)
 	return nil
 }
 
@@ -47,6 +58,13 @@ func (o *OpenAIEmbeddingProvider) GetType() string {
 
 // GetEmbedding generates an embedding vector for a single input text
 func (o *OpenAIEmbeddingProvider) GetEmbedding(input string) ([]float32, error) {
+	return o.GetEmbeddingWithContext(context.Background(), input)
+}
+
+// GetEmbeddingWithContext is GetEmbedding bound to ctx and to the configured timeout.
+func (o *OpenAIEmbeddingProvider) GetEmbeddingWithContext(ctx context.Context, input string) ([]float32, error) {
+	ctx, cancel := context.WithTimeout(ctx, o.timeout)
+	defer cancel()
 	requestBody := map[string]interface{}{
 		"model": o.model,
 		"input": input,
@@ -56,13 +74,13 @@ func (o *OpenAIEmbeddingProvider) GetEmbedding(input string) ([]float32, error) 
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", o.endpointURL, bytes.NewBuffer(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set(o.authHeaderName, "Bearer "+o.openAiAPIKey) // Header should be "Authorization"
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := o.client.Do(req)
+	resp, err := send(req)
 	if err != nil {
 		return nil, err
 	}
@@ -132,6 +150,13 @@ func (o *OpenAIEmbeddingProvider) GetEmbedding(input string) ([]float32, error) 
 
 // GetEmbeddings generates embedding vectors for multiple input texts
 func (o *OpenAIEmbeddingProvider) GetEmbeddings(inputs []string) ([][]float32, error) {
+	return o.GetEmbeddingsWithContext(context.Background(), inputs)
+}
+
+// GetEmbeddingsWithContext is GetEmbeddings bound to ctx and to the configured timeout.
+func (o *OpenAIEmbeddingProvider) GetEmbeddingsWithContext(ctx context.Context, inputs []string) ([][]float32, error) {
+	ctx, cancel := context.WithTimeout(ctx, o.timeout)
+	defer cancel()
 	requestBody := map[string]interface{}{
 		"model": o.model,
 		"input": inputs,
@@ -141,14 +166,14 @@ func (o *OpenAIEmbeddingProvider) GetEmbeddings(inputs []string) ([][]float32, e
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", o.endpointURL, bytes.NewBuffer(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set(o.authHeaderName, "Bearer "+o.openAiAPIKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := o.client.Do(req)
+	resp, err := send(req)
 	if err != nil {
 		return nil, err
 	}

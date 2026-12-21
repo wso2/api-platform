@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -23,6 +23,7 @@ import (
 
 	"github.com/wso2/api-platform/httpkit/httpclient"
 	"github.com/wso2/api-platform/httpkit/netguard"
+	sdkutils "github.com/wso2/api-platform/sdk/core/utils"
 )
 
 // BuildHTTPClientConfig translates an HTTPClientConfig (sourced from the
@@ -116,5 +117,46 @@ func BuildHTTPClientConfig(hc HTTPClientConfig) (httpclient.Config, error) {
 		}
 	}
 
+	return cfg, nil
+}
+
+// DeriveHTTPClientConfig returns base with a policy's per-policy overrides
+// applied (see sdkutils.HTTPClientFor). Everything else (timeouts, the
+// response cap, the destination guard) stays as the operator configured it
+// under [policy_engine.http_client].
+func DeriveHTTPClientConfig(base httpclient.Config, o sdkutils.HTTPClientOverrides) (httpclient.Config, error) {
+	cfg := base
+	if len(o.CACertPEM) > 0 {
+		pool, err := sdkutils.CACertPool(o.CACertPEM)
+		if err != nil {
+			return httpclient.Config{}, err
+		}
+		cfg.TLS.RootCAs = pool // takes precedence over RootCAFile
+	}
+	if o.InsecureSkipVerify {
+		cfg.TLS.InsecureSkipVerify = true
+		cfg.TLS.InsecureSkipVerifyAcknowledged = true // the policy parameter is the opt-in
+		cfg.TLS.InsecureSkipHostnameVerify = false    // httpclient.New rejects both together
+	}
+	if o.ProxyURL != "" {
+		u, err := sdkutils.ParseProxyURL(o.ProxyURL)
+		if err != nil {
+			return httpclient.Config{}, err
+		}
+		cfg.Proxy = httpclient.ProxyConfig{Mode: "url", Egress: base.Proxy.Egress}
+		if u.User != nil {
+			cfg.Proxy.Username = u.User.Username()
+			cfg.Proxy.Password, _ = u.User.Password()
+			u.User = nil
+		}
+		cfg.Proxy.URL = u.String()
+		if cfg.DestinationGuard.Enabled && cfg.Proxy.Egress == httpclient.ProxyEgressUnset {
+			// The guard cannot see a proxied origin, so resolve and check it here.
+			cfg.Proxy.Egress = httpclient.ProxyEgressManualCONNECT
+		}
+	}
+	if o.MaxConnsPerHost > 0 {
+		cfg.Pooling.MaxConnsPerHost = o.MaxConnsPerHost
+	}
 	return cfg, nil
 }

@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package embeddings
 
 import (
@@ -8,7 +26,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/wso2/api-platform/sdk/ai/azureauthentication"
@@ -46,7 +63,7 @@ type AzureOpenAIEmbeddingProvider struct {
 	authHeaderName string
 	azureAPIKey    string
 	endpointURL    string
-	client         *http.Client
+	timeout        time.Duration
 	tokens         tokenSource // identity modes only
 	tokenScope     string      // identity modes only
 }
@@ -71,20 +88,7 @@ func (a *AzureOpenAIEmbeddingProvider) Init(config EmbeddingProviderConfig) erro
 	}
 	a.endpointURL = config.EmbeddingEndpoint
 	a.authHeaderName = config.AuthHeaderName
-	timeout := DefaultRequestTimeout // Use DefaultRequestTimeout (in seconds)
-	if v, err := strconv.Atoi(config.TimeOut); err == nil {
-		timeout = v
-	}
-
-	a.client = &http.Client{
-		Timeout: time.Duration(timeout) * time.Second,
-		// Refuse every redirect: on a redirect to another host Go keeps custom headers such as
-		// api-key, so following one could send the credential to a resource nobody configured.
-		// The 3xx comes back as the response and fails as any other non-200 does.
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	a.timeout = requestTimeout(config.TimeOut)
 	return nil
 }
 
@@ -96,7 +100,7 @@ func (a *AzureOpenAIEmbeddingProvider) authorize(req *http.Request) error {
 		req.Header.Set(a.authHeaderName, a.azureAPIKey)
 		return nil
 	}
-	token, err := a.tokens.Token(context.Background(), a.tokenScope, azureauthentication.DefaultTokenTimeout)
+	token, err := a.tokens.Token(req.Context(), a.tokenScope, azureauthentication.DefaultTokenTimeout)
 	if err != nil {
 		return fmt.Errorf("could not obtain an access token for the embedding provider: %w", err)
 	}
@@ -111,6 +115,13 @@ func (a *AzureOpenAIEmbeddingProvider) GetType() string {
 
 // GetEmbedding generates an embedding vector for a single input text, with strict response checks
 func (a *AzureOpenAIEmbeddingProvider) GetEmbedding(input string) ([]float32, error) {
+	return a.GetEmbeddingWithContext(context.Background(), input)
+}
+
+// GetEmbeddingWithContext is GetEmbedding bound to ctx and to the configured timeout.
+func (a *AzureOpenAIEmbeddingProvider) GetEmbeddingWithContext(ctx context.Context, input string) ([]float32, error) {
+	ctx, cancel := context.WithTimeout(ctx, a.timeout)
+	defer cancel()
 	requestBody := map[string]interface{}{
 		"input": input,
 	}
@@ -119,7 +130,7 @@ func (a *AzureOpenAIEmbeddingProvider) GetEmbedding(input string) ([]float32, er
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", a.endpointURL, bytes.NewBuffer(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
@@ -128,7 +139,7 @@ func (a *AzureOpenAIEmbeddingProvider) GetEmbedding(input string) ([]float32, er
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := a.client.Do(req)
+	resp, err := send(req)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +188,13 @@ func (a *AzureOpenAIEmbeddingProvider) GetEmbedding(input string) ([]float32, er
 
 // GetEmbeddings generates embedding vectors for multiple input texts
 func (a *AzureOpenAIEmbeddingProvider) GetEmbeddings(inputs []string) ([][]float32, error) {
+	return a.GetEmbeddingsWithContext(context.Background(), inputs)
+}
+
+// GetEmbeddingsWithContext is GetEmbeddings bound to ctx and to the configured timeout.
+func (a *AzureOpenAIEmbeddingProvider) GetEmbeddingsWithContext(ctx context.Context, inputs []string) ([][]float32, error) {
+	ctx, cancel := context.WithTimeout(ctx, a.timeout)
+	defer cancel()
 	requestBody := map[string]interface{}{
 		"input": inputs,
 	}
@@ -185,7 +203,7 @@ func (a *AzureOpenAIEmbeddingProvider) GetEmbeddings(inputs []string) ([][]float
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", a.endpointURL, bytes.NewBuffer(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +211,7 @@ func (a *AzureOpenAIEmbeddingProvider) GetEmbeddings(inputs []string) ([][]float
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := a.client.Do(req)
+	resp, err := send(req)
 	if err != nil {
 		return nil, err
 	}

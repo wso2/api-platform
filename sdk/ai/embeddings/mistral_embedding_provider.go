@@ -1,13 +1,31 @@
+/*
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package embeddings
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"time"
 )
 
@@ -17,7 +35,7 @@ type MistralEmbeddingProvider struct {
 	mistralAPIKey  string
 	endpointURL    string
 	model          string
-	client         *http.Client
+	timeout        time.Duration
 }
 
 // Init initializes the Mistral embedding provider with configuration
@@ -30,13 +48,7 @@ func (m *MistralEmbeddingProvider) Init(config EmbeddingProviderConfig) error {
 	m.endpointURL = config.EmbeddingEndpoint
 	m.model = config.EmbeddingModel
 	m.authHeaderName = config.AuthHeaderName
-	timeout := DefaultRequestTimeout // Use DefaultRequestTimeout (in seconds)
-	if v, err := strconv.Atoi(config.TimeOut); err == nil {
-		timeout = v
-	}
-	m.client = &http.Client{
-		Timeout: time.Duration(timeout) * time.Second,
-	}
+	m.timeout = requestTimeout(config.TimeOut)
 	return nil
 }
 
@@ -47,6 +59,13 @@ func (m *MistralEmbeddingProvider) GetType() string {
 
 // GetEmbedding generates an embedding vector for a single input text
 func (m *MistralEmbeddingProvider) GetEmbedding(input string) ([]float32, error) {
+	return m.GetEmbeddingWithContext(context.Background(), input)
+}
+
+// GetEmbeddingWithContext is GetEmbedding bound to ctx and to the configured timeout.
+func (m *MistralEmbeddingProvider) GetEmbeddingWithContext(ctx context.Context, input string) ([]float32, error) {
+	ctx, cancel := context.WithTimeout(ctx, m.timeout)
+	defer cancel()
 	requestBody := map[string]string{
 		"model": m.model,
 		"input": input,
@@ -56,14 +75,14 @@ func (m *MistralEmbeddingProvider) GetEmbedding(input string) ([]float32, error)
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", m.endpointURL, bytes.NewBuffer(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
 
 	req.Header.Set(m.authHeaderName, "Bearer "+m.mistralAPIKey) // Header should be "Authorization"
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := m.client.Do(req)
+	resp, err := send(req)
 	if err != nil {
 		return nil, err
 	}
@@ -109,6 +128,13 @@ func (m *MistralEmbeddingProvider) GetEmbedding(input string) ([]float32, error)
 
 // GetEmbeddings generates embedding vectors for multiple input texts
 func (m *MistralEmbeddingProvider) GetEmbeddings(inputs []string) ([][]float32, error) {
+	return m.GetEmbeddingsWithContext(context.Background(), inputs)
+}
+
+// GetEmbeddingsWithContext is GetEmbeddings bound to ctx and to the configured timeout.
+func (m *MistralEmbeddingProvider) GetEmbeddingsWithContext(ctx context.Context, inputs []string) ([][]float32, error) {
+	ctx, cancel := context.WithTimeout(ctx, m.timeout)
+	defer cancel()
 	requestBody := map[string]interface{}{
 		"model": m.model,
 		"input": inputs,
@@ -118,14 +144,14 @@ func (m *MistralEmbeddingProvider) GetEmbeddings(inputs []string) ([][]float32, 
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", m.endpointURL, bytes.NewBuffer(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set(m.authHeaderName, "Bearer "+m.mistralAPIKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := m.client.Do(req)
+	resp, err := send(req)
 	if err != nil {
 		return nil, err
 	}

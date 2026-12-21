@@ -1,10 +1,33 @@
+/*
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package embeddings
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"slices"
+	"strconv"
+	"time"
 
 	"github.com/wso2/api-platform/sdk/ai/azureauthentication"
+	"github.com/wso2/api-platform/sdk/core/utils"
 )
 
 const (
@@ -23,6 +46,53 @@ type EmbeddingProvider interface {
 	GetType() string
 	GetEmbedding(input string) ([]float32, error)
 	GetEmbeddings(inputs []string) ([][]float32, error)
+}
+
+// ContextEmbeddingProvider is an EmbeddingProvider whose calls take a context, so a call is
+// cancelled with the request that needs it and traced as its child. The providers in this
+// package implement it; call them through GetEmbedding and GetEmbeddings.
+type ContextEmbeddingProvider interface {
+	EmbeddingProvider
+	GetEmbeddingWithContext(ctx context.Context, input string) ([]float32, error)
+	GetEmbeddingsWithContext(ctx context.Context, inputs []string) ([][]float32, error)
+}
+
+// GetEmbedding embeds input with p, bound to ctx when p is a ContextEmbeddingProvider.
+func GetEmbedding(ctx context.Context, p EmbeddingProvider, input string) ([]float32, error) {
+	if cp, ok := p.(ContextEmbeddingProvider); ok {
+		return cp.GetEmbeddingWithContext(ctx, input)
+	}
+	return p.GetEmbedding(input)
+}
+
+// GetEmbeddings embeds inputs with p, bound to ctx when p is a ContextEmbeddingProvider.
+func GetEmbeddings(ctx context.Context, p EmbeddingProvider, inputs []string) ([][]float32, error) {
+	if cp, ok := p.(ContextEmbeddingProvider); ok {
+		return cp.GetEmbeddingsWithContext(ctx, inputs)
+	}
+	return p.GetEmbeddings(inputs)
+}
+
+// requestTimeout parses the configured timeout in seconds, defaulting to DefaultRequestTimeout.
+func requestTimeout(configured string) time.Duration {
+	timeout := DefaultRequestTimeout
+	if v, err := strconv.Atoi(configured); err == nil {
+		timeout = v
+	}
+	return time.Duration(timeout) * time.Second
+}
+
+// send sends req with the policy engine's shared outbound client (see utils.HTTPClientFor), so
+// the operator's timeouts, response cap, destination guard and tracing apply. Redirects are
+// refused: on a redirect to another host Go keeps custom headers such as api-key, so following
+// one could send the credential to a resource nobody configured. The 3xx comes back as the
+// response and fails as any other non-200 does.
+func send(req *http.Request) (*http.Response, error) {
+	client, err := utils.HTTPClientFor(utils.HTTPClientOverrides{NoRedirects: true})
+	if err != nil {
+		return nil, err
+	}
+	return client.Do(req)
 }
 
 // EmbeddingProviderConfig defines the properties required for initializing an embedding provider
