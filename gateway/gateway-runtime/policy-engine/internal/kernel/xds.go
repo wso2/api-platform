@@ -246,6 +246,8 @@ func (cl *ConfigLoader) buildPolicyChain(routeKey string, config *policyenginev1
 		SupportsResponseStreaming: supportsResponseStreaming,
 	}
 
+	ApplyResponseHeaderSkipCapability(chain)
+
 	return chain, nil
 }
 

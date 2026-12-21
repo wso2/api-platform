@@ -753,6 +753,7 @@ func (h *ResourceHandler) buildPolicyChain(routeKey string, config *policyengine
 	// on, or the fault chain would silently never fire for an API whose own policies do not
 	// need the body. See ApplyFaultPoliciesBodyRequirement for the full reasoning.
 	kernel.ApplyFaultPoliciesBodyRequirement(chain)
+	kernel.ApplyResponseHeaderSkipCapability(chain)
 
 	return chain, nil
 }

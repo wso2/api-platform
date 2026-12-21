@@ -157,6 +157,8 @@ func (k *Kernel) BuildPolicyChain(routeKey string, policySpecs []policy.PolicySp
 		chain.SupportsResponseStreaming = false
 	}
 
+	ApplyResponseHeaderSkipCapability(chain)
+
 	return chain, nil
 }
 

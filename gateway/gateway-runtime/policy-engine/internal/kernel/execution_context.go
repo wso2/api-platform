@@ -956,8 +956,12 @@ func (ec *PolicyExecutionContext) getModeOverride() *extprocconfigv3.ProcessingM
 		return pendingModeOverride(resolver.RequestRequirements{})
 	}
 
+	responseHeaderMode := extprocconfigv3.ProcessingMode_SEND
+	if ec.phase != phaseResponseHeaders && ec.shouldSkipResponseHeaders() {
+		responseHeaderMode = extprocconfigv3.ProcessingMode_SKIP
+	}
 	mode := &extprocconfigv3.ProcessingMode{
-		ResponseHeaderMode: extprocconfigv3.ProcessingMode_SEND,
+		ResponseHeaderMode: responseHeaderMode,
 	}
 
 	if ec.policyChain.RequiresRequestBody {

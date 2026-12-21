@@ -31,6 +31,7 @@ import (
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
+	extprocconfigv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 
@@ -691,6 +692,11 @@ func TranslateRequestHeaderActions(result *executor.RequestHeaderExecutionResult
 	}
 
 	execCtx.noteRoutedPath(mutations.Path)
+	if response.ModeOverride != nil &&
+		response.ModeOverride.ResponseHeaderMode == extprocconfigv3.ProcessingMode_SKIP &&
+		response.ModeOverride.RequestBodyMode == extprocconfigv3.ProcessingMode_NONE {
+		execCtx.collectPostRequestAnalytics(analyticsData)
+	}
 	analyticsStruct, err := buildAnalyticsStruct(analyticsData, execCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build analytics metadata: %w", err)
@@ -743,6 +749,10 @@ func TranslateRequestHeaderActionsWithBodyMerge(
 	}
 
 	execCtx.noteRoutedPath(merged.Mutations.Path)
+	if response.ModeOverride != nil &&
+		response.ModeOverride.ResponseHeaderMode == extprocconfigv3.ProcessingMode_SKIP {
+		execCtx.collectPostRequestAnalytics(merged.AnalyticsData)
+	}
 	analyticsStruct, err := buildAnalyticsStruct(merged.AnalyticsData, execCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build analytics metadata: %w", err)
@@ -1326,6 +1336,9 @@ func TranslateRequestBodyActions(result *executor.RequestExecutionResult, chain 
 
 	// Add analytics metadata
 	execCtx.noteRoutedPath(rsl.Mutations.Path)
+	if execCtx.shouldSkipResponseHeaders() {
+		execCtx.collectPostRequestAnalytics(rsl.AnalyticsData)
+	}
 	analyticsStruct, err := buildAnalyticsStruct(rsl.AnalyticsData, execCtx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build analytics metadata: %w", err)
@@ -1780,6 +1793,20 @@ func TranslateStreamingRequestChunkAction(ctx context.Context, result *executor.
 				},
 			},
 		},
+	}
+
+	if originalChunk.EndOfStream && execCtx.shouldSkipResponseHeaders() {
+		post := make(map[string]any)
+		if execCtx.collectPostRequestAnalytics(post) {
+			for key, value := range execCtx.analyticsMetadata {
+				if _, exists := analyticsData[key]; !exists {
+					analyticsData[key] = value
+				}
+			}
+			for key, value := range post {
+				analyticsData[key] = value
+			}
+		}
 	}
 
 	if len(analyticsData) > 0 {
