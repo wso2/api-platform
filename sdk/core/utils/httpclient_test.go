@@ -143,23 +143,32 @@ func TestPolicyHTTPClientUsesFactoryAndCaches(t *testing.T) {
 	}
 }
 
-func TestPolicyHTTPClientFallsBackToOwnOnFactoryError(t *testing.T) {
+// A parameter the engine cannot apply must not take the call around the
+// operator's destination guard on the policy's own client.
+func TestPolicyHTTPClientFailsClosedOnFactoryError(t *testing.T) {
 	resetHTTPClients(t)
 	SetSharedHTTPClient(&http.Client{})
-	var calls int
+	wantErr := errors.New("invalid proxy URL")
+	var calls, hits int
 	SetHTTPClientFactory(func(HTTPClientOverrides) (*http.Client, error) {
 		calls++
-		return nil, errors.New("invalid proxy URL")
+		return nil, wantErr
 	})
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits++ }))
+	defer srv.Close()
 
 	own := &http.Client{}
 	for range 2 {
-		if got, engine := PolicyHTTPClient(own, HTTPClientOverrides{ProxyURL: "socks5://p:1080"}); got != own || engine {
-			t.Fatal("want the policy's own client when the engine cannot apply its parameters")
+		c, engine := PolicyHTTPClient(own, HTTPClientOverrides{ProxyURL: "socks5://p:1080"})
+		if c == own || !engine {
+			t.Fatal("got the policy's own client, which bypasses the engine's settings")
+		}
+		if _, err := c.Post(srv.URL, "text/plain", strings.NewReader("x")); !errors.Is(err, wantErr) {
+			t.Fatalf("err = %v, want the factory's error", err)
 		}
 	}
-	if calls != 1 {
-		t.Fatalf("factory called %d times, want the error cached after one", calls)
+	if calls != 1 || hits != 0 {
+		t.Fatalf("factory calls = %d, server hits = %d; want 1 and 0", calls, hits)
 	}
 }
 

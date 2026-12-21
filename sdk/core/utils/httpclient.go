@@ -130,19 +130,24 @@ func keyOf(o HTTPClientOverrides) overridesKey {
 	return overridesKey{ca: sha256.Sum256(o.CACertPEM), skip: o.InsecureSkipVerify, proxy: o.ProxyURL, maxConns: o.MaxConnsPerHost, timeout: o.Timeout, noRedir: o.NoRedirects}
 }
 
-type derivedClient struct {
-	client *http.Client
-	err    error
+// refusingTransport fails every request with err.
+type refusingTransport struct{ err error }
+
+func (t refusingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return nil, t.err
 }
 
 var (
 	httpClientFactoryMu sync.Mutex
 	httpClientFactory   HTTPClientFactory
-	// derivedClients caches one result per distinct overrides, so policy
+	// derivedClients caches one client per distinct overrides, so policy
 	// instances that share settings share a connection pool, and a bad
 	// override is reported once. Keys come from deployed policy parameters,
 	// never from request data.
-	derivedClients = map[overridesKey]derivedClient{}
+	derivedClients = map[overridesKey]*http.Client{}
 )
 
 // SetHTTPClientFactory installs the function PolicyHTTPClient uses to build
@@ -162,7 +167,7 @@ func SetHTTPClientFactory(f HTTPClientFactory) {
 func resetDerivedClients() {
 	httpClientFactoryMu.Lock()
 	defer httpClientFactoryMu.Unlock()
-	derivedClients = map[overridesKey]derivedClient{}
+	derivedClients = map[overridesKey]*http.Client{}
 }
 
 // PolicyHTTPClient returns the client for one outbound call of a policy.
@@ -175,34 +180,34 @@ func resetDerivedClients() {
 //
 // Otherwise, and on an engine that predates the setting, it returns own, the
 // client the policy has always used, and engine is false: the policy then
-// sends the request exactly as it did before. It also returns own, logging a
-// warning once, when the engine cannot build a client for o (an invalid CA or
-// a proxy that is not http(s)), so a parameter the policy's own client
-// accepts keeps working. own may be nil when the policy has nothing to
-// replace.
+// sends the request exactly as it did before. own may be nil when the policy
+// has nothing to replace.
+//
+// If the engine cannot build a client for o (an invalid CA, or a proxy that is
+// not http(s)), every call on the returned client fails. Returning own instead
+// would let a policy parameter take the call around the operator's destination
+// guard.
 func PolicyHTTPClient(own *http.Client, o HTTPClientOverrides) (client *http.Client, engine bool) {
-	key := keyOf(o)
 	httpClientFactoryMu.Lock()
 	defer httpClientFactoryMu.Unlock()
 	if httpClientFactory == nil {
 		return own, false
 	}
-	d, ok := derivedClients[key]
+	key := keyOf(o)
+	c, ok := derivedClients[key]
 	if !ok {
-		d = buildDerivedClient(o)
-		if d.err != nil {
-			slog.Warn("A policy keeps its own HTTP client: the engine could not apply its parameters", "error", d.err)
+		var err error
+		if c, err = buildDerivedClient(o); err != nil {
+			slog.Error("The engine could not apply a policy's HTTP client parameters; its outbound calls will fail", "error", err)
+			c = &http.Client{Transport: refusingTransport{fmt.Errorf("HTTP client parameters not supported by the engine: %w", err)}}
 		}
-		derivedClients[key] = d
+		derivedClients[key] = c
 	}
-	if d.err != nil {
-		return own, false
-	}
-	return d.client, true
+	return c, true
 }
 
 // buildDerivedClient is called with httpClientFactoryMu held.
-func buildDerivedClient(o HTTPClientOverrides) derivedClient {
+func buildDerivedClient(o HTTPClientOverrides) (*http.Client, error) {
 	rest := o
 	rest.NoRedirects = false
 	var c *http.Client
@@ -212,7 +217,7 @@ func buildDerivedClient(o HTTPClientOverrides) derivedClient {
 	if c == nil {
 		var err error
 		if c, err = httpClientFactory(rest); err != nil {
-			return derivedClient{err: err}
+			return nil, err
 		}
 	}
 	if o.NoRedirects {
@@ -220,7 +225,7 @@ func buildDerivedClient(o HTTPClientOverrides) derivedClient {
 		noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		c = &noRedirects
 	}
-	return derivedClient{client: c}
+	return c, nil
 }
 
 // CACertPool parses PEM CA certificates into a pool holding only them.
