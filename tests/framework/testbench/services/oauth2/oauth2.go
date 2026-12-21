@@ -107,6 +107,7 @@ type partition struct {
 	sequence    int
 	failCounter int
 	history     []tokenRequest
+	clients     map[string]*registeredClient
 }
 
 // Service implements testbench.Service and testbench.Partitioned.
@@ -147,6 +148,9 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("POST /oauth2/token", s.token)
 	mux.HandleFunc("GET /jwks", s.jwks)
 	mux.HandleFunc("GET /.well-known/jwks.json", s.jwks)
+	mux.HandleFunc("GET /.well-known/openid-configuration", s.discovery)
+	mux.HandleFunc("POST /register", s.register)
+	mux.HandleFunc("/register/{id}", s.manageClient)
 	mux.HandleFunc("GET /debug/stats", s.stats)
 	mux.HandleFunc("POST /debug/reset", s.reset)
 	mux.HandleFunc("GET /healthz", health)
@@ -294,7 +298,7 @@ func (s *Service) token(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]any{"token_type": "Bearer", "expires_in": defaultTTL})
 		return
 	}
-	if id != clientID || secret != clientSecret {
+	if (id != clientID || secret != clientSecret) && !registeredSecret(p, id, secret) {
 		rec.Outcome = "invalid_client"
 		s.record(p, rec)
 		writeUnauthorized(w)
@@ -493,7 +497,7 @@ func (s *Service) reset(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.mu.Lock()
-	p.sequence, p.failCounter, p.history = 0, 0, nil
+	p.sequence, p.failCounter, p.history, p.clients = 0, 0, nil, nil
 	p.mu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
