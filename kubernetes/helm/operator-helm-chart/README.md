@@ -226,6 +226,27 @@ spec:
       path: /
 ```
 
+### 3. Certificate
+
+Uploads a certificate to matching gateways for mutual TLS and backend trust. The gateway names it after `metadata.name` (at most 100 characters), which is the name `RestApi`/`Agent` `upstreamDefinitions[].tls` and the `mtls-auth` policy's `accept[].ca` refer to; `spec.displayName` is a control-plane label only.
+
+```yaml
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: Certificate
+metadata:
+  name: gateway-billing
+  namespace: default
+spec:
+  displayName: Gateway identity for billing
+  usage: identity             # upstream (default) | downstream | identity
+  certificate:
+    valueFrom: {name: gateway-billing-tls, key: tls.crt}
+  privateKey:                 # usage identity only, Secret reference only
+    valueFrom: {name: gateway-billing-tls, key: tls.key}
+```
+
+`usage`, `role` and `match` cannot change after creation. A `usage: identity` certificate is rotated on the gateway when the chain or key in its Secret changes. Other usages can't change after upload: the API server rejects a changed `certificate`, and a changed Secret sets `Programmed` to `False`. See [Manage certificates with the Kubernetes operator](https://github.com/wso2/api-platform/blob/main/docs/gateway/mutual-tls/manage-certificates-with-the-operator.md) for an example of each usage.
+
 ## Usage
 
 ### Deploy the Operator
@@ -507,6 +528,8 @@ helm upgrade apip-operator ./operator-helm-chart \
 > **Note:** CRDs in `crds/` are **not** re-applied on `helm upgrade` (a Helm limitation). If a chart upgrade includes CRD schema changes, apply the updated CRDs manually with `kubectl apply -f crds/`. Because the operator requires the `v1` version to be served, do this **before** rolling out an operator image that expects it.
 >
 > **Upgrading to the release that adds `APIGateway` `v2alpha1`:** upgrade the chart first, then apply the CRDs with `kubectl apply --server-side --force-conflicts -f crds/`. `--force-conflicts` is needed because the operator owns the live `APIGateway` CRD's `spec.conversion` webhook Service and `caBundle`: without it the apply fails with field-ownership conflicts. The apply puts back the shipped placeholder (a `system/webhook` Service that does not exist), and the operator restores its own Service and CA as soon as it sees the change. Until then, requests through `v1alpha1` or `v2alpha1` that need conversion fail; requests through `v1` are not affected. This interruption is accepted: it is the same one Flux `crds: CreateReplace` causes on every chart upgrade, and in a test on kind no request failed at a one-second probe interval, because the operator restored the CRD first. Clients retry such failures, as OpenChoreo and Flux do on their next reconcile. The new `APIGateway` CRD converts through the operator's webhook, which only the new operator serves. Applying it before the upgrade makes `v1alpha1` requests fail until the new operator is ready. Requests through `v1` are not affected. The operator replaces the CRD's placeholder webhook Service within seconds.
+
+> **Upgrading to the release that adds `Certificate` `usage` and upstream `tls`:** upgrade the chart and apply the CRDs in the order the notes above give for the release you start from. From a release without the `APIGateway` conversion webhook, that is the chart first and then the CRDs, as in the `v2alpha1` note; the new `Certificate`, `RestApi` and `Agent` fields work with either order. Then wait for the operator rollout to finish before you create or change resources that use `Certificate` `usage`, `role`, `match` or `privateKey`, or `RestApi`/`Agent` `upstreamDefinitions[].tls`. An earlier operator writes a resource back without fields it does not know: a `RestApi` or `Agent` it reconciles first loses its `tls` block (apply it again after the upgrade), while the API server refuses its write to a `Certificate` that uses the new fields, so that certificate waits for the new operator. Existing `Certificate` resources default to `usage: upstream` and are not uploaded again. Certificates an earlier operator uploaded keep the name it gave them (their `displayName`); newly uploaded ones are named after `metadata.name`. Once uploaded, a `Certificate` that isn't `usage: identity` can no longer change its `certificate`: an earlier operator accepted that change without sending it to the gateway, and the API server now rejects it.
 
 ### Upgrade with New Values
 

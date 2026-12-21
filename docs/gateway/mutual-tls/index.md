@@ -92,6 +92,7 @@ Two gateway logs show what mutual TLS did with a request.
 | Page | What it covers |
 |---|---|
 | [Manage certificates](manage-certificates.md) | Upload, list, rotate, and delete pool entries, and configure the client certificate header. |
+| [Manage certificates with the Kubernetes operator](manage-certificates-with-the-operator.md) | Declare pool entries as `Certificate` resources and refer to them from `RestApi` and `Agent` resources. |
 | [Authenticate clients with certificates](authenticate-clients-with-certificates.md) | Require a client certificate on an API, narrow it, and run the gateway behind a load balancer. |
 | [Connect to backends with mutual TLS](connect-to-backends-with-mtls.md) | Present a gateway identity to a backend, choose what to trust, and rotate the identity. |
 

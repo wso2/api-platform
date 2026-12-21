@@ -1,18 +1,20 @@
 /*
-Copyright 2025.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
 
 package controller
 
@@ -72,6 +74,9 @@ type APITrackingEntry struct {
 	// GatewayObserved is the target gateway's Programmed state when the latest
 	// deployment attempt called it (see gatewayReprogrammedSinceFailure).
 	GatewayObserved gatewayObservation
+	// CertificatesObserved is the state of the certificates the API names when the
+	// latest deployment attempt called the gateway (see certificatesChangedSinceFailure).
+	CertificatesObserved certificateObservation
 }
 
 // APITracker manages in-memory tracking of API deployment states
@@ -181,8 +186,9 @@ func (r *RestApiReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	// Ensure finalizer
 	if !controllerutil.ContainsFinalizer(apiConfig, apiFinalizerName) {
+		base := apiConfig.DeepCopy()
 		controllerutil.AddFinalizer(apiConfig, apiFinalizerName)
-		if err := r.Update(ctx, apiConfig); err != nil {
+		if err := r.Patch(ctx, apiConfig, finalizerPatch(base)); err != nil {
 			log.Error("failed to add finalizer", slog.Any("error", err))
 			return ctrl.Result{}, err
 		}
@@ -284,6 +290,30 @@ func (r *RestApiReconciler) decideAndProcess(
 				return r.processDeployment(ctx, apiConfig, trackingKey, crGeneration)
 			}
 		}
+
+		// A deployment the gateway rejected, for example because a certificate the API
+		// names was not uploaded yet, is retried once such a certificate is uploaded or
+		// replaced, without the API being edited.
+		if deployRejectedAt(apiConfig.Status.Conditions, crGeneration) {
+			var observed certificateObservation
+			var gwObserved gatewayObservation
+			if hasTrackingEntry && trackingEntry != nil && trackingEntry.Generation == crGeneration {
+				observed = trackingEntry.CertificatesObserved
+				gwObserved = trackingEntry.GatewayObserved
+			}
+			if certificatesChangedSinceFailure(ctx, r.Client, restAPICertificateRefs(&apiConfig.Spec), observed, apiConfig.Status.LastUpdateTime) {
+				log.Info("A certificate this API names was uploaded after its deployment failed; retrying deployment",
+					slog.String("name", apiConfig.Name),
+					slog.Int64("generation", crGeneration))
+				r.apiTracker.Set(trackingKey, &APITrackingEntry{
+					Generation:           crGeneration,
+					Status:               TrackingStatusRetrying,
+					GatewayObserved:      gwObserved,
+					CertificatesObserved: observed,
+				})
+				return r.processDeployment(ctx, apiConfig, trackingKey, crGeneration)
+			}
+		}
 	}
 
 	// Case 2: CR generation > status observed generation
@@ -360,9 +390,11 @@ func (r *RestApiReconciler) processDeployment(
 	existingEntry, hasExisting := r.apiTracker.Get(trackingKey)
 	retryCount := 0
 	var previouslyObserved gatewayObservation
+	var previousCertificates certificateObservation
 	if hasExisting && existingEntry.Generation == generation {
 		retryCount = existingEntry.RetryCount
 		previouslyObserved = existingEntry.GatewayObserved
+		previousCertificates = existingEntry.CertificatesObserved
 
 		// Respect backoff if set
 		if !existingEntry.NextRetryTime.IsZero() {
@@ -378,11 +410,12 @@ func (r *RestApiReconciler) processDeployment(
 
 	// Update tracker to Processing
 	entry := &APITrackingEntry{
-		Generation:      generation,
-		Status:          TrackingStatusProcessing,
-		GatewayKey:      gatewayKey,
-		RetryCount:      retryCount,
-		GatewayObserved: previouslyObserved,
+		Generation:           generation,
+		Status:               TrackingStatusProcessing,
+		GatewayKey:           gatewayKey,
+		RetryCount:           retryCount,
+		GatewayObserved:      previouslyObserved,
+		CertificatesObserved: previousCertificates,
 	}
 	r.apiTracker.Set(trackingKey, entry)
 
@@ -400,6 +433,7 @@ func (r *RestApiReconciler) processDeployment(
 	// retry after it is not lost.
 	observed := *entry
 	observed.GatewayObserved = observeGateway(ctx, r.Client, gateway)
+	observed.CertificatesObserved = observeCertificates(ctx, r.Client, restAPICertificateRefs(&apiConfig.Spec))
 	entry = &observed
 	r.apiTracker.Set(trackingKey, entry)
 
@@ -764,8 +798,9 @@ func (r *RestApiReconciler) reconcileAPIDeletion(ctx context.Context, apiConfig 
 	r.removeRestAPIFromValueFromIndex(types.NamespacedName{Namespace: apiConfig.Namespace, Name: apiConfig.Name})
 
 	// Remove finalizer
+	base := apiConfig.DeepCopy()
 	controllerutil.RemoveFinalizer(apiConfig, apiFinalizerName)
-	if err := r.Update(ctx, apiConfig); err != nil {
+	if err := r.Patch(ctx, apiConfig, finalizerPatch(base)); err != nil {
 		log.Error("failed to remove finalizer", slog.Any("error", err))
 		return ctrl.Result{}, err
 	}
@@ -945,5 +980,7 @@ func (r *RestApiReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.ConfigMap{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueRestApisForConfigMap),
 			builder.WithPredicates(configMapMutationPredicate())).
+		Watches(&apiv1.Certificate{},
+			handler.EnqueueRequestsFromMapFunc(enqueueRestApisForCertificate(r.Client))).
 		Complete(r)
 }

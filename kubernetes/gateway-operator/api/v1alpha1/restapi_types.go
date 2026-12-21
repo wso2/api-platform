@@ -1,18 +1,20 @@
 /*
-Copyright 2025.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
 
 package v1alpha1
 
@@ -80,10 +82,10 @@ type APIConfigData struct {
 	Resilience *Resilience `json:"resilience,omitempty"`
 
 	// UpstreamDefinitions is the list of reusable upstream definitions (with optional connect
-	// timeout and weighted load-balancing targets) that upstream.ref and the dynamic-endpoint
-	// policy can reference.
+	// timeout, weighted load-balancing targets and backend TLS) that upstream.ref and the
+	// dynamic-endpoint policy can reference.
 	// +optional
-	UpstreamDefinitions []UpstreamDefinition `json:"upstreamDefinitions,omitempty"`
+	UpstreamDefinitions []UpstreamDefinitionWithTLS `json:"upstreamDefinitions,omitempty"`
 
 	// Upstream API-level upstream configuration
 	// +kubebuilder:validation:Required
@@ -345,6 +347,45 @@ type WeightedUpstream struct {
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=100
 	Weight *int `json:"weight,omitempty"`
+}
+
+// UpstreamDefinitionWithTLS is an UpstreamDefinition that can also carry backend TLS
+// settings. RestApi and Agent use it because the gateway applies upstream tls only to
+// those kinds; LLM provider and MCP definitions keep the plain UpstreamDefinition.
+type UpstreamDefinitionWithTLS struct {
+	UpstreamDefinition `json:",inline"`
+
+	// TLS configures mutual TLS and trust toward this definition's backends. Every
+	// target of a definition that carries tls must use https://.
+	// +optional
+	TLS *UpstreamTLS `json:"tls,omitempty"`
+}
+
+// UpstreamTLS mirrors the management-API upstreamDefinitions[].tls block. Certificates
+// are named by their gateway name, which for a Certificate CR is its metadata.name.
+type UpstreamTLS struct {
+	// Identity names the gateway identity (a usage identity certificate) presented to
+	// the backend. Omit to present no identity, or the gateway's default identity
+	// where one is configured.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=100
+	// +kubebuilder:validation:Pattern=`^[a-zA-Z0-9._-]+$`
+	Identity string `json:"identity,omitempty"`
+
+	// TrustedCAs names the usage upstream certificates to trust for this backend, in
+	// place of the gateway-wide trust bundle. Omit to use the gateway-wide bundle.
+	// +optional
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=100
+	// +kubebuilder:validation:items:Pattern=`^[a-zA-Z0-9._-]+$`
+	TrustedCAs []string `json:"trustedCAs,omitempty"`
+
+	// VerifyHostName controls SAN/hostname verification of the backend certificate
+	// against the target. The gateway defaults it to true.
+	// +optional
+	VerifyHostName *bool `json:"verifyHostName,omitempty"`
 }
 
 // Condition Types for RestApi
