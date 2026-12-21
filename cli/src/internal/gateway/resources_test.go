@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -37,6 +37,7 @@ func TestGetResourceHandler_KnownKinds(t *testing.T) {
 		{ResourceKindLLMProxy, utils.GatewayLLMProxiesPath, utils.GatewayLLMProxyByIDPath},
 		{ResourceKindGraphQLAPI, utils.GatewayGraphQLAPIsPath, utils.GatewayGraphQLAPIByIDPath},
 		{ResourceKindBudget, utils.GatewayBudgetsPath, utils.GatewayBudgetByIDPath},
+		{ResourceKindSoapAPI, utils.GatewaySoapAPIsPath, utils.GatewaySoapAPIByIDPath},
 	}
 
 	for _, tt := range tests {
@@ -62,5 +63,18 @@ func TestGetResourceHandler_KnownKinds(t *testing.T) {
 func TestGetResourceHandler_UnknownKind(t *testing.T) {
 	if handler := GetResourceHandler("SomethingUnsupported"); handler != nil {
 		t.Errorf("GetResourceHandler(unknown) = %v, want nil", handler)
+	}
+}
+
+// A SoapApi handle with characters that are special in a URL path is escaped, so the
+// lookup and update reach that handle and not a truncated one.
+func TestSoapAPIHandler_EscapesTheHandle(t *testing.T) {
+	handler := GetResourceHandler(ResourceKindSoapAPI)
+	want := fmt.Sprintf(utils.GatewaySoapAPIByIDPath, "calculator%23blue")
+	if got := handler.GetEndpoint("calculator#blue"); got != want {
+		t.Errorf("GetEndpoint() = %q, want %q", got, want)
+	}
+	if got := handler.UpdateEndpoint("calculator#blue"); got != want {
+		t.Errorf("UpdateEndpoint() = %q, want %q", got, want)
 	}
 }

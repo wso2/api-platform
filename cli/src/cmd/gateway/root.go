@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -25,6 +25,7 @@ import (
 	"github.com/wso2/api-platform/cli/cmd/gateway/image"
 	"github.com/wso2/api-platform/cli/cmd/gateway/mcp"
 	"github.com/wso2/api-platform/cli/cmd/gateway/restapi"
+	"github.com/wso2/api-platform/cli/cmd/gateway/soapapi"
 	"github.com/wso2/api-platform/cli/cmd/gateway/subscription"
 	"github.com/wso2/api-platform/cli/cmd/gateway/subscriptionplan"
 )
@@ -61,6 +62,7 @@ func init() {
 	GatewayCmd.AddCommand(image.ImageCmd)
 	GatewayCmd.AddCommand(restapi.APICmd)
 	GatewayCmd.AddCommand(graphqlapi.APICmd)
+	GatewayCmd.AddCommand(soapapi.APICmd)
 	GatewayCmd.AddCommand(mcp.McpCmd)
 	GatewayCmd.AddCommand(subscriptionplan.SubscriptionPlanCmd)
 	GatewayCmd.AddCommand(subscription.SubscriptionCmd)

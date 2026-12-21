@@ -27,7 +27,7 @@ import (
 
 func TestTakesSubscriptions(t *testing.T) {
 	for kind, want := range map[string]bool{
-		KindRestApi: true, KindMcp: true, KindGraphQLApi: false, KindLlmProxy: false, KindAgent: false, "": false,
+		KindRestApi: true, KindSoapApi: true, KindMcp: true, KindGraphQLApi: false, KindLlmProxy: false, KindAgent: false, "": false,
 	} {
 		if got := TakesSubscriptions(kind); got != want {
 			t.Errorf("TakesSubscriptions(%q) = %v, want %v", kind, got, want)
@@ -41,20 +41,26 @@ func TestSubscriptionPlanNames(t *testing.T) {
 	mcp := api.MCPProxyConfiguration{Spec: api.MCPProxyConfigData{SubscriptionPlans: plans}}
 	var nilMCP *api.MCPProxyConfiguration
 	var nilREST *api.RestAPI
+	soap := api.SoapAPI{Spec: api.SoapAPIData{SubscriptionPlans: plans}}
+	var nilSOAP *api.SoapAPI
 
 	for name, tc := range map[string]struct {
 		cfg  *StoredConfig
 		want []string
 	}{
-		"rest value":        {&StoredConfig{Kind: KindRestApi, Configuration: rest}, []string{"Gold", "Silver"}},
-		"rest pointer":      {&StoredConfig{Kind: KindRestApi, Configuration: &rest}, []string{"Gold", "Silver"}},
-		"rest nil pointer":  {&StoredConfig{Kind: KindRestApi, Configuration: nilREST}, nil},
-		"mcp value":         {&StoredConfig{Kind: KindMcp, SourceConfiguration: mcp}, []string{"Gold", "Silver"}},
-		"mcp pointer":       {&StoredConfig{Kind: KindMcp, SourceConfiguration: &mcp}, []string{"Gold", "Silver"}},
-		"mcp nil pointer":   {&StoredConfig{Kind: KindMcp, SourceConfiguration: nilMCP}, nil},
-		"mcp without plans": {&StoredConfig{Kind: KindMcp, SourceConfiguration: api.MCPProxyConfiguration{}}, nil},
-		"other kind":        {&StoredConfig{Kind: KindLlmProxy, Configuration: rest}, nil},
-		"nil config":        {nil, nil},
+		"rest value":         {&StoredConfig{Kind: KindRestApi, Configuration: rest}, []string{"Gold", "Silver"}},
+		"rest pointer":       {&StoredConfig{Kind: KindRestApi, Configuration: &rest}, []string{"Gold", "Silver"}},
+		"rest nil pointer":   {&StoredConfig{Kind: KindRestApi, Configuration: nilREST}, nil},
+		"soap value":         {&StoredConfig{Kind: KindSoapApi, Configuration: soap}, []string{"Gold", "Silver"}},
+		"soap pointer":       {&StoredConfig{Kind: KindSoapApi, Configuration: &soap}, []string{"Gold", "Silver"}},
+		"soap nil pointer":   {&StoredConfig{Kind: KindSoapApi, Configuration: nilSOAP}, nil},
+		"soap without plans": {&StoredConfig{Kind: KindSoapApi, Configuration: api.SoapAPI{}}, nil},
+		"mcp value":          {&StoredConfig{Kind: KindMcp, SourceConfiguration: mcp}, []string{"Gold", "Silver"}},
+		"mcp pointer":        {&StoredConfig{Kind: KindMcp, SourceConfiguration: &mcp}, []string{"Gold", "Silver"}},
+		"mcp nil pointer":    {&StoredConfig{Kind: KindMcp, SourceConfiguration: nilMCP}, nil},
+		"mcp without plans":  {&StoredConfig{Kind: KindMcp, SourceConfiguration: api.MCPProxyConfiguration{}}, nil},
+		"other kind":         {&StoredConfig{Kind: KindLlmProxy, Configuration: rest}, nil},
+		"nil config":         {nil, nil},
 	} {
 		if got := SubscriptionPlanNames(tc.cfg); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: SubscriptionPlanNames = %v, want %v", name, got, tc.want)

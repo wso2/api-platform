@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -49,7 +49,7 @@ var (
 var applyCmd = &cobra.Command{
 	Use:     ApplyCmdLiteral,
 	Short:   "Apply a resource to the gateway",
-	Long:    "Create or update a gateway resource (RestApi, Mcp, LlmProvider, LlmProxy, GraphQLApi, Budget) from a YAML or JSON file.",
+	Long:    "Create or update a gateway resource (RestApi, Mcp, LlmProvider, LlmProxy, GraphQLApi, SoapApi, Budget) from a YAML or JSON file.",
 	Example: ApplyCmdExample,
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := runApplyCommand(cmd); err != nil {
@@ -145,6 +145,9 @@ func applyResource(client *gateway.Client, handler gateway.ResourceHandler, reso
 		// Create new resource
 		operation = "create"
 		endpoint := handler.CreateEndpoint()
+		if err := ensureCollectionServed(client, resource.Kind, endpoint); err != nil {
+			return err
+		}
 		resp, err = client.PostYAML(endpoint, bytes.NewReader(resource.RawYAML))
 	}
 
@@ -221,6 +224,30 @@ func applyResource(client *gateway.Client, handler gateway.ResourceHandler, reso
 		}
 	}
 
+	return nil
+}
+
+// probedCollectionKinds are the kinds a gateway release may predate. Before one is created,
+// its collection is fetched: a gateway that serves the kind answers 200 (an empty list when
+// there are none), and one that predates it answers 404, which the create would otherwise
+// report as an unexplained failure.
+var probedCollectionKinds = map[string]bool{
+	gateway.ResourceKindSoapAPI: true,
+}
+
+// ensureCollectionServed returns a clear error when the gateway predates kind.
+func ensureCollectionServed(client *gateway.Client, kind, collection string) error {
+	if !probedCollectionKinds[kind] {
+		return nil
+	}
+	resp, err := client.Get(collection)
+	if err != nil {
+		return fmt.Errorf("failed to check that the gateway supports %s: %w", kind, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return fmt.Errorf("the gateway does not support %s resources (GET %s returned 404); upgrade it to a release that includes them", kind, collection)
+	}
 	return nil
 }
 

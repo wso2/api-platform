@@ -33,6 +33,8 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/httpkit/httputil"
 )
 
@@ -376,9 +378,31 @@ func (s *APIServer) validateSubscriptionPlanForAPI(w http.ResponseWriter, planID
 		})
 		return false
 	}
-	if names := models.SubscriptionPlanNames(cfg); len(names) > 0 {
+	// The stored configuration keeps templates as written. Only the plan names are rendered —
+	// a broken template elsewhere in the spec, say a policy param naming a deleted secret, must
+	// not fail a subscription — and an empty list, which allows any active plan, renders nothing.
+	var resolver funcs.SecretResolver
+	if s.secretService != nil {
+		resolver = s.secretService
+	}
+	rawPlans := models.SubscriptionPlanNames(cfg)
+	plans := make([]string, 0, len(rawPlans))
+	for _, raw := range rawPlans {
+		name, err := templateengine.RenderString(raw, resolver, log)
+		if err != nil {
+			log.Error("Failed to render a subscription plan name for subscription plan validation",
+				slog.String("api_id", apiID), slog.Any("error", err))
+			httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
+				Status:  "error",
+				Message: "Failed to validate subscription plan",
+			})
+			return false
+		}
+		plans = append(plans, name)
+	}
+	if len(plans) > 0 {
 		enabled := false
-		for _, name := range names {
+		for _, name := range plans {
 			if strings.EqualFold(name, plan.PlanName) {
 				enabled = true
 				break

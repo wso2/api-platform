@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -69,8 +69,7 @@ const (
 	ShapeAnthropic ShapeID = "anthropic"
 	ShapeGemini    ShapeID = "gemini"
 
-	// ShapeSOAP11 and ShapeSOAP12 are declared so Negotiate can name them, but are NOT
-	// registered, so they render as passthrough.
+	// ShapeSOAP11 and ShapeSOAP12 are a SOAP Fault in a SOAP 1.1 or SOAP 1.2 envelope.
 	ShapeSOAP11 ShapeID = "soap11"
 	ShapeSOAP12 ShapeID = "soap12"
 )
@@ -144,8 +143,6 @@ type Registry struct {
 }
 
 // NewRegistry returns the registry of implemented shapes.
-//
-// ShapeSOAP11/ShapeSOAP12 are intentionally absent — see their declaration.
 func NewRegistry() *Registry {
 	return &Registry{
 		renderers: map[ShapeID]Renderer{
@@ -156,6 +153,8 @@ func NewRegistry() *Registry {
 			ShapeOpenAI:             openAIRenderer{},
 			ShapeAnthropic:          anthropicRenderer{},
 			ShapeGemini:             geminiRenderer{},
+			ShapeSOAP11:             soap11Renderer{},
+			ShapeSOAP12:             soap12Renderer{},
 		},
 	}
 }
@@ -236,18 +235,27 @@ func Negotiate(req Request) ShapeID {
 		// Returned even with enable_openai_format off: the opt-out is enforced by leaving the
 		// LLM kinds out of the formatter's kind set, so these never reach negotiation.
 		return ShapeOpenAI
+	case policy.APIKindSoapApi:
+		// A SOAP client reads a Fault and nothing else, whatever it puts in Accept. One SOAP
+		// API serves both versions, and the request carries which: SOAP 1.2 has its own media
+		// type, and everything else — text/xml, and a bodyless GET for ?wsdl — is answered
+		// as SOAP 1.1, the version a client that did not say is most likely to read.
+		if normalizeMediaType(req.ContentType) == mediaSOAP12 {
+			return ShapeSOAP12
+		}
+		return ShapeSOAP11
 	}
-	// 2. Protocols identified by the request's own media type. SOAP is the case this
-	// exists for: a single SOAP API serves both versions, and the version is carried
-	// by the request, so it cannot be resolved at deploy time.
+	// 2. Protocols identified by the request's own media type, for kinds that do not fix
+	// one. A SoapApi route is decided above; this is a caller on any other kind that sent
+	// a SOAP 1.2 envelope.
 	switch normalizeMediaType(req.ContentType) {
 	case mediaSOAP12:
 		return ShapeSOAP12
 	case mediaTextXML:
-		// text/xml is SOAP 1.1's media type, but it is also just XML, and telling the two
-		// apart needs an API kind that does not exist yet. A plain XML document is the
-		// choice that is merely incomplete for a SOAP 1.1 caller rather than unreadable,
-		// which JSON would be.
+		// text/xml is SOAP 1.1's media type, but it is also just XML. On a SoapApi route the
+		// kind settles it above; here, on any other kind, a plain XML document is the choice
+		// that is merely incomplete for a SOAP 1.1 caller rather than unreadable, which JSON
+		// would be.
 		return ShapeXML
 	}
 

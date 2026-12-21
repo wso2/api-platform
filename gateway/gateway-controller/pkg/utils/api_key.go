@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -55,6 +55,11 @@ var (
 	ErrAPIKeyExpirationInPast          = errors.New("API key expiration time must be in the future")
 	ErrUnsupportedAPIKeyExpirationUnit = errors.New("unsupported expiration unit")
 	ErrInvalidAPIKeyValue              = errors.New("invalid API key value")
+	// ErrAPIKeyNotAuthorized marks an operation refused because the caller neither created
+	// the key nor holds the role that may manage it.
+	ErrAPIKeyNotAuthorized = errors.New("not authorized to manage this API key")
+	// ErrAPIKeyNameMismatch marks an update whose body names a different key than its path.
+	ErrAPIKeyNameMismatch = errors.New("API key name mismatch")
 )
 
 // APIKeyCreationParams contains parameters for API key creation operations.
@@ -571,7 +576,7 @@ func (s *APIKeyService) RevokeAPIKey(params APIKeyRevocationParams) (*APIKeyRevo
 				logger.Debug("User not authorized to revoke API key",
 					slog.String("creator", apiKey.CreatedBy),
 					slog.String("requesting_user", user.UserID))
-				return nil, fmt.Errorf("API key revocation failed for API: '%s'", params.Handle)
+				return nil, fmt.Errorf("%w: API key revocation failed for API: '%s'", ErrAPIKeyNotAuthorized, params.Handle)
 			}
 		}
 
@@ -636,7 +641,7 @@ func (s *APIKeyService) UpdateAPIKey(params APIKeyUpdateParams) (*APIKeyUpdateRe
 		logger.Warn("API key name mismatch between URL and request body",
 			slog.String("url_key_name", params.APIKeyName),
 			slog.String("body_key_name", *params.Request.Name))
-		return nil, fmt.Errorf("API key name mismatch: name in request body '%s' must match the key name in URL '%s'", *params.Request.Name, params.APIKeyName)
+		return nil, fmt.Errorf("%w: name in request body '%s' must match the key name in URL '%s'", ErrAPIKeyNameMismatch, *params.Request.Name, params.APIKeyName)
 	}
 
 	// Get the API configuration
@@ -733,7 +738,7 @@ func (s *APIKeyService) UpdateAPIKey(params APIKeyUpdateParams) (*APIKeyUpdateRe
 			logger.Warn("User not authorized to update API key",
 				slog.String("creator", existingKey.CreatedBy),
 				slog.String("requesting_user", user.UserID))
-			return nil, fmt.Errorf("not authorized to update API key '%s'", params.APIKeyName)
+			return nil, fmt.Errorf("%w: not authorized to update API key '%s'", ErrAPIKeyNotAuthorized, params.APIKeyName)
 		}
 	}
 
@@ -849,7 +854,7 @@ func (s *APIKeyService) RegenerateAPIKey(params APIKeyRegenerationParams) (*APIK
 			slog.String("creator", existingKey.CreatedBy),
 			slog.String("requesting_user", user.UserID),
 			slog.String("correlation_id", params.CorrelationID))
-		return nil, fmt.Errorf("API key regeneration failed for API: '%s'", params.Handle)
+		return nil, fmt.Errorf("%w: API key regeneration failed for API: '%s'", ErrAPIKeyNotAuthorized, params.Handle)
 	}
 
 	result := &APIKeyRegenerationResult{

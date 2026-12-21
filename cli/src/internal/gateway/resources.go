@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -20,6 +20,7 @@ package gateway
 
 import (
 	"fmt"
+	"net/url"
 
 	"github.com/wso2/api-platform/cli/utils"
 )
@@ -32,6 +33,7 @@ const (
 	ResourceKindLLMProxy    = "LlmProxy"
 	ResourceKindGraphQLAPI  = "GraphQLApi"
 	ResourceKindBudget      = "Budget"
+	ResourceKindSoapAPI     = "SoapApi"
 )
 
 // Resource represents a parsed gateway resource
@@ -143,6 +145,23 @@ func (h *BudgetHandler) UpdateEndpoint(handle string) string {
 	return fmt.Sprintf(utils.GatewayBudgetByIDPath, handle)
 }
 
+// SoapAPIHandler handles SoapApi kind resources
+type SoapAPIHandler struct{}
+
+// The handle is escaped into the path, as `ap gateway soap-api get` and `delete` do, so a
+// handle such as "calculator#blue" addresses that API rather than "calculator".
+func (h *SoapAPIHandler) GetEndpoint(handle string) string {
+	return fmt.Sprintf(utils.GatewaySoapAPIByIDPath, url.PathEscape(handle))
+}
+
+func (h *SoapAPIHandler) CreateEndpoint() string {
+	return utils.GatewaySoapAPIsPath
+}
+
+func (h *SoapAPIHandler) UpdateEndpoint(handle string) string {
+	return fmt.Sprintf(utils.GatewaySoapAPIByIDPath, url.PathEscape(handle))
+}
+
 // GetResourceHandler returns the appropriate handler for a resource kind
 func GetResourceHandler(kind string) ResourceHandler {
 	switch kind {
@@ -158,6 +177,8 @@ func GetResourceHandler(kind string) ResourceHandler {
 		return &GraphQLAPIHandler{}
 	case ResourceKindBudget:
 		return &BudgetHandler{}
+	case ResourceKindSoapAPI:
+		return &SoapAPIHandler{}
 	default:
 		return nil
 	}
