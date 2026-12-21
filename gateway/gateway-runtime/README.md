@@ -124,6 +124,8 @@ Configuration is via environment variables. The `docker-entrypoint.sh` script ap
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
 | `ROUTER_CONCURRENCY` | `0` (auto) | Envoy worker threads. Unset or `0` means one per available CPU (the cgroup CPU limit when one is set) |
 | `GOMAXPROCS` | half the available CPUs, minimum 2 | Max Go CPU cores for the Policy Engine |
+| `GOMEMLIMIT` | 50% of cgroup memory limit (when limit ≥ 512 MiB) | Go soft memory limit for the Policy Engine; unset when unlimited or below 512 MiB |
+| `GOGC` | `400` when `GOMEMLIMIT` is active and not `off`, else Go default | Go GC target percentage for the Policy Engine |
 | `PYTHON_POLICY_WORKERS` | `4` | Python Executor gRPC worker pool size |
 | `PYTHON_POLICY_MAX_CONCURRENT` | `100` | Max concurrent Python policy executions |
 | `PYTHON_POLICY_TIMEOUT` | `30` | Python policy execution timeout (seconds) |
