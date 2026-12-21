@@ -1288,7 +1288,10 @@ func (t *Translator) TranslateConfigs(
 	// Add OTEL collector cluster if tracing is enabled
 	// This cluster allows Envoy to send traces to OpenTelemetry collector
 	if t.config.TracingConfig.Enabled {
-		otelCluster := t.createOTELCollectorCluster()
+		otelCluster, err := t.createOTELCollectorCluster()
+		if err != nil {
+			return nil, fmt.Errorf("failed to create OTEL collector cluster: %w", err)
+		}
 		if otelCluster != nil {
 			clusters = append(clusters, otelCluster)
 		}
@@ -2588,10 +2591,10 @@ func (t *Translator) createALSCluster() *cluster.Cluster {
 }
 
 // createOTELCollectorCluster creates an Envoy cluster for OpenTelemetry collector
-func (t *Translator) createOTELCollectorCluster() *cluster.Cluster {
+func (t *Translator) createOTELCollectorCluster() (*cluster.Cluster, error) {
 	// Return nil if tracing is not enabled
 	if !t.config.TracingConfig.Enabled {
-		return nil
+		return nil, nil
 	}
 
 	otelEndpoint, host, port := t.otelCollectorEndpoint()
@@ -2638,12 +2641,69 @@ func (t *Translator) createOTELCollectorCluster() *cluster.Cluster {
 	if !t.otelOverHTTP() {
 		c.Http2ProtocolOptions = &core.Http2ProtocolOptions{}
 	}
+	if !t.config.TracingConfig.Insecure {
+		transportSocket, err := t.otelCollectorTransportSocket(host)
+		if err != nil {
+			return nil, err
+		}
+		c.TransportSocket = transportSocket
+	}
 
 	t.logger.Info("Created OTEL collector cluster",
 		slog.String("cluster_name", OTELCollectorClusterName),
-		slog.String("endpoint", otelEndpoint))
+		slog.String("endpoint", otelEndpoint),
+		slog.Bool("tls", !t.config.TracingConfig.Insecure))
 
-	return c
+	return c, nil
+}
+
+// otelCollectorTransportSocket builds the collector's TLS socket, trusting the gateway's upstream CA bundle and pinning the host.
+func (t *Translator) otelCollectorTransportSocket(host string) (*core.TransportSocket, error) {
+	host = strings.TrimSuffix(host, ".")
+	sanType := tlsv3.SubjectAltNameMatcher_DNS
+	sni := host
+	if net.ParseIP(host) != nil {
+		sanType = tlsv3.SubjectAltNameMatcher_IP_ADDRESS
+		sni = ""
+	}
+	common := &tlsv3.CommonTlsContext{
+		TlsParams: &tlsv3.TlsParameters{
+			TlsMinimumProtocolVersion: tlsv3.TlsParameters_TLSv1_2,
+		},
+		ValidationContextType: &tlsv3.CommonTlsContext_CombinedValidationContext{
+			CombinedValidationContext: &tlsv3.CommonTlsContext_CombinedCertificateValidationContext{
+				DefaultValidationContext: &tlsv3.CertificateValidationContext{
+					MatchTypedSubjectAltNames: []*tlsv3.SubjectAltNameMatcher{{
+						SanType: sanType,
+						Matcher: &matcher.StringMatcher{
+							MatchPattern: &matcher.StringMatcher_Exact{Exact: host},
+						},
+					}},
+				},
+				ValidationContextSdsSecretConfig: &tlsv3.SdsSecretConfig{
+					Name: SecretNameUpstreamCA,
+					SdsConfig: &core.ConfigSource{
+						ResourceApiVersion: core.ApiVersion_V3,
+						ConfigSourceSpecifier: &core.ConfigSource_Ads{
+							Ads: &core.AggregatedConfigSource{},
+						},
+					},
+				},
+			},
+		},
+	}
+	// The HTTP exporter speaks HTTP/1.1, so only gRPC offers h2.
+	if !t.otelOverHTTP() {
+		common.AlpnProtocols = []string{constants.ALPNProtocolHTTP2}
+	}
+	tlsAny, err := anypb.New(&tlsv3.UpstreamTlsContext{Sni: sni, CommonTlsContext: common})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal OTEL collector TLS context: %w", err)
+	}
+	return &core.TransportSocket{
+		Name:       constants.EnvoyTLSTransportSocket,
+		ConfigType: &core.TransportSocket_TypedConfig{TypedConfig: tlsAny},
+	}, nil
 }
 
 // otelOverHTTP reports whether spans are exported with OTLP/HTTP rather than OTLP/gRPC.
@@ -2855,8 +2915,12 @@ func SnapshotReferencesSDSSecret(clusters, listeners []types.Resource, secretNam
 		if !ok {
 			continue
 		}
+		sockets := []*core.TransportSocket{c.GetTransportSocket()}
 		for _, tsm := range c.GetTransportSocketMatches() {
-			typedConfig := tsm.GetTransportSocket().GetTypedConfig()
+			sockets = append(sockets, tsm.GetTransportSocket())
+		}
+		for _, socket := range sockets {
+			typedConfig := socket.GetTypedConfig()
 			if typedConfig == nil {
 				continue
 			}
@@ -3678,20 +3742,36 @@ func (t *Translator) createTracingConfig() (*hcm.HttpConnectionManager_Tracing, 
 		// The cluster carries the address; Envoy takes the request's authority and
 		// path from the URI.
 		_, host, port := t.otelCollectorEndpoint()
+		scheme := "https"
+		if t.config.TracingConfig.Insecure {
+			scheme = "http"
+		}
 		otelConfig.HttpService = &core.HttpService{
 			HttpUri: &core.HttpUri{
-				Uri:              fmt.Sprintf("http://%s/v1/traces", net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10))),
+				Uri:              fmt.Sprintf("%s://%s/v1/traces", scheme, net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10))),
 				HttpUpstreamType: &core.HttpUri_Cluster{Cluster: OTELCollectorClusterName},
 				Timeout:          durationpb.New(5 * time.Second),
 			},
 		}
+		for _, h := range t.config.TracingConfig.Headers {
+			otelConfig.HttpService.RequestHeadersToAdd = append(otelConfig.HttpService.RequestHeadersToAdd,
+				&core.HeaderValueOption{Header: &core.HeaderValue{Key: h.Name, Value: h.Value}})
+		}
 	} else {
+		// The authority names the collector, as the policy engine's gRPC client does,
+		// so a proxy in front of it can route by host.
+		_, host, port := t.otelCollectorEndpoint()
 		otelConfig.GrpcService = &core.GrpcService{
 			TargetSpecifier: &core.GrpcService_EnvoyGrpc_{
 				EnvoyGrpc: &core.GrpcService_EnvoyGrpc{
 					ClusterName: OTELCollectorClusterName,
+					Authority:   net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10)),
 				},
 			},
+		}
+		for _, h := range t.config.TracingConfig.Headers {
+			otelConfig.GrpcService.InitialMetadata = append(otelConfig.GrpcService.InitialMetadata,
+				&core.HeaderValue{Key: h.Name, Value: h.Value})
 		}
 	}
 
@@ -3722,9 +3802,19 @@ func (t *Translator) createTracingConfig() (*hcm.HttpConnectionManager_Tracing, 
 		slog.String("service_name", serviceName),
 		slog.Float64("sampling_rate", samplingRate),
 		slog.String("protocol", t.config.TracingConfig.Protocol),
-		slog.String("collector_cluster", OTELCollectorClusterName))
+		slog.String("collector_cluster", OTELCollectorClusterName),
+		slog.Any("export_headers", tracingHeaderNames(t.config.TracingConfig.Headers)))
 
 	return tracingConfig, nil
+}
+
+// tracingHeaderNames lists the export header names, never their values.
+func tracingHeaderNames(headers []config.TracingHeader) []string {
+	names := make([]string, 0, len(headers))
+	for _, h := range headers {
+		names = append(names, h.Name)
+	}
+	return names
 }
 
 // createOTelResourceDetectors builds the resource detectors attached to Envoy's
