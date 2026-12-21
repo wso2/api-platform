@@ -309,8 +309,39 @@ export function fieldForServerMessage(
 }
 
 /**
- * A server message with its leading setting path removed, so it reads like the
- * client-side messages above when shown under the field it belongs to.
+ * The field a server message belongs under when it names the field by its label
+ * rather than its path (`Server header value must not contain "{{"`), as the
+ * platform does where a path would say how the gateway is configured. Read only
+ * after `fieldForServerMessage` finds no path.
+ *
+ * The label must be followed by a space or end the message, so `Error` cannot
+ * claim a message about `Error message`; the longest label wins. A label two
+ * fields share names neither of them, so such a message goes to the banner.
+ */
+export function fieldForLabelledMessage(
+  message: string,
+  fields: readonly Pick<EditableField, 'path' | 'label'>[]
+): { path: string; label: string } | null {
+  let best: { path: string; label: string } | null = null;
+  let shared = false;
+  for (const field of fields) {
+    const label = field.label?.trim();
+    if (!label || !message.startsWith(label)) continue;
+    const next = message.charAt(label.length);
+    if (next !== '' && next !== ' ') continue;
+    if (best === null || label.length > best.label.length) {
+      best = { path: field.path, label };
+      shared = false;
+    } else if (label.length === best.label.length) {
+      shared = true;
+    }
+  }
+  return shared ? null : best;
+}
+
+/**
+ * A server message with its leading setting path, or label, removed, so it reads
+ * like the client-side messages above when shown under the field it belongs to.
  *
  * The platform's own sentence is kept verbatim apart from that prefix — it is
  * user-presentable prose and may say things this client cannot derive. Only the

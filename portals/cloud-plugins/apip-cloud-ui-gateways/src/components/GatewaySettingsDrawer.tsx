@@ -40,6 +40,7 @@ import { sameKeyManagers } from '../config/keyManagers';
 import { isChange, shownValue } from '../config/defaults';
 import { isApplying } from '../config/status';
 import {
+  fieldForLabelledMessage,
   fieldForServerMessage,
   validateForm,
   withoutPathPrefix,
@@ -176,6 +177,11 @@ const GatewaySettingsDrawer: FC<GatewaySettingsDrawerProps> = ({
   /**
    * Save sits in the footer while the banner tops the scrolled body, so a failed
    * save is brought into view: the banner, else the first setting it rejected.
+   *
+   * That is the only report of a failed save: no error toast as well. The host's
+   * toast opens bottom-right, over this footer, and stays while the pointer rests
+   * on it, which it does right after a click on Save — so it covered Discard, the
+   * button a person reaches for next, and said nothing the form did not.
    */
   const saveErrorRef = useRef<HTMLDivElement>(null);
   /** A new object per failed save, so the same failure twice still scrolls. */
@@ -367,7 +373,6 @@ const GatewaySettingsDrawer: FC<GatewaySettingsDrawerProps> = ({
       const message =
         'The key managers were changed elsewhere since you started editing them. Discard your changes and make them again.';
       setSaveError(message);
-      notify(message, 'error');
       setFailedSave({});
       return;
     }
@@ -409,21 +414,24 @@ const GatewaySettingsDrawer: FC<GatewaySettingsDrawerProps> = ({
         error instanceof Error && error.message
           ? error.message
           : 'The configuration could not be saved.';
-      // A field-level message begins with the path of a setting the form shows;
-      // anything else, including a setting it hides, is form-level. Either way
-      // the platform's own sentence is user-presentable prose, so it is
-      // surfaced verbatim.
-      const path = fieldForServerMessage(
+      // A field-level message begins with the path, or the label, of a setting
+      // the form shows; anything else, including a setting it hides, is
+      // form-level. Either way the platform's own sentence is user-presentable
+      // prose, so it is surfaced verbatim.
+      const shown = config.editable.filter((field) => !isTomlBlock(field));
+      const byPath = fieldForServerMessage(
         message,
-        config.editable.filter((field) => !isTomlBlock(field)).map((field) => field.path)
+        shown.map((field) => field.path)
       );
-      // Under a field the path is dropped — the label already says which
-      // setting this is. The banner keeps the full sentence, having no label
-      // to lean on.
-      if (path) setServerErrors({ [path]: withoutPathPrefix(message, path) });
+      const byLabel = byPath ? null : fieldForLabelledMessage(message, shown);
+      // Under a field the path or label is dropped — the field's own label
+      // already says which setting this is. The banner keeps the full sentence,
+      // having no label to lean on.
+      if (byPath) setServerErrors({ [byPath]: withoutPathPrefix(message, byPath) });
+      else if (byLabel)
+        setServerErrors({ [byLabel.path]: withoutPathPrefix(message, byLabel.label) });
       else setSaveError(message);
-      notify(message, 'error');
-      setFailedSave({ path: path ?? undefined });
+      setFailedSave({ path: byPath ?? byLabel?.path });
     } finally {
       savingRef.current = false;
       setSaving(false);

@@ -20,6 +20,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { EditableField, GatewayConfiguration } from '../types';
 import {
+  fieldForLabelledMessage,
   fieldForServerMessage,
   validateFieldValue,
   validateForm,
@@ -448,6 +449,52 @@ describe('fieldForServerMessage', () => {
         'the controller CPU request must not exceed the controller CPU limit',
         paths
       )
+    ).toBeNull();
+  });
+});
+
+describe('fieldForLabelledMessage', () => {
+  const fields = [
+    { path: 'gateway.config.router.http_listener.server_header_value', label: 'Server header value' },
+    { path: 'gateway.config.router.http_listener.server_header', label: 'Server header' },
+    { path: 'gateway.config.policy_configurations.jwtauth_v1.errormessage', label: 'Error message' },
+    { path: 'gateway.config.router.access_logs.enabled' },
+  ];
+
+  it('attaches a message to the field whose label it begins with', () => {
+    expect(fieldForLabelledMessage('Error message must not contain "{{"', fields)).toEqual({
+      path: 'gateway.config.policy_configurations.jwtauth_v1.errormessage',
+      label: 'Error message',
+    });
+  });
+
+  it('prefers the longest matching label', () => {
+    expect(
+      fieldForLabelledMessage('Server header value must not contain "{{"', fields)
+    ).toEqual({
+      path: 'gateway.config.router.http_listener.server_header_value',
+      label: 'Server header value',
+    });
+  });
+
+  it('matches a label only as a whole word', () => {
+    expect(
+      fieldForLabelledMessage('Error messages could not be delivered', fields)
+    ).toBeNull();
+  });
+
+  it('returns null when two fields share the label', () => {
+    expect(
+      fieldForLabelledMessage('Error message must not contain "{{"', [
+        ...fields,
+        { path: 'gateway.config.policy_configurations.other_v1.errormessage', label: 'Error message' },
+      ])
+    ).toBeNull();
+  });
+
+  it('returns null for a message that names no field', () => {
+    expect(
+      fieldForLabelledMessage('The gateway is still applying an earlier change.', fields)
     ).toBeNull();
   });
 });
