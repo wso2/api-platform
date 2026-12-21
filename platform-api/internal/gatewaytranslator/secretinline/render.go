@@ -65,11 +65,18 @@ func Render(content []byte, resolve Resolver) ([]byte, error) {
 		return nil, fmt.Errorf("secretinline: parse artifact: %w", err)
 	}
 	cache := map[string]string{}
+	keep := map[string]struct{}{}
 	memoised := func(handle string) (string, error) {
 		if v, ok := cache[handle]; ok {
 			return v, nil
 		}
+		if _, ok := keep[handle]; ok {
+			return "", ErrKeepPlaceholder
+		}
 		v, err := resolve(handle)
+		if errors.Is(err, ErrKeepPlaceholder) {
+			keep[handle] = struct{}{}
+		}
 		if err != nil {
 			return "", err
 		}

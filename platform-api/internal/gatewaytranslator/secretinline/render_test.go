@@ -183,6 +183,22 @@ func TestRender_KeepPlaceholderLeavesItForTheGateway(t *testing.T) {
 	assert.Equal(t, "v-api-key", p["escaped"])
 }
 
+// The keep decision is cached like a resolved value: a handle that occurs
+// more than once is looked up once.
+func TestRender_KeepPlaceholderIsResolvedOncePerHandle(t *testing.T) {
+	calls := map[string]int{}
+	content := []byte("a: '{{ secret \"k\" }}'\nb: '{{ secret \"k\" }}-{{ secret \"k\" }}'\n")
+	out, err := Render(content, func(handle string) (string, error) {
+		calls[handle]++
+		return "", ErrKeepPlaceholder
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls["k"])
+	doc := decode(t, out)
+	assert.Equal(t, `{{ secret "k" }}`, doc["a"])
+	assert.Equal(t, `{{ secret "k" }}-{{ secret "k" }}`, doc["b"])
+}
+
 func TestRender_InvalidYAML(t *testing.T) {
 	_, err := Render([]byte("spec: [unclosed\nvalue: '{{ secret \"x\" }}'"), fixedResolver(map[string]string{"x": "v"}, nil))
 	assert.Error(t, err)

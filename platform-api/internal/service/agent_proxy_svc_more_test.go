@@ -447,6 +447,24 @@ func TestAgentProxyCreate_GatewayOnlySecretReferenceIsAccepted(t *testing.T) {
 	}
 }
 
+// Discovery cannot read a stored credential held only on the gateway: it gets
+// a dedicated 422, not a generic 500, and the handle is not echoed back.
+func TestAgentProxyStoredCardAuth_GatewayOnlySecret(t *testing.T) {
+	svc := newAPSTService(newAPSTRepo())
+	ss, _ := apsTSecretService(nil)
+	svc.WithSecretService(ss)
+
+	_, _, err := svc.resolveStoredAgentCardAuth(agentTestOrg, &model.UpstreamAuth{
+		Type: string(api.Bearer), Header: "Authorization", Value: `{{ secret "gateway-only-token" }}`,
+	})
+	if !apperror.SecretOnlyOnGateway.Is(err) {
+		t.Fatalf("expected SecretOnlyOnGateway, got %v", err)
+	}
+	if strings.Contains(err.Error(), "gateway-only-token") {
+		t.Fatalf("the handle leaked into the error: %v", err)
+	}
+}
+
 // ---- List ------------------------------------------------------------------
 
 func TestAgentProxyList_ReturnsItemsWithProjectHandles(t *testing.T) {
@@ -1016,13 +1034,13 @@ func TestAgentProxyFetchAgentCard_StoredRejections(t *testing.T) {
 		{"secret service unavailable", func() *model.AgentProxy {
 			return apsTStoredCardProxy("http://127.0.0.1:1", secretAuth)
 		}, nil, "weather-agent", apperror.Internal.Is},
-		{"secret does not resolve", func() *model.AgentProxy {
+		{"secret held only on the gateway", func() *model.AgentProxy {
 			return apsTStoredCardProxy("http://127.0.0.1:1", secretAuth)
 		}, func(s *AgentProxyService) {
 			ss, _ := apsTSecretService(nil)
 			s.WithSecretService(ss)
 		}, "weather-agent", func(e error) bool {
-			return apperror.Internal.Is(e) && !strings.Contains(e.Error(), "agent-key")
+			return apperror.SecretOnlyOnGateway.Is(e) && !strings.Contains(e.Error(), "agent-key")
 		}},
 	}
 	for _, tc := range cases {

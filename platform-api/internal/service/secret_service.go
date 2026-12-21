@@ -25,7 +25,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
@@ -264,8 +263,10 @@ func (s *SecretService) cleanupRotatedSecret(orgUUID, oldValue, newValue, update
 	if oldHandle == extractSecretHandle(newValue) {
 		return
 	}
-	if err := s.Delete(orgUUID, oldHandle, updatedBy); err != nil && logger != nil {
-		logger.Warn("could not delete rotated-out secret", "handle", oldHandle, "err", err)
+	// A rotated-out handle that is not in the control plane was a gateway-only
+	// secret: there is nothing here to delete. Never log the handle itself.
+	if err := s.Delete(orgUUID, oldHandle, updatedBy); err != nil && !apperror.SecretNotFound.Is(err) && logger != nil {
+		logger.Warn("could not delete rotated-out secret", "err", err)
 	}
 }
 
@@ -301,9 +302,10 @@ func (s *SecretService) ValidateSecretRefs(orgID, configText string) error {
 		}
 	}
 
+	// Log only the count: a handle names a tenant resource and stays out of logs.
 	if len(missing) > 0 {
 		slog.Debug("referenced secrets are not in the control plane; expecting the gateway to resolve them locally",
-			"org", orgID, "handles", strings.Join(missing, ", "))
+			"org", orgID, "count", len(missing))
 	}
 	return nil
 }

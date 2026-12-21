@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -250,4 +251,30 @@ func TestFetchServerInfoSuppliedURLWithStoredCredential(t *testing.T) {
 	for _, h := range authHeaders {
 		assert.Equal(t, "stored-secret", h, "the proxy's stored credential must still be sent")
 	}
+}
+
+// A stored credential that names a secret held only on the gateway cannot be
+// read by the control plane, so a refetch says so with a dedicated 422 instead
+// of a generic 500. The handle is not echoed back.
+func TestFetchServerInfoGatewayOnlyStoredCredential(t *testing.T) {
+	proxy := &model.MCPProxy{
+		Handle: "mcp-proxy-1",
+		Configuration: model.MCPProxyConfiguration{
+			Upstream: model.UpstreamConfig{
+				Main: &model.UpstreamEndpoint{
+					URL:  "https://mcp.example.com/mcp",
+					Auth: &model.UpstreamAuth{Header: "X-API-Key", Value: `{{ secret "gateway-only-key" }}`},
+				},
+			},
+		},
+	}
+	repo := &mockMCPProxyRepository{getByHandleResult: proxy}
+	service := NewMCPProxyService(repo, nil, nil, nil, nil, slog.Default(), &noopAuditRepo{}, &config.Server{}, newTestIdentityService())
+	service.WithSecretService(NewSecretService(newMockRepo(), &mockVault{}, newTestIdentityService()))
+
+	proxyID := "mcp-proxy-1"
+	_, err := service.FetchServerInfo("org-1", &api.MCPServerInfoFetchRequest{ProxyId: &proxyID})
+	require.Error(t, err)
+	assert.True(t, apperror.SecretOnlyOnGateway.Is(err), "got %v", err)
+	assert.NotContains(t, err.Error(), "gateway-only-key")
 }
