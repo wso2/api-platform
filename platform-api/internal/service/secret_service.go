@@ -270,6 +270,10 @@ func (s *SecretService) cleanupRotatedSecret(orgUUID, oldValue, newValue, update
 	}
 }
 
+// maxSecretHandleLength is the longest handle a {{ secret "handle" }} reference
+// may name: artifact_secret_refs.secret_handle is VARCHAR(40).
+const maxSecretHandleLength = 40
+
 // ValidateSecretRefs checks the {{ secret "handle" }} placeholders in configText
 // against the org-scoped secret store.
 //
@@ -292,6 +296,13 @@ func (s *SecretService) ValidateSecretRefs(orgID, configText string) error {
 			continue
 		}
 		seen[handle] = struct{}{}
+
+		// Artifact refs store the handle in a VARCHAR(40) column, the same limit
+		// secret creation enforces, so a longer handle can never be referenced.
+		if len(handle) > maxSecretHandleLength {
+			return apperror.ValidationFailed.New(fmt.Sprintf(
+				"A secret reference handle must be at most %d characters.", maxSecretHandleLength))
+		}
 
 		found, err := s.repo.Exists(orgID, handle)
 		if err != nil {

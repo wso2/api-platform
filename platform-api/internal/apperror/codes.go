@@ -193,10 +193,10 @@ const (
 	CodeSecretNotFound = "SECRET_NOT_FOUND"
 	CodeSecretExists   = "SECRET_EXISTS"
 	CodeSecretInUse    = "SECRET_IN_USE"
-	// CodeSecretOnlyOnGateway: a stored credential references a secret that is
-	// not in the control plane (it was added to the gateway itself), so the
-	// control plane cannot use it, e.g. to fetch from the upstream.
-	CodeSecretOnlyOnGateway = "SECRET_ONLY_ON_GATEWAY"
+	// CodeSecretNotInControlPlane: a stored credential references a secret that is
+	// not in the control plane (one added to the gateway itself, or a mistyped
+	// handle), so the control plane cannot use it, e.g. to fetch from the upstream.
+	CodeSecretNotInControlPlane = "SECRET_NOT_IN_CONTROL_PLANE"
 )
 
 // Webhook secret domain codes.

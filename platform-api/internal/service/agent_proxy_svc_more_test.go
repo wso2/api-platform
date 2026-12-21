@@ -457,8 +457,8 @@ func TestAgentProxyStoredCardAuth_GatewayOnlySecret(t *testing.T) {
 	_, _, err := svc.resolveStoredAgentCardAuth(agentTestOrg, &model.UpstreamAuth{
 		Type: string(api.Bearer), Header: "Authorization", Value: `{{ secret "gateway-only-token" }}`,
 	})
-	if !apperror.SecretOnlyOnGateway.Is(err) {
-		t.Fatalf("expected SecretOnlyOnGateway, got %v", err)
+	if !apperror.SecretNotInControlPlane.Is(err) {
+		t.Fatalf("expected SecretNotInControlPlane, got %v", err)
 	}
 	if strings.Contains(err.Error(), "gateway-only-token") {
 		t.Fatalf("the handle leaked into the error: %v", err)
@@ -1040,7 +1040,7 @@ func TestAgentProxyFetchAgentCard_StoredRejections(t *testing.T) {
 			ss, _ := apsTSecretService(nil)
 			s.WithSecretService(ss)
 		}, "weather-agent", func(e error) bool {
-			return apperror.SecretOnlyOnGateway.Is(e) && !strings.Contains(e.Error(), "agent-key")
+			return apperror.SecretNotInControlPlane.Is(e) && !strings.Contains(e.Error(), "agent-key")
 		}},
 	}
 	for _, tc := range cases {

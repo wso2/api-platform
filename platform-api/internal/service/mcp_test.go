@@ -275,6 +275,6 @@ func TestFetchServerInfoGatewayOnlyStoredCredential(t *testing.T) {
 	proxyID := "mcp-proxy-1"
 	_, err := service.FetchServerInfo("org-1", &api.MCPServerInfoFetchRequest{ProxyId: &proxyID})
 	require.Error(t, err)
-	assert.True(t, apperror.SecretOnlyOnGateway.Is(err), "got %v", err)
+	assert.True(t, apperror.SecretNotInControlPlane.Is(err), "got %v", err)
 	assert.NotContains(t, err.Error(), "gateway-only-key")
 }

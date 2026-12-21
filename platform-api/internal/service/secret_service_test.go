@@ -21,6 +21,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -475,6 +476,25 @@ func TestSecretService_ValidateSecretRefs_MissingHandleAllowed(t *testing.T) {
 	config := `{{ secret "gateway-only-key" }}`
 	if err := svc.ValidateSecretRefs("org1", config); err != nil {
 		t.Errorf("expected a handle missing from the control plane to be allowed, got %v", err)
+	}
+}
+
+// A handle longer than the 40-character ref column is a validation error, not
+// a database error at save time. 40 characters is still fine.
+func TestSecretService_ValidateSecretRefs_HandleLength(t *testing.T) {
+	svc := NewSecretService(newMockRepo(), &mockVault{}, newTestIdentityService())
+
+	ok := strings.Repeat("a", 40)
+	if err := svc.ValidateSecretRefs("org1", `{{ secret "`+ok+`" }}`); err != nil {
+		t.Errorf("a 40-character handle should be accepted, got %v", err)
+	}
+	long := strings.Repeat("a", 41)
+	err := svc.ValidateSecretRefs("org1", `{{ secret "`+long+`" }}`)
+	if !apperror.ValidationFailed.Is(err) {
+		t.Fatalf("expected ValidationFailed for a 41-character handle, got %v", err)
+	}
+	if strings.Contains(err.Error(), long) {
+		t.Errorf("the handle leaked into the error: %v", err)
 	}
 }
 

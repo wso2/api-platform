@@ -589,10 +589,10 @@ func (s *AgentProxyService) resolveStoredAgentCardAuth(orgUUID string, auth *mod
 		}
 		decrypted, err := s.secretService.Decrypt(orgUUID, handle)
 		if err != nil {
-			// Not in the control plane: the secret was added to the gateway itself,
+			// Not in the control plane: it may have been added to the gateway itself,
 			// which resolves it there. The control plane cannot read it.
 			if apperror.SecretNotFound.Is(err) {
-				return "", "", apperror.SecretOnlyOnGateway.New()
+				return "", "", apperror.SecretNotInControlPlane.New()
 			}
 			return "", "", apperror.Internal.Wrap(err).
 				WithLogMessage("failed to resolve stored Agent proxy upstream auth secret")
