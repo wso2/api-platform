@@ -1807,6 +1807,26 @@ func TestCloneHeadersIsolation(t *testing.T) {
 	if len(b) != 4 || b["x-one"][0] != "1" || b["x-two"][0] != "2" || len(b["x-multi"]) != 2 || !snapshot.Has("empty") {
 		t.Fatalf("unexpected snapshot: %v", b)
 	}
+	// Verify singleton isolation in both directions before any append reallocates.
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{"x-one", "1"},
+		{"x-two", "2"},
+	} {
+		a[tc.name][0] = "live-mutated"
+		if b[tc.name][0] != tc.value {
+			t.Fatalf("snapshot %s aliases live value after live write", tc.name)
+		}
+		a[tc.name][0] = tc.value
+
+		b[tc.name][0] = "snap-mutated"
+		if a[tc.name][0] != tc.value {
+			t.Fatalf("live %s aliases snapshot value after snapshot write", tc.name)
+		}
+		b[tc.name][0] = tc.value
+	}
 	for _, name := range []string{"x-one", "x-two"} {
 		if cap(b[name]) != 1 {
 			t.Fatalf("unbounded %s", name)
