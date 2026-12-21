@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -39,6 +39,8 @@ var managementCollections = map[cleanup.Kind]string{
 	cleanup.KindLLMProviderTemplate: "/llm-provider-templates",
 	cleanup.KindMCPProxy:            "/mcp-proxies",
 	cleanup.KindAgent:               "/agents",
+	cleanup.KindGraphQLAPI:          collGraphQLAPIs,
+	cleanup.KindSoapAPI:             collSoapAPIs,
 	cleanup.KindCertificate:         certificatesCollection,
 	cleanup.KindSecret:              "/secrets",
 	cleanup.KindSubscription:        "/subscriptions",
@@ -49,8 +51,8 @@ var managementCollections = map[cleanup.Kind]string{
 }
 
 // RegisterDeleters registers how the cleanup sweep deletes each resource kind a gateway
-// scenario creates, through the management API of the topology's platform-gateway. A resource
-// that is already gone counts as deleted. On releases where the next scenario's resource could
+// scenario creates, API keys included, through the management API of the topology's
+// platform-gateway. A resource that is already gone counts as deleted. On releases where the next scenario's resource could
 // lose its route to the controller's snapshot race, the sweep also waits until the controller
 // has applied the deletion.
 func RegisterDeleters(reg *cleanup.Registry, topo *runtime.Topology) {
@@ -67,6 +69,7 @@ func RegisterDeleters(reg *cleanup.Registry, topo *runtime.Topology) {
 			return endpoint.delete(ctx, client, collection, res.ID)
 		})
 	}
+	registerAPIKeyDeleters(reg, topo, client)
 }
 
 // managementEndpoint addresses the gateway controller of one topology.

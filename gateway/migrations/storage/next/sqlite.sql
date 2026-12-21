@@ -52,3 +52,13 @@ CREATE TABLE IF NOT EXISTS budgets (
     PRIMARY KEY (gateway_id, uuid),
     UNIQUE (gateway_id, handle)
 );
+
+-- SOAP API artifacts. initSchema creates this table on an existing database
+-- itself; the step is here for parity and the equivalence check.
+CREATE TABLE IF NOT EXISTS soap_apis (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);

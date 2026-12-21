@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -151,4 +151,19 @@ func TestUndeployRefusedAtStartup_PersistFailureKeepsTheInMemoryUndeploy(t *test
 	UndeployRefusedAtStartup(other, failing, "controller.server.network_security.access_control", nil)
 	assert.Equal(t, 2, calls)
 	assert.Equal(t, models.StateUndeployed, other.DesiredState)
+}
+
+// Every kind the controller restores at startup, and so may undeploy for a refused
+// variable, has an event type its replicas listen on; without one, the undeploy reaches
+// only the replica that made it.
+func TestReplicaSyncEventTypeCoversEveryRestoredKind(t *testing.T) {
+	for _, kind := range []string{
+		models.KindRestApi, models.KindGraphQLApi, models.KindSoapApi,
+		models.KindLlmProvider, models.KindLlmProxy, models.KindMcp, models.KindAgent,
+	} {
+		_, ok := replicaSyncEventType(kind)
+		assert.True(t, ok, "no replica event type for %s", kind)
+	}
+	eventType, _ := replicaSyncEventType(models.KindSoapApi)
+	assert.Equal(t, eventhub.EventTypeAPI, eventType)
 }

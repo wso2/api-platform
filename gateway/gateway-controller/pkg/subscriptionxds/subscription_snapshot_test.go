@@ -812,3 +812,29 @@ func TestPolicyConditionsLeavesOutUnsendableParams(t *testing.T) {
 		t.Fatalf("the resource with the kept conditions failed: %v", err)
 	}
 }
+
+// A SoapApi's subscriptions reach the policy engine, keyed by its local UUID, as a
+// RestApi's do; a GraphQL API's, a kind that takes no subscriptions, are left out.
+func TestSnapshotManager_UpdateSnapshot_SoapAPI(t *testing.T) {
+	store := &MockStorage{
+		configs: []*models.StoredConfig{
+			{UUID: "soap-uuid-1", CPArtifactID: "soap-cp-1", Kind: models.KindSoapApi},
+			{UUID: "graphql-uuid-1", Kind: models.KindGraphQLApi},
+		},
+		subscriptionPlans: []*models.SubscriptionPlan{},
+		subscriptions: []*models.Subscription{
+			{ID: "sub-1", APIID: "soap-uuid-1", SubscriptionTokenHash: "hash-1", Status: models.SubscriptionStatusActive},
+			{ID: "sub-2", APIID: "soap-cp-1", SubscriptionTokenHash: "hash-2", Status: models.SubscriptionStatusActive},
+			{ID: "sub-3", APIID: "graphql-uuid-1", SubscriptionTokenHash: "hash-3", Status: models.SubscriptionStatusActive},
+		},
+	}
+	sm := NewSnapshotManager(store, nil)
+
+	require.NoError(t, sm.UpdateSnapshot(context.Background()))
+
+	subs := snapshotSubscriptions(t, sm)
+	require.Len(t, subs, 2)
+	for _, sub := range subs {
+		assert.Equal(t, "soap-uuid-1", sub.APIId)
+	}
+}

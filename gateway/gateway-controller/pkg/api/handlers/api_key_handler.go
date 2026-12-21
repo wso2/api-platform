@@ -412,8 +412,9 @@ func (s *APIServer) ListAPIKeys(w http.ResponseWriter, r *http.Request, id strin
 	httputil.WriteJSON(w, http.StatusOK, result.Response)
 }
 
-// resolveAPIIDByHandle resolves a REST API or MCP proxy ID or handle to its internal deployment ID.
-// Returns (apiID, nil) on success; on failure writes the HTTP response and returns ("", err).
+// resolveAPIIDByHandle resolves the ID or handle of an API that takes subscriptions (a REST API,
+// SOAP API or MCP proxy) to its internal deployment ID. Returns (apiID, nil) on success; on failure
+// writes the HTTP response and returns ("", err).
 func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request, handle string, log *slog.Logger) (string, error) {
 	// First, try treating the input as a deployment ID.
 	cfgByID, err := s.db.GetConfig(handle)
@@ -430,49 +431,63 @@ func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request,
 		}
 	} else if cfgByID != nil {
 		if !models.TakesSubscriptions(cfgByID.Kind) {
-			log.Warn("Configuration is not a REST API or MCP proxy",
+			log.Warn("Configuration is not an API that takes subscriptions",
 				slog.String("id", handle),
 				slog.String("kind", cfgByID.Kind))
 			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
 				Status:  "error",
-				Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST API or MCP proxy", handle),
+				Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST API, SOAP API or MCP proxy", handle),
 			})
 			return "", fmt.Errorf("invalid api kind")
 		}
 		return cfgByID.UUID, nil
 	}
 
-	// Fallback: resolve by handle (metadata.name). A REST API keeps its handle, as before MCP proxies
-	// took subscriptions: an MCP proxy is resolved by handle only when no REST API has it, and by ID always.
-	cfg, err := s.db.GetConfigByKindAndHandle(models.KindRestApi, handle)
-	if storage.IsNotFoundError(err) {
-		cfg, err = s.db.GetConfigByKindAndHandle(models.KindMcp, handle)
-	}
-	if err != nil {
-		if storage.IsNotFoundError(err) {
-			log.Warn("API configuration not found", slog.String("handle_or_id", handle))
-			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
-				Status:  "error",
-				Message: fmt.Sprintf("REST API or MCP proxy with identifier '%s' not found", handle),
-			})
-			return "", fmt.Errorf("api not found")
+	// Fallback: resolve by handle (metadata.name). A handle is unique within a kind only, so one
+	// that names both a REST API and a SOAP API is ambiguous. A REST API keeps its handle, as before
+	// MCP proxies took subscriptions: an MCP proxy is resolved by handle only when no REST or SOAP
+	// API has it, and by ID always.
+	var matches []*models.StoredConfig
+	for _, kinds := range [][]string{{models.KindRestApi, models.KindSoapApi}, {models.KindMcp}} {
+		for _, kind := range kinds {
+			cfg, err := s.db.GetConfigByKindAndHandle(kind, handle)
+			if err != nil {
+				if storage.IsNotFoundError(err) {
+					continue
+				}
+				log.Error("Failed to look up API configuration by handle",
+					slog.String("handle", handle),
+					slog.String("kind", kind),
+					slog.Any("error", err))
+				httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
+					Status:  "error",
+					Message: "Failed to resolve API identifier",
+				})
+				return "", fmt.Errorf("database error")
+			}
+			if cfg != nil {
+				matches = append(matches, cfg)
+			}
 		}
-		log.Error("Failed to look up API configuration by handle",
-			slog.String("handle", handle),
-			slog.Any("error", err))
-		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
-			Status:  "error",
-			Message: "Failed to resolve API identifier",
-		})
-		return "", fmt.Errorf("database error")
+		if len(matches) > 0 {
+			break
+		}
 	}
-	if cfg == nil {
+	switch len(matches) {
+	case 0:
 		log.Warn("API configuration not found", slog.String("handle_or_id", handle))
 		httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
 			Status:  "error",
-			Message: fmt.Sprintf("REST API or MCP proxy with identifier '%s' not found", handle),
+			Message: fmt.Sprintf("REST API, SOAP API or MCP proxy with identifier '%s' not found", handle),
 		})
 		return "", fmt.Errorf("api not found")
+	case 1:
+		return matches[0].UUID, nil
+	default:
+		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
+			Status:  "error",
+			Message: fmt.Sprintf("Handle '%s' names more than one API; use the API ID", handle),
+		})
+		return "", fmt.Errorf("ambiguous api handle")
 	}
-	return cfg.UUID, nil
 }
