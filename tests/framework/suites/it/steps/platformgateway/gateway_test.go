@@ -4663,6 +4663,56 @@ func TestADeletedBackendLeavesNoDumpExpectation(t *testing.T) {
 	require.Equal(t, map[string]bool{"orders-eu": true, "orders-mcp": false}, v)
 }
 
+// mutationTestBase answers a mutation with a fixed status, as the controller would.
+type mutationTestBase struct {
+	stubBase
+	status int
+}
+
+func (b *mutationTestBase) InvokeWith(ctx context.Context, _, _ string, _ map[string]string, _ []byte) error {
+	return tcontext.Set(ctx, httpx.ResponseKey, &httpx.Response{StatusCode: b.status})
+}
+
+// A create or delete the controller refuses changed nothing, so it records no config dump
+// expectation: one would make the scenario's next dump read wait for a state that never comes.
+// An accepted create or delete still records one.
+func TestOnlyAnAcceptedMutationSetsADumpExpectation(t *testing.T) {
+	var exists atomic.Bool
+	controller := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if exists.Load() {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	g, ctx := mtlsGatewayUnderTest(t, controller, nil)
+	base := &mutationTestBase{}
+	g.base = base
+	body := &godog.DocString{Content: "apiVersion: gateway.api-platform.wso2.com/v1\nkind: Mcp\nmetadata:\n  name: orders-mcp\n"}
+	expectations := func() any {
+		v, _ := tcontext.Get(ctx, keyDumpExpectations)
+		return v
+	}
+
+	base.status = http.StatusBadRequest
+	require.NoError(t, g.mutateResource(ctx, http.MethodPost, collMCPProxies, "", body))
+	require.Nil(t, expectations(), "a refused create set a config dump expectation")
+
+	base.status = http.StatusCreated
+	exists.Store(true)
+	require.NoError(t, g.mutateResource(ctx, http.MethodPost, collMCPProxies, "", body))
+	require.Equal(t, map[string]bool{"orders-mcp": true}, expectations())
+
+	base.status = http.StatusConflict
+	require.NoError(t, g.mutateResource(ctx, http.MethodDelete, collMCPProxies, "orders-mcp", nil))
+	require.Equal(t, map[string]bool{"orders-mcp": true}, expectations(), "a refused delete changed the expectation")
+
+	base.status = http.StatusOK
+	exists.Store(false)
+	require.NoError(t, g.mutateResource(ctx, http.MethodDelete, collMCPProxies, "orders-mcp", nil))
+	require.Equal(t, map[string]bool{"orders-mcp": false}, expectations())
+}
+
 // The controller's config dump lists APIs, so a Backend no API names yet never appears in it:
 // creating or updating one sets no expectation, where creating any other resource does.
 func TestACreatedBackendSetsNoDumpExpectation(t *testing.T) {

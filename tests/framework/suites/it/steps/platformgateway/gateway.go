@@ -3215,15 +3215,6 @@ func (g *Gateway) mutateResourceAt(
 	if resolvedID != "" {
 		path = collection + "/" + resolvedID
 	}
-	if collection == collBudgets || replica != defaultReplica {
-		// Dump expectations are checked against whichever config dump a step reads, the
-		// policy engine's too, and an inactive budget never reaches the policy engine.
-		// Dump steps read the first gateway, so another replica's resources set none.
-	} else if method == http.MethodDelete {
-		expectDeletedInDump(ctx, collection, resolvedID)
-	} else if expandedBody != "" {
-		expectCreatedInDump(ctx, collection, handleFromDefinition(expandedBody))
-	}
 	url, err := g.controllerURLAt(ctx, replica, path)
 	if err != nil {
 		return err
@@ -3247,6 +3238,18 @@ func (g *Gateway) mutateResourceAt(
 	resp, err := httpx.Published(ctx)
 	if err != nil || resp == nil || !resp.Succeeded() {
 		return nil //nolint:nilerr // the response is the assertion; the next Then reads it
+	}
+	// Recorded only now, for the same reason: a rejected create or delete changed nothing, and
+	// an expectation it left would make the scenario's next config dump read wait for a state
+	// the controller never reaches.
+	if collection == collBudgets || replica != defaultReplica {
+		// Dump expectations are checked against whichever config dump a step reads, the
+		// policy engine's too, and an inactive budget never reaches the policy engine.
+		// Dump steps read the first gateway, so another replica's resources set none.
+	} else if method == http.MethodDelete {
+		expectDeletedInDump(ctx, collection, resolvedID)
+	} else if expandedBody != "" {
+		expectCreatedInDump(ctx, collection, handleFromDefinition(expandedBody))
 	}
 	resourceID := resolvedID
 	if method == http.MethodPost {
@@ -3403,9 +3406,8 @@ func expectCreatedInDump(ctx context.Context, collection, handle string) {
 // collection.
 //
 // A Backend's name can stay in the dump after a delete: an API whose own upstream definition has
-// that name still shows it, and a refused delete (409 while an API names the Backend) leaves the
-// Backend in place. Waiting for the name to vanish would then time out, so deleting a Backend
-// sets no expectation, as creating one doesn't. It also leaves the expectations alone: one under
+// that name still shows it. Waiting for the name to vanish would then time out, so deleting a
+// Backend sets no expectation, as creating one doesn't. It also leaves the expectations alone: one under
 // the same name belongs to another resource, such as an API with that name, and still holds.
 func expectDeletedInDump(ctx context.Context, collection, handle string) {
 	if collection == collBackends {
