@@ -24,7 +24,7 @@ GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
 
 # Docker image configuration
 DOCKER_REGISTRY ?= ghcr.io/wso2/api-platform
-IMAGE_NAME := $(DOCKER_REGISTRY)/gateway-runtime
+IMAGE_NAME := $(DOCKER_REGISTRY)/ai-gateway-runtime
 
 # Extra ':latest' tag applied on multi-arch pushes. Set PUSH_LATEST=false to skip it,
 # so a side-branch release pipeline can publish a version tag without moving :latest.

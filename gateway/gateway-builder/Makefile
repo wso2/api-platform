@@ -27,7 +27,7 @@ BUILD_DATE := $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 
 # Docker configuration
 DOCKER_REGISTRY ?= ghcr.io/wso2/api-platform
-IMAGE_NAME := $(DOCKER_REGISTRY)/gateway-builder
+IMAGE_NAME := $(DOCKER_REGISTRY)/ai-gateway-builder
 
 # Extra ':latest' tag applied on multi-arch pushes. Set PUSH_LATEST=false to skip it,
 # so a side-branch release pipeline can publish a version tag without moving :latest.

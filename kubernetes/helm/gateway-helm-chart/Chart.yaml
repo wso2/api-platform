@@ -1,9 +1,9 @@
 apiVersion: v2
-name: gateway
+name: ai-gateway
 kubeVersion: ">=1.24.0-0"
 description: Helm chart for deploying the Gateway Operator components
-version: 2026.11.29-r1
-appVersion: "2026.09.24"
+version: 2.0.0-alpha
+appVersion: "2.0.0-alpha"
 type: application
 home: https://github.com/wso2/api-platform
 sources:

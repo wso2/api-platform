@@ -54,8 +54,8 @@ var (
 )
 
 func main() {
-	defaultGatewayControllerBaseImage := "ghcr.io/wso2/api-platform/gateway-controller:" + Version
-	defaultGatewayRuntimeBaseImage := "ghcr.io/wso2/api-platform/gateway-runtime:" + Version
+	defaultGatewayControllerBaseImage := "ghcr.io/wso2/api-platform/ai-gateway-controller:" + Version
+	defaultGatewayRuntimeBaseImage := "ghcr.io/wso2/api-platform/ai-gateway-runtime:" + Version
 
 	// Parse command-line flags
 	buildFilePath := flag.String("build-file", DefaultBuildFile, "Path to build file")
