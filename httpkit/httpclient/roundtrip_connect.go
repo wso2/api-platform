@@ -115,7 +115,7 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	defer func() {
 		if !ok {
 			stopWatch()
-			conn.Close()
+			rawConn.Close() // conn is nil after a failed TLS handshake
 		}
 	}()
 
@@ -155,8 +155,8 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	if err != nil {
 		return nil, fmt.Errorf("httpclient: failed to read response")
 	}
-	ok = true // resp.Body now owns closing conn
-	resp.Body = &connOwningBody{ReadCloser: resp.Body, conn: conn, stopWatch: stopWatch}
+	ok = true // resp.Body now owns closing the connection
+	resp.Body = &connOwningBody{ReadCloser: resp.Body, conn: rawConn, stopWatch: stopWatch}
 	return resp, nil
 }
 
@@ -244,11 +244,11 @@ type connOwningBody struct {
 }
 
 func (b *connOwningBody) Close() error {
-	b.stopWatch()
-	bodyErr := b.ReadCloser.Close()
+	// The connection is never reused, so close it first: the body's Close would
+	// otherwise drain unread bytes from a peer that may have stalled. The body's
+	// own error is then only that closed connection's.
 	connErr := b.conn.Close()
-	if bodyErr != nil {
-		return bodyErr
-	}
+	_ = b.ReadCloser.Close()
+	b.stopWatch()
 	return connErr
 }

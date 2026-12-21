@@ -413,9 +413,9 @@ spec:
             true to give the outbound calls of every policy that supports it the
             [policy_engine.http_client] proxy, TLS, connection limits, destination guard
             and tracing. Policies built against an older sdk/core, and Python policies,
-            keep their own clients. Check those
-            settings first: proxy mode "none" ignores HTTP_PROXY, and root_ca_file
-            replaces the system roots for every policy.
+            keep their own clients. Check those settings first: proxy mode "none"
+            ignores HTTP_PROXY, and root_ca_file replaces the system roots for every
+            policy that uses the shared client.
 
               [policy_engine.http_client]
               apply_to_all_policies = true

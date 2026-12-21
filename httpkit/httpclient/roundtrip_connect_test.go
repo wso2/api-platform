@@ -239,3 +239,54 @@ func parseProxyBasic(h string) (string, string, bool) {
 	r := &http.Request{Header: http.Header{"Authorization": {h}}}
 	return r.BasicAuth()
 }
+
+// TestManualCONNECT_StalledBodyCloseReturns: closing a response body with unread bytes must
+// not wait on a peer that has stalled.
+func TestManualCONNECT_StalledBodyCloseReturns(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			return
+		}
+		// Promise 100 bytes, send 5, then stall with the connection open.
+		_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhello"))
+		time.Sleep(10 * time.Second)
+	}()
+	client := manualConnectClient(t, "http://"+ln.Addr().String())
+
+	resp, err := client.Get("http://127.0.0.1:9/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		resp.Body.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("closing the body waited on the stalled peer")
+	}
+}
+
+// TestManualCONNECT_FailedOriginHandshakeReturnsAnError: an origin whose certificate is not
+// trusted fails the call cleanly.
+func TestManualCONNECT_FailedOriginHandshakeReturnsAnError(t *testing.T) {
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer origin.Close()
+	client := manualConnectClient(t, "http://"+startConnectProxy(t))
+
+	if _, err := client.Get(origin.URL); err == nil {
+		t.Fatal("an untrusted origin certificate was accepted")
+	}
+}
