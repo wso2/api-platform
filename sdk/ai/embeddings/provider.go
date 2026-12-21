@@ -77,11 +77,19 @@ func GetEmbeddings(ctx context.Context, p EmbeddingProvider, inputs []string) ([
 // that refused redirects, because Go keeps custom headers such as api-key on a redirect to another
 // host, still refuses them.
 func do(ctx context.Context, own *http.Client, noRedirects bool, req *http.Request) (*http.Response, error) {
+	client, ctx := clientFor(ctx, own, noRedirects)
+	return client.Do(req.WithContext(ctx))
+}
+
+// clientFor returns the client for one call and the context to make it with: ctx when the
+// engine's client applies, otherwise context.Background(), so a provider's own client
+// behaves exactly as before.
+func clientFor(ctx context.Context, own *http.Client, noRedirects bool) (*http.Client, context.Context) {
 	client, engine := utils.PolicyHTTPClient(own, utils.HTTPClientOverrides{Timeout: own.Timeout, NoRedirects: noRedirects})
-	if engine {
-		req = req.WithContext(ctx)
+	if !engine {
+		ctx = context.Background()
 	}
-	return client.Do(req)
+	return client, ctx
 }
 
 // EmbeddingProviderConfig defines the properties required for initializing an embedding provider

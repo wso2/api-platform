@@ -964,10 +964,11 @@ format = "text"
 # this instead of a policy building its own *http.Client for an outbound call (a guardrail/
 # moderation backend, an external validation service, an LLM provider).
 [policy_engine.http_client]
-# Off: each policy keeps its own outbound client and behaves as before. On: every policy's
-# outbound calls use the settings below (proxy, TLS, limits, destination guard, tracing),
-# with a policy's own timeout parameter in place of the overall and response-header limits.
-# oauth2-token-exchange uses these settings either way.
+# Off: each policy keeps its own outbound client and behaves as before. On: the outbound
+# calls of every policy that supports this setting use the settings below (proxy, TLS,
+# limits, destination guard, tracing), with a policy's own timeout parameter in place of the
+# overall and response-header limits. A policy built against an older sdk/core, and any
+# Python policy, keeps its own client. oauth2-token-exchange uses these settings either way.
 apply_to_all_policies = false
 
 [policy_engine.http_client.pooling]

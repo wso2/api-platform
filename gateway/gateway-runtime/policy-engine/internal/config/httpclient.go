@@ -145,15 +145,17 @@ func DeriveHTTPClientConfig(base httpclient.Config, o sdkutils.HTTPClientOverrid
 		if err != nil {
 			return httpclient.Config{}, err
 		}
-		cfg.Proxy = httpclient.ProxyConfig{Mode: "url", Egress: base.Proxy.Egress}
+		cfg.Proxy = httpclient.ProxyConfig{Mode: "url"}
 		if u.User != nil {
 			cfg.Proxy.Username = u.User.Username()
 			cfg.Proxy.Password, _ = u.User.Password()
 			u.User = nil
 		}
 		cfg.Proxy.URL = u.String()
-		if cfg.DestinationGuard.Enabled && cfg.Proxy.Egress == httpclient.ProxyEgressUnset {
-			// The guard cannot see a proxied origin, so resolve and check it here.
+		if cfg.DestinationGuard.Enabled {
+			// The guard cannot see a proxied origin, and delegated egress trusts only the
+			// operator's own proxy to police it, never one a policy chose: resolve and
+			// check the origin here.
 			cfg.Proxy.Egress = httpclient.ProxyEgressManualCONNECT
 		}
 	}

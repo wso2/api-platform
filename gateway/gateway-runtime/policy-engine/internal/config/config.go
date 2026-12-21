@@ -747,9 +747,11 @@ type HTTPClientConfig struct {
 	Proxy            HTTPClientProxyConfig            `koanf:"proxy"`
 	DestinationGuard HTTPClientDestinationGuardConfig `koanf:"destination_guard"`
 
-	// ApplyToAllPolicies routes every policy's outbound calls through clients built from
-	// this config. Off, each policy keeps its own client; only oauth2-token-exchange,
-	// which predates this switch, uses the shared client either way.
+	// ApplyToAllPolicies routes the outbound calls of every policy that supports it (one
+	// that gets its client from sdk/core utils.PolicyHTTPClient) through clients built from
+	// this config; other policies keep their own clients. Off, each policy keeps its own
+	// client; only oauth2-token-exchange, which predates this switch, uses the shared
+	// client either way.
 	// migrate:next added/compatible
 	//   New. Off (the default) leaves every policy's outbound calls as they were.
 	ApplyToAllPolicies bool `koanf:"apply_to_all_policies"`

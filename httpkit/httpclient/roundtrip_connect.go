@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package httpclient
 
 import (
@@ -89,9 +107,14 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	if err != nil {
 		return nil, fmt.Errorf("httpclient: failed to connect to proxy")
 	}
+	// The proxy and origin writes and reads below take no context, so closing the
+	// connection when ctx ends is what stops them on a stalled proxy or origin.
+	rawConn := conn
+	stopWatch := context.AfterFunc(ctx, func() { rawConn.Close() })
 	ok := false
 	defer func() {
 		if !ok {
+			stopWatch()
 			conn.Close()
 		}
 	}()
@@ -104,6 +127,7 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	}
 
 	target := canonicalAddr(req.URL)
+	write := req.Write
 	if req.URL.Scheme == "https" {
 		if err := c.writeConnect(ctx, conn, target); err != nil {
 			return nil, err
@@ -112,9 +136,18 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		if err != nil {
 			return nil, fmt.Errorf("httpclient: origin TLS handshake failed")
 		}
+	} else {
+		// No tunnel: the proxy forwards the request itself, so it needs the absolute-form
+		// target and, if the proxy URL carries them, the proxy credentials.
+		if u := c.proxyURL.User; u != nil {
+			password, _ := u.Password()
+			req = req.Clone(ctx)
+			req.Header.Set("Proxy-Authorization", basicAuth(u.Username(), password))
+		}
+		write = req.WriteProxy
 	}
 
-	if err := req.Write(conn); err != nil {
+	if err := write(conn); err != nil {
 		return nil, fmt.Errorf("httpclient: failed to write request")
 	}
 
@@ -123,7 +156,7 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		return nil, fmt.Errorf("httpclient: failed to read response")
 	}
 	ok = true // resp.Body now owns closing conn
-	resp.Body = &connOwningBody{ReadCloser: resp.Body, conn: conn}
+	resp.Body = &connOwningBody{ReadCloser: resp.Body, conn: conn, stopWatch: stopWatch}
 	return resp, nil
 }
 
@@ -206,10 +239,12 @@ func basicAuth(username, password string) string {
 // a raw net.Conn, does not take ownership of closing that conn itself.
 type connOwningBody struct {
 	io.ReadCloser
-	conn net.Conn
+	conn      net.Conn
+	stopWatch func() bool
 }
 
 func (b *connOwningBody) Close() error {
+	b.stopWatch()
 	bodyErr := b.ReadCloser.Close()
 	connErr := b.conn.Close()
 	if bodyErr != nil {

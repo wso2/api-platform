@@ -320,6 +320,16 @@ func TestDeriveHTTPClientConfigAppliesOverrides(t *testing.T) {
 	if _, err := httpclient.New(cfg); err != nil {
 		t.Fatalf("derived configuration does not build: %v", err)
 	}
+
+	// Delegated egress trusts the operator's own proxy, never one a policy chose.
+	base.Proxy = httpclient.ProxyConfig{Mode: "url", URL: "http://operator-proxy:3128", Egress: httpclient.ProxyEgressDelegated}
+	withPolicyProxy, err := DeriveHTTPClientConfig(base, sdkutils.HTTPClientOverrides{ProxyURL: "http://policy-proxy:3128"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withPolicyProxy.Proxy.Egress != httpclient.ProxyEgressManualCONNECT {
+		t.Fatalf("a policy's proxy kept the operator's delegated egress: %v", withPolicyProxy.Proxy.Egress)
+	}
 }
 
 // A policy waiting longer than the engine's limits is not cut short by them.

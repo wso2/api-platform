@@ -1,11 +1,32 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package httpclient
 
 import (
+	"bufio"
+	"context"
 	"crypto/tls"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/wso2/api-platform/httpkit/netguard"
 )
@@ -115,4 +136,106 @@ func TestNewConnectRoundTripper_ValidatesConfig(t *testing.T) {
 			t.Fatal("expected an error when Proxy.URL is empty")
 		}
 	})
+}
+
+// manualConnectClient is a client in ProxyEgressManualCONNECT mode, through proxyURL, that
+// permits loopback origins.
+func manualConnectClient(t *testing.T, proxyURL string) *http.Client {
+	t.Helper()
+	cfg := DefaultConfig()
+	cfg.Proxy.Mode = "url"
+	cfg.Proxy.URL = proxyURL
+	cfg.Proxy.Egress = ProxyEgressManualCONNECT
+	cfg.DestinationGuard.Enabled = true
+	cfg.DestinationGuard.Policy = netguard.PermitPrivateBlockMetadata()
+	client, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return client
+}
+
+// TestManualCONNECT_StalledProxyEndsWithTheContext: a proxy that accepts and never answers
+// must not hold the call past its context.
+func TestManualCONNECT_StalledProxyEndsWithTheContext(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			defer conn.Close() // held open, never answered
+		}
+	}()
+	client := manualConnectClient(t, "http://"+ln.Addr().String())
+
+	for _, target := range []string{"https://127.0.0.1:1/", "http://127.0.0.1:1/"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		done := make(chan error, 1)
+		go func() {
+			resp, err := client.Do(req)
+			if err == nil {
+				resp.Body.Close()
+			}
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Errorf("%s: a stalled proxy answered", target)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: the call outlived its context", target)
+		}
+		cancel()
+	}
+}
+
+// TestManualCONNECT_PlaintextUsesAbsoluteForm: without a tunnel the proxy forwards an http
+// request itself, so it must get the absolute-form target and the proxy credentials.
+func TestManualCONNECT_PlaintextUsesAbsoluteForm(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	got := make(chan *http.Request, 1)
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		req, err := http.ReadRequest(bufio.NewReader(conn))
+		if err != nil {
+			return
+		}
+		got <- req
+		_, _ = conn.Write([]byte("HTTP/1.1 204 No Content\r\n\r\n"))
+	}()
+	client := manualConnectClient(t, "http://user:pa55@"+ln.Addr().String())
+
+	resp, err := client.Get("http://127.0.0.1:9/path?q=1")
+	if err != nil {
+		t.Fatalf("plaintext request through the proxy: %v", err)
+	}
+	resp.Body.Close()
+	req := <-got
+	if req.RequestURI != "http://127.0.0.1:9/path?q=1" {
+		t.Errorf("request target = %q, want the absolute form", req.RequestURI)
+	}
+	if user, pass, ok := parseProxyBasic(req.Header.Get("Proxy-Authorization")); !ok || user != "user" || pass != "pa55" {
+		t.Errorf("Proxy-Authorization = %q, want the proxy URL's credentials", req.Header.Get("Proxy-Authorization"))
+	}
+}
+
+func parseProxyBasic(h string) (string, string, bool) {
+	r := &http.Request{Header: http.Header{"Authorization": {h}}}
+	return r.BasicAuth()
 }

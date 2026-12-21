@@ -229,7 +229,7 @@ func main() {
 			}
 			return httpclient.New(derivedCfg, sharedHTTPClientOpts...)
 		})
-		slog.InfoContext(ctx, "Every policy's outbound calls use the shared HTTP client settings (policy_engine.http_client.apply_to_all_policies)")
+		slog.InfoContext(ctx, "Policies that support it send their outbound calls with the shared HTTP client settings (policy_engine.http_client.apply_to_all_policies)")
 	}
 	slog.InfoContext(ctx, "Shared outbound HTTP client built for policies")
 

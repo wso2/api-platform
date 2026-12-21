@@ -109,12 +109,12 @@ func (a *AzureOpenAIEmbeddingProvider) Init(config EmbeddingProviderConfig) erro
 // authorize sets the request's credentials: the key header in api-key mode, otherwise a Bearer
 // token for the gateway's Azure identity, fetched for this call. The error of a failed token fetch
 // keeps its *azureauthentication.TokenError, and never contains a token.
-func (a *AzureOpenAIEmbeddingProvider) authorize(req *http.Request) error {
+func (a *AzureOpenAIEmbeddingProvider) authorize(ctx context.Context, req *http.Request) error {
 	if a.tokens == nil {
 		req.Header.Set(a.authHeaderName, a.azureAPIKey)
 		return nil
 	}
-	token, err := a.tokens.Token(context.Background(), a.tokenScope, azureauthentication.DefaultTokenTimeout)
+	token, err := a.tokens.Token(ctx, a.tokenScope, azureauthentication.DefaultTokenTimeout)
 	if err != nil {
 		return fmt.Errorf("could not obtain an access token for the embedding provider: %w", err)
 	}
@@ -143,16 +143,17 @@ func (a *AzureOpenAIEmbeddingProvider) GetEmbeddingWithContext(ctx context.Conte
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", a.endpointURL, bytes.NewBuffer(body))
+	client, ctx := clientFor(ctx, a.client, true)
+	req, err := http.NewRequestWithContext(ctx, "POST", a.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
-	if err := a.authorize(req); err != nil {
+	if err := a.authorize(ctx, req); err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := do(ctx, a.client, true, req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -215,15 +216,16 @@ func (a *AzureOpenAIEmbeddingProvider) GetEmbeddingsWithContext(ctx context.Cont
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", a.endpointURL, bytes.NewBuffer(body))
+	client, ctx := clientFor(ctx, a.client, true)
+	req, err := http.NewRequestWithContext(ctx, "POST", a.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
-	if err := a.authorize(req); err != nil {
+	if err := a.authorize(ctx, req); err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := do(ctx, a.client, true, req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
