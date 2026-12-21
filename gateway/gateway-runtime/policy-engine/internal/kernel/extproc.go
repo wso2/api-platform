@@ -120,6 +120,7 @@ type ExternalProcessorServer struct {
 	// the tracer is a no-op anyway, so building the carrier and running the
 	// propagator would be wasted work on the request hot path — skip it.
 	tracingEnabled bool
+	routeCache     *routeCacheRetention
 	// genai configures the GenAI client spans; its zero value, with tracing off,
 	// records none.
 	genai config.GenAITracingConfig
@@ -593,6 +594,9 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		bindSpan.End()
 		if *execCtx != nil {
 			(*execCtx).rootSpan = parentSpan
+			if s.routeCache != nil {
+				(*execCtx).routeCacheHeaders = trustedRouteCacheHeaders(ctx, req)
+			}
 		}
 		if parentSpan.IsRecording() {
 			parentSpan.SetAttributes(

@@ -683,7 +683,7 @@ func TranslateRequestHeaderActions(result *executor.RequestHeaderExecutionResult
 			RequestHeaders: &extprocv3.HeadersResponse{
 				Response: &extprocv3.CommonResponse{
 					HeaderMutation:  headerMutation,
-					ClearRouteCache: true,
+					ClearRouteCache: execCtx.requestRouteCacheClear(headerMutation, mutations, directive.isSet(), nil, len(dynamicMetadata) != 0),
 				},
 			},
 		},
@@ -704,12 +704,13 @@ func TranslateRequestHeaderActions(result *executor.RequestHeaderExecutionResult
 // request-body pass over the same chain, ready to be wrapped in whichever ext_proc
 // phase response the caller owes Envoy.
 type mergedRequestResult struct {
-	HeaderMutation  *extprocv3.HeaderMutation
-	BodyMutation    *extprocv3.BodyMutation
-	AnalyticsData   map[string]any
-	DynamicMetadata map[string]map[string]interface{}
-	Mutations       RequestMutations
-	ImmediateResp   *extprocv3.ProcessingResponse
+	UpstreamDirective bool
+	HeaderMutation    *extprocv3.HeaderMutation
+	BodyMutation      *extprocv3.BodyMutation
+	AnalyticsData     map[string]any
+	DynamicMetadata   map[string]map[string]interface{}
+	Mutations         RequestMutations
+	ImmediateResp     *extprocv3.ProcessingResponse
 }
 
 // TranslateRequestHeaderActionsWithBodyMerge merges results from both the request-headers
@@ -735,7 +736,7 @@ func TranslateRequestHeaderActionsWithBodyMerge(
 				Response: &extprocv3.CommonResponse{
 					HeaderMutation:  merged.HeaderMutation,
 					BodyMutation:    merged.BodyMutation,
-					ClearRouteCache: true,
+					ClearRouteCache: execCtx.requestRouteCacheClear(merged.HeaderMutation, merged.Mutations, merged.UpstreamDirective, merged.BodyMutation, len(merged.DynamicMetadata) != 0),
 				},
 			},
 		},
@@ -989,11 +990,12 @@ func mergeRequestHeaderAndBodyResults(
 	}
 
 	return &mergedRequestResult{
-		HeaderMutation:  headerMutation,
-		BodyMutation:    bodyMutation,
-		AnalyticsData:   analyticsData,
-		DynamicMetadata: dynamicMetadata,
-		Mutations:       mutations,
+		UpstreamDirective: directive.isSet(),
+		HeaderMutation:    headerMutation,
+		BodyMutation:      bodyMutation,
+		AnalyticsData:     analyticsData,
+		DynamicMetadata:   dynamicMetadata,
+		Mutations:         mutations,
 	}, nil
 }
 

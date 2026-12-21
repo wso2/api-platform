@@ -319,6 +319,7 @@ func main() {
 		kernel.WithHandleUpstreamFaults(cfg.PolicyEngine.FaultPolicies.HandleUpstreamFaults),
 		kernel.WithLLMOpenAIErrors(cfg.PolicyEngine.LLMErrors.EnableOpenAIFormat),
 		kernel.WithHealthRoutes(livenessChecker, readinessChecker))
+	extprocServer.ConfigureRouteCacheRetention(cfg.PolicyEngine.RouteCache)
 
 	// Create listener based on mode (same pattern as gateway-controller)
 	var lis net.Listener

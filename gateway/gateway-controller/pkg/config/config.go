@@ -961,12 +961,13 @@ type HCMTimeouts struct {
 
 // PolicyEngineConfig holds policy engine ext_proc filter configuration
 type PolicyEngineConfig struct {
-	Mode             string          `koanf:"mode"` // Connection mode: "uds" (default) or "tcp"
-	Host             string          `koanf:"host"` // Policy engine hostname/IP (TCP mode only)
-	Port             uint32          `koanf:"port"` // Policy engine ext_proc port (TCP mode only)
-	TimeoutMs        uint32          `koanf:"timeout_ms"`
-	MessageTimeoutMs uint32          `koanf:"message_timeout_ms"`
-	TLS              PolicyEngineTLS `koanf:"tls"` // TLS configuration (TCP mode only)
+	RouteCacheMetadata bool            `koanf:"route_cache_metadata"`
+	Mode               string          `koanf:"mode"` // Connection mode: "uds" (default) or "tcp"
+	Host               string          `koanf:"host"` // Policy engine hostname/IP (TCP mode only)
+	Port               uint32          `koanf:"port"` // Policy engine ext_proc port (TCP mode only)
+	TimeoutMs          uint32          `koanf:"timeout_ms"`
+	MessageTimeoutMs   uint32          `koanf:"message_timeout_ms"`
+	TLS                PolicyEngineTLS `koanf:"tls"` // TLS configuration (TCP mode only)
 	// EnableEmptyChainBypass lets a RestApi route with nothing for the policy engine to
 	// do skip the ext_proc call and the Lua filter (see RouteNeedsPolicyEngine). Default
 	// true; false sends every route through the engine as before.

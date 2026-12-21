@@ -1211,6 +1211,10 @@ func (t *Translator) TranslateConfigs(
 		virtualHosts = append(virtualHosts, virtualHost)
 	}
 
+	if t.routerConfig.PolicyEngine.RouteCacheMetadata {
+		addRouteCacheMetadata(virtualHosts)
+	}
+
 	certRequest, err := t.clientCertificateRequest(configs)
 	if err != nil {
 		return nil, err
@@ -4048,6 +4052,9 @@ func (t *Translator) createExtProcFilter() (*hcm.HttpFilter, error) {
 				Untyped: []string{constants.ExtProcMetadataNamespace},
 			},
 		},
+	}
+	if policyEngine.RouteCacheMetadata {
+		extProcConfig.RequestAttributes = append(extProcConfig.RequestAttributes, commonconstants.ExtProcRouteCacheHeaders)
 	}
 
 	// Marshal to Any

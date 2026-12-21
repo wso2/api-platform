@@ -42,6 +42,7 @@ import (
 	"github.com/wso2/api-platform/common/configcompat"
 	"github.com/wso2/api-platform/common/configinterpolate"
 	"github.com/wso2/api-platform/gateway/common/counterstore"
+	"golang.org/x/net/http/httpguts"
 )
 
 const (
@@ -634,8 +635,9 @@ type PolicyEngine struct {
 
 	// RequestBody and ResponseBody hold body-processing limits per direction, so
 	// request bodies can be bounded differently from response bodies.
-	RequestBody  BodyConfig `koanf:"request_body"`
-	ResponseBody BodyConfig `koanf:"response_body"`
+	RequestBody  BodyConfig       `koanf:"request_body"`
+	ResponseBody BodyConfig       `koanf:"response_body"`
+	RouteCache   RouteCacheConfig `koanf:"route_cache"`
 
 	// RawConfig holds the complete raw configuration map including custom fields
 	// This is used for resolving ${config} CEL expressions in policy systemParameters
@@ -707,6 +709,36 @@ type LLMErrorsConfig struct {
 	// EnableOpenAIFormat renders gateway-produced errors on LLM APIs in the OpenAI envelope.
 	// True by default (see defaultConfig); false sends errors as produced.
 	EnableOpenAIFormat bool `koanf:"enable_openai_format"`
+}
+
+// RouteCacheConfig controls route-cache retention for explicitly approved headers.
+type RouteCacheConfig struct {
+	Mode           string   `koanf:"mode"`
+	AllowedHeaders []string `koanf:"allowed_headers"`
+}
+
+func (c RouteCacheConfig) validate(serverMode, configMode string) error {
+	switch c.Mode {
+	case "", "off":
+		return nil
+	case "observe", "enabled":
+	default:
+		return fmt.Errorf("policy_engine.route_cache.mode must be off, observe or enabled")
+	}
+	if (serverMode != "" && serverMode != "uds") || configMode != "xds" {
+		return fmt.Errorf("policy_engine.route_cache requires a local Unix socket and xDS configuration")
+	}
+	if len(c.AllowedHeaders) == 0 {
+		return fmt.Errorf("policy_engine.route_cache.allowed_headers must include at least one custom header")
+	}
+	for _, key := range c.AllowedHeaders {
+		if key != strings.ToLower(key) || len(key) <= 2 || !strings.HasPrefix(key, "x-") ||
+			strings.HasPrefix(key, "x-envoy-") || strings.HasPrefix(key, "x-wso2-") ||
+			strings.HasPrefix(key, "x-forwarded-") || key == "x-request-id" || !httpguts.ValidHeaderFieldName(key) {
+			return fmt.Errorf("policy_engine.route_cache.allowed_headers requires lowercase custom header names")
+		}
+	}
+	return nil
 }
 
 // BodyConfig holds body-processing limits for one direction
@@ -1607,6 +1639,9 @@ func defaultConfig() *Config {
 
 // Validate validates the configuration
 func (c *Config) Validate() error {
+	if err := c.PolicyEngine.RouteCache.validate(c.PolicyEngine.Server.Mode, c.PolicyEngine.ConfigMode.Mode); err != nil {
+		return err
+	}
 	// Validate policy engine connection mode
 	switch c.PolicyEngine.Server.Mode {
 	case "uds", "":

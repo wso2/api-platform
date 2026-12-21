@@ -62,6 +62,7 @@ var (
 	StreamErrorsTotal        CounterVec
 	RouteLookupFailuresTotal Counter
 	PanicRecoveriesTotal     CounterVec
+	RouteCacheDecisionsTotal CounterVec
 
 	TrafficLogWrittenTotal        CounterVec
 	TrafficLogDroppedTotal        CounterVec
@@ -103,6 +104,12 @@ var (
 // initMetrics initializes all metric variables.
 // This must be called after SetEnabled() to ensure proper noop behavior when disabled.
 func initMetrics() {
+	RouteCacheDecisionsTotal = newCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "route_cache_decisions_total",
+		Help:      "Policy-engine request header route cache decisions",
+	}, []string{"mode", "decision"})
+
 	RequestsTotal = newCounterVec(
 		prometheus.CounterOpts{
 			Namespace: namespace,
@@ -598,6 +605,7 @@ func initRegistry() {
 	registerCounterVec(StreamErrorsTotal)
 	registerCounter(RouteLookupFailuresTotal)
 	registerCounterVec(PanicRecoveriesTotal)
+	registerCounterVec(RouteCacheDecisionsTotal)
 
 	registerCounterVec(TrafficLogWrittenTotal)
 	registerCounterVec(TrafficLogDroppedTotal)

@@ -98,6 +98,8 @@ type PolicyExecutionContext struct {
 
 	// Route key (metadata key) for this request
 	routeKey string
+	// Header predicates from the same Envoy route snapshot as routeKey.
+	routeCacheHeaders string
 
 	// Request ID for correlation
 	requestID string
