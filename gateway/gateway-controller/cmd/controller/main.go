@@ -531,8 +531,12 @@ func main() {
 	// secret resolver renders the credentials of the providers they target.
 	var modelCompiler *transform.ModelGatewayCompiler
 	setModelCompiler := func(resolver funcs.SecretResolver) {
-		modelCompiler = transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
-			llmTransformer.ProviderTransformer(), resolver)
+		if modelCompiler == nil {
+			modelCompiler = transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
+				llmTransformer.ProviderTransformer(), resolver)
+		} else {
+			modelCompiler.SetSecretResolver(resolver)
+		}
 		transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(modelCompiler))
 	}
 
