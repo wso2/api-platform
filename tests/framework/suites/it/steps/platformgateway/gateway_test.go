@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -4639,4 +4639,94 @@ func TestJSONFieldIs(t *testing.T) {
 	require.False(t, jsonFieldIs(body, "status.currentPeriod.spent.deeper", "0.0013"), "a value is not an object")
 	require.False(t, jsonFieldIs([]byte(`not json`), "count", "2"))
 	require.False(t, jsonFieldIs([]byte(`[1,2]`), "count", "2"), "an array is not an object body")
+}
+
+// A Backend's name can stay in the config dump after the Backend is deleted, so its delete sets
+// no expectation. It doesn't clear one either: an API with the same name keeps its own, so the
+// dump wait still covers that API. Other deletes still wait for the name to vanish.
+func TestADeletedBackendLeavesNoDumpExpectation(t *testing.T) {
+	ctx := tcontext.WithLocal(
+		tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"),
+	)
+	expectDeletedInDump(ctx, collBackends, "never-created")
+	_, set := tcontext.Get(ctx, keyDumpExpectations)
+	require.False(t, set, "deleting a Backend set a config dump expectation")
+
+	expectInDump(ctx, "orders-eu", true) // an API that shares the Backend's name
+	expectInDump(ctx, "orders-mcp", true)
+	expectDeletedInDump(ctx, collBackends, "orders-eu")
+	expectDeletedInDump(ctx, collMCPProxies, "orders-mcp")
+
+	v, ok := tcontext.Get(ctx, keyDumpExpectations)
+	require.True(t, ok)
+	require.Equal(t, map[string]bool{"orders-eu": true, "orders-mcp": false}, v)
+}
+
+// mutationTestBase answers a mutation with a fixed status, as the controller would.
+type mutationTestBase struct {
+	stubBase
+	status int
+}
+
+func (b *mutationTestBase) InvokeWith(ctx context.Context, _, _ string, _ map[string]string, _ []byte) error {
+	return tcontext.Set(ctx, httpx.ResponseKey, &httpx.Response{StatusCode: b.status})
+}
+
+// A create or delete the controller refuses changed nothing, so it records no config dump
+// expectation: one would make the scenario's next dump read wait for a state that never comes.
+// An accepted create or delete still records one.
+func TestOnlyAnAcceptedMutationSetsADumpExpectation(t *testing.T) {
+	var exists atomic.Bool
+	controller := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if exists.Load() {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+	g, ctx := mtlsGatewayUnderTest(t, controller, nil)
+	base := &mutationTestBase{}
+	g.base = base
+	body := &godog.DocString{Content: "apiVersion: gateway.api-platform.wso2.com/v1\nkind: Mcp\nmetadata:\n  name: orders-mcp\n"}
+	expectations := func() any {
+		v, _ := tcontext.Get(ctx, keyDumpExpectations)
+		return v
+	}
+
+	base.status = http.StatusBadRequest
+	require.NoError(t, g.mutateResource(ctx, http.MethodPost, collMCPProxies, "", body))
+	require.Nil(t, expectations(), "a refused create set a config dump expectation")
+
+	base.status = http.StatusCreated
+	exists.Store(true)
+	require.NoError(t, g.mutateResource(ctx, http.MethodPost, collMCPProxies, "", body))
+	require.Equal(t, map[string]bool{"orders-mcp": true}, expectations())
+
+	base.status = http.StatusConflict
+	require.NoError(t, g.mutateResource(ctx, http.MethodDelete, collMCPProxies, "orders-mcp", nil))
+	require.Equal(t, map[string]bool{"orders-mcp": true}, expectations(), "a refused delete changed the expectation")
+
+	base.status = http.StatusOK
+	exists.Store(false)
+	require.NoError(t, g.mutateResource(ctx, http.MethodDelete, collMCPProxies, "orders-mcp", nil))
+	require.Equal(t, map[string]bool{"orders-mcp": false}, expectations())
+}
+
+// The controller's config dump lists APIs, so a Backend no API names yet never appears in it:
+// creating or updating one sets no expectation, where creating any other resource does.
+func TestACreatedBackendSetsNoDumpExpectation(t *testing.T) {
+	ctx := tcontext.WithLocal(
+		tcontext.WithShared(context.Background(), tcontext.NewShared("block")),
+		tcontext.NewLocal("runner"),
+	)
+	expectCreatedInDump(ctx, collBackends, "orders-eu")
+	_, set := tcontext.Get(ctx, keyDumpExpectations)
+	require.False(t, set, "a Backend was expected in the config dump")
+
+	expectCreatedInDump(ctx, collMCPProxies, "orders-mcp")
+	expectCreatedInDump(ctx, collMCPProxies, "")
+	v, ok := tcontext.Get(ctx, keyDumpExpectations)
+	require.True(t, ok)
+	require.Equal(t, map[string]bool{"orders-mcp": true}, v)
 }

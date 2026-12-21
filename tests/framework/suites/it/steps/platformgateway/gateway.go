@@ -57,6 +57,9 @@ const (
 	gatewaySpecVersionV11 = "gateway.api-platform.wso2.com/v1alpha1"
 	// budgetSpecVersion is the apiVersion of a Budget, which has its own group.
 	budgetSpecVersion = "gateway.choreolabs.com/v1"
+
+	// backendSpecVersion is the apiVersion of the Backend kind.
+	backendSpecVersion = "gateway.choreolabs.com/v1"
 )
 
 // The headers MCP 2026-07-28 requires a client to mirror its request into. A server that declares
@@ -172,6 +175,10 @@ const (
 	keyGatewaySpecVersion = "gatewaySpecVersion"
 	// keyBudgetSpecVersion is the apiVersion of Budget resources; feature tables use ${CTX:budgetSpecVersion}.
 	keyBudgetSpecVersion = "budgetSpecVersion"
+
+	// keyBackendSpecVersion is the Backend kind's apiVersion; feature tables use
+	// ${CTX:backendSpecVersion}.
+	keyBackendSpecVersion = "backendSpecVersion"
 	// keyGatewayMCPUpstreamPath is the path configured on the MCP testbench upstream.
 	// Gateway 1.1 and older append /mcp to that URL; later releases do not.
 	keyGatewayMCPUpstreamPath = "gatewayMCPUpstreamPath"
@@ -1284,6 +1291,9 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		if err := tcontext.Set(ctx, keyBudgetSpecVersion, budgetSpecVersion); err != nil {
 			return ctx, err
 		}
+		if err := tcontext.Set(ctx, keyBackendSpecVersion, backendSpecVersion); err != nil {
+			return ctx, err
+		}
 		if err := tcontext.Set(ctx, keyGatewayMCPUpstreamPath, gatewayMCPUpstreamPathForVersion(gatewayVersion(g.topo))); err != nil {
 			return ctx, err
 		}
@@ -1309,12 +1319,12 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 		g.createResource)
 	sc.Step(`^I create API with JSON configuration:$`, g.createJSONAPI)
 	g.registerResourceTemplateSteps(sc)
-	sc.Step(`^I get the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint) "([^"]*)"$`,
+	sc.Step(`^I get the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Backend) "([^"]*)"$`,
 		g.getResource)
 	sc.Step(`^I list all (LLM providers|LLM provider templates|MCP proxies|LLM proxies)$`,
 		g.listResources)
 	sc.Step(`^I update the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|Budget) "([^"]*)" with configuration:$`, g.updateResource)
-	sc.Step(`^I delete the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget) "([^"]*)"$`, g.deleteResource)
+	sc.Step(`^I delete the (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget|Backend) "([^"]*)"$`, g.deleteResource)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)"$`, g.serviceRequest)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" with body:$`, g.serviceRequestWithBody)
 	sc.Step(`^I send a "([^"]*)" request to the "([^"]*)" service at "([^"]*)" until status (\d+)$`,
@@ -1671,6 +1681,7 @@ var resourceKinds = map[string]struct{ declared, collection string }{
 	"Model":                 {"Model", collModels},
 	"model endpoint":        {"ModelEndpoint", collEndpoints},
 	"Budget":                {"Budget", collBudgets},
+	"Backend":               {"Backend", collBackends},
 }
 
 // kindFromDefinition returns the top-level kind a definition declares.
@@ -3155,6 +3166,7 @@ const (
 	collModels       = "/models"
 	collEndpoints    = "/model-endpoints"
 	collBudgets      = "/budgets"
+	collBackends     = "/backends"
 )
 
 // mutateResource creates, replaces or removes a controller resource and waits for the change
@@ -3203,17 +3215,6 @@ func (g *Gateway) mutateResourceAt(
 	if resolvedID != "" {
 		path = collection + "/" + resolvedID
 	}
-	if collection == collBudgets || replica != defaultReplica {
-		// Dump expectations are checked against whichever config dump a step reads, the
-		// policy engine's too, and an inactive budget never reaches the policy engine.
-		// Dump steps read the first gateway, so another replica's resources set none.
-	} else if method == http.MethodDelete {
-		expectInDump(ctx, resolvedID, false)
-	} else if expandedBody != "" {
-		if h := handleFromDefinition(expandedBody); h != "" {
-			expectInDump(ctx, h, true)
-		}
-	}
 	url, err := g.controllerURLAt(ctx, replica, path)
 	if err != nil {
 		return err
@@ -3237,6 +3238,18 @@ func (g *Gateway) mutateResourceAt(
 	resp, err := httpx.Published(ctx)
 	if err != nil || resp == nil || !resp.Succeeded() {
 		return nil //nolint:nilerr // the response is the assertion; the next Then reads it
+	}
+	// Recorded only now, for the same reason: a rejected create or delete changed nothing, and
+	// an expectation it left would make the scenario's next config dump read wait for a state
+	// the controller never reaches.
+	if collection == collBudgets || replica != defaultReplica {
+		// Dump expectations are checked against whichever config dump a step reads, the
+		// policy engine's too, and an inactive budget never reaches the policy engine.
+		// Dump steps read the first gateway, so another replica's resources set none.
+	} else if method == http.MethodDelete {
+		expectDeletedInDump(ctx, collection, resolvedID)
+	} else if expandedBody != "" {
+		expectCreatedInDump(ctx, collection, handleFromDefinition(expandedBody))
 	}
 	resourceID := resolvedID
 	if method == http.MethodPost {
@@ -3347,6 +3360,8 @@ func cleanupKindForCollection(collection string) (cleanup.Kind, bool) {
 		return cleanup.KindModelEndpoint, true
 	case collBudgets:
 		return cleanup.KindBudget, true
+	case collBackends:
+		return cleanup.KindBackend, true
 	default:
 		return cleanup.Kind{}, false
 	}
@@ -3372,6 +3387,33 @@ func expectInDump(ctx context.Context, handle string, present bool) {
 	}
 	expectations[handle] = present
 	_ = tcontext.Set(ctx, keyDumpExpectations, expectations)
+}
+
+// expectCreatedInDump records what the config dump must show after handle is created or updated
+// in collection.
+//
+// The controller's config dump lists APIs, not Backends: a Backend's name is in it only while an
+// API names it. Waiting for the name would time out for a Backend no API uses yet, so creating
+// or updating a Backend sets no expectation.
+func expectCreatedInDump(ctx context.Context, collection, handle string) {
+	if collection == collBackends {
+		return
+	}
+	expectInDump(ctx, handle, true)
+}
+
+// expectDeletedInDump records what the config dump must show after handle is deleted from
+// collection.
+//
+// A Backend's name can stay in the dump after a delete: an API whose own upstream definition has
+// that name still shows it. Waiting for the name to vanish would then time out, so deleting a
+// Backend sets no expectation, as creating one doesn't. It also leaves the expectations alone: one under
+// the same name belongs to another resource, such as an API with that name, and still holds.
+func expectDeletedInDump(ctx context.Context, collection, handle string) {
+	if collection == collBackends {
+		return
+	}
+	expectInDump(ctx, handle, false)
 }
 
 // awaitDumpConsistent polls the config dump until it reflects everything this scenario has

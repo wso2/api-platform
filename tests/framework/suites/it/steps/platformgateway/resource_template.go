@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -10,9 +10,10 @@
  *
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
- * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
- * either express or implied.  See the License for the specific
- * language governing permissions and limitations under the License.
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package platformgateway
@@ -37,11 +38,11 @@ import (
 )
 
 func (g *Gateway) registerResourceTemplateSteps(sc *godog.ScenarioContext) {
-	sc.Step(`^I create (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget) from "([^"]*)" with values:$`,
+	sc.Step(`^I create (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget|Backend) from "([^"]*)" with values:$`,
 		g.createResourceFromTemplate)
 	sc.Step(`^I create (LLM provider|Budget) on the (first|second) gateway from "([^"]*)" with values:$`,
 		g.createResourceFromTemplateAt)
-	sc.Step(`^I update (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget) "([^"]*)" from "([^"]*)" with values:$`,
+	sc.Step(`^I update (API|LLM provider|LLM provider template|MCP proxy|LLM proxy|Agent|GraphQL API|Model|model endpoint|Budget|Backend) "([^"]*)" from "([^"]*)" with values:$`,
 		g.updateResourceFromTemplate)
 	sc.Step(`^the first attached LLM provider policy should be "([^"]*)" version "([^"]*)"$`,
 		g.firstLLMProviderPolicyIs)
