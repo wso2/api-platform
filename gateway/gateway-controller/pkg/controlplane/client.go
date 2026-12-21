@@ -1070,6 +1070,8 @@ func (c *Client) syncSubscriptionsForExistingAPIs(gatewayID string) {
 
 	resourceService := c.getSubscriptionResourceService()
 
+	// SoapApi takes subscriptions too, but platform-api serves no SOAP API, so no subscription
+	// to one can come from the control plane; fetching for one would 404 on every connect.
 	// A kind that can't be listed is skipped, so the other kind still syncs.
 	var subscribableCfgs []*models.StoredConfig
 	for _, kind := range []string{models.KindRestApi, models.KindMcp} {
@@ -1178,6 +1180,9 @@ func (c *Client) syncSubscriptionsForExistingAPIs(gatewayID string) {
 // so the two cannot drift: a kind fetched but not filtered would have its keys reconciled
 // against an empty artifact set, and a kind filtered but not fetched would never be synced.
 // Each entry must have a path arm in utils.APIUtilsService.FetchAPIKeysByKind.
+//
+// SoapApi is not listed: platform-api serves no /soap-apis/api-keys route yet, so a fetch
+// would 404 on every connect. Add it, with its path arm, once that route exists.
 var apiKeyBulkSyncKinds = []string{
 	models.KindRestApi,
 	models.KindWebSubApi,
