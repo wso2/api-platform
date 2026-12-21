@@ -25,6 +25,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,9 +142,12 @@ func TestNewConnectRoundTripper_ValidatesConfig(t *testing.T) {
 
 // manualConnectClient is a client in ProxyEgressManualCONNECT mode, through proxyURL, that
 // permits loopback origins.
-func manualConnectClient(t *testing.T, proxyURL string) *http.Client {
+func manualConnectClient(t *testing.T, proxyURL string, opts ...func(*Config)) *http.Client {
 	t.Helper()
 	cfg := DefaultConfig()
+	for _, o := range opts {
+		o(&cfg)
+	}
 	cfg.Proxy.Mode = "url"
 	cfg.Proxy.URL = proxyURL
 	cfg.Proxy.Egress = ProxyEgressManualCONNECT
@@ -289,4 +294,118 @@ func TestManualCONNECT_FailedOriginHandshakeReturnsAnError(t *testing.T) {
 	if _, err := client.Get(origin.URL); err == nil {
 		t.Fatal("an untrusted origin certificate was accepted")
 	}
+}
+
+// TestManualCONNECT_ResponseHeaderTimeout: a response whose headers come later than
+// Timeouts.ResponseHeader fails, as it does on the pooled transport.
+func TestManualCONNECT_ResponseHeaderTimeout(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if _, err := http.ReadRequest(bufio.NewReader(conn)); err != nil {
+			return
+		}
+		time.Sleep(2 * time.Second)
+		_, _ = conn.Write([]byte("HTTP/1.1 204 No Content\r\n\r\n"))
+	}()
+	client := manualConnectClient(t, "http://"+ln.Addr().String(), func(c *Config) {
+		c.Timeouts.ResponseHeader = 200 * time.Millisecond
+		c.Timeouts.Overall = 30 * time.Second
+	})
+
+	start := time.Now()
+	if resp, err := client.Get("http://127.0.0.1:9/"); err == nil {
+		resp.Body.Close()
+		t.Fatal("a response after the header timeout was accepted")
+	}
+	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+		t.Fatalf("the call took %v, want it to end at the header timeout", elapsed)
+	}
+}
+
+// TestManualCONNECT_MaxConnsPerHost: with Pooling.MaxConnsPerHost 1, a second request to
+// the same origin waits until the first one's body closes.
+func TestManualCONNECT_MaxConnsPerHost(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var serving, most atomic.Int32
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				r := bufio.NewReader(conn)
+				if _, err := http.ReadRequest(r); err != nil {
+					return
+				}
+				// Count requests being served, and stop counting before answering: with the
+				// cap held, the next request cannot arrive before this one's body closes.
+				n := serving.Add(1)
+				for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+				}
+				time.Sleep(100 * time.Millisecond)
+				serving.Add(-1)
+				_, _ = conn.Write([]byte("HTTP/1.1 204 No Content\r\n\r\n"))
+				_, _ = r.ReadByte() // until the client closes the connection
+			}()
+		}
+	}()
+	client := manualConnectClient(t, "http://"+ln.Addr().String(), func(c *Config) { c.Pooling.MaxConnsPerHost = 1 })
+
+	var wg sync.WaitGroup
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resp, err := client.Get("http://127.0.0.1:9/")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			resp.Body.Close()
+		}()
+	}
+	wg.Wait()
+	if got := most.Load(); got != 1 {
+		t.Errorf("most requests served at once = %d, want 1", got)
+	}
+}
+
+// TestConnLimiter: a waiter gives up when its context ends, and an origin is no longer
+// tracked once nothing holds or waits for a connection to it.
+func TestConnLimiter(t *testing.T) {
+	l := &connLimiter{max: 1, hosts: map[string]*hostConns{}}
+	release, err := l.acquire(context.Background(), "a:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := l.acquire(ctx, "a:80"); err == nil {
+		t.Fatal("a second connection was granted past the cap")
+	}
+	release()
+	release() // a second call is harmless
+	if n := len(l.hosts); n != 0 {
+		t.Fatalf("%d origins still tracked, want 0", n)
+	}
+	again, err := l.acquire(context.Background(), "a:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again()
 }

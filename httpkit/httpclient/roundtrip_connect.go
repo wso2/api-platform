@@ -29,6 +29,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/wso2/api-platform/httpkit/netguard"
@@ -53,6 +54,53 @@ type connectRoundTripper struct {
 	originTLS           *tls.Config
 	connectHeader       func(ctx context.Context, proxyURL *url.URL, target string) (http.Header, error)
 	tlsHandshakeTimeout time.Duration
+	// responseHeaderTimeout and conns apply Timeouts.ResponseHeader and
+	// Pooling.MaxConnsPerHost, as http.Transport does on the other paths.
+	responseHeaderTimeout time.Duration
+	conns                 *connLimiter
+}
+
+// connLimiter caps the open connections per origin. Every request on this path has a
+// connection of its own until its body closes, so this caps concurrent requests.
+type connLimiter struct {
+	max   int
+	mu    sync.Mutex
+	hosts map[string]*hostConns
+}
+
+type hostConns struct {
+	slots chan struct{}
+	users int // holders and waiters; the entry goes when it reaches 0
+}
+
+// acquire waits for a free connection to host, or for ctx to end. release frees it; it
+// may be called more than once.
+func (l *connLimiter) acquire(ctx context.Context, host string) (release func(), err error) {
+	if l == nil || l.max <= 0 {
+		return func() {}, nil
+	}
+	l.mu.Lock()
+	h := l.hosts[host]
+	if h == nil {
+		h = &hostConns{slots: make(chan struct{}, l.max)}
+		l.hosts[host] = h
+	}
+	h.users++
+	l.mu.Unlock()
+	done := func() {
+		l.mu.Lock()
+		if h.users--; h.users == 0 {
+			delete(l.hosts, host)
+		}
+		l.mu.Unlock()
+	}
+	select {
+	case h.slots <- struct{}{}:
+		return sync.OnceFunc(func() { <-h.slots; done() }), nil
+	case <-ctx.Done():
+		done()
+		return nil, ctx.Err()
+	}
 }
 
 // newConnectRoundTripper builds the RoundTripper used for
@@ -87,6 +135,9 @@ func newConnectRoundTripper(cfg Config, dialFn func(context.Context, string, str
 		originTLS:           originTLS,
 		connectHeader:       cfg.Proxy.ConnectHeader,
 		tlsHandshakeTimeout: cfg.Timeouts.TLSHandshake,
+
+		responseHeaderTimeout: cfg.Timeouts.ResponseHeader,
+		conns:                 &connLimiter{max: cfg.Pooling.MaxConnsPerHost, hosts: map[string]*hostConns{}},
 	}, nil
 }
 
@@ -103,8 +154,13 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		return nil, fmt.Errorf("httpclient: origin destination rejected")
 	}
 
+	release, err := c.conns.acquire(ctx, canonicalAddr(req.URL))
+	if err != nil {
+		return nil, err
+	}
 	conn, err := c.dialProxy(ctx, "tcp", canonicalAddr(c.proxyURL))
 	if err != nil {
+		release()
 		return nil, fmt.Errorf("httpclient: failed to connect to proxy")
 	}
 	// The proxy and origin writes and reads below take no context, so closing the
@@ -116,6 +172,7 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		if !ok {
 			stopWatch()
 			rawConn.Close() // conn is nil after a failed TLS handshake
+			release()
 		}
 	}()
 
@@ -151,12 +208,16 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		return nil, fmt.Errorf("httpclient: failed to write request")
 	}
 
+	if c.responseHeaderTimeout > 0 {
+		_ = rawConn.SetReadDeadline(time.Now().Add(c.responseHeaderTimeout))
+	}
 	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
 	if err != nil {
 		return nil, fmt.Errorf("httpclient: failed to read response")
 	}
+	_ = rawConn.SetReadDeadline(time.Time{})
 	ok = true // resp.Body now owns closing the connection
-	resp.Body = &connOwningBody{ReadCloser: resp.Body, conn: rawConn, stopWatch: stopWatch}
+	resp.Body = &connOwningBody{ReadCloser: resp.Body, conn: rawConn, stopWatch: stopWatch, release: release}
 	return resp, nil
 }
 
@@ -241,6 +302,7 @@ type connOwningBody struct {
 	io.ReadCloser
 	conn      net.Conn
 	stopWatch func() bool
+	release   func()
 }
 
 func (b *connOwningBody) Close() error {
@@ -250,5 +312,6 @@ func (b *connOwningBody) Close() error {
 	connErr := b.conn.Close()
 	_ = b.ReadCloser.Close()
 	b.stopWatch()
+	b.release()
 	return connErr
 }
