@@ -344,12 +344,6 @@ func (s *RestAPIService) Update(params UpdateParams) (*UpdateResult, error) {
 		}
 	}
 
-	// Extract deploymentState from spec (defaults to "deployed" if not specified)
-	desiredState := models.StateDeployed
-	if apiConfig.Spec.DeploymentState != nil && *apiConfig.Spec.DeploymentState == api.APIConfigDataDeploymentStateUndeployed {
-		desiredState = models.StateUndeployed
-	}
-
 	// Check if config exists
 	existing, err := s.db.GetConfigByKindAndHandle(models.KindRestApi, params.Handle)
 	if err != nil {
@@ -368,6 +362,9 @@ func (s *RestAPIService) Update(params UpdateParams) (*UpdateResult, error) {
 
 	// Validate configuration against resolved values
 	renderedConfig := existing.Configuration.(api.RestAPI)
+	// deploymentState defaults to "deployed". Read from the rendered spec: it may be a
+	// template expression.
+	desiredState := utils.RestAPIDesiredState(renderedConfig)
 	validationErrors := s.validator.Validate(&renderedConfig)
 	if len(validationErrors) > 0 {
 		return nil, &ValidationError{Errors: validationErrors}
