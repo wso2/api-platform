@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -35,7 +36,7 @@ type MistralEmbeddingProvider struct {
 	mistralAPIKey  string
 	endpointURL    string
 	model          string
-	timeout        time.Duration
+	client         *http.Client
 }
 
 // Init initializes the Mistral embedding provider with configuration
@@ -48,7 +49,13 @@ func (m *MistralEmbeddingProvider) Init(config EmbeddingProviderConfig) error {
 	m.endpointURL = config.EmbeddingEndpoint
 	m.model = config.EmbeddingModel
 	m.authHeaderName = config.AuthHeaderName
-	m.timeout = requestTimeout(config.TimeOut)
+	timeout := DefaultRequestTimeout // Use DefaultRequestTimeout (in seconds)
+	if v, err := strconv.Atoi(config.TimeOut); err == nil {
+		timeout = v
+	}
+	m.client = &http.Client{
+		Timeout: time.Duration(timeout) * time.Second,
+	}
 	return nil
 }
 
@@ -62,10 +69,9 @@ func (m *MistralEmbeddingProvider) GetEmbedding(input string) ([]float32, error)
 	return m.GetEmbeddingWithContext(context.Background(), input)
 }
 
-// GetEmbeddingWithContext is GetEmbedding bound to ctx and to the configured timeout.
+// GetEmbeddingWithContext is GetEmbedding with the request context, which is used
+// when the operator applies the engine's HTTP client settings to all policies.
 func (m *MistralEmbeddingProvider) GetEmbeddingWithContext(ctx context.Context, input string) ([]float32, error) {
-	ctx, cancel := context.WithTimeout(ctx, m.timeout)
-	defer cancel()
 	requestBody := map[string]string{
 		"model": m.model,
 		"input": input,
@@ -75,14 +81,14 @@ func (m *MistralEmbeddingProvider) GetEmbeddingWithContext(ctx context.Context, 
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.endpointURL, bytes.NewBuffer(body))
+	req, err := http.NewRequest("POST", m.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
 
 	req.Header.Set(m.authHeaderName, "Bearer "+m.mistralAPIKey) // Header should be "Authorization"
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := send(req)
+	resp, err := do(ctx, m.client, false, req)
 	if err != nil {
 		return nil, err
 	}
@@ -131,10 +137,9 @@ func (m *MistralEmbeddingProvider) GetEmbeddings(inputs []string) ([][]float32, 
 	return m.GetEmbeddingsWithContext(context.Background(), inputs)
 }
 
-// GetEmbeddingsWithContext is GetEmbeddings bound to ctx and to the configured timeout.
+// GetEmbeddingsWithContext is GetEmbeddings with the request context, which is used
+// when the operator applies the engine's HTTP client settings to all policies.
 func (m *MistralEmbeddingProvider) GetEmbeddingsWithContext(ctx context.Context, inputs []string) ([][]float32, error) {
-	ctx, cancel := context.WithTimeout(ctx, m.timeout)
-	defer cancel()
 	requestBody := map[string]interface{}{
 		"model": m.model,
 		"input": inputs,
@@ -144,14 +149,14 @@ func (m *MistralEmbeddingProvider) GetEmbeddingsWithContext(ctx context.Context,
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.endpointURL, bytes.NewBuffer(body))
+	req, err := http.NewRequest("POST", m.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set(m.authHeaderName, "Bearer "+m.mistralAPIKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := send(req)
+	resp, err := do(ctx, m.client, false, req)
 	if err != nil {
 		return nil, err
 	}

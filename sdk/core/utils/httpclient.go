@@ -20,11 +20,10 @@ package utils
 
 import (
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"net"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sync"
@@ -84,21 +83,25 @@ func SharedHTTPClient() *http.Client {
 	return sharedHTTPClient
 }
 
-// HTTPClientOverrides are the per-policy settings a policy may still need on
-// top of the engine's [policy_engine.http_client] configuration: a private CA
-// for one backend, skip-verify for one backend, a forward proxy for one
-// backend, or a connection cap. The zero value means "no overrides".
+// HTTPClientOverrides are the per-policy settings a policy keeps on top of the
+// engine's [policy_engine.http_client] configuration: a private CA, skip-verify
+// or a forward proxy for one backend, a connection cap, the policy's own
+// timeout, or refusing redirects. The zero value means "no overrides".
 type HTTPClientOverrides struct {
 	// CACertPEM is one or more PEM CA certificates. When set, the client
 	// trusts only these CAs, not the system roots.
 	CACertPEM []byte
 	// InsecureSkipVerify disables server certificate verification.
 	InsecureSkipVerify bool
-	// ProxyURL routes requests through this forward proxy. It may carry
-	// user:password credentials.
+	// ProxyURL routes requests through this http(s) forward proxy. It may
+	// carry user:password credentials.
 	ProxyURL string
 	// MaxConnsPerHost caps connections per host. 0 keeps the engine's value.
 	MaxConnsPerHost int
+	// Timeout is the policy's own limit for one call. When positive it
+	// replaces the engine's overall and response-header timeouts, so a
+	// policy configured to wait longer than those is not cut short.
+	Timeout time.Duration
 	// NoRedirects returns every 3xx as the response instead of following
 	// it, for a call that carries a credential the redirect target must
 	// never receive.
@@ -107,7 +110,7 @@ type HTTPClientOverrides struct {
 
 // IsZero reports whether o carries no overrides.
 func (o HTTPClientOverrides) IsZero() bool {
-	return len(o.CACertPEM) == 0 && !o.InsecureSkipVerify && o.ProxyURL == "" && o.MaxConnsPerHost == 0 && !o.NoRedirects
+	return len(o.CACertPEM) == 0 && !o.InsecureSkipVerify && o.ProxyURL == "" && o.MaxConnsPerHost == 0 && o.Timeout == 0 && !o.NoRedirects
 }
 
 // HTTPClientFactory builds a client from the engine's configuration with o
@@ -119,26 +122,33 @@ type overridesKey struct {
 	skip     bool
 	proxy    string
 	maxConns int
+	timeout  time.Duration
 	noRedir  bool
 }
 
 func keyOf(o HTTPClientOverrides) overridesKey {
-	return overridesKey{ca: sha256.Sum256(o.CACertPEM), skip: o.InsecureSkipVerify, proxy: o.ProxyURL, maxConns: o.MaxConnsPerHost, noRedir: o.NoRedirects}
+	return overridesKey{ca: sha256.Sum256(o.CACertPEM), skip: o.InsecureSkipVerify, proxy: o.ProxyURL, maxConns: o.MaxConnsPerHost, timeout: o.Timeout, noRedir: o.NoRedirects}
+}
+
+type derivedClient struct {
+	client *http.Client
+	err    error
 }
 
 var (
 	httpClientFactoryMu sync.Mutex
 	httpClientFactory   HTTPClientFactory
-	// derivedClients caches one client per distinct overrides, so policy
-	// instances that share settings share a connection pool. Keys come from
-	// deployed policy parameters, never from request data.
-	derivedClients = map[overridesKey]*http.Client{}
+	// derivedClients caches one result per distinct overrides, so policy
+	// instances that share settings share a connection pool, and a bad
+	// override is reported once. Keys come from deployed policy parameters,
+	// never from request data.
+	derivedClients = map[overridesKey]derivedClient{}
 )
 
-// SetHTTPClientFactory installs the function HTTPClientFor uses to build a
-// client with overrides. Called once by the policy engine at startup, next to
-// SetSharedHTTPClient, so a derived client keeps the engine's timeouts,
-// response cap, destination guard and tracing. Installing a factory drops
+// SetHTTPClientFactory installs the function PolicyHTTPClient uses to build
+// the engine's clients for policies. The policy engine installs it at startup
+// only when the operator sets [policy_engine.http_client] apply_to_all_policies;
+// without it every policy keeps its own client. Installing a factory drops
 // clients cached from an earlier one.
 //
 // Not intended to be called by policies themselves.
@@ -152,115 +162,65 @@ func SetHTTPClientFactory(f HTTPClientFactory) {
 func resetDerivedClients() {
 	httpClientFactoryMu.Lock()
 	defer httpClientFactoryMu.Unlock()
-	derivedClients = map[overridesKey]*http.Client{}
+	derivedClients = map[overridesKey]derivedClient{}
 }
 
-// HTTPClientFor returns the client a policy uses for an outbound call. With
-// no overrides it is SharedHTTPClient(). With overrides it is a client the
-// engine derives from the same configuration (see SetHTTPClientFactory),
-// cached per distinct overrides. NoRedirects is applied on top of whichever
-// of these it picks, on a copy that shares its transport.
+// PolicyHTTPClient returns the client for one outbound call of a policy.
 //
-// When the engine has installed neither (a policy built into an engine that
-// predates these functions, or a unit test), it returns a bounded fallback
-// client that honours the overrides: no proxy from the environment, no
-// redirects followed, and dial, TLS handshake and overall timeouts. It never
-// returns http.DefaultClient.
+// When the operator has set [policy_engine.http_client] apply_to_all_policies,
+// it is the engine's client with o applied, so the operator's proxy, TLS,
+// limits, destination guard and tracing reach the call; engine is true, and
+// the policy should then build the request with its request context, so the
+// call is cancelled with the request and traced as its child.
 //
-// Callers still build every request with http.NewRequestWithContext and the
-// policy's request context, so the call is cancelled with the request and is
-// traced as its child.
-func HTTPClientFor(o HTTPClientOverrides) (*http.Client, error) {
-	if o.IsZero() {
-		if c := SharedHTTPClient(); c != nil {
-			return c, nil
-		}
-	}
+// Otherwise, and on an engine that predates the setting, it returns own, the
+// client the policy has always used, and engine is false: the policy then
+// sends the request exactly as it did before. It also returns own, logging a
+// warning once, when the engine cannot build a client for o (an invalid CA or
+// a proxy that is not http(s)), so a parameter the policy's own client
+// accepts keeps working. own may be nil when the policy has nothing to
+// replace.
+func PolicyHTTPClient(own *http.Client, o HTTPClientOverrides) (client *http.Client, engine bool) {
 	key := keyOf(o)
 	httpClientFactoryMu.Lock()
 	defer httpClientFactoryMu.Unlock()
-	if c, ok := derivedClients[key]; ok {
-		return c, nil
+	if httpClientFactory == nil {
+		return own, false
 	}
+	d, ok := derivedClients[key]
+	if !ok {
+		d = buildDerivedClient(o)
+		if d.err != nil {
+			slog.Warn("A policy keeps its own HTTP client: the engine could not apply its parameters", "error", d.err)
+		}
+		derivedClients[key] = d
+	}
+	if d.err != nil {
+		return own, false
+	}
+	return d.client, true
+}
+
+// buildDerivedClient is called with httpClientFactoryMu held.
+func buildDerivedClient(o HTTPClientOverrides) derivedClient {
 	rest := o
 	rest.NoRedirects = false
-	var (
-		c   *http.Client
-		err error
-	)
-	switch {
-	case rest.IsZero() && SharedHTTPClient() != nil:
+	var c *http.Client
+	if rest.IsZero() {
 		c = SharedHTTPClient()
-	case httpClientFactory != nil:
-		c, err = httpClientFactory(rest)
-	default:
-		c, err = newFallbackHTTPClient(rest)
 	}
-	if err != nil {
-		return nil, err
+	if c == nil {
+		var err error
+		if c, err = httpClientFactory(rest); err != nil {
+			return derivedClient{err: err}
+		}
 	}
 	if o.NoRedirects {
 		noRedirects := *c // same transport: same connection pool, guard and tracing
 		noRedirects.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		c = &noRedirects
 	}
-	derivedClients[key] = c
-	return c, nil
-}
-
-// Fallback limits, used only when the engine installed no client.
-const (
-	fallbackDialTimeout         = 5 * time.Second
-	fallbackTLSHandshakeTimeout = 5 * time.Second
-	fallbackOverallTimeout      = 30 * time.Second
-)
-
-func newFallbackHTTPClient(o HTTPClientOverrides) (*http.Client, error) {
-	tlsCfg, err := OverridesTLSConfig(o)
-	if err != nil {
-		return nil, err
-	}
-	var proxy func(*http.Request) (*url.URL, error) // nil: never honour environment proxies
-	if o.ProxyURL != "" {
-		u, err := ParseProxyURL(o.ProxyURL)
-		if err != nil {
-			return nil, err
-		}
-		proxy = http.ProxyURL(u)
-	}
-	dialer := &net.Dialer{Timeout: fallbackDialTimeout}
-	return &http.Client{
-		Timeout: fallbackOverallTimeout,
-		Transport: &http.Transport{
-			Proxy:               proxy,
-			DialContext:         dialer.DialContext,
-			TLSClientConfig:     tlsCfg,
-			TLSHandshakeTimeout: fallbackTLSHandshakeTimeout,
-			MaxIdleConns:        100,
-			MaxConnsPerHost:     o.MaxConnsPerHost,
-			IdleConnTimeout:     90 * time.Second,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}, nil
-}
-
-// OverridesTLSConfig returns the TLS settings o asks for, or nil when o sets
-// neither a CA nor skip-verify.
-func OverridesTLSConfig(o HTTPClientOverrides) (*tls.Config, error) {
-	if len(o.CACertPEM) == 0 && !o.InsecureSkipVerify {
-		return nil, nil
-	}
-	cfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: o.InsecureSkipVerify} //nolint:gosec // per-policy opt-in
-	if len(o.CACertPEM) > 0 {
-		pool, err := CACertPool(o.CACertPEM)
-		if err != nil {
-			return nil, err
-		}
-		cfg.RootCAs = pool
-	}
-	return cfg, nil
+	return derivedClient{client: c}
 }
 
 // CACertPool parses PEM CA certificates into a pool holding only them.

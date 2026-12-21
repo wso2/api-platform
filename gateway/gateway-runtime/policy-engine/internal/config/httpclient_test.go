@@ -322,6 +322,24 @@ func TestDeriveHTTPClientConfigAppliesOverrides(t *testing.T) {
 	}
 }
 
+// A policy waiting longer than the engine's limits is not cut short by them.
+func TestDeriveHTTPClientConfigUsesPolicyTimeout(t *testing.T) {
+	base := httpclient.DefaultConfig()
+	base.Timeouts.Overall = 30 * time.Second
+	base.Timeouts.ResponseHeader = 10 * time.Second
+
+	cfg, err := DeriveHTTPClientConfig(base, sdkutils.HTTPClientOverrides{Timeout: 45 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Timeouts.Overall != 45*time.Second || cfg.Timeouts.ResponseHeader != 45*time.Second {
+		t.Fatalf("timeouts = %+v, want the policy's 45s for overall and response header", cfg.Timeouts)
+	}
+	if kept, _ := DeriveHTTPClientConfig(base, sdkutils.HTTPClientOverrides{}); kept.Timeouts != base.Timeouts {
+		t.Fatal("without a policy timeout the engine's timeouts stay")
+	}
+}
+
 func TestDeriveHTTPClientConfigRejectsBadCA(t *testing.T) {
 	if _, err := DeriveHTTPClientConfig(httpclient.DefaultConfig(), sdkutils.HTTPClientOverrides{CACertPEM: []byte("nope")}); err == nil {
 		t.Fatal("want an error for a CA without PEM certificates")

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -746,6 +746,13 @@ type HTTPClientConfig struct {
 	TLS              HTTPClientTLSConfig              `koanf:"tls"`
 	Proxy            HTTPClientProxyConfig            `koanf:"proxy"`
 	DestinationGuard HTTPClientDestinationGuardConfig `koanf:"destination_guard"`
+
+	// ApplyToAllPolicies routes every policy's outbound calls through clients built from
+	// this config. Off, each policy keeps its own client; only oauth2-token-exchange,
+	// which predates this switch, uses the shared client either way.
+	// migrate:next added/compatible
+	//   New. Off (the default) leaves every policy's outbound calls as they were.
+	ApplyToAllPolicies bool `koanf:"apply_to_all_policies"`
 }
 
 // HTTPClientPoolingConfig mirrors httpclient.PoolingConfig.

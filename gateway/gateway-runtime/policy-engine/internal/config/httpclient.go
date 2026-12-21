@@ -121,9 +121,11 @@ func BuildHTTPClientConfig(hc HTTPClientConfig) (httpclient.Config, error) {
 }
 
 // DeriveHTTPClientConfig returns base with a policy's per-policy overrides
-// applied (see sdkutils.HTTPClientFor). Everything else (timeouts, the
-// response cap, the destination guard) stays as the operator configured it
-// under [policy_engine.http_client].
+// applied (see sdkutils.PolicyHTTPClient). A policy timeout replaces the
+// overall and response-header timeouts, which would otherwise cut short a
+// policy configured to wait longer. Everything else (the response cap, the
+// destination guard) stays as the operator configured it under
+// [policy_engine.http_client].
 func DeriveHTTPClientConfig(base httpclient.Config, o sdkutils.HTTPClientOverrides) (httpclient.Config, error) {
 	cfg := base
 	if len(o.CACertPEM) > 0 {
@@ -157,6 +159,10 @@ func DeriveHTTPClientConfig(base httpclient.Config, o sdkutils.HTTPClientOverrid
 	}
 	if o.MaxConnsPerHost > 0 {
 		cfg.Pooling.MaxConnsPerHost = o.MaxConnsPerHost
+	}
+	if o.Timeout > 0 {
+		cfg.Timeouts.Overall = o.Timeout
+		cfg.Timeouts.ResponseHeader = o.Timeout
 	}
 	return cfg, nil
 }

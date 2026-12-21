@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -34,7 +35,7 @@ type OpenAIEmbeddingProvider struct {
 	openAiAPIKey   string
 	endpointURL    string
 	model          string
-	timeout        time.Duration
+	client         *http.Client
 }
 
 // Init initializes the OpenAI embedding provider with configuration
@@ -47,7 +48,14 @@ func (o *OpenAIEmbeddingProvider) Init(config EmbeddingProviderConfig) error {
 	o.endpointURL = config.EmbeddingEndpoint
 	o.model = config.EmbeddingModel
 	o.authHeaderName = config.AuthHeaderName
-	o.timeout = requestTimeout(config.TimeOut)
+	timeout := DefaultRequestTimeout // Use DefaultRequestTimeout (in seconds)
+	if v, err := strconv.Atoi(config.TimeOut); err == nil {
+		timeout = v
+	}
+
+	o.client = &http.Client{
+		Timeout: time.Duration(timeout) * time.Second,
+	}
 	return nil
 }
 
@@ -61,10 +69,9 @@ func (o *OpenAIEmbeddingProvider) GetEmbedding(input string) ([]float32, error) 
 	return o.GetEmbeddingWithContext(context.Background(), input)
 }
 
-// GetEmbeddingWithContext is GetEmbedding bound to ctx and to the configured timeout.
+// GetEmbeddingWithContext is GetEmbedding with the request context, which is used
+// when the operator applies the engine's HTTP client settings to all policies.
 func (o *OpenAIEmbeddingProvider) GetEmbeddingWithContext(ctx context.Context, input string) ([]float32, error) {
-	ctx, cancel := context.WithTimeout(ctx, o.timeout)
-	defer cancel()
 	requestBody := map[string]interface{}{
 		"model": o.model,
 		"input": input,
@@ -74,13 +81,13 @@ func (o *OpenAIEmbeddingProvider) GetEmbeddingWithContext(ctx context.Context, i
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.endpointURL, bytes.NewBuffer(body))
+	req, err := http.NewRequest("POST", o.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set(o.authHeaderName, "Bearer "+o.openAiAPIKey) // Header should be "Authorization"
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := send(req)
+	resp, err := do(ctx, o.client, false, req)
 	if err != nil {
 		return nil, err
 	}
@@ -153,10 +160,9 @@ func (o *OpenAIEmbeddingProvider) GetEmbeddings(inputs []string) ([][]float32, e
 	return o.GetEmbeddingsWithContext(context.Background(), inputs)
 }
 
-// GetEmbeddingsWithContext is GetEmbeddings bound to ctx and to the configured timeout.
+// GetEmbeddingsWithContext is GetEmbeddings with the request context, which is used
+// when the operator applies the engine's HTTP client settings to all policies.
 func (o *OpenAIEmbeddingProvider) GetEmbeddingsWithContext(ctx context.Context, inputs []string) ([][]float32, error) {
-	ctx, cancel := context.WithTimeout(ctx, o.timeout)
-	defer cancel()
 	requestBody := map[string]interface{}{
 		"model": o.model,
 		"input": inputs,
@@ -166,14 +172,14 @@ func (o *OpenAIEmbeddingProvider) GetEmbeddingsWithContext(ctx context.Context, 
 		return nil, err
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.endpointURL, bytes.NewBuffer(body))
+	req, err := http.NewRequest("POST", o.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set(o.authHeaderName, "Bearer "+o.openAiAPIKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := send(req)
+	resp, err := do(ctx, o.client, false, req)
 	if err != nil {
 		return nil, err
 	}

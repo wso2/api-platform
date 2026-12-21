@@ -24,11 +24,12 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/wso2/api-platform/sdk/core/utils"
 )
 
-// countingTransport counts requests that go through it, standing in for the engine's shared client.
+// countingTransport counts requests that go through it, standing in for the engine's clients.
 type countingTransport struct{ n atomic.Int32 }
 
 func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -36,12 +37,24 @@ func (c *countingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-func installSharedClient(t *testing.T) *countingTransport {
+// installEngine stands in for an engine with apply_to_all_policies on. With
+// on=false it installs only the shared client, as an engine with it off does.
+func installEngine(t *testing.T, on bool) (*countingTransport, *time.Duration) {
 	t.Helper()
 	tr := &countingTransport{}
-	utils.SetSharedHTTPClient(&http.Client{Transport: tr}) // follows redirects, as a shared client may
-	t.Cleanup(func() { utils.SetSharedHTTPClient(nil) })
-	return tr
+	var timeout time.Duration
+	utils.SetSharedHTTPClient(&http.Client{Transport: tr}) // follows redirects, as the shared client does
+	if on {
+		utils.SetHTTPClientFactory(func(o utils.HTTPClientOverrides) (*http.Client, error) {
+			timeout = o.Timeout
+			return &http.Client{Transport: tr, Timeout: o.Timeout}, nil
+		})
+	}
+	t.Cleanup(func() {
+		utils.SetSharedHTTPClient(nil)
+		utils.SetHTTPClientFactory(nil)
+	})
+	return tr, &timeout
 }
 
 var (
@@ -68,25 +81,51 @@ func providers(endpoint string) map[string]EmbeddingProvider {
 	return out
 }
 
-func TestProvidersUseTheSharedClient(t *testing.T) {
-	tr := installSharedClient(t)
+// With the setting off, a provider sends with its own client and ignores the
+// context, exactly as before.
+func TestProvidersKeepTheirOwnClientByDefault(t *testing.T) {
+	tr, _ := installEngine(t, false)
 	srv := newAzureServer(t) // answers {"data":[{"embedding":[...]}]}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 	for name, p := range providers(srv.URL) {
-		before := tr.n.Load()
-		if _, err := GetEmbedding(context.Background(), p, "x"); err != nil {
-			t.Fatalf("%s GetEmbeddingWithContext: %v", name, err)
+		if _, err := GetEmbedding(ctx, p, "x"); err != nil {
+			t.Fatalf("%s GetEmbedding: %v", name, err)
 		}
-		if _, err := GetEmbeddings(context.Background(), p, []string{"x"}); err != nil {
-			t.Fatalf("%s GetEmbeddingsWithContext: %v", name, err)
+		if _, err := GetEmbeddings(ctx, p, []string{"x"}); err != nil {
+			t.Fatalf("%s GetEmbeddings: %v", name, err)
 		}
-		if got := tr.n.Load() - before; got != 2 {
-			t.Fatalf("%s sent %d requests through the shared client, want 2", name, got)
-		}
+	}
+	if n := tr.n.Load(); n != 0 {
+		t.Fatalf("%d requests went through the engine's client, want none", n)
+	}
+	if n := srv.hits.Load(); n != 6 {
+		t.Fatalf("server hits = %d, want 6", n)
 	}
 }
 
-func TestProvidersHonourTheContext(t *testing.T) {
-	installSharedClient(t)
+func TestProvidersUseTheEngineClientWhenApplied(t *testing.T) {
+	tr, timeout := installEngine(t, true)
+	srv := newAzureServer(t)
+	for name, p := range providers(srv.URL) {
+		before := tr.n.Load()
+		if _, err := GetEmbedding(context.Background(), p, "x"); err != nil {
+			t.Fatalf("%s GetEmbedding: %v", name, err)
+		}
+		if _, err := GetEmbeddings(context.Background(), p, []string{"x"}); err != nil {
+			t.Fatalf("%s GetEmbeddings: %v", name, err)
+		}
+		if got := tr.n.Load() - before; got != 2 {
+			t.Fatalf("%s sent %d requests through the engine's client, want 2", name, got)
+		}
+	}
+	if *timeout != 5*time.Second {
+		t.Fatalf("engine client built with timeout %v, want the provider's 5s", *timeout)
+	}
+}
+
+func TestProvidersHonourTheContextWhenApplied(t *testing.T) {
+	installEngine(t, true)
 	srv := newAzureServer(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -103,17 +142,20 @@ func TestProvidersHonourTheContext(t *testing.T) {
 	}
 }
 
-func TestProvidersRefuseRedirectsOnTheSharedClient(t *testing.T) {
-	installSharedClient(t)
+// Each provider keeps its redirect handling on the engine's client: Azure
+// refuses redirects, as its own client always did; OpenAI and Mistral follow.
+func TestProvidersKeepTheirRedirectHandlingWhenApplied(t *testing.T) {
+	installEngine(t, true)
 	elsewhere := newAzureServer(t)
 	listed := redirectingAzureServer(t, elsewhere.URL)
 	for name, p := range providers(listed.URL) {
-		if _, err := p.GetEmbedding("x"); err == nil {
-			t.Fatalf("%s followed a redirect", name)
+		_, err := p.GetEmbedding("x")
+		if follows := name != "AZURE_OPENAI"; (err == nil) != follows {
+			t.Fatalf("%s: err = %v, want following=%v", name, err, follows)
 		}
 	}
-	if n := elsewhere.hits.Load(); n != 0 {
-		t.Fatalf("the redirect target was hit %d times", n)
+	if n := elsewhere.hits.Load(); n != 2 {
+		t.Fatalf("the redirect target was hit %d times, want 2 (OpenAI and Mistral)", n)
 	}
 }
 

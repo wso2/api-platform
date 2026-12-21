@@ -23,8 +23,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
-	"time"
 
 	"github.com/wso2/api-platform/sdk/ai/azureauthentication"
 	"github.com/wso2/api-platform/sdk/core/utils"
@@ -73,24 +71,15 @@ func GetEmbeddings(ctx context.Context, p EmbeddingProvider, inputs []string) ([
 	return p.GetEmbeddings(inputs)
 }
 
-// requestTimeout parses the configured timeout in seconds, defaulting to DefaultRequestTimeout.
-func requestTimeout(configured string) time.Duration {
-	timeout := DefaultRequestTimeout
-	if v, err := strconv.Atoi(configured); err == nil {
-		timeout = v
-	}
-	return time.Duration(timeout) * time.Second
-}
-
-// send sends req with the policy engine's shared outbound client (see utils.HTTPClientFor), so
-// the operator's timeouts, response cap, destination guard and tracing apply. Redirects are
-// refused: on a redirect to another host Go keeps custom headers such as api-key, so following
-// one could send the credential to a resource nobody configured. The 3xx comes back as the
-// response and fails as any other non-200 does.
-func send(req *http.Request) (*http.Response, error) {
-	client, err := utils.HTTPClientFor(utils.HTTPClientOverrides{NoRedirects: true})
-	if err != nil {
-		return nil, err
+// do sends req with the provider's own client, exactly as before, unless the operator applies
+// the engine's HTTP client settings to all policies (utils.PolicyHTTPClient). Then it uses the
+// engine's client with ctx, keeping the provider's timeout and its redirect handling: a provider
+// that refused redirects, because Go keeps custom headers such as api-key on a redirect to another
+// host, still refuses them.
+func do(ctx context.Context, own *http.Client, noRedirects bool, req *http.Request) (*http.Response, error) {
+	client, engine := utils.PolicyHTTPClient(own, utils.HTTPClientOverrides{Timeout: own.Timeout, NoRedirects: noRedirects})
+	if engine {
+		req = req.WithContext(ctx)
 	}
 	return client.Do(req)
 }

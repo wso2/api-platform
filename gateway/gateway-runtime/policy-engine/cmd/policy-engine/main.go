@@ -213,19 +213,24 @@ func main() {
 		slog.WarnContext(ctx, "policy_engine.http_client.tls.insecure_skip_hostname_verify is enabled: server certificate names are not checked for any outbound call made by any policy")
 	}
 	sdkutils.SetSharedHTTPClient(sharedHTTPClient)
-	// Policies with their own CA, skip-verify, proxy or connection cap get a
-	// client derived from the same configuration, so the guard, limits and
-	// tracing still apply to their calls.
-	sdkutils.SetHTTPClientFactory(func(o sdkutils.HTTPClientOverrides) (*http.Client, error) {
-		derivedCfg, err := config.DeriveHTTPClientConfig(sharedHTTPClientCfg, o)
-		if err != nil {
-			return nil, err
-		}
-		if o.InsecureSkipVerify {
-			slog.WarnContext(ctx, "A policy disabled certificate verification for its outbound calls (skip-verify parameter)")
-		}
-		return httpclient.New(derivedCfg, sharedHTTPClientOpts...)
-	})
+	// With apply_to_all_policies, every policy's outbound calls get the
+	// shared client, or one derived from the same configuration with the
+	// policy's CA, skip-verify, proxy, connection cap or timeout, so the
+	// guard, limits and tracing apply to them. Off, policies keep their own
+	// clients (sdkutils.PolicyHTTPClient).
+	if cfg.PolicyEngine.HTTPClient.ApplyToAllPolicies {
+		sdkutils.SetHTTPClientFactory(func(o sdkutils.HTTPClientOverrides) (*http.Client, error) {
+			derivedCfg, err := config.DeriveHTTPClientConfig(sharedHTTPClientCfg, o)
+			if err != nil {
+				return nil, err
+			}
+			if o.InsecureSkipVerify {
+				slog.WarnContext(ctx, "A policy disabled certificate verification for its outbound calls (skip-verify parameter)")
+			}
+			return httpclient.New(derivedCfg, sharedHTTPClientOpts...)
+		})
+		slog.InfoContext(ctx, "Every policy's outbound calls use the shared HTTP client settings (policy_engine.http_client.apply_to_all_policies)")
+	}
 	slog.InfoContext(ctx, "Shared outbound HTTP client built for policies")
 
 	// Install the gateway signing keys every signing policy uses through

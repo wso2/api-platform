@@ -19,13 +19,13 @@
 package utils
 
 import (
-	"context"
-	"encoding/pem"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestSharedHTTPClientNilBeforeSet(t *testing.T) {
@@ -91,7 +91,20 @@ func resetHTTPClients(t *testing.T) {
 	})
 }
 
-func TestHTTPClientForZeroOverridesReturnsShared(t *testing.T) {
+func TestPolicyHTTPClientKeepsOwnClientWhenNotApplied(t *testing.T) {
+	resetHTTPClients(t)
+	own := &http.Client{}
+	for _, shared := range []*http.Client{nil, {}} { // an older engine, and one with apply_to_all_policies off
+		SetSharedHTTPClient(shared)
+		for _, o := range []HTTPClientOverrides{{}, {NoRedirects: true}, {Timeout: time.Second, ProxyURL: "http://p:3128"}} {
+			if got, engine := PolicyHTTPClient(own, o); got != own || engine {
+				t.Fatalf("overrides %+v: got %p engine=%v; want the policy's own client", o, got, engine)
+			}
+		}
+	}
+}
+
+func TestPolicyHTTPClientZeroOverridesReturnsShared(t *testing.T) {
 	resetHTTPClients(t)
 	shared := &http.Client{}
 	SetSharedHTTPClient(shared)
@@ -100,145 +113,64 @@ func TestHTTPClientForZeroOverridesReturnsShared(t *testing.T) {
 		return nil, nil
 	})
 
-	got, err := HTTPClientFor(HTTPClientOverrides{})
-	if err != nil || got != shared {
-		t.Fatalf("got %v, %v; want the shared client", got, err)
+	if got, engine := PolicyHTTPClient(&http.Client{}, HTTPClientOverrides{}); got != shared || !engine {
+		t.Fatalf("got %p engine=%v; want the shared client", got, engine)
 	}
 }
 
-func TestHTTPClientForUsesFactoryAndCaches(t *testing.T) {
+func TestPolicyHTTPClientUsesFactoryAndCaches(t *testing.T) {
 	resetHTTPClients(t)
 	SetSharedHTTPClient(&http.Client{})
-	var calls []HTTPClientOverrides
+	var calls int
+	var gotTimeout time.Duration
 	SetHTTPClientFactory(func(o HTTPClientOverrides) (*http.Client, error) {
-		calls = append(calls, o)
+		calls++
+		gotTimeout = o.Timeout
 		return &http.Client{}, nil
 	})
 
-	o := HTTPClientOverrides{ProxyURL: "http://proxy:3128", MaxConnsPerHost: 4}
-	first, err := HTTPClientFor(o)
-	if err != nil {
-		t.Fatal(err)
+	o := HTTPClientOverrides{ProxyURL: "http://proxy:3128", Timeout: 45 * time.Second}
+	first, engine := PolicyHTTPClient(nil, o)
+	second, _ := PolicyHTTPClient(nil, o)
+	if !engine || first == nil || first != second || calls != 1 {
+		t.Fatalf("want one cached engine client from one factory call, got engine=%v calls=%d", engine, calls)
 	}
-	second, _ := HTTPClientFor(o)
-	other, _ := HTTPClientFor(HTTPClientOverrides{MaxConnsPerHost: 8})
-
-	if first != second {
-		t.Fatal("same overrides must return the same cached client")
+	if gotTimeout != 45*time.Second {
+		t.Fatalf("factory got timeout %v, want the policy's 45s", gotTimeout)
 	}
-	if first == other {
-		t.Fatal("different overrides must return different clients")
-	}
-	if len(calls) != 2 || calls[0].ProxyURL != "http://proxy:3128" || calls[0].MaxConnsPerHost != 4 {
-		t.Fatalf("factory calls = %+v", calls)
+	if other, _ := PolicyHTTPClient(nil, HTTPClientOverrides{ProxyURL: "http://proxy:3128", Timeout: time.Second}); other == first || calls != 2 {
+		t.Fatal("a different timeout must get its own client")
 	}
 }
 
-func TestHTTPClientForFallbackWithoutEngine(t *testing.T) {
+func TestPolicyHTTPClientFallsBackToOwnOnFactoryError(t *testing.T) {
 	resetHTTPClients(t)
+	SetSharedHTTPClient(&http.Client{})
+	var calls int
+	SetHTTPClientFactory(func(HTTPClientOverrides) (*http.Client, error) {
+		calls++
+		return nil, errors.New("invalid proxy URL")
+	})
 
-	c, err := HTTPClientFor(HTTPClientOverrides{})
-	if err != nil || c == nil || c == http.DefaultClient {
-		t.Fatalf("got %v, %v; want a bounded fallback client", c, err)
+	own := &http.Client{}
+	for range 2 {
+		if got, engine := PolicyHTTPClient(own, HTTPClientOverrides{ProxyURL: "socks5://p:1080"}); got != own || engine {
+			t.Fatal("want the policy's own client when the engine cannot apply its parameters")
+		}
 	}
-	if c.Timeout == 0 {
-		t.Fatal("fallback client must have an overall timeout")
-	}
-	tr := c.Transport.(*http.Transport)
-	if tr.Proxy != nil {
-		t.Fatal("fallback must not honour environment proxies")
+	if calls != 1 {
+		t.Fatalf("factory called %d times, want the error cached after one", calls)
 	}
 }
 
-func TestHTTPClientForFallbackDoesNotFollowRedirects(t *testing.T) {
-	resetHTTPClients(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "http://169.254.169.254/", http.StatusFound)
-	}))
-	defer srv.Close()
-
-	c, _ := HTTPClientFor(HTTPClientOverrides{})
-	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
-	resp, err := c.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusFound {
-		t.Fatalf("status = %d, want the redirect itself", resp.StatusCode)
-	}
-}
-
-func TestHTTPClientForFallbackHonoursCA(t *testing.T) {
-	resetHTTPClients(t)
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	defer srv.Close()
-	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-
-	withCA, err := HTTPClientFor(HTTPClientOverrides{CACertPEM: caPEM})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := withCA.Get(srv.URL)
-	if err != nil {
-		t.Fatalf("call with the server's CA failed: %v", err)
-	}
-	resp.Body.Close()
-
-	// Positive control for the negative case: without the CA the same call fails.
-	plain, _ := HTTPClientFor(HTTPClientOverrides{MaxConnsPerHost: 1})
-	if _, err := plain.Get(srv.URL); err == nil {
-		t.Fatal("call without the CA must fail verification")
-	}
-
-	skip, _ := HTTPClientFor(HTTPClientOverrides{InsecureSkipVerify: true})
-	resp, err = skip.Get(srv.URL)
-	if err != nil {
-		t.Fatalf("skip-verify call failed: %v", err)
-	}
-	resp.Body.Close()
-}
-
-func TestHTTPClientForFallbackHonoursProxy(t *testing.T) {
-	resetHTTPClients(t)
-	var proxied string
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		proxied = r.URL.String()
-	}))
-	defer proxy.Close()
-
-	c, err := HTTPClientFor(HTTPClientOverrides{ProxyURL: proxy.URL})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := c.Get("http://backend.example/token")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if proxied != "http://backend.example/token" {
-		t.Fatalf("proxy saw %q", proxied)
-	}
-}
-
-func TestHTTPClientForRejectsBadOverrides(t *testing.T) {
-	resetHTTPClients(t)
-	if _, err := HTTPClientFor(HTTPClientOverrides{CACertPEM: []byte("not a cert")}); err == nil {
-		t.Fatal("want an error for a CA without PEM certificates")
-	}
-	_, err := HTTPClientFor(HTTPClientOverrides{ProxyURL: "ftp://user:secret@proxy"})
-	if err == nil {
-		t.Fatal("want an error for a non-http proxy URL")
-	}
-	if strings.Contains(err.Error(), "secret") {
-		t.Fatalf("error leaks proxy credentials: %v", err)
-	}
-}
-
-func TestHTTPClientForNoRedirectsSharesTheTransport(t *testing.T) {
+func TestPolicyHTTPClientNoRedirectsSharesTheTransport(t *testing.T) {
 	resetHTTPClients(t)
 	shared := &http.Client{Transport: &http.Transport{}}
 	SetSharedHTTPClient(shared)
+	SetHTTPClientFactory(func(HTTPClientOverrides) (*http.Client, error) {
+		t.Fatal("factory must not be used for NoRedirects alone")
+		return nil, nil
+	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/start" {
 			http.Redirect(w, r, "/next", http.StatusFound)
@@ -246,11 +178,8 @@ func TestHTTPClientForNoRedirectsSharesTheTransport(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c, err := HTTPClientFor(HTTPClientOverrides{NoRedirects: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if c == shared || c.Transport != shared.Transport {
+	c, engine := PolicyHTTPClient(nil, HTTPClientOverrides{NoRedirects: true})
+	if !engine || c == shared || c.Transport != shared.Transport {
 		t.Fatal("want a copy of the shared client with the same transport")
 	}
 	if shared.CheckRedirect != nil {
@@ -270,7 +199,19 @@ func TestHTTPClientForNoRedirectsSharesTheTransport(t *testing.T) {
 	// Installing a new shared client drops the copy made from the old one.
 	next := &http.Client{Transport: &http.Transport{}}
 	SetSharedHTTPClient(next)
-	if c2, _ := HTTPClientFor(HTTPClientOverrides{NoRedirects: true}); c2.Transport != next.Transport {
+	if c2, _ := PolicyHTTPClient(nil, HTTPClientOverrides{NoRedirects: true}); c2.Transport != next.Transport {
 		t.Fatal("want a copy of the newly installed shared client")
+	}
+}
+
+func TestParseProxyURLHidesCredentials(t *testing.T) {
+	for _, raw := range []string{"socks5://user:secret@p:1080", "http://", "::bad"} {
+		_, err := ParseProxyURL(raw)
+		if err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatalf("%q: err = %v; want an error without the URL", raw, err)
+		}
+	}
+	if _, err := CACertPool([]byte("not a cert")); err == nil {
+		t.Fatal("want an error for a CA without certificates")
 	}
 }
