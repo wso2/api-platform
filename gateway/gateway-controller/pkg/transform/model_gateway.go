@@ -38,6 +38,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
 	policyv1alpha "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	policyenginev1 "github.com/wso2/api-platform/sdk/core/policyengine"
@@ -100,6 +101,14 @@ func (c *ModelGatewayCompiler) SetServingObserver(fn func(modelHandles []string)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.servingObserver = fn
+}
+
+// SetSecretResolver switches the resolver used by future compilations while
+// retaining compile status history collected by the compiler.
+func (c *ModelGatewayCompiler) SetSecretResolver(resolver funcs.SecretResolver) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.secretResolver = resolver
 }
 
 // NotServed returns the endpoints among endpoints that last compiled without the Model, with the reason, in the
@@ -176,7 +185,8 @@ type endpointCompile struct {
 // It never fails the endpoint as a whole for something one Model did: a Model
 // that no longer resolves, or that this endpoint cannot serve, is left out,
 // logged, and reported in the returned statuses, and every other Model keeps
-// serving. It returns an error only for an endpoint it cannot read at all.
+// serving. Temporary secret failures abort the compile so the last working
+// snapshot survives until the refresh can be retried.
 //
 // With the feature off, or an inbound format it cannot serve, it returns a config
 // with no routes: the endpoint then serves nothing, and its Models stay stored.
@@ -218,7 +228,10 @@ func (c *ModelGatewayCompiler) Compile(cfg *models.StoredConfig) (*models.Runtim
 		return rdc, nil, nil
 	}
 
-	served, statuses := c.modelsForEndpoint(ec)
+	served, statuses, err := c.modelsForEndpoint(ec)
+	if err != nil {
+		return nil, nil, err
+	}
 	for i := range served {
 		sensitive.add(served[i].sensitive...)
 	}
@@ -435,7 +448,7 @@ type servedModel struct {
 // modelsForEndpoint resolves every deployed Model that names the endpoint and
 // builds its chain policies, returning the ones that compiled (sorted by handle)
 // and a status for every one.
-func (c *ModelGatewayCompiler) modelsForEndpoint(ec endpointCompile) ([]servedModel, []ModelCompileStatus) {
+func (c *ModelGatewayCompiler) modelsForEndpoint(ec endpointCompile) ([]servedModel, []ModelCompileStatus, error) {
 	configs := c.store.GetAllByKind(models.KindModel)
 	sort.Slice(configs, func(i, j int) bool { return configs[i].Handle < configs[j].Handle })
 
@@ -457,6 +470,12 @@ func (c *ModelGatewayCompiler) modelsForEndpoint(ec endpointCompile) ([]servedMo
 		sm, warnings, err := c.compileModel(cfg, lookup, opts, ec)
 		switch {
 		case err != nil:
+			if utils.TemporarySecretFailure(err) {
+				return nil, nil, fmt.Errorf("%w: resolving a model credential: %w", vault.ErrUnavailable, err)
+			}
+			if cause := lookup.SecretReadError(); cause != nil {
+				return nil, nil, fmt.Errorf("%w: resolving a provider credential: %w", vault.ErrUnavailable, cause)
+			}
 			status.Reason = err.Error()
 		case names[sm.model.ModelName] != "":
 			// The save path refuses a duplicate name; two arriving at once can still
@@ -474,7 +493,7 @@ func (c *ModelGatewayCompiler) modelsForEndpoint(ec endpointCompile) ([]servedMo
 		}
 		statuses = append(statuses, status)
 	}
-	return served, statuses
+	return served, statuses, nil
 }
 
 // mixedFormatWarning warns when a Model with policies of its own is served on

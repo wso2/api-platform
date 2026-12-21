@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -215,7 +215,7 @@ func (s *LLMDeploymentService) hydrateStoredLLMConfig(cfg *models.StoredConfig) 
 		// Render template expressions (secrets/env/defaults) before transforming so the
 		// transformer sees resolved values, not raw template syntax. cfg.SourceConfiguration
 		// is left intact — only cfg.Configuration (the derived RestAPI) is updated.
-		renderHolder := &models.StoredConfig{Configuration: src}
+		renderHolder := &models.StoredConfig{Configuration: src, DesiredState: cfg.DesiredState}
 		if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, nil); err != nil {
 			return fmt.Errorf("failed to render stored LLM provider %s: %w", cfg.UUID, err)
 		}
@@ -230,7 +230,7 @@ func (s *LLMDeploymentService) hydrateStoredLLMConfig(cfg *models.StoredConfig) 
 		cfg.Configuration = restAPI
 	case api.LLMProxyConfiguration:
 		// Render template expressions before transforming for the same reason as above.
-		renderHolder := &models.StoredConfig{Configuration: src}
+		renderHolder := &models.StoredConfig{Configuration: src, DesiredState: cfg.DesiredState}
 		if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, nil); err != nil {
 			return fmt.Errorf("failed to render stored LLM proxy %s: %w", cfg.UUID, err)
 		}
@@ -322,7 +322,7 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 	// BEFORE validation so the validator sees resolved values, not raw template syntax.
 	// We render in a temp StoredConfig then cast back. The unrendered providerConfig is
 	// what gets persisted as SourceConfiguration; each replica re-renders on consumption.
-	renderHolder := &models.StoredConfig{Configuration: providerConfig}
+	renderHolder := &models.StoredConfig{Configuration: providerConfig, DesiredState: params.DesiredState}
 	if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, params.Logger); err != nil {
 		return nil, err
 	}
@@ -526,7 +526,7 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 	// Render template expressions BEFORE validation so the validator sees resolved
 	// values, not raw template syntax. The unrendered proxyConfig is persisted as
 	// SourceConfiguration; each replica re-renders on consumption.
-	renderHolder := &models.StoredConfig{Configuration: proxyConfig}
+	renderHolder := &models.StoredConfig{Configuration: proxyConfig, DesiredState: params.DesiredState}
 	if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, params.Logger); err != nil {
 		return nil, err
 	}
@@ -724,7 +724,7 @@ func (s *LLMDeploymentService) parseAndValidateLLMTemplate(params LLMTemplatePar
 	// Render template expressions into a separate copy for validation only; tmpl stays unrendered for persistence.
 	renderHolder := &models.StoredConfig{Configuration: tmpl}
 	if err := templateengine.RenderSpec(renderHolder, s.deploymentService.secretResolver, params.Logger); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrLLMTemplateValidation, err)
+		return nil, fmt.Errorf("%w: %w", ErrLLMTemplateValidation, err)
 	}
 	renderedTmpl, ok := renderHolder.Configuration.(api.LLMProviderTemplate)
 	if !ok {
@@ -1415,7 +1415,7 @@ func matchesFilters(config *models.StoredConfig, params any) bool {
 // The full config is always applied. If deploymentState is "undeployed", the provider is also
 // removed from router traffic while preserving the updated configuration.
 func (s *LLMDeploymentService) UpdateLLMProvider(handle string, params LLMDeploymentParams) (*APIDeploymentResult, error) {
-	existing, err := s.GetLLMProviderByHandle(handle)
+	existing, err := s.db.GetConfigByKindAndHandle(string(api.LLMProviderConfigurationKindLlmProvider), handle)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up LLM provider: %w", err)
 	}
@@ -1623,7 +1623,7 @@ func (s *LLMDeploymentService) CreateLLMProxy(params LLMDeploymentParams) (*APID
 // The full config is always applied. If deploymentState is "undeployed", the proxy is also
 // removed from router traffic while preserving the updated configuration.
 func (s *LLMDeploymentService) UpdateLLMProxy(id string, params LLMDeploymentParams) (*APIDeploymentResult, error) {
-	existing, err := s.GetLLMProxyByHandle(id)
+	existing, err := s.db.GetConfigByKindAndHandle(string(api.LLMProxyConfigurationKindLlmProxy), id)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up LLM proxy: %w", err)
 	}

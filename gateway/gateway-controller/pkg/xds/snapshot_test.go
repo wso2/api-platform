@@ -20,6 +20,7 @@ package xds
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
 func makeRestAPI(uuid, name, ctx string) *models.StoredConfig {
@@ -233,4 +235,77 @@ func TestUpdateSnapshotNotifiesWatchAfterCallerDeadline(t *testing.T) {
 		}
 		cancelWatch()
 	}
+}
+
+type unavailableEndpoint struct{}
+
+func (unavailableEndpoint) Transform(*models.StoredConfig) (*models.RuntimeDeployConfig, error) {
+	return nil, vault.ErrUnavailable
+}
+
+type failFirstPublication struct {
+	cache.SnapshotCache
+	attempts  int
+	published chan struct{}
+}
+
+func (c *failFirstPublication) SetSnapshot(ctx context.Context, node string, snapshot cache.ResourceSnapshot) error {
+	c.attempts++
+	if c.attempts == 1 {
+		return errors.New("temporary cache failure")
+	}
+	err := c.SnapshotCache.SetSnapshot(ctx, node, snapshot)
+	if err == nil && c.attempts == 2 {
+		close(c.published)
+	}
+	return err
+}
+
+func TestTemporarySecretFailureRetainsRouterSnapshotAndRetries(t *testing.T) {
+	metrics.Init()
+	store := storage.NewConfigStore()
+	if err := store.Add(makeRestAPI("one", "one", "/one")); err != nil {
+		t.Fatal(err)
+	}
+	sm, err := NewSnapshotManager(store, createTestLogger(), testRouterConfig(), nil, testConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.UpdateSnapshot(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	first := store.GetSnapshotVersion()
+	sm.translator.SetTransformers(map[string]models.ConfigTransformer{models.KindModelEndpoint: unavailableEndpoint{}})
+	endpoint := &models.StoredConfig{Kind: models.KindModelEndpoint, UUID: "endpoint", Handle: "model-endpoint", DesiredState: models.StateDeployed}
+	if err := store.Add(endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if err := sm.UpdateSnapshot(t.Context(), ""); !errors.Is(err, vault.ErrUnavailable) {
+		t.Fatalf("unexpected result %v", err)
+	}
+	if store.GetSnapshotVersion() != first {
+		t.Fatal("published a partial snapshot")
+	}
+	assertSnapshotContainsAPIs(t, sm, []string{"/one"})
+	// Recovery must use the current store even if the error predated listener startup.
+	if err := store.Delete(endpoint.UUID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Add(makeRestAPI("two", "two", "/two")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	published := make(chan struct{})
+	sm.cache = &failFirstPublication{SnapshotCache: sm.cache, published: published}
+	go func() { defer close(done); sm.RetrySecretFailures(ctx) }()
+	defer func() { cancel(); <-done }()
+	select {
+	case <-published:
+	case <-time.After(8 * time.Second):
+		t.Fatal("snapshot recovery stalled after cache failure")
+	}
+	cancel()
+	<-done
+	assertSnapshotContainsAPIs(t, sm, []string{"/one", "/two"})
 }
