@@ -2362,13 +2362,28 @@ func (ec *PolicyExecutionContext) responseStreamingEnabled(endOfStream bool) boo
 	return true
 }
 
-// cloneHeaders returns an independent copy of h — both the map and every
-// value slice — so it survives in-place mutation of the source headers. Built on
-// the SDK's public GetAll() (which already deep-copies) so no policy-facing
-// surface is added for this kernel-only concern. Used to snapshot the original
-// downstream/upstream headers before policy mutation.
+// cloneHeaders snapshots already-normalized kernel headers before policies run.
+// Pack single values into one allocation. Each slice has its own capacity bound
+// so appending to one header cannot overwrite a different header.
 func cloneHeaders(h *policy.Headers) *policy.Headers {
-	return policy.NewHeaders(h.GetAll())
+	src := h.UnsafeInternalValues()
+	result := policy.NewHeaders(nil)
+	if len(src) == 0 {
+		return result
+	}
+	dst := result.UnsafeInternalValues()
+	singles := make([]string, len(src))
+	i := 0
+	for name, values := range src {
+		if len(values) == 1 {
+			singles[i] = values[0]
+			dst[name] = singles[i : i+1 : i+1]
+			i++
+		} else {
+			dst[name] = append([]string(nil), values...)
+		}
+	}
+	return result
 }
 
 // toRequestUpstream maps the internal wire UpstreamInfo to the request-phase SDK
