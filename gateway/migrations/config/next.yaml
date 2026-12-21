@@ -208,11 +208,17 @@ spec:
             through templated Backends within host_ttl_ms; a request for a host beyond it
             gets 503 until an entry expires.
 
+            A config file copied from config-template.toml already has the
+            [router.upstream.backend_dns_cache] table: change max_hosts there. Add the
+            table only to a config file that lacks it, because a second copy of the same
+            table stops the controller from starting:
+
               [router.upstream.backend_dns_cache]
               max_hosts = 4096
               host_ttl_ms = 300000
 
-            Helm: the same block under gateway.config_toml.
+            Helm: the chart doesn't render this table, so add the block under
+            gateway.config_toml.
         - keys:
             - key: policy_engine.http_client.tls.insecure_skip_verify
               type: boolean
