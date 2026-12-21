@@ -240,6 +240,11 @@ reconnects. This happens only while deployment sync is on (`deployment_sync_enab
 and the rest of the push still goes through; the gateway logs the failure, and the budget keeps
 working here.
 
+A delete is sent once. If the gateway is disconnected or the push fails, the control plane never
+gets it, because a reconnect sends only the budgets the gateway still has, and the control plane
+keeps that gateway's copy. To clear it, create the budget again on the gateway and delete it while
+connected.
+
 ## Delete a budget
 
 ```bash
