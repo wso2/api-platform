@@ -2,6 +2,7 @@
  * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
+
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -63,6 +64,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/restapi"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage/observe"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/transform"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault/vaultsetup"
@@ -527,9 +529,16 @@ func main() {
 	transformerRegistry := transform.NewRegistry(restTransformer, llmTransformer, agentTransformer, graphqlTransformer)
 	// Each model endpoint is compiled from itself and the Models naming it; the
 	// secret resolver renders the credentials of the providers they target.
-modelCompiler := transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
-		llmTransformer.ProviderTransformer(), secretVault)
-	transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(modelCompiler))
+	var modelCompiler *transform.ModelGatewayCompiler
+	setModelCompiler := func(resolver funcs.SecretResolver) {
+		if modelCompiler == nil {
+			modelCompiler = transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg, policyDefinitions,
+				llmTransformer.ProviderTransformer(), resolver)
+		} else {
+			modelCompiler.SetSecretResolver(resolver)
+		}
+		transformerRegistry.SetModelEndpointTransformer(transform.NewModelEndpointTransformer(modelCompiler))
+	}
 
 	// Wire the transformer into the Envoy xDS translator so Envoy routes are built from the
 	// RuntimeDeployConfig (RDC) path — identical to how the policy engine's RouteConfig/PolicyChain
@@ -569,12 +578,16 @@ modelCompiler := transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg
 	// The path is reserved only while the gateway actually serves it.
 	config.SetGatewayJWKSPathReserved(gatewayJWKSEnabled)
 
+	runtimeStore := storage.NewRuntimeConfigStore()
+	envoyTransformers := make(map[string]models.ConfigTransformer)
 	if translator != nil {
 		translator.SetGatewayJWKSRoute(gatewayJWKSEnabled)
-		envoyTransformers := make(map[string]models.ConfigTransformer)
 		for _, kind := range transform.EnvoyTranslatorKinds() {
 			envoyTransformers[kind] = transformerRegistry
 		}
+		// The initial router snapshot must use the same endpoint compilations
+		// as policy xDS, even if the startup budget has since expired.
+		envoyTransformers[models.KindModelEndpoint] = startupEndpoints{runtimeStore}
 		translator.SetTransformers(envoyTransformers)
 	}
 
@@ -585,7 +598,6 @@ modelCompiler := transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg
 	// undeployed here, so the first snapshot the router receives never routes it.
 	// We write directly to runtimeStore to avoid triggering N separate snapshot updates;
 	// the initial snapshots below cover all of them.
-	runtimeStore := storage.NewRuntimeConfigStore()
 	log.Info("Loading runtime configs from existing API configurations")
 	// An artifact whose vault:// secret is gone or no longer readable is held out
 	// of memory, with no wait and no retry: the control plane's sync replaces
@@ -600,6 +612,7 @@ modelCompiler := transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg
 	startupSignals, stopStartupSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	startupSecretCtx, cancelStartupSecrets := context.WithDeadline(startupSignals, startupDeadline)
 	startupResolver := startupSecretResolver{ctx: startupSecretCtx, vault: secretVault}
+	setModelCompiler(startupResolver)
 	deferredConfigs, err := loadStartupRuntimeConfigs(configStore.GetAll(), runtimeStore, startupResolver, transformerRegistry,
 		&cfg.Router, gatewayJWKSEnabled, cfg.Controller.Server.SkipInvalidDeploymentsOnStartup,
 		utils.NewEnvRefusedUndeployer(db, eventHubInstance, gatewayID, log), holdBack, log)
@@ -650,6 +663,11 @@ modelCompiler := transform.NewModelGatewayCompiler(configStore, &cfg.Router, cfg
 		log.Warn("Failed to generate initial xDS snapshot", slog.Any("error", err))
 	}
 	cancel()
+
+	// Switch to live reads only after the initial snapshot and before
+	// starting any server or retry worker that could use the registry.
+	setModelCompiler(secretVault)
+	envoyTransformers[models.KindModelEndpoint] = transformerRegistry
 
 	// Create channels to detect when router and policy engine first connect
 	routerConnected := make(chan struct{})

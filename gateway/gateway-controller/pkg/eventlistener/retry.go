@@ -215,6 +215,11 @@ func (l *EventListener) checkReplayDependencies(entityID string) (deleted bool, 
 		}
 	}
 	if cfg.DesiredState != models.StateUndeployed {
+		if cfg.Kind == models.KindModelEndpoint {
+			if err := l.probeModelEndpointDependencies(cfg); err != nil {
+				return false, err
+			}
+		}
 		// Stored MCP rows carry only the source form; rebuild the rendered form
 		// so its secrets are checked here, off the listener loop. A hydration
 		// failure is permanent and is left to the regular handler.
@@ -228,6 +233,36 @@ func (l *EventListener) checkReplayDependencies(entityID string) (deleted bool, 
 		}
 	}
 	return false, nil
+}
+
+// probeModelEndpointDependencies reads provider credentials for every deployed
+// Model served by an endpoint. This keeps replay deferred when a provider
+// secret is unavailable even though the endpoint itself has no secret fields.
+func (l *EventListener) probeModelEndpointDependencies(endpoint *models.StoredConfig) error {
+	_, ok := endpoint.SourceConfiguration.(api.ModelEndpointConfiguration)
+	if !ok {
+		return nil
+	}
+	configs, err := l.db.GetAllConfigsByKind(models.KindModel)
+	if err != nil {
+		return err
+	}
+	lookup := utils.NewDBModelLookup(l.db, l.policyDefinitions, l.secretResolver)
+	for _, cfg := range configs {
+		if cfg.DesiredState != models.StateDeployed {
+			continue
+		}
+		model, ok := cfg.SourceConfiguration.(api.ModelConfiguration)
+		if !ok || !models.ModelNamesEndpoint(model.Spec, endpoint.Handle) {
+			continue
+		}
+		for _, provider := range models.ModelTargetProviderIDs(model.Spec) {
+			if _, err := lookup.Provider(provider); err != nil && utils.TemporarySecretFailure(err) {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // clearRetry forgets the backoff for an entity once its event was applied or
