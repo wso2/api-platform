@@ -1622,24 +1622,55 @@ type RequestMutations struct {
 
 // buildDynamicMetadata creates the dynamic metadata structure for analytics and request mutations
 func buildDynamicMetadata(analyticsStruct *structpb.Struct, mutations *RequestMutations, extra map[string]map[string]interface{}) *structpb.Struct {
-	namespaces := make(map[string]*structpb.Struct)
-
-	baseFields := make(map[string]*structpb.Value)
+	baseCount := 0
 	if analyticsStruct != nil {
-		baseFields["analytics_data"] = structpb.NewStructValue(analyticsStruct)
+		baseCount++
 	}
 	if mutations != nil {
 		if mutations.Path != nil {
-			baseFields["path"] = structpb.NewStringValue(*mutations.Path)
+			baseCount++
 		}
 		if mutations.Method != nil {
-			baseFields["method"] = structpb.NewStringValue(*mutations.Method)
+			baseCount++
 		}
 		if mutations.Host != nil {
-			baseFields["host"] = structpb.NewStringValue(*mutations.Host)
+			baseCount++
 		}
 	}
-	if len(baseFields) > 0 {
+	if baseCount == 0 && len(extra) == 0 {
+		return nil
+	}
+
+	var baseFields map[string]*structpb.Value
+	if baseCount > 0 {
+		baseFields = make(map[string]*structpb.Value, baseCount)
+		if analyticsStruct != nil {
+			baseFields["analytics_data"] = structpb.NewStructValue(analyticsStruct)
+		}
+		if mutations != nil {
+			if mutations.Path != nil {
+				baseFields["path"] = structpb.NewStringValue(*mutations.Path)
+			}
+			if mutations.Method != nil {
+				baseFields["method"] = structpb.NewStringValue(*mutations.Method)
+			}
+			if mutations.Host != nil {
+				baseFields["host"] = structpb.NewStringValue(*mutations.Host)
+			}
+		}
+		if len(extra) == 0 {
+			return &structpb.Struct{Fields: map[string]*structpb.Value{
+				constants.ExtProcFilterName: structpb.NewStructValue(&structpb.Struct{Fields: baseFields}),
+			}}
+		}
+	}
+
+	nsCap := len(extra)
+	if baseCount > 0 {
+		nsCap++
+	}
+	namespaces := make(map[string]*structpb.Struct, nsCap)
+	if baseCount > 0 {
 		namespaces[constants.ExtProcFilterName] = &structpb.Struct{Fields: baseFields}
 	}
 
@@ -1673,7 +1704,7 @@ func buildDynamicMetadata(analyticsStruct *structpb.Struct, mutations *RequestMu
 		return nil
 	}
 
-	metadataStruct := &structpb.Struct{Fields: make(map[string]*structpb.Value)}
+	metadataStruct := &structpb.Struct{Fields: make(map[string]*structpb.Value, len(namespaces))}
 	for namespace, metadata := range namespaces {
 		metadataStruct.Fields[namespace] = structpb.NewStructValue(metadata)
 	}
