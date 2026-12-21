@@ -118,7 +118,7 @@ const readerToken = (extra) => base({ userId: 'reader-1', scopes: ['dp:subscript
 const foreignAdmin = (extra) => base({ userId: 'admin-3', scopes: [] }, { ...extra, user: { isAdmin: true }, foreignOrgSession: true });
 
 const db = new Database(DB_FILE);
-const row = (id) => db.prepare('SELECT plan_uuid, status, created_by, updated_by FROM subscriptions WHERE uuid = ?').get(id);
+const row = (id) => db.prepare('SELECT plan_uuid, status, display_name, created_by, updated_by FROM subscriptions WHERE uuid = ?').get(id);
 const lastEvent = () => db.prepare('SELECT type, aggregate_uuid, payload FROM events ORDER BY rowid DESC LIMIT 1').get();
 const ids = (r) => (r.body.list || []).map((s) => s.subscriptionId).sort();
 const sub = (userId, artifactId, planId) => call(subscriptions.createSubscription,
@@ -188,6 +188,19 @@ const sub = (userId, artifactId, planId) => call(subscriptions.createSubscriptio
     out.suspendEvent = lastEvent();
     out.resumeAsAdminToken = await call(subscriptions.updateSubscription, adminToken({ params: { subId: s2 }, body: { status: 'ACTIVE' } }));
     out.afterResume = row(s2);
+
+    // --- rename ------------------------------------------------------------------------------------
+    out.renameOthersAsUser = await call(subscriptions.updateSubscription, user('user-1', { params: { subId: s2 }, body: { name: 'Not mine' } }));
+    out.afterUserRename = row(s2);
+    out.renameAsAdmin = await call(subscriptions.updateSubscription, adminSession({ params: { subId: s2 }, body: { name: 'Admin label' } }));
+    out.afterAdminRename = row(s2);
+    out.renameEvent = lastEvent();
+    out.renameWithStatusAsAdminToken = await call(subscriptions.updateSubscription, adminToken({ params: { subId: s2 }, body: { status: 'INACTIVE', name: 'Paused by admin' } }));
+    out.afterAdminTokenRename = row(s2);
+    out.resumeAfterRename = await call(subscriptions.updateSubscription, adminToken({ params: { subId: s2 }, body: { status: 'ACTIVE' } }));
+    out.renameAsReader = await call(subscriptions.updateSubscription, readerToken({ params: { subId: s2 }, body: { name: 'Reader label' } }));
+    out.renameAsOwner = await call(subscriptions.updateSubscription, user('user-2', { params: { subId: s2 }, body: { name: 'Owner label' } }));
+    out.afterOwnerRename = row(s2);
 
     // --- change plan ---------------------------------------------------------------------------
     out.changeOthersAsUser = await call(subscriptions.changePlan, user('user-1', { params: { subId: s2 }, body: { artifactId: 'weather-v1', planId: 'free' } }));
@@ -345,6 +358,31 @@ test('an admin suspends and resumes any subscription; it stays the owner\'s, and
     assert.equal(o.resumeAsAdminToken.status, 200);
     assert.equal(o.afterResume.status, 'ACTIVE');
     assert.equal(o.afterResume.updated_by, 'admin-2');
+});
+
+test('an admin renames any subscription; it stays the owner\'s, and the event names the owner', () => {
+    const o = r();
+    assert.equal(o.renameOthersAsUser.status, 404);
+    assert.equal(o.afterUserRename.display_name, null);
+
+    assert.equal(o.renameAsAdmin.status, 200);
+    assert.equal(o.renameAsAdmin.body.name, 'Admin label');
+    assert.deepStrictEqual(
+        { display_name: o.afterAdminRename.display_name, created_by: o.afterAdminRename.created_by, updated_by: o.afterAdminRename.updated_by },
+        { display_name: 'Admin label', created_by: 'user-2', updated_by: 'admin-1' });
+    assert.equal(o.renameEvent.type, 'subscription.updated');
+    const payload = JSON.parse(o.renameEvent.payload);
+    assert.deepStrictEqual([payload.name, payload.subscriber_id], ['Admin label', o.ownerSubscriberId]);
+
+    assert.equal(o.renameWithStatusAsAdminToken.status, 200);
+    assert.deepStrictEqual({ status: o.afterAdminTokenRename.status, display_name: o.afterAdminTokenRename.display_name },
+        { status: 'INACTIVE', display_name: 'Paused by admin' });
+    assert.equal(o.resumeAfterRename.status, 200);
+
+    assert.equal(o.renameAsReader.status, 404, 'a read-only token renames only its own subscriptions');
+    assert.equal(o.renameAsOwner.status, 200);
+    assert.equal(o.afterOwnerRename.display_name, 'Owner label');
+    assert.equal(o.afterOwnerRename.updated_by, 'user-2');
 });
 
 test('an admin moves any subscription to another plan the API offers', () => {
