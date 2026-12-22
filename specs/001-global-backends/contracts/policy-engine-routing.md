@@ -134,10 +134,10 @@ refuse.
   not once Envoy and the engine have acknowledged it. During a Backend update, a request can get
   Envoy's own 503 (`NC`), but it never reaches another revision's endpoints. By default a client
   gets that 503 with no fault code from the engine. The exception is an LLM provider or proxy with a
-  policy that reads the response body: there the engine replaces the body with an OpenAI error
-  carrying `101599` (`policy_engine.llm_errors.enable_openai_format`, on by default). The engine
-  classifies the 503 as a router failure, `101599` (never `905008`): fault policies see that code
-  only when `policy_engine.fault_policies.handle_upstream_faults` is on.
+  policy that reads the response body or with fault policies attached: there the engine replaces the
+  body with an OpenAI error carrying `101599` (`policy_engine.llm_errors.enable_openai_format`, on
+  by default). The engine classifies the 503 as a router failure, `101599` (never `905008`): fault
+  policies see that code only when `policy_engine.fault_policies.handle_upstream_faults` is on.
   The fix is an ACK-gated cutover, a follow-up. #4649 fixes the case where a dropped policy xDS
   response made this window permanent.
 - **Python executor.** `BackendName` is not bridged to the Python policy executor.

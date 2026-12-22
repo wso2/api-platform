@@ -272,8 +272,9 @@ audit output.
 - **Update window.** During a Backend update, the router and the policy engine apply the change at
   different moments. A request can briefly get the router's own 503 (no fault code from the engine
   by default, except an OpenAI error body with `101599` on an LLM provider or proxy with a policy
-  that reads the response body; fault policies see `101599`, never `905008`, only when
-  `handle_upstream_faults` is on). No bound on this window is specified (see Open Questions).
+  that reads the response body or with fault policies attached; fault policies see `101599`, never
+  `905008`, only when `handle_upstream_faults` is on). No bound on this window is specified (see
+  Open Questions).
 - **Templated hosts.** A key expands to a host that does not resolve, resolves only to refused
   addresses, or does not fit in the full DNS cache. The request gets a 503.
 - **Missing table.** A gateway on PostgreSQL or SQL Server starts without the Backends table. The
@@ -388,10 +389,11 @@ audit output.
     gets the router's 503 (fault codes `101503`, `303001`), and a request during a Backend update
     can get Envoy's own 503 (response flag `NC`). By default a client gets that 503 with no fault
     code from the engine. The exception is an LLM provider or proxy with a policy that reads the
-    response body: there the engine replaces the body with an OpenAI error carrying `101599`
-    (`policy_engine.llm_errors.enable_openai_format`, on by default). The engine classifies the 503
-    as a router failure, `101599` (never `905008`): fault policies see that code only when
-    `policy_engine.fault_policies.handle_upstream_faults` is on. Neither reaches another backend.
+    response body or with fault policies attached: there the engine replaces the body with an OpenAI
+    error carrying `101599` (`policy_engine.llm_errors.enable_openai_format`, on by default). The
+    engine classifies the 503 as a router failure, `101599` (never `905008`): fault policies see
+    that code only when `policy_engine.fault_policies.handle_upstream_faults` is on. Neither reaches
+    another backend.
 - **FR-018**: A change to a Backend MUST take effect for every API that routes to it, without
   editing or redeploying those APIs.
 - **FR-019**: A change to a Backend's endpoints, weights, base path, TLS settings or timeout MUST
@@ -525,10 +527,11 @@ Performance success criteria are not set yet; see Open Questions.
    time-to-routable targets, before release.]
 2. **Update window.** During a Backend update, a request can get the router's own 503 (no fault code
    from the engine by default, except an OpenAI error body with `101599` on an LLM provider or proxy
-   with a policy that reads the response body; fault policies see `101599`, never `905008`, only
-   when `handle_upstream_faults` is on) while the router and the policy engine catch up. Gating the
-   cutover on xDS acknowledgements is a follow-up. [NEEDS CLARIFICATION: is an unbounded, brief 503
-   window acceptable for phase 1, or is the acknowledgement-gated cutover a release blocker?]
+   with a policy that reads the response body or with fault policies attached; fault policies see
+   `101599`, never `905008`, only when `handle_upstream_faults` is on) while the router and the
+   policy engine catch up. Gating the cutover on xDS acknowledgements is a follow-up. [NEEDS
+   CLARIFICATION: is an unbounded, brief 503 window acceptable for phase 1, or is the
+   acknowledgement-gated cutover a release blocker?]
 3. **dynamic-endpoint behaviour change.** APIs that relied on v1.0 ignoring an unknown
    `targetUpstream` start getting 503 after the upgrade. The release notes document this, but it
    is not yet agreed with the leads or measured on existing deployments. [NEEDS CLARIFICATION:
