@@ -30,6 +30,7 @@ import (
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/policyevents"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 	"go.opentelemetry.io/otel/attribute"
@@ -144,7 +145,7 @@ func (c *ChainExecutor) ExecuteRequestHeaderPolicies(
 		// spec.Parameters.Raw is an immutable snapshot published at chain-build time and
 		// shared read-only across concurrent requests; policies must not mutate it.
 		action, err := callPolicy(span, spec, func() policy.RequestHeaderAction {
-			return headerPol.OnRequestHeaders(spanCtx, reqCtx, spec.Parameters.Raw)
+			return headerPol.OnRequestHeaders(c.bindEvents(spanCtx, spec, policyevents.DirectionRequest, sharedOf(reqCtx)), reqCtx, spec.Parameters.Raw)
 		})
 		if err != nil {
 			span.End()
@@ -316,7 +317,7 @@ func (c *ChainExecutor) ExecuteRequestPolicies(ctx context.Context, policyList [
 		// shared read-only across concurrent requests; policies must not mutate it.
 		slog.Debug("[body] calling OnRequestBody", "policy", spec.Name, "version", spec.Version, "route", route)
 		action, err := callPolicy(span, spec, func() policy.RequestAction {
-			return rp.OnRequestBody(spanCtx, reqCtx, spec.Parameters.Raw)
+			return rp.OnRequestBody(c.bindEvents(spanCtx, spec, policyevents.DirectionRequest, sharedOf(reqCtx)), reqCtx, spec.Parameters.Raw)
 		})
 		if err != nil {
 			span.End()
@@ -480,7 +481,7 @@ func (c *ChainExecutor) ExecuteResponseHeaderPolicies(
 		// spec.Parameters.Raw is an immutable snapshot published at chain-build time and
 		// shared read-only across concurrent requests; policies must not mutate it.
 		action, err := callPolicy(span, spec, func() policy.ResponseHeaderAction {
-			return headerPol.OnResponseHeaders(spanCtx, respCtx, spec.Parameters.Raw)
+			return headerPol.OnResponseHeaders(c.bindEvents(spanCtx, spec, policyevents.DirectionResponse, sharedOf(respCtx)), respCtx, spec.Parameters.Raw)
 		})
 		if err != nil {
 			span.End()
@@ -646,7 +647,7 @@ func (c *ChainExecutor) ExecuteResponsePolicies(ctx context.Context, policyList 
 		// shared read-only across concurrent requests; policies must not mutate it.
 		slog.Debug("[body] calling OnResponseBody", "policy", spec.Name, "version", spec.Version, "route", route)
 		action, err := callPolicy(span, spec, func() policy.ResponseAction {
-			return rp.OnResponseBody(spanCtx, respCtx, spec.Parameters.Raw)
+			return rp.OnResponseBody(c.bindEvents(spanCtx, spec, policyevents.DirectionResponse, sharedOf(respCtx)), respCtx, spec.Parameters.Raw)
 		})
 		if err != nil {
 			span.End()
@@ -803,7 +804,7 @@ func (c *ChainExecutor) ExecuteStreamingRequestPolicies(
 		// shared read-only across concurrent requests; policies must not mutate it.
 		slog.Debug("[streaming] calling OnRequestBodyChunk", "policy", spec.Name, "version", spec.Version, "route", route, "end_of_stream", currentChunk.EndOfStream)
 		action, err := callPolicy(span, spec, func() policy.StreamingRequestAction {
-			return streamingPol.OnRequestBodyChunk(spanCtx, reqCtx, currentChunk, spec.Parameters.Raw)
+			return streamingPol.OnRequestBodyChunk(c.bindEvents(spanCtx, spec, policyevents.DirectionRequest, sharedOf(reqCtx)), reqCtx, currentChunk, spec.Parameters.Raw)
 		})
 		if err != nil {
 			span.End()
@@ -950,7 +951,7 @@ func (c *ChainExecutor) ExecuteStreamingResponsePolicies(
 		// shared read-only across concurrent requests; policies must not mutate it.
 		slog.Debug("[streaming] calling OnResponseBodyChunk", "policy", spec.Name, "version", spec.Version, "route", route, "end_of_stream", currentChunk.EndOfStream)
 		action, err := callPolicy(span, spec, func() policy.StreamingResponseAction {
-			return streamingPol.OnResponseBodyChunk(spanCtx, respCtx, currentChunk, spec.Parameters.Raw)
+			return streamingPol.OnResponseBodyChunk(c.bindEvents(spanCtx, spec, policyevents.DirectionResponse, sharedOf(respCtx)), respCtx, currentChunk, spec.Parameters.Raw)
 		})
 		if err != nil {
 			span.End()
@@ -1245,6 +1246,53 @@ type ChainExecutor struct {
 	registry     *registry.PolicyRegistry
 	celEvaluator CELEvaluator
 	tracer       trace.Tracer
+	// events records the events policies report; nil records nothing.
+	events *policyevents.Recorder
+}
+
+// SetPolicyEventRecorder installs the recorder each policy call is bound to.
+func (c *ChainExecutor) SetPolicyEventRecorder(r *policyevents.Recorder) {
+	c.events = r
+}
+
+// bindEvents gives one policy call its event recorder, carried in the policy's
+// span context so policy.RecordEvent reaches it.
+func (c *ChainExecutor) bindEvents(spanCtx context.Context, spec policy.PolicySpec, direction string, shared *policy.SharedContext) context.Context {
+	return c.events.Bind(spanCtx, spec.Name, spec.Version, direction, shared)
+}
+
+// sharedOf returns the phase context's SharedContext, or nil for a nil context.
+func sharedOf[T interface {
+	*policy.RequestHeaderContext | *policy.RequestContext | *policy.ResponseHeaderContext |
+		*policy.ResponseContext | *policy.RequestStreamContext | *policy.ResponseStreamContext
+}](pc T) *policy.SharedContext {
+	switch v := any(pc).(type) {
+	case *policy.RequestHeaderContext:
+		if v != nil {
+			return v.SharedContext
+		}
+	case *policy.RequestContext:
+		if v != nil {
+			return v.SharedContext
+		}
+	case *policy.ResponseHeaderContext:
+		if v != nil {
+			return v.SharedContext
+		}
+	case *policy.ResponseContext:
+		if v != nil {
+			return v.SharedContext
+		}
+	case *policy.RequestStreamContext:
+		if v != nil {
+			return v.SharedContext
+		}
+	case *policy.ResponseStreamContext:
+		if v != nil {
+			return v.SharedContext
+		}
+	}
+	return nil
 }
 
 // CELEvaluator interface for condition evaluation

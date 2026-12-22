@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -69,6 +69,10 @@ var (
 	TrafficLogQueueCapacity       GaugeVec
 	TrafficLogFlushDurationSecond HistogramVec
 	TrafficLogWriteErrorsTotal    CounterVec
+
+	// PolicyEventsDroppedTotal counts policy events the recorder could not
+	// queue. Drops inside an output are counted by that output's own series.
+	PolicyEventsDroppedTotal CounterVec
 
 	// Analytics publisher metrics, labelled by publisher so a second publisher
 	// (Moesif, or a future one) reports on the same series rather than its own.
@@ -333,6 +337,15 @@ func initMetrics() {
 				"(queue_full, send_failed, write_failed, rotate_failed)",
 		},
 		[]string{"sink", "reason"},
+	)
+
+	PolicyEventsDroppedTotal = newCounterVec(
+		prometheus.CounterOpts{
+			Namespace: namespace,
+			Name:      "policy_events_dropped_total",
+			Help:      "Total number of policy events dropped before reaching an output, by reason (queue_full)",
+		},
+		[]string{"reason"},
 	)
 
 	TrafficLogQueueDepth = newGaugeVec(
@@ -601,6 +614,7 @@ func initRegistry() {
 
 	registerCounterVec(TrafficLogWrittenTotal)
 	registerCounterVec(TrafficLogDroppedTotal)
+	registerCounterVec(PolicyEventsDroppedTotal)
 	registerGaugeVec(TrafficLogQueueDepth)
 	registerGaugeVec(TrafficLogQueueCapacity)
 	registerHistogramVec(TrafficLogFlushDurationSecond)

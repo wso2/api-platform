@@ -74,3 +74,6 @@ replace github.com/wso2/api-platform/common => ../../../common
 replace github.com/wso2/api-platform/gateway/common => ../../common
 
 replace github.com/wso2/api-platform/httpkit => ../../../httpkit
+
+// temporary: until sdk/core is tagged with policy.RecordEvent (#4699)
+replace github.com/wso2/api-platform/sdk/core => ../../../sdk/core

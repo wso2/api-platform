@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package publishers
@@ -103,7 +104,11 @@ func ns(name string) string { return otelAttrNamespace + "." + name }
 // stream. Records go to a bounded queue drained by one worker; a full queue drops
 // and counts rather than growing.
 type OTel struct {
-	cfg    config.OTelPublisherConfig
+	cfg config.OTelPublisherConfig
+	// name is the `publisher` metric label and scope the InstrumentationScope;
+	// both differ for the policy events stream.
+	name   string
+	scope  string
 	client *http.Client
 	// endpoint with credential-bearing parts stripped, for logs
 	logEndpoint string
@@ -131,6 +136,18 @@ type OTel struct {
 // material is loaded again here, so this constructor fails closed rather than
 // starting a publisher that can never reach its endpoint.
 func NewOTel(cfg *config.OTelPublisherConfig) (*OTel, error) {
+	return newOTel(cfg, otelPublisherName, otelScopeName)
+}
+
+// NewPolicyEventsOTel creates an exporter for policy events: the same queue,
+// retries, TLS and gzip as the analytics publisher, with its own metric label
+// (policy_events_otel) and scope (wso2.policy_events). Feed it with
+// PublishLogEvent.
+func NewPolicyEventsOTel(cfg *config.OTelPublisherConfig) (*OTel, error) {
+	return newOTel(cfg, "policy_events_otel", otelAttrNamespace+".policy_events")
+}
+
+func newOTel(cfg *config.OTelPublisherConfig, name, scope string) (*OTel, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("config is nil")
 	}
@@ -141,6 +158,8 @@ func NewOTel(cfg *config.OTelPublisherConfig) (*OTel, error) {
 	}
 
 	o := &OTel{
+		name:        name,
+		scope:       scope,
 		cfg:         *cfg,
 		logEndpoint: endpointForLog(cfg.Endpoint),
 		client: &http.Client{
@@ -169,7 +188,7 @@ func NewOTel(cfg *config.OTelPublisherConfig) (*OTel, error) {
 	go o.run()
 
 	// Headers are deliberately omitted: they carry credentials.
-	slog.Info("OTel analytics publisher started",
+	slog.Info("OTel log exporter started", "publisher", name,
 		"endpoint", o.logEndpoint, "batchSize", cfg.BatchSize,
 		"flushInterval", cfg.FlushInterval, "queueCapacity", cfg.QueueCapacity,
 		"onQueueFull", cfg.OnQueueFull)
@@ -233,11 +252,76 @@ func (o *OTel) Publish(event *dto.Event) {
 	if event == nil {
 		return
 	}
-	record := o.buildRecord(event)
+	o.enqueue(o.buildRecord(event))
+}
 
+// LogEvent is one generic OTLP log record, used for policy events. Attrs become
+// record attributes; a group attribute is flattened into dotted keys.
+type LogEvent struct {
+	Name    string
+	Time    time.Time
+	TraceID string
+	SpanID  string
+	Attrs   []slog.Attr
+}
+
+// PublishLogEvent enqueues e as an OTLP log record with eventName set to e.Name.
+// Like Publish, it never blocks: a full queue drops and counts.
+func (o *OTel) PublishLogEvent(e LogEvent) {
+	attrs := newOTelAttrs().str("event.name", e.Name)
+	appendSlogAttrs(attrs, "", e.Attrs)
+	now := time.Now()
+	if e.Time.IsZero() {
+		e.Time = now
+	}
+	body := e.Name
+	o.enqueue(&otelLogRecord{
+		TimeUnixNano:         strconv.FormatInt(e.Time.UnixNano(), 10),
+		ObservedTimeUnixNano: strconv.FormatInt(now.UnixNano(), 10),
+		SeverityNumber:       otelSeverityNumberInfo,
+		SeverityText:         otelSeverityTextInfo,
+		EventName:            e.Name,
+		TraceID:              e.TraceID,
+		SpanID:               e.SpanID,
+		Body:                 otelAnyValue{StringValue: &body},
+		Attributes:           attrs.list(),
+	})
+}
+
+// appendSlogAttrs maps slog attributes onto OTLP attributes: strings, ints,
+// floats, bools and []string directly, groups flattened, anything else as text.
+func appendSlogAttrs(attrs *otelAttrs, prefix string, in []slog.Attr) {
+	for _, a := range in {
+		key := prefix + a.Key
+		v := a.Value.Resolve()
+		switch v.Kind() {
+		case slog.KindString:
+			attrs.str(key, v.String())
+		case slog.KindInt64:
+			attrs.i64(key, v.Int64())
+		case slog.KindUint64:
+			attrs.i64(key, int64(v.Uint64()))
+		case slog.KindFloat64:
+			attrs.f64(key, v.Float64())
+		case slog.KindBool:
+			attrs.b(key, v.Bool())
+		case slog.KindGroup:
+			appendSlogAttrs(attrs, key+".", v.Group())
+		default:
+			if ss, ok := v.Any().([]string); ok {
+				attrs.strs(key, ss)
+				continue
+			}
+			attrs.str(key, v.String())
+		}
+	}
+}
+
+// enqueue adds record to the queue without blocking, applying on_queue_full.
+func (o *OTel) enqueue(record *otelLogRecord) {
 	select {
 	case o.queue <- record:
-		mAnalyticsQueueDepth(otelPublisherName, len(o.queue))
+		mAnalyticsQueueDepth(o.name, len(o.queue))
 		return
 	default:
 	}
@@ -253,7 +337,7 @@ func (o *OTel) Publish(event *dto.Event) {
 		}
 		select {
 		case o.queue <- record:
-			mAnalyticsQueueDepth(otelPublisherName, len(o.queue))
+			mAnalyticsQueueDepth(o.name, len(o.queue))
 			return
 		default:
 		}
@@ -265,7 +349,7 @@ func (o *OTel) Publish(event *dto.Event) {
 // countQueueDrop records one record dropped for a full queue, warning on the
 // first and then every hundredth so a sustained outage cannot flood the log.
 func (o *OTel) countQueueDrop() {
-	mAnalyticsDropped(otelPublisherName, dropReasonQueueFull, 1)
+	mAnalyticsDropped(o.name, dropReasonQueueFull, 1)
 	count := o.countDrops(1)
 	if count == 1 || count%100 == 0 {
 		slog.Warn("OTel publisher queue full; dropping analytics event",
@@ -279,7 +363,7 @@ func (o *OTel) run() {
 	defer func() {
 		// The queue is not drained further after this point, so leaving the last
 		// non-zero depth published would read as a permanently backed-up queue.
-		mAnalyticsQueueDepth(otelPublisherName, 0)
+		mAnalyticsQueueDepth(o.name, 0)
 		close(o.workerDone)
 	}()
 
@@ -298,7 +382,7 @@ func (o *OTel) run() {
 	for {
 		select {
 		case record := <-o.queue:
-			mAnalyticsQueueDepth(otelPublisherName, len(o.queue))
+			mAnalyticsQueueDepth(o.name, len(o.queue))
 			batch = append(batch, record)
 			if len(batch) >= o.cfg.BatchSize {
 				flush()
@@ -310,7 +394,7 @@ func (o *OTel) run() {
 			for drained := true; drained; {
 				select {
 				case record := <-o.queue:
-					mAnalyticsQueueDepth(otelPublisherName, len(o.queue))
+					mAnalyticsQueueDepth(o.name, len(o.queue))
 					batch = append(batch, record)
 					if len(batch) >= o.cfg.BatchSize {
 						flush()
@@ -371,7 +455,7 @@ func (o *OTel) export(batch []*otelLogRecord) {
 		ResourceLogs: []otelResourceLogs{{
 			Resource: otelResource{Attributes: resource.list()},
 			ScopeLogs: []otelScopeLogs{{
-				Scope:      otelScope{Name: otelScopeName},
+				Scope:      otelScope{Name: o.scope},
 				LogRecords: records,
 			}},
 		}},
@@ -394,7 +478,7 @@ func (o *OTel) export(batch []*otelLogRecord) {
 	// Covers every attempt and the waits between them: that total is what holds
 	// the worker, and therefore what lets the queue fill behind it.
 	start := time.Now()
-	defer func() { mAnalyticsExportDuration(otelPublisherName, time.Since(start).Seconds()) }()
+	defer func() { mAnalyticsExportDuration(o.name, time.Since(start).Seconds()) }()
 
 	var lastErr error
 	// Delay before the NEXT attempt. A Retry-After replaces our own backoff
@@ -424,7 +508,7 @@ func (o *OTel) export(batch []*otelLogRecord) {
 			// Records refused inside a 2xx are already counted as dropped, so
 			// publishing the whole batch would count them twice and let
 			// published+dropped exceed the number of events that ever existed.
-			mAnalyticsPublished(otelPublisherName, len(records)-rejected)
+			mAnalyticsPublished(o.name, len(records)-rejected)
 			return
 		}
 		lastErr = err
@@ -471,7 +555,7 @@ func (o *OTel) post(body []byte, records int) (time.Duration, int, error) {
 
 	resp, err := o.client.Do(req)
 	if err != nil {
-		mAnalyticsExportError(otelPublisherName, errCodeTransport, 1)
+		mAnalyticsExportError(o.name, errCodeTransport, 1)
 		// The error can embed the endpoint URL but never the payload, so no
 		// request data can leak into the application log here.
 		return 0, 0, fmt.Errorf("posting batch: %w", err)
@@ -486,7 +570,7 @@ func (o *OTel) post(body []byte, records int) (time.Duration, int, error) {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return 0, o.recordPartialSuccess(respBody, records), nil
 	}
-	mAnalyticsExportError(otelPublisherName, strconv.Itoa(resp.StatusCode), 1)
+	mAnalyticsExportError(o.name, strconv.Itoa(resp.StatusCode), 1)
 
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return parseRetryAfter(resp.Header.Get("Retry-After")), 0,
@@ -589,7 +673,7 @@ func (o *OTel) dropRecords(reason string, n int) {
 	if n <= 0 {
 		return
 	}
-	mAnalyticsDropped(otelPublisherName, reason, n)
+	mAnalyticsDropped(o.name, reason, n)
 	o.countDrops(n)
 }
 
@@ -663,16 +747,16 @@ func mAnalyticsExportError(publisher, code string, n int) {
 // HTTP status, which is unbounded, and materializing every possible status would
 // be worse than the gap it closes.
 func (o *OTel) initMetrics() {
-	mAnalyticsPublished(otelPublisherName, 0)
+	mAnalyticsPublished(o.name, 0)
 	for _, reason := range []string{
 		dropReasonQueueFull, dropReasonSendFailed, dropReasonBackpressure,
 		dropReasonRejected, dropReasonSerializeFailed,
 	} {
-		mAnalyticsDropped(otelPublisherName, reason, 0)
+		mAnalyticsDropped(o.name, reason, 0)
 	}
-	mAnalyticsExportError(otelPublisherName, errCodeTransport, 0)
-	mAnalyticsQueueCapacity(otelPublisherName, o.cfg.QueueCapacity)
-	mAnalyticsQueueDepth(otelPublisherName, 0)
+	mAnalyticsExportError(o.name, errCodeTransport, 0)
+	mAnalyticsQueueCapacity(o.name, o.cfg.QueueCapacity)
+	mAnalyticsQueueDepth(o.name, 0)
 }
 
 // otelResponseExcerpt renders a bounded, single-line excerpt of an endpoint's
