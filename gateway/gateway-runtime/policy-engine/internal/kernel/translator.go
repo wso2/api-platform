@@ -1797,7 +1797,8 @@ func TranslateStreamingRequestChunkAction(ctx context.Context, result *executor.
 
 	if originalChunk.EndOfStream && execCtx.shouldSkipResponseHeaders() {
 		post := make(map[string]any)
-		if execCtx.collectPostRequestAnalytics(post) {
+		hasPost := execCtx.collectPostRequestAnalytics(post)
+		if hasPost || len(analyticsData) > 0 || len(execCtx.analyticsMetadata) > 0 {
 			for key, value := range execCtx.analyticsMetadata {
 				if _, exists := analyticsData[key]; !exists {
 					analyticsData[key] = value

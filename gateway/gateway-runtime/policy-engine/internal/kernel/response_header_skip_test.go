@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs LLC licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -151,8 +151,9 @@ func (p *authRequestBodyPolicy) OnRequestBody(_ context.Context, ctx *policy.Req
 }
 
 type streamingRequestOnlyPolicy struct {
-	metaKey string
-	metaVal any
+	metaKey        string
+	metaVal        any
+	chunkAnalytics map[string]any
 }
 
 func (p *streamingRequestOnlyPolicy) Mode() policy.ProcessingMode {
@@ -171,8 +172,11 @@ func (p *streamingRequestOnlyPolicy) OnRequestBody(_ context.Context, _ *policy.
 func (p *streamingRequestOnlyPolicy) NeedsMoreRequestData(_ []byte) bool { return false }
 
 func (p *streamingRequestOnlyPolicy) OnRequestBodyChunk(_ context.Context, ctx *policy.RequestStreamContext, chunk *policy.StreamBody, _ map[string]interface{}) policy.StreamingRequestAction {
-	if chunk.EndOfStream {
+	if chunk.EndOfStream && p.metaKey != "" {
 		ctx.SharedContext.Metadata[p.metaKey] = p.metaVal
+	}
+	if chunk.EndOfStream && len(p.chunkAnalytics) > 0 {
+		return policy.ForwardRequestChunk{AnalyticsMetadata: p.chunkAnalytics}
 	}
 	return policy.ForwardRequestChunk{}
 }
@@ -606,6 +610,36 @@ func TestProcess_RequestBodyAndStreamingEOSCollectPostRequestAnalytics(t *testin
 		assert.Equal(t, 1, analyticsPol.postHits)
 		md := extractAnalyticsFields(t, stream.responses[2])
 		assert.Equal(t, "eos", md["md:stream_flag"])
+		assert.Contains(t, md, analytics.RequestHeadersKey)
+	})
+
+	t.Run("streaming request body EOS preserves earlier analytics when post-request collector returns empty", func(t *testing.T) {
+		analyticsPol := &skippableAnalyticsStub{canSkip: true, reqHeaders: map[string]string{"h": "v"}}
+		streamPol := &streamingRequestOnlyPolicy{chunkAnalytics: map[string]any{"chunk_metric": "ok"}}
+		srv := makeSkipTestServer(t, "rest-body-stream-empty-post",
+			[]policy.Policy{analyticsPol, streamPol},
+			[]policy.PolicySpec{{Name: "analytics", Enabled: true}, {Name: "stream", Enabled: true}},
+			nil,
+		)
+		stream := newMockStream([]*extprocv3.ProcessingRequest{
+			makeReqHeadersMsg("rest-body-stream-empty-post", false, map[string]string{"transfer-encoding": "chunked"}),
+			{
+				Request: &extprocv3.ProcessingRequest_RequestBody{
+					RequestBody: &extprocv3.HttpBody{Body: []byte("part1"), EndOfStream: false},
+				},
+			},
+			{
+				Request: &extprocv3.ProcessingRequest_RequestBody{
+					RequestBody: &extprocv3.HttpBody{Body: []byte("part2"), EndOfStream: true},
+				},
+			},
+		})
+		require.NoError(t, srv.Process(stream))
+		require.Len(t, stream.responses, 3)
+		assert.Equal(t, extprocconfigv3.ProcessingMode_SKIP, stream.responses[0].ModeOverride.ResponseHeaderMode)
+		assert.Equal(t, 1, analyticsPol.postHits)
+		md := extractAnalyticsFields(t, stream.responses[2])
+		assert.Equal(t, "ok", md["chunk_metric"])
 		assert.Contains(t, md, analytics.RequestHeadersKey)
 	})
 }
