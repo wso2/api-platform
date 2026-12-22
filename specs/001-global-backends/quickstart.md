@@ -36,16 +36,23 @@ make build-gateway-builder build-controller
 ## 2. Start the gateway
 
 ```bash
-./scripts/setup.sh            # prints the admin password once
+./scripts/setup.sh            # asks for the admin username and password; prints the password once
 docker compose up             # leave it running; use a second terminal below
 ```
 
+In the second terminal, use the username and password that `setup.sh` set:
+
 ```bash
-export ADMIN_USERNAME=admin
+export ADMIN_USERNAME=admin   # or the username you entered
 export ADMIN_PASSWORD='<the password setup.sh printed>'
 export MGMT=http://localhost:9090/api/management/v1
 curl http://localhost:9094/api/admin/v1/ready
 ```
+
+If `api-platform.env` already exists, `setup.sh` keeps it and prints no password: use the
+credentials from the run that created it. Only a hash of the password is stored, so if you no
+longer have it, `./scripts/setup.sh --force` sets new credentials. `--force` also rotates the
+listener certificate and the encryption key.
 
 The compose file also runs `sample-backend` (`sample-service`) on the gateway network at
 `sample-backend:5000`. It echoes the request it received, including `path`, as JSON.
@@ -165,6 +172,12 @@ Expected: `409`. The `errors` list says `referenced by API 'orders-api-v1.0'`, w
 ```bash
 curl -s -X DELETE "$MGMT/rest-apis/orders-api-v1.0" -u "$ADMIN_USERNAME:$ADMIN_PASSWORD"
 curl -s -w '\n%{http_code}\n' -X DELETE "$MGMT/backends/orders" -u "$ADMIN_USERNAME:$ADMIN_PASSWORD"
+```
+
+Stop the stack from the `gateway` directory, where `docker-compose.yaml` is:
+
+```bash
+cd gateway                    # from the repository root
 docker compose down
 ```
 

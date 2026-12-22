@@ -167,6 +167,9 @@ yet. Call the API, create the Backend, then call it again.
 4. **Given** a policy configuration with any parameter other than `targetUpstream`, **When** it is
    deployed, **Then** the gateway refuses it.
 
+Scenarios 1 and 2 do not apply to a GraphQL API, or to an Agent with no upstream definitions: those
+ignore `targetUpstream` and keep their fixed upstream (see Edge Cases, "Behaviour change").
+
 ---
 
 ### User Story 6 - Route per request through a custom policy (Priority: P3)
@@ -352,6 +355,8 @@ audit output.
   - The API's own upstream definition of that name MUST take precedence.
   - A name that matches neither MUST be accepted at deploy and MUST fail closed per request until
     a Backend of that name exists.
+  - A GraphQL API, and an Agent with no upstream definitions, ignore the parameter and keep their
+    fixed upstream.
   - The policy MUST accept no other parameter.
 - **FR-013**: The policy SDK MUST let a custom policy:
   - look up a Backend by name;
@@ -373,10 +378,13 @@ audit output.
 
 **Routing behaviour**
 
-- **FR-017**: Every request that cannot be routed to its Backend MUST get the same answer: status
-  503, a generic message, and an error ID in a header and in the body.
+- **FR-017**: Every request that the policy engine cannot route to its Backend MUST get the same
+  answer: status 503, a generic message, and an error ID in a header and in the body.
   - Such a request MUST NOT fall back to the API's own upstream or reach any other backend.
   - The log MUST record the Backend name and the reason under the error ID.
+  - Router-side failures answer differently: a templated host's DNS failure or DNS cache overflow
+    gets the router's 503 (fault codes `101503`, `303001`), and a request during a Backend update
+    can get Envoy's own 503 (response flag `NC`, no error code). Neither reaches another backend.
 - **FR-018**: A change to a Backend MUST take effect for every API that routes to it, without
   editing or redeploying those APIs.
 - **FR-019**: A change to a Backend's endpoints, weights, base path, TLS settings or timeout MUST
@@ -442,9 +450,9 @@ audit output.
 - **SC-003**: 100% of delete attempts on a Backend that a deployed API names as a fixed target are
   refused, listing every such API (and the field, for a REST API or an Agent), and the APIs keep
   serving.
-- **SC-004**: Every request the gateway cannot route to a Backend gets the identical generic answer
-  with an error ID. The tests show zero empty-body answers and zero requests sent to another
-  backend.
+- **SC-004**: Every request the policy engine cannot route to a Backend gets the identical generic
+  answer with an error ID; the router-side failures in FR-017 are excluded. The tests show zero
+  empty-body answers from the engine and zero requests sent to another backend.
 - **SC-005**: APIs that name no Backend behave exactly as before, except the documented
   dynamic-endpoint change: a REST API, MCP proxy, or LLM provider or proxy with no upstream
   definitions and no sandbox whose `targetUpstream` names nothing now gets 503 instead of

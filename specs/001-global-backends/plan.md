@@ -253,7 +253,10 @@ wso2/docs-api-platform (#840): en/docs/api-gateway/next/backends/global-backends
   itself.
 - Kubernetes: apply the Backend CRD before `helm upgrade`.
 - Rollback: before rolling back, change every API whose upstream reference names a Backend. An
-  older controller refuses such an API at startup.
+  older controller refuses such an API at startup. Also change or remove every policy
+  `targetUpstream` that names a Backend: the older dynamic-endpoint ignores it, so on an API with
+  no upstream definitions and no sandbox the requests go to the main upstream with no error. The
+  full procedure is in `wso2/implementation.md` §8 and in the spec's Edge Cases ("Rollback").
 
 ## Complexity Tracking
 
