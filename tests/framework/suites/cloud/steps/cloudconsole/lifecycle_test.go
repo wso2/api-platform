@@ -6501,13 +6501,19 @@ func TestUpdateRunnerPortalPutsTheTableToThePortalAfterRecordingItsSettings(t *t
 	require.Equal(t, portalRestore{Handle: "portal-1", Fields: map[string]any{"name": "Shared", "selfSignup": true, "loginEnvironment": "development"}}, record)
 }
 
-func TestRequireNoFailedChangeNamesTheChangeThePlatformCouldNotFinish(t *testing.T) {
-	require.NoError(t, requireNoFailedChange([]byte(`{"id":"portal-1","status":"active"}`)))
-	require.NoError(t, requireNoFailedChange([]byte(`{"id":"portal-1","lastChangeError":null}`)))
-	err := requireNoFailedChange([]byte(`{"id":"portal-1","lastChangeError":{"op":"selfSignup","message":"Sign-up could not be turned off. The portal keeps its setting."}}`))
+func TestRequireLastChangeSucceededNamesTheChangeThePlatformCouldNotFinish(t *testing.T) {
+	require.NoError(t, requireLastChangeSucceeded([]byte(`{"id":"portal-1","lastOperation":{"type":"update","action":"selfSignup","state":"succeeded","at":"2026-12-10T10:00:00Z"}}`)))
+
+	err := requireLastChangeSucceeded([]byte(`{"id":"portal-1","lastOperation":{"type":"update","action":"selfSignup","state":"failed","reason":"Sign-up could not be turned off. The portal keeps its setting."}}`))
 	require.ErrorContains(t, err, "selfSignup")
 	require.ErrorContains(t, err, "keeps its setting")
-	require.Error(t, requireNoFailedChange([]byte(`not json`)))
+
+	require.ErrorContains(t, requireLastChangeSucceeded([]byte(`{"id":"portal-1","lastOperation":{"type":"update","action":"selfSignup","state":"inProgress"}}`)), "inProgress")
+	require.ErrorContains(t, requireLastChangeSucceeded([]byte(`{"id":"portal-1","lastOperation":{"type":"create","state":"succeeded"}}`)), "not a change")
+	require.ErrorContains(t, requireLastChangeSucceeded([]byte(`{"id":"portal-1","status":"active"}`)), "no last operation")
+	require.ErrorContains(t, requireLastChangeSucceeded([]byte(`{"id":"portal-1","lastOperation":null}`)), "no last operation")
+	require.Error(t, requireLastChangeSucceeded([]byte(`not json`)))
+	require.Error(t, requireLastChangeSucceeded([]byte(`[]`)))
 }
 
 func TestPortalChangesNamesOnlyTheSettingsThatDiffer(t *testing.T) {
