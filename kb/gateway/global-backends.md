@@ -142,7 +142,7 @@ Out of scope:
 |---|---|---|
 | A Python policy cannot route to a Backend. | A policy that chooses a Backend must be written in Go. | Not yet filed |
 | A Backend update does not wait for Envoy and the policy engine to apply each step. | During an update a request can get the router's own `503` (no cluster) for as long as either lags. | Not yet filed |
-| Under CPU starvation the controller can drop an update meant for the policy engine. | After a Backend update every request to it can get `503` until the gateway runtime restarts. | wso2/api-platform#4649 |
+| Under CPU starvation the controller can drop an update meant for the policy engine. | After a Backend update every request to it can get `503` until the gateway runtime restarts. | wso2/api-platform#4649, which merges before the gateway release |
 | No deploy-time warning when `targetUpstream` names neither an upstream definition nor a Backend. | A misspelt name shows up only as `503` responses. | Not yet filed |
 | The CLI has no Backend command group. | `ap gateway apply` creates and updates a Backend; listing and deleting need the management API. | Not yet filed |
 | Reference guards are not atomic across replicas. | A Backend delete racing an API deploy, or a certificate delete racing a Backend write, on different replicas can both succeed. | Not yet filed |

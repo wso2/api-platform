@@ -268,8 +268,10 @@ tests (T053) and the `ap gateway apply` integration scenarios GWBE-013 and GWBE-
   (pushed 2026-12-14)
 - [X] T061 Merge #4264, then tag `sdk/core` (merged and released as v0.5.6-alpha2 on
   2026-12-22)
-- [ ] T062 Merge #4592, then #4265. #4265's policy engine requires `sdk/core v0.5.6-alpha2`
-  (bumped 2026-12-22), so the engine builds in Docker from the PR.
+- [ ] T062 Merge #4592 and #4649, then #4265. #4265's policy engine requires
+  `sdk/core v0.5.6-alpha2` (bumped 2026-12-22), so the engine builds in Docker from the PR. The
+  gateway release must include #4649: without it, a policy xDS response dropped under CPU
+  starvation can leave a Backend's routes answering 503 after an update.
 - [ ] T063 Merge #4529 and #4534, then release the test framework
 - [ ] T064 Finish gc#508:
   1. Require the released SDK (done 2026-12-22: `sdk/core v0.5.6-alpha2`).
@@ -358,8 +360,9 @@ tests (T053) and the `ap gateway apply` integration scenarios GWBE-013 and GWBE-
 
 ## Dependencies and execution order
 
-- Setup (T001–T002) is independent. T001 must merge before #4265, because GWBE-012 needs it.
+- Setup (T001–T002) is independent of the other tasks. Both merge before #4265: GWBE-012 needs
+  T001 (#4592), and the gateway release needs T002 (#4649).
 - Foundational (T003–T012) blocks every story. The SDK tasks (T003–T005) block the engine work
   (T022, T033, T038) and gc#508 (T034).
 - US1 → US2 → US3 are the P1 core. US4–US8 build on US1 and US2.
-- Release order: T061 → T062 → T063 → T064 → T065.
+- Release order: T061 → T062 (#4592 and #4649, then #4265) → T063 → T064 → T065.

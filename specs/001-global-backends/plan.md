@@ -239,14 +239,15 @@ wso2/docs-api-platform (#840): en/docs/api-gateway/next/backends/global-backends
 
 **Delivery and merge order** (from #4265 and the design):
 
-1. #4592: path rewrite fix, needed by Backend routes for a root operation with a query string.
+1. #4592 (path rewrite fix, needed by Backend routes for a root operation with a query string)
+   and #4649 (never drop a policy xDS response). The gateway release must include #4649:
+   without it, a policy xDS response dropped under CPU starvation can leave a Backend's routes
+   answering 503 after an update.
 2. #4264: SDK. Then tag `sdk/core` (done 2026-12-22: merged and released as v0.5.6-alpha2).
 3. #4265, which includes the policy-engine `go.mod` bump.
 4. #4529 (operator) and #4534 (test framework). Then a test framework release.
 5. gc#508 (dynamic-endpoint v1.1.0). Then the gateway build pins.
 6. docs#840.
-
-#4649 (never drop a policy xDS response) can merge at any time.
 
 **Upgrade path**:
 - Apply the `backends` step to PostgreSQL and SQL Server before the new image; SQLite upgrades
