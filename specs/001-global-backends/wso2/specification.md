@@ -234,7 +234,7 @@ Performance success criteria are not set yet (§7).
 * The controller and the router runtime of a gateway are upgraded together. - With a newer controller and an older policy engine, an API whose upstream names a Backend gets 503.
 * Operators of PostgreSQL and SQL Server gateways apply the provided step before they upgrade; SQLite gateways upgrade automatically. - Without the table the controller refuses to start.
 * The SQLite table is created in the 6-to-7 schema step, which `main` added but has not released. - If a release ships schema version 7 without the table, SQLite gateways upgrading from it never get the table and refuse to start; the step must then move to 7-to-8.
-* The policy SDK is released as `sdk/core` v0.6.0; it is not tagged yet. - Until it is, the policy engine and dynamic-endpoint v1.1.0 cannot build from their pull requests.
+* The policy SDK is released as `sdk/core` v0.5.6-alpha2 (tagged 2026-12-22). The policy engine and dynamic-endpoint v1.1.0 require that version.
 * APIs refer to the dynamic routing policy by major version (`v1`). - A gateway built with version 1.1.0 applies it to existing APIs, so the behaviour change in the edge cases reaches them without any action.
 * When several policies in a chain set a target, the last one wins, and a routing policy is placed last among routing policies. - An earlier policy's choice is overridden by a later one.
 

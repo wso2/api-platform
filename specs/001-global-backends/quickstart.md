@@ -16,94 +16,22 @@ build runs the Go unit tests and code generation on the host, and the setup scri
 
 ## 1. Build the images
 
-The policy engine pins `sdk/core v0.5.6-alpha`, which lacks the Backend SDK, until `sdk/core`
-v0.6.0 is tagged. Until then, point it at the local SDK for this build only, with a temporary
-replace. The step first saves a copy of `go.mod` in the Git directory, once: running the step
-again keeps the first copy and leaves the same single replace. The cleanup puts that copy back,
-so `go.mod` ends up exactly as it was, including any replace of your own. Both refuse, and keep
-the copy, if `go.mod` has changed in any other way since step 1. Go prefers a replace for an exact
-version, so if your `go.mod` replaces `sdk/core v0.5.6-alpha`, remove that replace before this
-step:
+The policy engine requires `sdk/core v0.5.6-alpha2`, the release that carries the Backend SDK, so
+the images build from the repository as it is:
 
 ```bash
 cd gateway
-(cd gateway-runtime/policy-engine &&
-  saved=$(git rev-parse --git-path quickstart-policy-engine-go.mod) &&
-  if [ ! -f "$saved" ]; then cp go.mod "$saved.tmp" && mv "$saved.tmp" "$saved"; fi &&
-  expected=$(mktemp) || exit 1
-  ok=1
-  if cp "$saved" "$expected" &&
-     go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core "$expected"; then
-    if cmp -s go.mod "$saved" || cmp -s go.mod "$expected"; then
-      tmp=$(mktemp go.mod.XXXXXX) &&
-        { cp -p go.mod "$tmp" && cat "$expected" > "$tmp" && mv "$tmp" go.mod && ok=0; } ||
-        rm -f "$tmp"
-    else
-      echo "go.mod has changed since step 1 saved a copy at $saved: see \"If go.mod has changed\" below" >&2
-    fi
-  fi
-  rm -f "$expected"; exit $ok) &&
 make build        # tags ghcr.io/wso2/api-platform/gateway-*:$(cat VERSION), as docker-compose.yaml expects
 ```
 
 If `make build` stops on a flaky unit test (`TestServer_StartAndStop`), it stops at the first
-image, the runtime, so the builder and controller images aren't built either. Keep the temporary
-replace, build the runtime without its tests, then the other two:
+image, the runtime, so the builder and controller images aren't built either. Build the runtime
+without its tests, then the other two:
 
 ```bash
 make -C gateway-runtime build -o test VERSION=$(cat VERSION)
 make build-gateway-builder build-controller
 ```
-
-Once all three images are built, put `go.mod` back as it was before step 1:
-
-```bash
-(cd gateway-runtime/policy-engine &&
-  saved=$(git rev-parse --git-path quickstart-policy-engine-go.mod) || exit 1
-  [ -f "$saved" ] || exit 0
-  expected=$(mktemp) || exit 1
-  ok=1
-  if cp "$saved" "$expected" &&
-     go mod edit -replace=github.com/wso2/api-platform/sdk/core=../../../sdk/core "$expected"; then
-    if cmp -s go.mod "$saved" || cmp -s go.mod "$expected"; then
-      tmp=$(mktemp go.mod.XXXXXX) &&
-        { cp -p go.mod "$tmp" && cat "$saved" > "$tmp" && mv "$tmp" go.mod &&
-          rm -f "$saved" && ok=0; } || rm -f "$tmp"
-    else
-      echo "go.mod has changed since step 1 saved a copy at $saved: see \"If go.mod has changed\" below" >&2
-    fi
-  fi
-  rm -f "$expected"; exit $ok)
-```
-
-### If `go.mod` has changed
-
-Both blocks write `go.mod` through a new temporary file next to it, which keeps its
-permissions, so a failed copy never leaves it half written. If either block stops because `go.mod` has changed since step 1, compare it with the
-saved copy:
-
-```bash
-cd gateway-runtime/policy-engine
-saved=$(git rev-parse --git-path quickstart-policy-engine-go.mod)
-diff "$saved" go.mod
-```
-
-Then either put the saved copy back, so `go.mod` is exactly as it was before step 1:
-
-```bash
-tmp=$(mktemp go.mod.XXXXXX) &&
-  { cp -p go.mod "$tmp" && cat "$saved" > "$tmp" && mv "$tmp" go.mod && rm "$saved"; } ||
-  { rm -f "$tmp"; false; }
-```
-
-or keep `go.mod` as it is now, dropping the local SDK replace yourself if you no longer want it:
-
-```bash
-rm "$saved"
-```
-
-Then go back to the repository root with `cd ../../..`, and run step 1 again if you still need
-to build.
 
 ## 2. Start the gateway
 

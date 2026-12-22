@@ -138,7 +138,8 @@ Against `.specify/memory/constitution.md` v1.0.0, which is not committed to this
 - V-1: The new keys `router.upstream.backend_dns_cache.max_hosts` and `.host_ttl_ms` are not
   booleans. They are in `config-template.toml` and `gateway/migrations/config/next.yaml`.
 - V-2: No new modules.
-- V-3: The `sdk/core` pin in the policy engine must move to v0.6.0 once tagged.
+- V-3: The policy engine requires `sdk/core` v0.5.6-alpha2, the release of #4264's SDK (bumped in
+  #4265 on 2026-12-22).
 - V-4: There is no `kb/` bundle on main, so `feature-docs.md` has no doc to update. Repo docs and
   #840 are updated.
 
@@ -154,7 +155,7 @@ specs/001-global-backends/
 ├── quickstart.md        # Local walkthrough
 ├── contracts/
 │   ├── backends-openapi.yaml       # /backends slice of management-openapi.yaml
-│   ├── policy-sdk.md               # sdk/core v0.6.0 surface
+│   ├── policy-sdk.md               # sdk/core v0.5.6-alpha2 surface
 │   └── policy-engine-routing.md    # controller ↔ engine ↔ router routing contract
 ├── checklists/
 │   └── requirements.md
@@ -239,8 +240,8 @@ wso2/docs-api-platform (#840): en/docs/api-gateway/next/backends/global-backends
 **Delivery and merge order** (from #4265 and the design):
 
 1. #4592: path rewrite fix, needed by Backend routes for a root operation with a query string.
-2. #4264: SDK. Then tag `sdk/core` v0.6.0.
-3. #4265, with the policy-engine `go.mod` bump.
+2. #4264: SDK. Then tag `sdk/core` (done 2026-12-22: merged and released as v0.5.6-alpha2).
+3. #4265, which includes the policy-engine `go.mod` bump.
 4. #4529 (operator) and #4534 (test framework). Then a test framework release.
 5. gc#508 (dynamic-endpoint v1.1.0). Then the gateway build pins.
 6. docs#840.

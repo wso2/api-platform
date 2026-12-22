@@ -469,8 +469,8 @@ Performance success criteria are not set yet; see Open Questions.
 - The controller and the router runtime of a gateway are upgraded together.
 - Operators of PostgreSQL and SQL Server gateways apply the provided step before they upgrade.
   SQLite gateways upgrade automatically.
-- The policy SDK is released as `sdk/core` v0.6.0. The PRs assume this version; it is not tagged
-  yet.
+- The policy SDK is released as `sdk/core` v0.5.6-alpha2 (tagged 2026-12-22). The policy engine
+  and dynamic-endpoint v1.1.0 require that version.
 - APIs refer to the dynamic routing policy by major version (`v1`). A gateway built with version
   1.1.0 therefore applies it to existing APIs.
 - When several policies in a chain set a target, the last one wins. A routing policy is placed

@@ -2,8 +2,8 @@
 
 - **Module**: `github.com/wso2/api-platform/sdk/core`
 - **Package**: `policy/v1alpha2`
-- **Delivered in**: wso2/api-platform#4264, released as `sdk/core` **v0.6.0**. The version is
-  assumed; it is not tagged yet, and the latest tag is `sdk/core/v0.5.6-alpha`.
+- **Delivered in**: wso2/api-platform#4264 (merged 2026-12-22), released as `sdk/core`
+  **v0.5.6-alpha2**.
 - **Source**: `sdk/core/policy/v1alpha2/backend.go`, `action.go`, `fault_codes.go`.
 
 This is the surface a policy (built-in or custom) uses to route a request to a Backend. The
@@ -133,4 +133,4 @@ Delivered in wso2/gateway-controllers#508, at `policies/dynamic-endpoint/`.
   `x-wso2-policy-advanced-param: true`, with `additionalProperties: false`.
 - The policy sets `UpstreamName` and `BackendName` to the same value. It drops space around
   `targetUpstream`; names otherwise match exactly, including case.
-- `go.mod` requires `sdk/core v0.6.0`.
+- `go.mod` requires `sdk/core v0.5.6-alpha2`.

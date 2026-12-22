@@ -266,12 +266,13 @@ tests (T053) and the `ap gateway apply` integration scenarios GWBE-013 and GWBE-
 
 - [X] T060 Push the 2026-12-14 commits to their PRs, including the 960007 change in #4264
   (pushed 2026-12-14)
-- [ ] T061 Merge #4592, then #4264, then tag `sdk/core` v0.6.0
-- [ ] T062 Bump `gateway/gateway-runtime/policy-engine/go.mod` from `sdk/core v0.5.6-alpha` to
-  v0.6.0 in #4265, then merge #4265. Until then the engine does not build in Docker.
+- [X] T061 Merge #4264, then tag `sdk/core` (merged and released as v0.5.6-alpha2 on
+  2026-12-22)
+- [ ] T062 Merge #4592, then #4265. #4265's policy engine requires `sdk/core v0.5.6-alpha2`
+  (bumped 2026-12-22), so the engine builds in Docker from the PR.
 - [ ] T063 Merge #4529 and #4534, then release the test framework
 - [ ] T064 Finish gc#508:
-  1. Run `go mod tidy` once v0.6.0 is tagged.
+  1. Require the released SDK (done 2026-12-22: `sdk/core v0.5.6-alpha2`).
   2. Merge once its CI "latest" leg uses a gateway that includes #4265.
   3. Tag dynamic-endpoint v1.1.0 before the gateway release build.
   4. Update the gateway build pins.

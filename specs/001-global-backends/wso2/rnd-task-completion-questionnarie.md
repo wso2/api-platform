@@ -6,7 +6,7 @@ Answers are drawn from the code on the feature branches and the recorded test ru
 | :---- | :---- |
 | Submitted by | Feature developer, gateway team (name to be filled by the submitter) |
 | Submitted date | 2026-12-14 |
-| Product and version | WSO2 API Platform gateway (gateway controller, gateway runtime, `ap` CLI, Kubernetes gateway operator), release version NOT ANSWERED; policy SDK `sdk/core` v0.6.0 (not tagged yet); dynamic-endpoint policy v1.1.0 |
+| Product and version | WSO2 API Platform gateway (gateway controller, gateway runtime, `ap` CLI, Kubernetes gateway operator), release version NOT ANSWERED; policy SDK `sdk/core` v0.5.6-alpha2; dynamic-endpoint policy v1.1.0 |
 | Reviewed and approved by | NOT ANSWERED |
 | Reviewed date | NOT ANSWERED |
 | Short description about the task | Global Backends, phase 1: a gateway-wide named upstream (`kind: Backend`) managed through `/backends`, the CLI, immutable gateway files and the Kubernetes operator. A REST API's main or sandbox upstream reference, the dynamic-endpoint policy's `targetUpstream` (v1.1.0), or a custom policy can route to it by name, so a change to the Backend reaches every API that uses it without an API edit or redeploy. Includes revisions, templated Backends, delete and certificate guards, replica sync, audit and a new `backends` table on SQLite, PostgreSQL and SQL Server. |
