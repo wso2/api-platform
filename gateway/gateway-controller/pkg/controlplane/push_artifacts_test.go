@@ -612,6 +612,52 @@ func TestReconnectPushWithOnlyBudgets(t *testing.T) {
 	}
 }
 
+func TestReconnectPushSendsBudgetsInARequestOfTheirOwn(t *testing.T) {
+	client := createTestClient(t)
+	client.pushMaxAttempts = 1
+	db := &budgetTestDB{Storage: client.db, budgets: []*models.StoredConfig{
+		budgetTestConfig("gw-budget", "team-a", models.OriginGatewayAPI),
+	}}
+	client.db = db
+	if err := client.db.SaveConfig(retryTestRestConfig()); err != nil {
+		t.Fatalf("seed artifact: %v", err)
+	}
+
+	var (
+		mu       sync.Mutex
+		requests []string
+	)
+	// Refuses any request that carries a budget, as a control plane that cannot read one does.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dpids := decodePushedArtifactDPIDs(t, r)
+		mu.Lock()
+		requests = append(requests, strings.Join(dpids, ","))
+		mu.Unlock()
+		for _, id := range dpids {
+			if id == "gw-budget" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
+		writeImportArtifactsResponse(w, dpids)
+	}))
+	t.Cleanup(server.Close)
+	client.apiUtilsService.SetBaseURL(server.URL)
+
+	client.pushGatewayArtifacts()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got, want := strings.Join(requests, " | "), "gw-retry-1 | gw-budget"; got != want {
+		t.Fatalf("requests %q, want %q", got, want)
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if got := strings.Join(db.statusUUIDs, ","); got != "gw-retry-1" {
+		t.Fatalf("sync status recorded for %q, want gw-retry-1", got)
+	}
+}
+
 func TestBudgetPushRecordsNoSyncStatus(t *testing.T) {
 	budget := budgetTestConfig("gw-budget", "team-a", models.OriginGatewayAPI)
 	client, db, _, failWith := newBudgetPushClient(t, budget)

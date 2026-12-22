@@ -851,7 +851,15 @@ func (c *Client) pushGatewayArtifacts() {
 		}
 		full = append(full, cfg)
 	}
-	full = append(full, c.gatewayOriginBudgets()...)
+	c.pushArtifactBatch(full)
+	// Budgets go in a request of their own: a control plane that cannot read them refuses
+	// the whole request, and that must not hold back the other artifacts.
+	c.pushArtifactBatch(c.gatewayOriginBudgets())
+}
+
+// pushArtifactBatch pushes one batch of gateway-originated artifacts and records each
+// artifact's result.
+func (c *Client) pushArtifactBatch(full []*models.StoredConfig) {
 	if len(full) == 0 {
 		return
 	}

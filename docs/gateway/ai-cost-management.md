@@ -236,9 +236,10 @@ read-only here; changing one returns `409`.
 A gateway connected to a control plane sends the budgets made on it to that control plane: after
 each create and update, after each delete, and again for every such budget when the gateway
 reconnects. This happens only while deployment sync is on (`deployment_sync_enabled` under
-`[controller.controlplane]`). If the control plane does not import budgets, it rejects that budget
-and the rest of the push still goes through; the gateway logs the failure, and the budget keeps
-working here.
+`[controller.controlplane]`), and never when the control plane is an on-premises WSO2 API
+Manager. If the control plane does not import budgets, it rejects them and the rest of the push
+still goes through, because a reconnect sends the budgets in a request of their own; the gateway
+logs the failure, and the budgets keep working here.
 
 A delete is sent once. If the gateway is disconnected or the push fails, the control plane never
 gets it, because a reconnect sends only the budgets the gateway still has, and the control plane
