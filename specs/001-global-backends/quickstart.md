@@ -50,9 +50,21 @@ curl http://localhost:9094/api/admin/v1/ready
 ```
 
 If `api-platform.env` already exists, `setup.sh` keeps it and prints no password: use the
-credentials from the run that created it. Only a hash of the password is stored, so if you no
-longer have it, `./scripts/setup.sh --force` sets new credentials. `--force` also rotates the
-listener certificate and the encryption key.
+credentials from the run that created it. Only a bcrypt hash of the password is stored. If you no
+longer have the password, replace just that hash and recreate the controller so it reads the
+change. Run this from the `gateway` directory. `htpasswd` is the tool `setup.sh` uses; it comes
+with Apache's utilities.
+
+```bash
+hash=$(printf '%s' '<new password>' | htpasswd -niB -C 10 '' | cut -d: -f2 | tr -d '\r\n')
+key=APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_PASSWORD_HASH
+sed -i.bak "s|^$key=.*|$key=$hash|" api-platform.env
+docker compose up -d --force-recreate gateway-controller
+```
+
+Don't use `./scripts/setup.sh --force` for this. It rewrites the whole `api-platform.env`, so
+other settings in it are lost, and it replaces the encryption key, so the gateway can no longer
+read the secrets it has stored.
 
 The compose file also runs `sample-backend` (`sample-service`) on the gateway network at
 `sample-backend:5000`. It echoes the request it received, including `path`, as JSON.

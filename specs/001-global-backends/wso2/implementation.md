@@ -179,7 +179,7 @@ Invariants: no operation edits or redeploys an API. Creating a Backend never red
 | RestApi deploy cannot check Backends (database error) | 400 | "... the gateway could not check for a Backend named 'orders'; try again". | As for any API validation failure. |
 | Request cannot reach its Backend (missing, deleted mid-request, revision changed, key rejected, host refused) | 503 | The generic body in §2.3, with `x-error-id`; fault code `905008`. | Warn "Rejecting request: routed to a global Backend this gateway does not hold" with `error_id`, `request_id`, `phase`, `route_key`, `backend`, `revision_changed`, `key_rejected`, `host_refused`. |
 | Templated host DNS failure, or DNS cache overflow | 503 | Router answer; fault codes `101503` and `303001`. | Router and engine fault logs. |
-| Request during a Backend update names a cluster the router does not hold yet, or no longer holds | 503 | Envoy's own 503 (response flag `NC`), no error code. | Envoy access log. |
+| Request during a Backend update names a cluster the router does not hold yet, or no longer holds | 503 | Envoy's own 503 (response flag `NC`, code details `cluster_not_found`). When the policy engine sees that response, it reports a router failure with fault code `101599`, never `905008`. | Envoy access log. |
 
 ## **3.6 Concurrency, Retries and Failure Modes**
 

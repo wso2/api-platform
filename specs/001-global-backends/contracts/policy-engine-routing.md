@@ -132,7 +132,8 @@ refuse.
 
 - **Update window.** The syncer treats a change as applied once the controller's xDS caches hold
   it, not once Envoy and the engine have acknowledged it. During a Backend update, a request can
-  get Envoy's own 503 (`NC`, no error code), but it never reaches another revision's endpoints.
+  get Envoy's own 503 (`NC`), but it never reaches another revision's endpoints. When the engine
+  sees that response, it reports a router failure with fault code `101599`, not `905008`.
   The fix is an ACK-gated cutover, a follow-up. #4649 fixes the case where a dropped policy xDS
   response made this window permanent.
 - **Python executor.** `BackendName` is not bridged to the Python policy executor.

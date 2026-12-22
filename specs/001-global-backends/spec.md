@@ -270,8 +270,9 @@ audit output.
   routed to it. The request gets the generic 503 (`revision_changed`, or deleted during the
   request). It never reaches the wrong endpoints.
 - **Update window.** During a Backend update, the router and the policy engine apply the change at
-  different moments. A request can briefly get a 503 with no error code. No bound on this window
-  is specified (see Open Questions).
+  different moments. A request can briefly get the router's own 503 (fault code `101599` when the
+  policy engine sees it, not `905008`). No bound on this window is specified (see Open
+  Questions).
 - **Templated hosts.** A key expands to a host that does not resolve, resolves only to refused
   addresses, or does not fit in the full DNS cache. The request gets a 503.
 - **Missing table.** A gateway on PostgreSQL or SQL Server starts without the Backends table. The
@@ -384,7 +385,9 @@ audit output.
   - The log MUST record the Backend name and the reason under the error ID.
   - Router-side failures answer differently: a templated host's DNS failure or DNS cache overflow
     gets the router's 503 (fault codes `101503`, `303001`), and a request during a Backend update
-    can get Envoy's own 503 (response flag `NC`, no error code). Neither reaches another backend.
+    can get Envoy's own 503 (response flag `NC`). When the policy engine sees that response, it
+    reports a router failure with fault code `101599`, not `905008`. Neither reaches another
+    backend.
 - **FR-018**: A change to a Backend MUST take effect for every API that routes to it, without
   editing or redeploying those APIs.
 - **FR-019**: A change to a Backend's endpoints, weights, base path, TLS settings or timeout MUST
@@ -516,10 +519,11 @@ Performance success criteria are not set yet; see Open Questions.
    measured: 1k and 10k Backends, control-plane scale, and time to routable.
    [NEEDS CLARIFICATION: confirm the data-plane gates, and set the control-plane and
    time-to-routable targets, before release.]
-2. **Update window.** During a Backend update, a request can get a 503 with no error code while
-   the router and the policy engine catch up. Gating the cutover on xDS acknowledgements is a
-   follow-up. [NEEDS CLARIFICATION: is an unbounded, brief 503 window acceptable for phase 1,
-   or is the acknowledgement-gated cutover a release blocker?]
+2. **Update window.** During a Backend update, a request can get the router's own 503 (fault code
+   `101599` when the policy engine sees it, not `905008`) while the router and the policy engine
+   catch up. Gating the cutover on xDS acknowledgements is a follow-up. [NEEDS CLARIFICATION: is
+   an unbounded, brief 503 window acceptable for phase 1, or is the acknowledgement-gated cutover
+   a release blocker?]
 3. **dynamic-endpoint behaviour change.** APIs that relied on v1.0 ignoring an unknown
    `targetUpstream` start getting 503 after the upgrade. The release notes document this, but it
    is not yet agreed with the leads or measured on existing deployments. [NEEDS CLARIFICATION:
