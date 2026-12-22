@@ -168,14 +168,14 @@ configure_go_gc() {
     local mem_bytes=""
     mem_bytes=$(detect_mem_limit_bytes)
 
-    if [ -z "${GOMEMLIMIT:-}" ] && [ -n "$mem_bytes" ] && [ "$mem_bytes" -ge 536870912 ]; then
+    if [ -z "${GOMEMLIMIT+x}" ] && [ -n "$mem_bytes" ] && [ "$mem_bytes" -ge 536870912 ]; then
         local limit_mib=$(( mem_bytes / 2 / 1048576 ))
         export GOMEMLIMIT="${limit_mib}MiB"
     fi
 
     # Only relax GOGC when GOMEMLIMIT is active (and not explicitly disabled).
     if [ -n "${GOMEMLIMIT:-}" ] && [ "${GOMEMLIMIT}" != "off" ]; then
-        export GOGC="${GOGC:-400}"
+        export GOGC="${GOGC-400}"
     fi
 }
 

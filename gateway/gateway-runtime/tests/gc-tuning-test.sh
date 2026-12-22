@@ -113,6 +113,10 @@ run_case "operator explicit overrides" "2147483648" "__MISSING__" "768MiB" "200"
 run_case "operator GOMEMLIMIT=off" "2147483648" "__MISSING__" "off" "__UNSET__" "off" "__UNSET__"
 # 9. Explicit GOMEMLIMIT on unlimited host enables default GOGC=400
 run_case "operator GOMEMLIMIT on unlimited host" "max" "__MISSING__" "768MiB" "__UNSET__" "768MiB" "400"
+# 10. Explicit empty GOMEMLIMIT is preserved (distinguished from unset)
+run_case "operator explicit empty GOMEMLIMIT" "2147483648" "__MISSING__" "" "__UNSET__" "" "__UNSET__"
+# 11. Explicit empty GOGC with active GOMEMLIMIT is preserved (distinguished from unset)
+run_case "operator explicit empty GOGC with GOMEMLIMIT" "2147483648" "__MISSING__" "768MiB" "" "768MiB" ""
 
 echo "Summary: ${PASS} passed, ${FAIL} failed"
 [ "${FAIL}" -eq 0 ]
