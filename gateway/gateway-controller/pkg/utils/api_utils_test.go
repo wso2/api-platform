@@ -946,3 +946,39 @@ func TestFetchBudgets_HonoursTheResponseLimit(t *testing.T) {
 	_, err := svc.FetchBudgets()
 	assert.Error(t, err)
 }
+
+// A budget is organization-level: it is pushed without a project, last, and its update time
+// is the revision the control plane compares.
+func TestBudgetIsOrgLevel(t *testing.T) {
+	assert.True(t, projectIsOptional(models.KindBudget))
+
+	updated := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	budget := budgetRow("team-a", "500.00", api.BudgetSpecStatusActive)
+	budget.Origin = models.OriginGatewayAPI
+	budget.DesiredState = models.StateDeployed
+	budget.UpdatedAt = updated
+	svc := NewAPIUtilsService(PlatformAPIConfig{BaseURL: "http://localhost", Token: "t"}, testHTTPClient(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	req, err := svc.buildImportArtifactRequest(budget)
+	require.NoError(t, err)
+	assert.Equal(t, "deployed", req.Status)
+	assert.Nil(t, req.DeployedAt)
+	assert.Equal(t, updated, req.UpdatedAt)
+
+	assert.Equal(t, string(api.BudgetRequestApiVersionGatewayChoreolabsComv1), req.Configuration["apiVersion"])
+	assert.Equal(t, models.KindBudget, req.Configuration["kind"])
+	metadata, ok := req.Configuration["metadata"].(map[string]interface{})
+	require.True(t, ok, "metadata: %#v", req.Configuration["metadata"])
+	assert.Equal(t, "team-a", metadata["name"])
+	assert.NotContains(t, metadata, "annotations", "a budget carries no project")
+	spec, ok := req.Configuration["spec"].(map[string]interface{})
+	require.True(t, ok, "spec: %#v", req.Configuration["spec"])
+	limit, ok := spec["limit"].(map[string]interface{})
+	require.True(t, ok, "spec.limit: %#v", spec["limit"])
+	assert.Equal(t, "500.00", limit["amount"])
+}
+
+func TestBudgetPushesLast(t *testing.T) {
+	assert.Greater(t, artifactPushRank(models.KindBudget), artifactPushRank(models.KindLlmProvider))
+	assert.Greater(t, artifactPushRank(models.KindBudget), artifactPushRank(models.KindAgent))
+	assert.Less(t, artifactPushRank(models.KindBudget), artifactPushRank("NotAKind"))
+}

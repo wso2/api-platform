@@ -1402,3 +1402,115 @@ func TestService_DoesNotAuditControlPlaneChanges(t *testing.T) {
 
 	assert.Empty(t, records())
 }
+
+// fakePusher records the budgets pushed to the control plane and runs submitted tasks
+// inline.
+type fakePusher struct {
+	connected, onPrem bool
+	err               error
+	pushed            []*models.StoredConfig
+}
+
+func newFakePusher() *fakePusher { return &fakePusher{connected: true} }
+
+func (f *fakePusher) IsConnected() bool { return f.connected }
+func (f *fakePusher) IsOnPrem() bool    { return f.onPrem }
+func (f *fakePusher) PushArtifact(_ string, artifact *models.StoredConfig, _ string) error {
+	f.pushed = append(f.pushed, artifact)
+	return f.err
+}
+func (f *fakePusher) SubmitArtifactPush(task func()) { task() }
+
+func TestCreatePushesGatewayBudget(t *testing.T) {
+	svc, _ := newTestService(t)
+	pusher := newFakePusher()
+	svc.SetControlPlanePusher(pusher, true)
+
+	created, err := svc.Create(CreateParams{Body: []byte(validBudget)})
+	require.NoError(t, err)
+
+	require.Len(t, pusher.pushed, 1)
+	assert.Equal(t, created.UUID, pusher.pushed[0].UUID)
+	assert.Equal(t, models.KindBudget, pusher.pushed[0].Kind)
+	assert.Equal(t, models.StateDeployed, pusher.pushed[0].DesiredState)
+}
+
+func TestUpdatePushesGatewayBudget(t *testing.T) {
+	svc, _ := newTestService(t)
+	_, err := svc.Create(CreateParams{Body: []byte(validBudget)})
+	require.NoError(t, err)
+	pusher := newFakePusher()
+	svc.SetControlPlanePusher(pusher, true)
+
+	body := strings.Replace(validBudget, `"amount": "500.00"`, `"amount": "750.00"`, 1)
+	_, err = svc.Update(UpdateParams{Name: "research-team-monthly", Body: []byte(body)})
+	require.NoError(t, err)
+
+	require.Len(t, pusher.pushed, 1)
+	assert.Equal(t, models.StateDeployed, pusher.pushed[0].DesiredState)
+	assert.Equal(t, "750.00", pusher.pushed[0].SourceConfiguration.(api.BudgetRequest).Spec.Limit.Amount)
+}
+
+func TestDeletePushesUndeploy(t *testing.T) {
+	svc, _ := newTestService(t)
+	created, err := svc.Create(CreateParams{Body: []byte(validBudget)})
+	require.NoError(t, err)
+	pusher := newFakePusher()
+	svc.SetControlPlanePusher(pusher, true)
+
+	require.NoError(t, svc.Delete("research-team-monthly", "", "", nil))
+
+	require.Len(t, pusher.pushed, 1)
+	assert.Equal(t, created.UUID, pusher.pushed[0].UUID)
+	assert.Equal(t, models.StateUndeployed, pusher.pushed[0].DesiredState)
+}
+
+func TestControlPlaneBudgetIsNotPushed(t *testing.T) {
+	svc, _ := newTestService(t)
+	pusher := newFakePusher()
+	svc.SetControlPlanePusher(pusher, true)
+	id := "0193f1c2-0000-7000-8000-0000000000c1"
+
+	require.NoError(t, svc.ApplyControlPlaneBudget(controlPlaneBudget(t, id, time.Now(), "500.00"), "c", nil))
+	require.NoError(t, svc.DeleteControlPlaneBudget(id, "c", nil))
+
+	assert.Empty(t, pusher.pushed)
+}
+
+func TestNoPushWhenDisabledOrOffline(t *testing.T) {
+	cases := map[string]struct {
+		enabled bool
+		pusher  *fakePusher
+	}{
+		"sync disabled": {false, newFakePusher()},
+		"not connected": {true, &fakePusher{connected: false}},
+		"on-prem":       {true, &fakePusher{connected: true, onPrem: true}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc, _ := newTestService(t)
+			svc.SetControlPlanePusher(tc.pusher, tc.enabled)
+
+			_, err := svc.Create(CreateParams{Body: []byte(validBudget)})
+			require.NoError(t, err)
+			require.NoError(t, svc.Delete("research-team-monthly", "", "", nil))
+
+			assert.Empty(t, tc.pusher.pushed)
+		})
+	}
+}
+
+func TestPushFailureDoesNotFailTheChange(t *testing.T) {
+	svc, _ := newTestService(t)
+	pusher := newFakePusher()
+	pusher.err = errors.New("control plane unreachable")
+	svc.SetControlPlanePusher(pusher, true)
+
+	created, err := svc.Create(CreateParams{Body: []byte(validBudget)})
+
+	require.NoError(t, err)
+	require.NotNil(t, created)
+	assert.Len(t, pusher.pushed, 1)
+	_, err = svc.Get("research-team-monthly")
+	assert.NoError(t, err)
+}

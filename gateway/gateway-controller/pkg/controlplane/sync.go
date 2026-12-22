@@ -835,9 +835,6 @@ func (c *Client) pushGatewayArtifacts() {
 		c.logger.Error("Failed to list gateway-originated artifacts for control plane push", slog.Any("error", err))
 		return
 	}
-	if len(configs) == 0 {
-		return
-	}
 
 	// The query returns metadata only; load each full config to push. A control plane
 	// that cannot import a kind fails that item alone, so every kind is pushed.
@@ -854,6 +851,15 @@ func (c *Client) pushGatewayArtifacts() {
 		}
 		full = append(full, cfg)
 	}
+	c.pushArtifactBatch(full)
+	// Budgets go in a request of their own: a control plane that cannot read them refuses
+	// the whole request, and that must not hold back the other artifacts.
+	c.pushArtifactBatch(c.gatewayOriginBudgets())
+}
+
+// pushArtifactBatch pushes one batch of gateway-originated artifacts and records each
+// artifact's result.
+func (c *Client) pushArtifactBatch(full []*models.StoredConfig) {
 	if len(full) == 0 {
 		return
 	}
@@ -877,6 +883,13 @@ func (c *Client) pushGatewayArtifacts() {
 				slog.String("artifact_id", cfg.UUID))
 			continue
 		}
+		if cfg.Kind == models.KindBudget {
+			if item.Error != "" {
+				c.logger.Warn("Control plane rejected pushed budget",
+					slog.String("budget_id", cfg.UUID), slog.String("error", item.Error))
+			}
+			continue
+		}
 		if item.Error != "" {
 			if dbErr := c.db.UpdateCPSyncStatus(cfg.UUID, cfg.CPArtifactID, models.CPSyncStatusFailed, item.Error); dbErr != nil {
 				c.logger.Warn("Failed to record artifact CP sync failure",
@@ -891,6 +904,27 @@ func (c *Client) pushGatewayArtifacts() {
 	}
 	c.logger.Info("Completed pushing gateway-originated artifacts to control plane",
 		slog.Int("total", resp.Total), slog.Int("success", resp.Success), slog.Int("failed", resp.Failed))
+}
+
+// gatewayOriginBudgets returns the budgets made on this gateway. Budgets are not part of
+// Storage, so a database without a budget table yields none.
+func (c *Client) gatewayOriginBudgets() []*models.StoredConfig {
+	store, ok := c.db.(storage.BudgetStore)
+	if !ok {
+		return nil
+	}
+	all, err := store.GetAllBudgets()
+	if err != nil {
+		c.logger.Warn("Failed to list gateway-originated budgets for control plane push", slog.Any("error", err))
+		return nil
+	}
+	var budgets []*models.StoredConfig
+	for _, b := range all {
+		if b != nil && b.Origin == models.OriginGatewayAPI {
+			budgets = append(budgets, b)
+		}
+	}
+	return budgets
 }
 
 // SyncArtifactsToOnPremAPIM SyncBottomUpAPIs pushes all pending gateway-created APIs to the on-prem control plane.

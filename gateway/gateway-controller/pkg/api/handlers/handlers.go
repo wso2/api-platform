@@ -218,6 +218,8 @@ func NewAPIServer(
 	if server.budgetsEnabled {
 		// Every gateway database also stores budgets (storage.BudgetStore).
 		server.budgetService = budget.NewService(db.(budget.Store), budgets, eventHub, gatewayID, logger)
+		// Push budgets made on this gateway; those from the control plane are not pushed back.
+		server.budgetService.SetControlPlanePusher(controlPlaneClient, pushEnabled)
 		// Budgets off: no budgets come from the control plane.
 		if controlPlaneClient != nil {
 			controlPlaneClient.SetBudgetApplier(server.budgetService)
