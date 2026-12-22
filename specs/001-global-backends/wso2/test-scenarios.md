@@ -110,7 +110,7 @@ One row per row of the validation table in the Implementation document, §3.2, i
 
 | ID | Scenario | Expected result |
 | :---- | :---- | :---- |
-| TS-F1 | The policy engine applies a new record before Envoy has the new cluster, or Envoy removes the old cluster first | The request gets Envoy's own 503 (`NC`) and never reaches the other revision's endpoints. By default a REST client gets it with no fault code from the engine; fault policies see `101599` (never `905008`) only when `handle_upstream_faults` is on. No bound on the window. Unit tests for the publish order; #4649 prevents a permanent window. |
+| TS-F1 | The policy engine applies a new record before Envoy has the new cluster, or Envoy removes the old cluster first | The request gets Envoy's own 503 (`NC`) and never reaches the other revision's endpoints. By default a client gets it with no fault code from the engine; fault policies see `101599` (never `905008`) only when `handle_upstream_faults` is on. No bound on the window. Unit tests for the publish order; #4649 prevents a permanent window. |
 | TS-F2 | Controller restarts with Backends stored | Backends are loaded and published before the first snapshot; if that fails the controller logs "Refusing to start" and exits (syncer unit test). |
 | TS-F3 | PostgreSQL or SQL Server database without the `backends` table | The controller refuses to start. No dedicated test identified. |
 | TS-F4 | Concurrent updates to one Backend | The last committed write wins; no optimistic-concurrency check. Not tested. |

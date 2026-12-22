@@ -385,11 +385,10 @@ audit output.
   - The log MUST record the Backend name and the reason under the error ID.
   - Router-side failures answer differently: a templated host's DNS failure or DNS cache overflow
     gets the router's 503 (fault codes `101503`, `303001`), and a request during a Backend update
-    can get Envoy's own 503 (response flag `NC`). By default a REST client gets that 503 with no
+    can get Envoy's own 503 (response flag `NC`). By default a client gets that 503 with no
     fault code from the engine. The engine classifies it as a router failure, `101599` (never
     `905008`): fault policies see that code only when
-    `policy_engine.fault_policies.handle_upstream_faults` is on, and an Agent API's error body,
-    which the engine writes, carries it in `error.data.code`. Neither reaches another backend.
+    `policy_engine.fault_policies.handle_upstream_faults` is on. Neither reaches another backend.
 - **FR-018**: A change to a Backend MUST take effect for every API that routes to it, without
   editing or redeploying those APIs.
 - **FR-019**: A change to a Backend's endpoints, weights, base path, TLS settings or timeout MUST
