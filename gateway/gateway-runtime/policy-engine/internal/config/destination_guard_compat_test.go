@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -20,6 +20,7 @@ package config
 
 import (
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -74,4 +75,20 @@ func TestLoad_DestinationGuardStaysResolvableUnderItsPreviousName(t *testing.T) 
 			}
 		})
 	}
+}
+
+// Policies keep their own outbound clients unless the operator opts in: an
+// upgraded gateway's policy calls must not change by default.
+func TestApplyToAllPoliciesIsOffByDefault(t *testing.T) {
+	cfg, err := Load(writePEInterpConfig(t, ""))
+	require.NoError(t, err)
+	assert.False(t, cfg.PolicyEngine.HTTPClient.ApplyToAllPolicies)
+
+	tmpl, err := Load(filepath.Join("..", "..", "..", "..", "configs", "config-template.toml"))
+	require.NoError(t, err)
+	assert.False(t, tmpl.PolicyEngine.HTTPClient.ApplyToAllPolicies, "the template must document the code default")
+
+	on, err := Load(writePEInterpConfig(t, "\n[policy_engine.http_client]\napply_to_all_policies = true\n"))
+	require.NoError(t, err)
+	assert.True(t, on.PolicyEngine.HTTPClient.ApplyToAllPolicies)
 }

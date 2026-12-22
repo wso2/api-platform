@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -25,6 +25,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"runtime"
@@ -212,6 +213,24 @@ func main() {
 		slog.WarnContext(ctx, "policy_engine.http_client.tls.insecure_skip_hostname_verify is enabled: server certificate names are not checked for any outbound call made by any policy")
 	}
 	sdkutils.SetSharedHTTPClient(sharedHTTPClient)
+	// With apply_to_all_policies, every policy's outbound calls get the
+	// shared client, or one derived from the same configuration with the
+	// policy's CA, skip-verify, proxy, connection cap or timeout, so the
+	// guard, limits and tracing apply to them. Off, policies keep their own
+	// clients (sdkutils.PolicyHTTPClient).
+	if cfg.PolicyEngine.HTTPClient.ApplyToAllPolicies {
+		sdkutils.SetHTTPClientFactory(func(o sdkutils.HTTPClientOverrides) (*http.Client, error) {
+			derivedCfg, err := config.DeriveHTTPClientConfig(sharedHTTPClientCfg, o)
+			if err != nil {
+				return nil, err
+			}
+			if o.InsecureSkipVerify {
+				slog.WarnContext(ctx, "A policy disabled certificate verification for its outbound calls (skip-verify parameter)")
+			}
+			return httpclient.New(derivedCfg, sharedHTTPClientOpts...)
+		})
+		slog.InfoContext(ctx, "Policies that support it send their outbound calls with the shared HTTP client settings (policy_engine.http_client.apply_to_all_policies)")
+	}
 	slog.InfoContext(ctx, "Shared outbound HTTP client built for policies")
 
 	// Install the gateway signing keys every signing policy uses through

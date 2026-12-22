@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package embeddings
 
 import (
@@ -91,12 +109,12 @@ func (a *AzureOpenAIEmbeddingProvider) Init(config EmbeddingProviderConfig) erro
 // authorize sets the request's credentials: the key header in api-key mode, otherwise a Bearer
 // token for the gateway's Azure identity, fetched for this call. The error of a failed token fetch
 // keeps its *azureauthentication.TokenError, and never contains a token.
-func (a *AzureOpenAIEmbeddingProvider) authorize(req *http.Request) error {
+func (a *AzureOpenAIEmbeddingProvider) authorize(ctx context.Context, req *http.Request) error {
 	if a.tokens == nil {
 		req.Header.Set(a.authHeaderName, a.azureAPIKey)
 		return nil
 	}
-	token, err := a.tokens.Token(context.Background(), a.tokenScope, azureauthentication.DefaultTokenTimeout)
+	token, err := a.tokens.Token(ctx, a.tokenScope, azureauthentication.DefaultTokenTimeout)
 	if err != nil {
 		return fmt.Errorf("could not obtain an access token for the embedding provider: %w", err)
 	}
@@ -111,6 +129,12 @@ func (a *AzureOpenAIEmbeddingProvider) GetType() string {
 
 // GetEmbedding generates an embedding vector for a single input text, with strict response checks
 func (a *AzureOpenAIEmbeddingProvider) GetEmbedding(input string) ([]float32, error) {
+	return a.GetEmbeddingWithContext(context.Background(), input)
+}
+
+// GetEmbeddingWithContext is GetEmbedding with the request context, which is used
+// when the operator applies the engine's HTTP client settings to all policies.
+func (a *AzureOpenAIEmbeddingProvider) GetEmbeddingWithContext(ctx context.Context, input string) ([]float32, error) {
 	requestBody := map[string]interface{}{
 		"input": input,
 	}
@@ -119,16 +143,17 @@ func (a *AzureOpenAIEmbeddingProvider) GetEmbedding(input string) ([]float32, er
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", a.endpointURL, bytes.NewBuffer(body))
+	client, ctx := clientFor(ctx, a.client, true)
+	req, err := http.NewRequestWithContext(ctx, "POST", a.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
-	if err := a.authorize(req); err != nil {
+	if err := a.authorize(ctx, req); err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := a.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -177,6 +202,12 @@ func (a *AzureOpenAIEmbeddingProvider) GetEmbedding(input string) ([]float32, er
 
 // GetEmbeddings generates embedding vectors for multiple input texts
 func (a *AzureOpenAIEmbeddingProvider) GetEmbeddings(inputs []string) ([][]float32, error) {
+	return a.GetEmbeddingsWithContext(context.Background(), inputs)
+}
+
+// GetEmbeddingsWithContext is GetEmbeddings with the request context, which is used
+// when the operator applies the engine's HTTP client settings to all policies.
+func (a *AzureOpenAIEmbeddingProvider) GetEmbeddingsWithContext(ctx context.Context, inputs []string) ([][]float32, error) {
 	requestBody := map[string]interface{}{
 		"input": inputs,
 	}
@@ -185,15 +216,16 @@ func (a *AzureOpenAIEmbeddingProvider) GetEmbeddings(inputs []string) ([][]float
 		return nil, err
 	}
 
-	req, err := http.NewRequest("POST", a.endpointURL, bytes.NewBuffer(body))
+	client, ctx := clientFor(ctx, a.client, true)
+	req, err := http.NewRequestWithContext(ctx, "POST", a.endpointURL, bytes.NewBuffer(body))
 	if err != nil {
 		return nil, err
 	}
-	if err := a.authorize(req); err != nil {
+	if err := a.authorize(ctx, req); err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := a.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
