@@ -132,8 +132,11 @@ refuse.
 
 - **Update window.** The syncer treats a change as applied once the controller's xDS caches hold
   it, not once Envoy and the engine have acknowledged it. During a Backend update, a request can
-  get Envoy's own 503 (`NC`), but it never reaches another revision's endpoints. When the engine
-  sees that response, it reports a router failure with fault code `101599`, not `905008`.
+  get Envoy's own 503 (`NC`), but it never reaches another revision's endpoints. By default a
+  REST client gets that 503 with no fault code from the engine. The engine classifies it as a
+  router failure, `101599` (never `905008`): fault policies see that code only when
+  `policy_engine.fault_policies.handle_upstream_faults` is on, and an Agent API's error body,
+  which the engine writes, carries it in `error.data.code`.
   The fix is an ACK-gated cutover, a follow-up. #4649 fixes the case where a dropped policy xDS
   response made this window permanent.
 - **Python executor.** `BackendName` is not bridged to the Python policy executor.

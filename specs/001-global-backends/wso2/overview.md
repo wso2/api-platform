@@ -83,7 +83,7 @@ spec:
 
 * **Missing Backend, two answers** - An upstream reference to a missing Backend is refused at deploy (400). A `targetUpstream` naming one deploys, answers 503 (`905008`) per request, and starts routing as soon as the Backend is created.
 * **dynamic-endpoint behaviour change** - v1.1.0 reaches every API that uses the policy as `v1`. An API with no upstream definitions and no sandbox whose `targetUpstream` names nothing now gets 503 instead of reaching its main upstream. A GraphQL API, and an Agent with no upstream definitions, keeps the v1.0 behaviour: `targetUpstream` is ignored there.
-* **Brief update window** - During a Backend update a request can get the router's own 503 (fault code `101599` when the policy engine sees it, not `905008`) while the router and the policy engine catch up. It never reaches the wrong revision.
+* **Brief update window** - During a Backend update a request can get the router's own 503 (no fault code from the engine by default; fault policies see `101599`, never `905008`, only when `handle_upstream_faults` is on) while the router and the policy engine catch up. It never reaches the wrong revision.
 * **Only REST APIs take a reference** - Other API kinds reach a Backend only through a policy. A GraphQL API, and an Agent with no upstream definitions, has one fixed upstream, so a policy cannot route it to a Backend.
 * **Labels do not route** - Name routing ignores labels; a custom policy can read them.
 

@@ -268,7 +268,7 @@ Body and fields as in §2. `metadata.name` must equal `{id}`.
 **Notes**
 
 * A change to endpoints, weights, base path, TLS or timeout is a new revision: the new cluster is added before the record moves to it, and the old cluster is removed after. A change to labels, display name or description updates the record only.
-* The gateway does not wait for Envoy and the policy engine to acknowledge each step, so during the switch a request can get Envoy's own `503` (response flag `NC`). When the policy engine sees that response, it reports a router failure with fault code `101599`, not `905008`. No bound is set on this window.
+* The gateway does not wait for Envoy and the policy engine to acknowledge each step, so during the switch a request can get Envoy's own `503` (response flag `NC`). By default a REST client gets that 503 with no fault code from the engine. The engine classifies it as a router failure, `101599` (never `905008`): fault policies see that code only when `policy_engine.fault_policies.handle_upstream_faults` is on, and an Agent API's error body, which the engine writes, carries it in `error.data.code`. No bound is set on this window.
 * No optimistic-concurrency check: the last committed write wins.
 
 # 6. Delete a Backend

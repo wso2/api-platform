@@ -63,8 +63,8 @@ docker compose up -d --force-recreate gateway-controller
 ```
 
 Don't use `./scripts/setup.sh --force` for this. It rewrites the whole `api-platform.env`, so
-other settings in it are lost, and it replaces the encryption key, so the gateway can no longer
-read the secrets it has stored.
+other settings in it are lost. It also replaces the listener certificate and the encryption key,
+and with a new encryption key the gateway can no longer read the secrets it has stored.
 
 The compose file also runs `sample-backend` (`sample-service`) on the gateway network at
 `sample-backend:5000`. It echoes the request it received, including `path`, as JSON.
