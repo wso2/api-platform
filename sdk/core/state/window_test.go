@@ -246,6 +246,7 @@ func TestRefusedWindows(t *testing.T) {
 		"a fixed zone without a name":   Calendar(Month, time.FixedZone("", 3600)),
 		"an empty location":             Calendar(Month, &time.Location{}),
 		"a calendar window with a size": sizedCalendar,
+		"a lifetime window with a size": sizedLifetime(),
 	} {
 		err := w.Validate()
 		if !errors.Is(err, ErrInvalidWindow) {
@@ -289,6 +290,52 @@ func TestInvalidWindowErrorsAreSentinels(t *testing.T) {
 	}
 	if errors.Is(ErrInvalidWindow, ErrInvalidKey) || errors.Is(ErrInvalidAmount, ErrOverflow) {
 		t.Error("the counter sentinels must be distinct")
+	}
+}
+
+// sizedLifetime is a lifetime window given a Size, which must not pass as the fixed
+// window it resembles.
+func sizedLifetime() Window {
+	w := Lifetime()
+	w.Size = time.Hour
+	return w
+}
+
+// T198 (FR-006, FR-020a): a lifetime window is valid, has an identity of its own and
+// one fixed start, the Unix epoch, with no end, whatever the time.
+func TestLifetimeWindow(t *testing.T) {
+	w := Lifetime()
+	mustValid(t, w)
+
+	id := w.Identity()
+	if id == "" {
+		t.Fatal("Identity() is empty")
+	}
+	colombo := mustZone(t, "Asia/Colombo")
+	others := []Window{
+		{Size: time.Nanosecond}, {Size: time.Minute}, {Size: time.Hour}, {Size: 168 * time.Hour},
+		Calendar(Day, nil), Calendar(Week, nil), Calendar(Month, colombo), Calendar(Year, colombo),
+	}
+	for _, o := range others {
+		if o.Identity() == id {
+			t.Errorf("Lifetime().Identity() = %q, the same as %+v's", id, o)
+		}
+	}
+
+	epoch := time.Unix(0, 0)
+	for _, at := range []time.Time{
+		time.Unix(0, 0),
+		time.Date(1999, 12, 31, 23, 59, 59, 0, time.UTC),
+		time.Date(2027, 1, 15, 3, 0, 0, 0, colombo),
+		time.Now(),
+	} {
+		start, end := w.Bounds(at)
+		if !start.Equal(epoch) || start.UnixNano() != 0 {
+			t.Errorf("Bounds(%s) start = %s (%d ns), want the Unix epoch (0 ns)", at, start, start.UnixNano())
+		}
+		if !end.IsZero() {
+			t.Errorf("Bounds(%s) end = %s, want the zero time: a lifetime window has no end", at, end)
+		}
 	}
 }
 

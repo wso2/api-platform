@@ -927,3 +927,176 @@ func TestOptionThatReadsTheStoreDoesNotDeadlock(t *testing.T) {
 		t.Error("the write with the option was stored")
 	}
 }
+
+// noExpiryEntries writes a key-value entry, a lease and three objects (Set, GetOrLoad,
+// and a loader that returns NoExpiry), all asking for no expiry, with jitter beside
+// the request that must change nothing when no expiry is granted.
+func noExpiryEntries(t *testing.T, st state.State) {
+	t.Helper()
+	noExpiry := []state.EntryOption{state.WithTTL(state.NoExpiry), state.WithJitter(time.Minute)}
+	mustNoErr(t, st.KeyValue().Set(ctx, state.NewKey("kv"), []byte("v"), noExpiry...))
+	written, err := st.KeyValue().SetIfAbsent(ctx, state.NewKey("lease"), []byte("holder"), noExpiry...)
+	mustNoErr(t, err)
+	if !written {
+		t.Fatal("SetIfAbsent did not write")
+	}
+	mustNoErr(t, st.Objects().Set(ctx, state.NewKey("obj"), 1, noExpiry...))
+	_, err = st.Objects().GetOrLoad(ctx, state.NewKey("loaded"), func(context.Context) (any, time.Duration, error) {
+		return 2, 0, nil
+	}, noExpiry...)
+	mustNoErr(t, err)
+	_, err = st.Objects().GetOrLoad(ctx, state.NewKey("loader-ttl"), func(context.Context) (any, time.Duration, error) {
+		return 3, state.NoExpiry, nil
+	}, state.WithTTL(time.Minute))
+	mustNoErr(t, err)
+}
+
+// noExpiryPresent reports which of noExpiryEntries' entries are still there.
+func noExpiryPresent(t *testing.T, st state.State) map[string]bool {
+	t.Helper()
+	present := make(map[string]bool)
+	_, ok, err := st.KeyValue().Get(ctx, state.NewKey("kv"))
+	mustNoErr(t, err)
+	present["kv"] = ok
+	written, err := st.KeyValue().SetIfAbsent(ctx, state.NewKey("lease"), []byte("next"))
+	mustNoErr(t, err)
+	present["lease"] = !written
+	for _, k := range []string{"obj", "loaded", "loader-ttl"} {
+		_, ok, err := st.Objects().Get(ctx, state.NewKey(k))
+		mustNoErr(t, err)
+		present[k] = ok
+	}
+	return present
+}
+
+// T197 (FR-020a): with EnableNoExpiry, an entry that asks for NoExpiry outlives the
+// maximum TTL, jitter or not; without it, it gets the maximum TTL, plus the jitter
+// asked for, as the store resolves any longer TTL.
+func TestNoExpiry(t *testing.T) {
+	start := time.Date(2027, 1, 4, 10, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name    string
+		opts    []Option
+		outlive bool
+	}{
+		{"setting on", []Option{EnableNoExpiry()}, true},
+		{"setting off", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			clk := &fakeClock{now: start}
+			st := NewTestStore(append(c.opts, withClock(clk.Now))...).Private()
+			noExpiryEntries(t, st)
+
+			clk.set(start.Add(maxTTL - time.Nanosecond))
+			for k, ok := range noExpiryPresent(t, st) {
+				if !ok {
+					t.Errorf("%s expired before the maximum TTL", k)
+				}
+			}
+			// Past the maximum TTL and the most jitter asked for.
+			clk.set(start.Add(maxTTL + time.Minute + time.Second))
+			for k, ok := range noExpiryPresent(t, st) {
+				if ok != c.outlive {
+					t.Errorf("%s present = %v after the maximum TTL, want %v", k, ok, c.outlive)
+				}
+			}
+			clk.set(start.Add(365 * 24 * time.Hour))
+			if got := noExpiryPresent(t, st)["kv"]; got != c.outlive {
+				t.Errorf("the key-value entry present = %v a year on, want %v", got, c.outlive)
+			}
+		})
+	}
+	// Every other TTL resolves as before, with the setting on: one above the maximum
+	// is clamped to it.
+	clk := &fakeClock{now: start}
+	kv := NewTestStore(EnableNoExpiry(), withClock(clk.Now)).Private().KeyValue()
+	mustNoErr(t, kv.Set(ctx, state.NewKey("long"), []byte("v"), state.WithTTL(state.NoExpiry-1)))
+	clk.set(start.Add(maxTTL))
+	if _, ok, _ := kv.Get(ctx, state.NewKey("long")); ok {
+		t.Error("a TTL just below NoExpiry was not clamped to the maximum TTL")
+	}
+}
+
+// T198 (FR-006, FR-020a): a lifetime counter is one counter whatever the time. With
+// EnableNoExpiry it never expires; without it, it lives the maximum TTL plus the
+// 0 to 5 s grace from its first increment, later increments don't move that, and the
+// next increment after it starts again from zero. The rules hold for both kinds and
+// for IncrByIfBelow, and Reset zeroes it.
+func TestLifetimeCounters(t *testing.T) {
+	start := time.Date(2027, 1, 4, 10, 0, 0, 0, time.UTC)
+	life := state.Lifetime()
+	key := state.NewKey("calls", "client-1")
+	type ops struct {
+		name string
+		incr func(st state.State, n int) (float64, error)
+		get  func(st state.State) float64
+	}
+	kinds := []ops{
+		{"whole", func(st state.State, n int) (float64, error) {
+			v, err := st.Counters().IncrBy(ctx, key, life, int64(n), state.Batched)
+			return float64(v), err
+		}, func(st state.State) float64 { return get(t, st.Counters(), key, life) }},
+		{"whole if below", func(st state.State, n int) (float64, error) {
+			v, _, err := st.Counters().IncrByIfBelow(ctx, key, life, int64(n), 1000)
+			return float64(v), err
+		}, func(st state.State) float64 { return get(t, st.Counters(), key, life) }},
+		{"float", func(st state.State, n int) (float64, error) {
+			return st.FloatCounters().IncrBy(ctx, key, life, float64(n), state.Strict)
+		}, func(st state.State) float64 { return getFloat(t, st.FloatCounters(), key, life) }},
+		{"float if below", func(st state.State, n int) (float64, error) {
+			v, _, err := st.FloatCounters().IncrByIfBelow(ctx, key, life, float64(n), 1000)
+			return v, err
+		}, func(st state.State) float64 { return getFloat(t, st.FloatCounters(), key, life) }},
+	}
+	for _, k := range kinds {
+		t.Run(k.name+"/setting on", func(t *testing.T) {
+			clk := &fakeClock{now: start}
+			st := NewTestStore(EnableNoExpiry(), withClock(clk.Now)).Private()
+			_, err := k.incr(st, 5)
+			mustNoErr(t, err)
+			clk.set(start.Add(10 * 365 * 24 * time.Hour))
+			total, err := k.incr(st, 2)
+			mustNoErr(t, err)
+			if total != 7 || k.get(st) != 7 {
+				t.Errorf("total = %v ten years on, want 7: a lifetime counter never expires", total)
+			}
+		})
+		t.Run(k.name+"/setting off", func(t *testing.T) {
+			clk := &fakeClock{now: start}
+			st := NewTestStore(withClock(clk.Now)).Private()
+			_, err := k.incr(st, 5)
+			mustNoErr(t, err)
+			// A later increment doesn't move the restart time.
+			clk.set(start.Add(maxTTL - time.Hour))
+			_, err = k.incr(st, 2)
+			mustNoErr(t, err)
+			clk.set(start.Add(maxTTL - time.Nanosecond))
+			if got := k.get(st); got != 7 {
+				t.Errorf("total = %v just before the maximum TTL, want 7", got)
+			}
+			clk.set(start.Add(maxTTL + counterGrace + time.Nanosecond))
+			if got := k.get(st); got != 0 {
+				t.Errorf("total = %v past the maximum TTL and the grace, want 0", got)
+			}
+			total, err := k.incr(st, 3)
+			mustNoErr(t, err)
+			if total != 3 {
+				t.Errorf("the next increment = %v, want 3: it starts the counter again from zero", total)
+			}
+		})
+	}
+	t.Run("reset", func(t *testing.T) {
+		st := NewTestStore(EnableNoExpiry()).Private()
+		_, err := st.Counters().IncrBy(ctx, key, life, 4, state.Strict)
+		mustNoErr(t, err)
+		_, err = st.Counters().IncrBy(ctx, key, state.Window{Size: time.Hour}, 1, state.Strict)
+		mustNoErr(t, err)
+		mustNoErr(t, st.Counters().Reset(ctx, key, life))
+		if got := get(t, st.Counters(), key, life); got != 0 {
+			t.Errorf("the lifetime counter = %v after Reset, want 0", got)
+		}
+		if got := get(t, st.Counters(), key, state.Window{Size: time.Hour}); got != 1 {
+			t.Errorf("the hour counter on the same key = %v after the lifetime Reset, want 1", got)
+		}
+	})
+}

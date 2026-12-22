@@ -17,7 +17,18 @@
 
 package state
 
-import "time"
+import (
+	"math"
+	"time"
+)
+
+// NoExpiry asks for an entry that never expires: pass it to WithTTL, or return it from
+// a Loader. It is the largest time.Duration. The store grants it only when the
+// operator allows entries without expiry (enable_no_expiry); otherwise the entry gets
+// the operator maximum, as any longer TTL does. Jitter doesn't apply to an entry
+// without expiry. An entry without expiry still counts against its state's quota and
+// is evicted, least recently used first, like any other.
+const NoExpiry = time.Duration(math.MaxInt64)
 
 // EntryOption sets how one key-value or object-cache entry is stored.
 type EntryOption func(*EntryOptions)
@@ -26,7 +37,8 @@ type EntryOption func(*EntryOptions)
 // reads them with ResolveOptions; a policy uses WithTTL and WithJitter.
 type EntryOptions struct {
 	// TTL is the requested time-to-live. Zero or less means the operator default.
-	// The store clamps a TTL above the operator maximum.
+	// The store clamps a TTL above the operator maximum. NoExpiry asks for no
+	// expiry, which the store grants only when the operator allows it.
 	TTL time.Duration
 	// Jitter is the most random time the store adds to the effective TTL, so
 	// entries written together don't expire together. Zero or less adds none.
@@ -34,7 +46,9 @@ type EntryOptions struct {
 }
 
 // WithTTL requests a time-to-live. d <= 0 applies the operator default, and a d
-// above the operator maximum is clamped to it.
+// above the operator maximum is clamped to it. NoExpiry asks for an entry that never
+// expires, which the store grants only when the operator allows entries without
+// expiry; otherwise it gets the operator maximum.
 func WithTTL(d time.Duration) EntryOption {
 	return func(o *EntryOptions) { o.TTL = d }
 }

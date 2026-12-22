@@ -79,6 +79,19 @@ type options struct {
 	errs          map[string]error
 	loaderTimeout time.Duration
 	now           func() time.Time
+	noExpiry      bool
+}
+
+// EnableNoExpiry makes the test store allow entries without expiry, as the Policy
+// Engine does when the operator sets enable_no_expiry. Then a key-value or object
+// entry written with state.NoExpiry, or loaded by a loader that returns it, never
+// expires, and a state.Lifetime() counter never resets. Without it, the store
+// resolves state.NoExpiry as the Policy Engine's default does: the entry gets the
+// maximum TTL of 24 hours, plus the jitter asked for, and a lifetime counter lives 24
+// hours plus a random 0 to 5 seconds from its first increment, then starts again from
+// zero.
+func EnableNoExpiry() Option {
+	return func(o *options) { o.noExpiry = true }
 }
 
 // withLoaderTimeout shortens the loader timeout, so this package's tests can check
@@ -128,9 +141,10 @@ func WithError(op string, err error) Option {
 // store does, and applies the Policy Engine's default limits: a TTL <= 0 means 1
 // hour, a TTL above 24 hours is clamped to 24 hours, a value above 64 KB returns
 // state.ErrValueTooLarge, and a loader that runs past 5 seconds gives
-// state.ErrLoadTimeout. Counters follow the real store's window, identity and amount
-// rules, through state.Window's Validate, Identity and Bounds; Strict and Batched
-// behave the same. Expired entries are removed when they are next read or written.
+// state.ErrLoadTimeout. state.NoExpiry gets the maximum TTL unless EnableNoExpiry is
+// passed. Counters follow the real store's window, identity and amount rules, through
+// state.Window's Validate, Identity and Bounds; Strict and Batched behave the same.
+// Expired entries are removed when they are next read or written.
 func NewTestStore(opts ...Option) state.Store {
 	o := options{errs: make(map[string]error), loaderTimeout: defaultLoaderTimeout, now: time.Now}
 	for _, opt := range opts {
@@ -138,7 +152,7 @@ func NewTestStore(opts ...Option) state.Store {
 			opt(&o)
 		}
 	}
-	s := &store{errs: o.errs, loaderTimeout: o.loaderTimeout, now: o.now, shared: make(map[string]*testState)}
+	s := &store{errs: o.errs, loaderTimeout: o.loaderTimeout, now: o.now, noExpiry: o.noExpiry, shared: make(map[string]*testState)}
 	s.private = newTestState(s)
 	return s
 }
@@ -148,6 +162,7 @@ type store struct {
 	errs          map[string]error // read-only after NewTestStore
 	loaderTimeout time.Duration
 	now           func() time.Time
+	noExpiry      bool // EnableNoExpiry
 
 	mu      sync.Mutex
 	private *testState
@@ -242,9 +257,13 @@ func encode(key state.Key) (string, error) {
 
 // expiry returns when an entry written now with the resolved options o expires: a
 // TTL <= 0 gets defaultTTL, one above maxTTL is clamped, then a random 0..jitter is
-// added. Callers resolve the options before taking s.mu, since an option is the
-// policy's own code and may call the store.
+// added. state.NoExpiry, with EnableNoExpiry, gets the zero time, which means never,
+// and no jitter. Callers resolve the options before taking s.mu, since an option is
+// the policy's own code and may call the store.
 func (s *store) expiry(o state.EntryOptions) time.Time {
+	if o.TTL == state.NoExpiry && s.noExpiry {
+		return time.Time{}
+	}
 	ttl := o.TTL
 	if ttl <= 0 {
 		ttl = defaultTTL
@@ -256,7 +275,12 @@ func (s *store) expiry(o state.EntryOptions) time.Time {
 	return s.now().Add(ttl)
 }
 
-func (s *store) live(expires time.Time) bool { return s.now().Before(expires) }
+// live reports whether an entry that expires at expires is still there. The zero time
+// is an entry without expiry.
+func (s *store) live(expires time.Time) bool { return alive(s.now(), expires) }
+
+// alive reports whether an entry that expires at expires is still there at now.
+func alive(now, expires time.Time) bool { return expires.IsZero() || now.Before(expires) }
 
 // objectCache is a testState's state.ObjectCache.
 type objectCache testState
@@ -496,8 +520,9 @@ type slot struct {
 // now. The map key follows the real store's layout: the key, a NUL byte, the amount
 // kind, w.Identity(), ':' and the window start, so a counter is told apart by its key,
 // window and amount kind, and never shares a map key with another counter. The rules
-// are state.Window's, never the test store's own.
-func counterSlot(key state.Key, w state.Window, amount byte, now time.Time) (slot, error) {
+// are state.Window's, never the test store's own. A lifetime window's start is the
+// Unix epoch, so its counter has one map key whatever the time.
+func (s *store) counterSlot(key state.Key, w state.Window, amount byte, now time.Time) (slot, error) {
 	k, err := encode(key)
 	if err != nil {
 		return slot{}, err
@@ -506,11 +531,20 @@ func counterSlot(key state.Key, w state.Window, amount byte, now time.Time) (slo
 		return slot{}, err
 	}
 	start, end := w.Bounds(now)
+	// A counter lives until its window ends plus a random 0 to 5 seconds, whatever
+	// maxTTL is. A lifetime window has no end: its counter never expires with
+	// EnableNoExpiry, and otherwise lives maxTTL plus the same grace from its first
+	// increment, since entry keeps the expiry of the slot that created it.
+	var expires time.Time
+	switch {
+	case !end.IsZero():
+		expires = end.Add(rand.N(counterGrace + 1))
+	case !s.noExpiry:
+		expires = now.Add(maxTTL + rand.N(counterGrace+1))
+	}
 	return slot{
-		key: k + "\x00" + string(amount) + w.Identity() + ":" + strconv.FormatInt(start.UnixNano(), 10),
-		// A counter lives until its window ends plus a random 0 to 5 seconds,
-		// whatever maxTTL is.
-		expires: end.Add(rand.N(counterGrace + 1)),
+		key:     k + "\x00" + string(amount) + w.Identity() + ":" + strconv.FormatInt(start.UnixNano(), 10),
+		expires: expires,
 	}, nil
 }
 
@@ -518,7 +552,7 @@ func counterSlot(key state.Key, w state.Window, amount byte, now time.Time) (slo
 // holds the store's mutex and stores the entry back if it changes it.
 func (t *testState) entry(sl slot, now time.Time) counterEntry {
 	e, ok := t.counters[sl.key]
-	if !ok || !now.Before(e.expires) {
+	if !ok || !alive(now, e.expires) {
 		return counterEntry{expires: sl.expires}
 	}
 	return e
@@ -531,14 +565,14 @@ func (t *testState) read(op string, key state.Key, w state.Window, amount byte) 
 		return counterEntry{}, err
 	}
 	now := t.s.now()
-	sl, err := counterSlot(key, w, amount, now)
+	sl, err := t.s.counterSlot(key, w, amount, now)
 	if err != nil {
 		return counterEntry{}, err
 	}
 	t.s.mu.Lock()
 	defer t.s.mu.Unlock()
 	e, ok := t.counters[sl.key]
-	if ok && !now.Before(e.expires) {
+	if ok && !alive(now, e.expires) {
 		delete(t.counters, sl.key)
 		return counterEntry{}, nil
 	}
@@ -552,7 +586,7 @@ func (t *testState) update(op string, key state.Key, w state.Window, amount byte
 		return counterEntry{}, err
 	}
 	now := t.s.now()
-	sl, err := counterSlot(key, w, amount, now)
+	sl, err := t.s.counterSlot(key, w, amount, now)
 	if err != nil {
 		return counterEntry{}, err
 	}
@@ -574,7 +608,7 @@ func (t *testState) reset(op string, key state.Key, w state.Window, amount byte)
 	if err := t.s.injected(op); err != nil {
 		return err
 	}
-	sl, err := counterSlot(key, w, amount, t.s.now())
+	sl, err := t.s.counterSlot(key, w, amount, t.s.now())
 	if err != nil {
 		return err
 	}

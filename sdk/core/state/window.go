@@ -28,9 +28,13 @@ import (
 // 1 January of year 1. A size that divides a day therefore starts at a multiple of
 // the size after midnight UTC (a one-minute window on the minute, a 90-second window
 // at 00:00:00, 00:01:30 and so on), and a 168-hour window starts on Monday at 00:00
-// UTC. Calendar returns a calendar window. The zero Window is invalid.
+// UTC. Calendar returns a calendar window, and Lifetime a window that never ends
+// while the operator allows entries without expiry (enable_no_expiry) and otherwise
+// starts again from zero the operator's maximum time-to-live after its counter's
+// first increment. The zero Window is invalid.
 type Window struct {
-	// Size is a fixed window's length. It must be zero in a calendar window.
+	// Size is a fixed window's length. It must be zero in a calendar or lifetime
+	// window.
 	Size time.Duration
 
 	// calendar marks a window Calendar returned, and period is its period. A fixed
@@ -41,7 +45,24 @@ type Window struct {
 	// by that name, never the caller's location. loc is nil when Calendar refused it.
 	zone string
 	loc  *time.Location
+
+	// lifetime marks a window Lifetime returned.
+	lifetime bool
 }
+
+// lifetimeStart is a lifetime window's start. It means nothing: it only gives a
+// lifetime counter one stored key, since the key builders write a window's start in
+// Unix nanoseconds, which is 0 here and undefined for the zero time.
+var lifetimeStart = time.Unix(0, 0).UTC()
+
+// Lifetime returns a window with no end, for a counter that counts without resetting,
+// such as a total number of calls per API key. Its counter never resets while the
+// operator allows entries without expiry (enable_no_expiry). Otherwise it lives the
+// operator's maximum time-to-live (24 hours by default) from its first increment, and
+// the next increment after that starts it again from zero: a first increment at 10:00
+// on Monday starts again at 10:00 on Tuesday. A policy can't read when. Bounds returns
+// the Unix epoch as its start, which means nothing, and the zero time as its end.
+func Lifetime() Window { return Window{lifetime: true} }
 
 // Period is a calendar period for Calendar.
 type Period int
@@ -111,11 +132,17 @@ func Calendar(p Period, loc *time.Location) Window {
 
 // Validate reports whether w is a usable window, returning an error matching
 // ErrInvalidWindow if it is the zero Window, a fixed window whose size is zero or
-// negative, a calendar window with an unknown period or with a non-zero Size, or a
-// calendar window whose zone Calendar refused. Every implementation (the store's
-// tiers and statetest) calls it, so the rules live in one place. The error names
-// neither the zone nor any key.
+// negative, a calendar window with an unknown period or with a non-zero Size, a
+// calendar window whose zone Calendar refused, or a lifetime window with a non-zero
+// Size. Every implementation (the store's tiers and statetest) calls it, so the rules
+// live in one place. The error names neither the zone nor any key.
 func (w Window) Validate() error {
+	if w.lifetime {
+		if w.Size != 0 {
+			return fmt.Errorf("%w: a lifetime window has no size", ErrInvalidWindow)
+		}
+		return nil
+	}
 	if !w.calendar {
 		if w.Size <= 0 {
 			return fmt.Errorf("%w: a fixed window's size must be positive", ErrInvalidWindow)
@@ -136,15 +163,18 @@ func (w Window) Validate() error {
 
 // Identity returns the window's identity, the part of a counter's key that tells two
 // windows on one key apart (data-model.md, Counter identity): "F" and the size in
-// nanoseconds for a fixed window, or "C", the period letter (d, w, m, y) and the zone
-// name for a calendar window, for example "F60000000000" or "CmAsia/Colombo". It is
-// "" for a window that fails Validate. The format is part of the stored key layout:
+// nanoseconds for a fixed window, "C", the period letter (d, w, m, y) and the zone
+// name for a calendar window, or "L" for a lifetime window, for example
+// "F60000000000" or "CmAsia/Colombo". It is "" for a window that fails Validate. The format is part of the stored key layout:
 // it changes only together with the key format version, with the upgrade path stated
 // in the release notes, because replicas that disagree on it would count one counter
 // under two keys during a rolling upgrade.
 func (w Window) Identity() string {
 	if w.Validate() != nil {
 		return ""
+	}
+	if w.lifetime {
+		return "L"
 	}
 	if !w.calendar {
 		return "F" + strconv.FormatInt(int64(w.Size), 10)
@@ -153,11 +183,15 @@ func (w Window) Identity() string {
 }
 
 // Bounds returns the start and end of the window that contains t, computed in the
-// zone Calendar resolved: start <= t < end. For a window that fails Validate it
-// returns two zero times.
+// zone Calendar resolved: start <= t < end. For a lifetime window it returns the Unix
+// epoch, which means nothing, and the zero time, since there is no end. For a window
+// that fails Validate it returns two zero times.
 func (w Window) Bounds(t time.Time) (start, end time.Time) {
 	if w.Validate() != nil {
 		return time.Time{}, time.Time{}
+	}
+	if w.lifetime {
+		return lifetimeStart, time.Time{}
 	}
 	if !w.calendar {
 		start = t.Truncate(w.Size)

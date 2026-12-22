@@ -66,8 +66,9 @@ type ObjectCache interface {
 	Get(ctx context.Context, key Key) (value any, ok bool, err error)
 
 	// Set stores a live object. A TTL <= 0 applies the operator default; a TTL above
-	// the operator maximum is clamped. The caller must not change value
-	// after the call.
+	// the operator maximum is clamped. NoExpiry stores it without expiry when the
+	// operator allows that, and with the operator maximum otherwise. The caller must
+	// not change value after the call.
 	Set(ctx context.Context, key Key, value any, opts ...EntryOption) error
 
 	// Delete removes the object. Deleting an absent key is not an error.
@@ -84,7 +85,9 @@ type ObjectCache interface {
 }
 
 // Loader returns the object to cache. It may also return a TTL that overrides the
-// one in the entry options; a return of 0 keeps the options' TTL.
+// one in the entry options; a return of 0 keeps the options' TTL. A return of
+// NoExpiry asks for no expiry, which the store grants only when the operator allows
+// it, as for WithTTL.
 type Loader func(ctx context.Context) (value any, ttl time.Duration, err error)
 
 // KeyValue holds byte values with a time-to-live.
@@ -95,7 +98,8 @@ type KeyValue interface {
 	// change feed is healthy).
 	Get(ctx context.Context, key Key) (value []byte, ok bool, err error)
 
-	// Set writes the value with a TTL (default and clamp as for ObjectCache.Set). It
+	// Set writes the value with a TTL (default, clamp and NoExpiry as for
+	// ObjectCache.Set). It
 	// returns ErrValueTooLarge when the value exceeds the maximum value size
 	// (default 64 KB). The store keeps its own copy, so the caller may reuse or
 	// change value after the call without changing the stored value.
@@ -116,7 +120,8 @@ type KeyValue interface {
 	//     leases.
 	//   - The lease ends with its TTL whether or not the holder has finished, so work
 	//     that runs past the TTL can overlap the next holder's. Choose a TTL well beyond
-	//     the work.
+	//     the work. A lease taken with NoExpiry, where the operator allows it, is held
+	//     until it is deleted, so a holder that stops without deleting it keeps it.
 	//   - Delete removes the key whoever holds it, so a holder whose lease has expired
 	//     deletes the next holder's. A holder that may have run past its TTL lets the
 	//     lease expire instead of deleting it.
@@ -144,12 +149,16 @@ const (
 )
 
 // Counters count whole amounts within windows. A counter is identified by its key,
-// its window (the size of a fixed window, or the period and time zone of a calendar
-// window) and the kind of amount it holds, so a one-minute and a one-hour window on
-// the same key never share a total, and a FloatCounters counter never shares one with
-// a Counters counter. A counter lives until its window ends plus a random 0 to 5
-// seconds, whatever the operator's maximum TTL. A policy chooses Strict or Batched on
-// each call, and both reach the same counter.
+// its window (the size of a fixed window, the period and time zone of a calendar
+// window, or a lifetime window) and the kind of amount it holds, so a one-minute and
+// a one-hour window on the same key never share a total, and a FloatCounters counter
+// never shares one with a Counters counter. A counter lives until its window ends plus
+// a random 0 to 5 seconds, whatever the operator's maximum TTL. A Lifetime() window
+// has no end: its counter never resets while the operator allows entries without
+// expiry (enable_no_expiry), and otherwise lives the operator's maximum TTL plus the
+// same random 0 to 5 seconds from its first increment and then starts again from
+// zero, at a time a policy can't read. A policy chooses Strict or Batched on each
+// call, and both reach the same counter.
 //
 // Every method returns ErrInvalidWindow for a window that fails Window.Validate, and
 // ErrInvalidKey for a key that fails Key.Validate.

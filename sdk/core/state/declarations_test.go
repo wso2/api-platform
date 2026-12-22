@@ -18,6 +18,7 @@
 package state
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -54,5 +55,22 @@ func TestResolveOptions(t *testing.T) {
 	want := EntryOptions{TTL: 2 * time.Minute, Jitter: time.Second}
 	if got != want {
 		t.Errorf("ResolveOptions(...) = %+v, want %+v (later options override earlier ones)", got, want)
+	}
+}
+
+// T197 (FR-020a): WithTTL(NoExpiry) resolves to NoExpiry, and WithJitter beside it
+// leaves the TTL as it is; the store decides what the jitter means.
+func TestResolveOptionsNoExpiry(t *testing.T) {
+	if NoExpiry <= 0 || NoExpiry != time.Duration(math.MaxInt64) {
+		t.Fatalf("NoExpiry = %d, want the largest time.Duration", NoExpiry)
+	}
+	for _, opts := range [][]EntryOption{
+		{WithTTL(NoExpiry)},
+		{WithTTL(NoExpiry), WithJitter(time.Minute)},
+		{WithJitter(time.Minute), WithTTL(NoExpiry)},
+	} {
+		if got := ResolveOptions(opts...).TTL; got != NoExpiry {
+			t.Errorf("ResolveOptions(...).TTL = %v, want NoExpiry", got)
+		}
 	}
 }
