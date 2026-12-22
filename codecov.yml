@@ -3,11 +3,11 @@
 # paths like github.com/wso2/api-platform/gateway/gateway-controller/pkg/...
 fixes:
   - "github.com/wso2/api-platform/::"
-  # c8 writes the API Portal server's LCOV relative to the report directory, so its
-  # entries arrive as ../../portals/api-portal/src/... and match neither a repository
-  # file nor an api-portal-server component path. The browser reports are already
-  # repo-root-relative and are unaffected.
-  - "../../::"
+
+# Development-only code and test helpers are not product code.
+ignore:
+  - "portals/api-portal/src/scripts/dev-reload.js"
+  - "portals/api-portal/test-support/**"
 
 # Each upload carries only its own component's report (the workflows set disable_search),
 # so a flag is absent whenever its producer did not run — the browser-UI reports are
@@ -63,15 +63,20 @@ component_management:
         - portals/ai-workspace/src/**
     - component_id: api-portal-server
       name: api-portal-server
+      flag_regexes:
+        - "^api-portal-(unit|server-it|server-integration)$"
       paths:
         - portals/api-portal/src/*.js
+        - portals/api-portal/src/billing/**
         - portals/api-portal/src/config/**
         - portals/api-portal/src/controllers/**
         - portals/api-portal/src/dao/**
         - portals/api-portal/src/db/**
         - portals/api-portal/src/defaultContent/**
         - portals/api-portal/src/dto/**
+        - portals/api-portal/src/health/**
         - portals/api-portal/src/helpers/**
+        - portals/api-portal/src/keymanagers/**
         - portals/api-portal/src/middlewares/**
         - portals/api-portal/src/pages/**
         - portals/api-portal/src/routes/**
@@ -80,5 +85,45 @@ component_management:
         - portals/api-portal/src/utils/**
     - component_id: api-portal-ui
       name: api-portal-ui
+      flag_regexes:
+        - "^api-portal-(unit|ui-integration)$"
       paths:
         - portals/api-portal/src/scripts/**
+    # The API Portal as a whole and by kind of test. Each lists the flags it combines, so a
+    # flag that is no longer uploaded drops out instead of being carried forward.
+    - component_id: api-portal
+      name: api-portal
+      flag_regexes:
+        - "^api-portal-(unit|server-it|server-integration|ui-integration)$"
+      paths:
+        - portals/api-portal/src/**
+      statuses:
+        - type: project
+          informational: true
+    - component_id: api-portal-unit-tests
+      name: api-portal-unit-tests
+      flag_regexes:
+        - "^api-portal-unit$"
+      paths:
+        - portals/api-portal/src/**
+      statuses:
+        - type: project
+          informational: true
+    - component_id: api-portal-integration-tests
+      name: api-portal-integration-tests
+      flag_regexes:
+        - "^api-portal-server-it$"
+      paths:
+        - portals/api-portal/src/**
+      statuses:
+        - type: project
+          informational: true
+    - component_id: api-portal-ui-tests
+      name: api-portal-ui-tests
+      flag_regexes:
+        - "^api-portal-(server-integration|ui-integration)$"
+      paths:
+        - portals/api-portal/src/**
+      statuses:
+        - type: project
+          informational: true
