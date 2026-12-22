@@ -22,9 +22,13 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -322,9 +326,14 @@ func TestManualCONNECT_ResponseHeaderTimeout(t *testing.T) {
 	})
 
 	start := time.Now()
-	if resp, err := client.Get("http://127.0.0.1:9/"); err == nil {
+	resp, err := client.Get("http://127.0.0.1:9/")
+	if err == nil {
 		resp.Body.Close()
 		t.Fatal("a response after the header timeout was accepted")
+	}
+	var ue *url.Error
+	if !errors.As(err, &ue) || !ue.Timeout() {
+		t.Errorf("error = %v, want a url.Error whose Timeout is true", err)
 	}
 	if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
 		t.Fatalf("the call took %v, want it to end at the header timeout", elapsed)
@@ -408,4 +417,146 @@ func TestConnLimiter(t *testing.T) {
 		t.Fatal(err)
 	}
 	again()
+}
+
+// closeRecorder is a request body that records whether it was closed.
+type closeRecorder struct {
+	io.Reader
+	closed atomic.Bool
+}
+
+func (b *closeRecorder) Close() error {
+	b.closed.Store(true)
+	return nil
+}
+
+// TestManualCONNECT_PlaintextHostMustMatchTheURL: without a tunnel the proxy routes by
+// req.Host when it is set, so a Host naming another authority is refused before anything
+// is dialed, and a Host that matches the URL is sent.
+func TestManualCONNECT_PlaintextHostMustMatchTheURL(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var dialed atomic.Int32
+	got := make(chan *http.Request, 1)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			dialed.Add(1)
+			go func() {
+				defer conn.Close()
+				req, err := http.ReadRequest(bufio.NewReader(conn))
+				if err != nil {
+					return
+				}
+				got <- req
+				_, _ = conn.Write([]byte("HTTP/1.1 204 No Content\r\n\r\n"))
+			}()
+		}
+	}()
+	client := manualConnectClient(t, "http://"+ln.Addr().String())
+
+	for _, host := range []string{"169.254.169.254", "127.0.0.1"} { // a metadata address; the URL's host on another port
+		body := &closeRecorder{Reader: strings.NewReader("x")}
+		req, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:9/", body)
+		req.Host = host
+		resp, err := client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+			t.Errorf("Host %q: the request was sent", host)
+		} else if !errors.Is(err, netguard.ErrDestinationNotAllowed) {
+			t.Errorf("Host %q: error = %v, want ErrDestinationNotAllowed", host, err)
+		}
+		if !body.closed.Load() {
+			t.Errorf("Host %q: the request body was left open", host)
+		}
+	}
+	if n := dialed.Load(); n != 0 {
+		t.Fatalf("the proxy was dialed %d times for refused requests", n)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:9/", nil)
+	req.Host = "127.0.0.1:9"
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("a Host matching the URL: %v", err)
+	}
+	resp.Body.Close()
+	if r := <-got; r.RequestURI != "http://127.0.0.1:9/" {
+		t.Errorf("request target = %q, want http://127.0.0.1:9/", r.RequestURI)
+	}
+}
+
+// TestManualCONNECT_FailedDialClosesTheBody: a request that fails before it is written
+// still has its body closed, as the RoundTripper contract requires.
+func TestManualCONNECT_FailedDialClosesTheBody(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close() // nothing listens: the proxy dial fails
+	client := manualConnectClient(t, "http://"+addr)
+
+	body := &closeRecorder{Reader: strings.NewReader("x")}
+	req, _ := http.NewRequest(http.MethodPost, "http://127.0.0.1:9/", body)
+	if resp, err := client.Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatal("a request through an unreachable proxy succeeded")
+	}
+	if !body.closed.Load() {
+		t.Error("the request body was left open")
+	}
+}
+
+// TestManualCONNECT_StalledBodyEndsWithTheContext: a request body whose Read blocks on its
+// own source must not hold the call, and with it the origin's connection slot, past the request's
+// context.
+func TestManualCONNECT_StalledBodyEndsWithTheContext(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+	client := manualConnectClient(t, "http://"+ln.Addr().String())
+
+	pr, pw := io.Pipe()
+	defer pw.Close() // never written: the body's Read blocks
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:9/", pr)
+	done := make(chan error, 1)
+	go func() {
+		resp, err := client.Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a request whose body never ended succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call outlived its context")
+	}
+
 }

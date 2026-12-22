@@ -29,6 +29,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -143,6 +144,13 @@ func newConnectRoundTripper(cfg Config, dialFn func(context.Context, string, str
 
 func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
+	// RoundTrip must close the body even when it fails. Once write starts, write closes it.
+	bodySent := false
+	defer func() {
+		if !bodySent {
+			closeRequestBody(req)
+		}
+	}()
 
 	// Validate the origin BEFORE any network activity aimed at it — this is
 	// the entire point of this mode. A generic error is returned; the
@@ -152,6 +160,12 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 			return nil, fmt.Errorf("httpclient: origin destination rejected: %w", netguard.ErrDestinationNotAllowed)
 		}
 		return nil, fmt.Errorf("httpclient: origin destination rejected")
+	}
+	// Without a tunnel the proxy routes by the request line, which names req.Host when it
+	// is set, so req.Host must be the authority validated above.
+	if req.URL.Scheme != "https" && req.Host != "" &&
+		!strings.EqualFold(canonicalAddr(&url.URL{Scheme: req.URL.Scheme, Host: req.Host}), canonicalAddr(req.URL)) {
+		return nil, fmt.Errorf("httpclient: origin destination rejected: %w", netguard.ErrDestinationNotAllowed)
 	}
 
 	release, err := c.conns.acquire(ctx, canonicalAddr(req.URL))
@@ -204,7 +218,13 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 		write = req.WriteProxy
 	}
 
-	if err := write(conn); err != nil {
+	// Closing the connection does not end a body Read that blocks on its own source, so
+	// the body is closed too if ctx ends during the write.
+	stopBody := context.AfterFunc(ctx, func() { closeRequestBody(req) })
+	bodySent = true
+	err = write(conn)
+	stopBody()
+	if err != nil {
 		return nil, fmt.Errorf("httpclient: failed to write request")
 	}
 
@@ -213,6 +233,10 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
 	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			return nil, errResponseHeaderTimeout
+		}
 		return nil, fmt.Errorf("httpclient: failed to read response")
 	}
 	_ = rawConn.SetReadDeadline(time.Time{})
@@ -220,6 +244,17 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	resp.Body = &connOwningBody{ReadCloser: resp.Body, conn: rawConn, stopWatch: stopWatch, release: release}
 	return resp, nil
 }
+
+// errResponseHeaderTimeout reports that Timeouts.ResponseHeader passed. Like
+// http.Transport's own error it is a net.Error whose Timeout is true, and it names no
+// address.
+var errResponseHeaderTimeout error = timeoutError("httpclient: timeout awaiting response headers")
+
+type timeoutError string
+
+func (e timeoutError) Error() string   { return string(e) }
+func (e timeoutError) Timeout() bool   { return true }
+func (e timeoutError) Temporary() bool { return true }
 
 // handshake wraps conn in a TLS client connection for host, using
 // cloneTLSConfigForHost so ServerName always comes from the intended
