@@ -34,21 +34,14 @@ type Store interface {
 	// Any other name returns an error matching ErrPermission. Access is
 	// resolved when the policy loads; this call never grants access.
 	Shared(name string) (State, error)
-
-	// Degraded reports whether the distributed store is degraded: the store is not
-	// sending operations to it (its circuit breaker isn't closed). A lost change feed
-	// alone doesn't set it: it affects only key-value reads, which then go to the
-	// distributed store, and every other operation works as it does with the feed up.
-	// The policy uses it to apply its own security posture. Always false in local mode.
-	Degraded() bool
 }
 
 // State is one unit of quota and access: a private state or one shared state.
 type State interface {
 	// Objects returns the state's object cache, held in replica memory only.
 	Objects() ObjectCache
-	// KV returns the state's key-value store.
-	KV() KeyValue
+	// KeyValue returns the state's key-value store.
+	KeyValue() KeyValue
 	// Counters returns the state's window counters of whole amounts.
 	Counters() Counters
 	// FloatCounters returns the state's window counters of fractional amounts, such
@@ -117,11 +110,10 @@ type KeyValue interface {
 	//   - Under the fallback_local failure mode, a replica grants the lease from its
 	//     own memory while the circuit breaker refuses calls, which lasts until just
 	//     after Redis comes back, so several replicas can hold it at once during an
-	//     outage and around its end. Degraded() doesn't tell whether a particular
-	//     lease came from Redis: it can turn false just after this replica granted one
-	//     from memory, which recovery then discards. A policy that needs a single
-	//     holder documents that it needs redis mode with fail_closed; in local mode
-	//     each replica keeps its own leases.
+	//     outage and around its end. The holder can't tell that its lease came from
+	//     replica memory. A policy that needs a single holder documents that it needs
+	//     redis mode with fail_closed; in local mode each replica keeps its own
+	//     leases.
 	//   - The lease ends with its TTL whether or not the holder has finished, so work
 	//     that runs past the TTL can overlap the next holder's. Choose a TTL well beyond
 	//     the work.

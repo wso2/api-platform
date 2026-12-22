@@ -48,9 +48,6 @@ func mustNoErr(t *testing.T, err error) {
 
 func TestStoreSatisfiesTheInterfaces(t *testing.T) {
 	s := NewTestStore()
-	if s.Degraded() {
-		t.Error("Degraded() = true, want false")
-	}
 	shared, err := s.Shared("model-health")
 	mustNoErr(t, err)
 	again, err := s.Shared("model-health")
@@ -61,7 +58,7 @@ func TestStoreSatisfiesTheInterfaces(t *testing.T) {
 }
 
 func TestKVRoundTripAndDelete(t *testing.T) {
-	kv := NewTestStore().Private().KV()
+	kv := NewTestStore().Private().KeyValue()
 	key := state.NewKey("api-1", "k")
 	mustNoErr(t, kv.Set(ctx, key, []byte("v")))
 	v, ok, err := kv.Get(ctx, key)
@@ -79,7 +76,7 @@ func TestKVRoundTripAndDelete(t *testing.T) {
 // FR-005: the store keeps its own copy on Set and SetIfAbsent, and Get returns a
 // copy (the buffer-change cases of T022).
 func TestKVKeepsItsOwnCopies(t *testing.T) {
-	kv := NewTestStore().Private().KV()
+	kv := NewTestStore().Private().KeyValue()
 	setKey, leaseKey := state.NewKey("set"), state.NewKey("lease")
 
 	buf := []byte("original")
@@ -114,7 +111,7 @@ func TestKVKeepsItsOwnCopies(t *testing.T) {
 }
 
 func TestSetIfAbsentWritesOnce(t *testing.T) {
-	kv := NewTestStore().Private().KV()
+	kv := NewTestStore().Private().KeyValue()
 	key := state.NewKey("lease")
 	var wins atomic.Int32
 	var wg sync.WaitGroup
@@ -137,21 +134,21 @@ func TestSetIfAbsentWritesOnce(t *testing.T) {
 func TestTTLExpiresEntries(t *testing.T) {
 	st := NewTestStore().Private()
 	key := state.NewKey("short")
-	mustNoErr(t, st.KV().Set(ctx, key, []byte("v"), state.WithTTL(20*time.Millisecond)))
+	mustNoErr(t, st.KeyValue().Set(ctx, key, []byte("v"), state.WithTTL(20*time.Millisecond)))
 	mustNoErr(t, st.Objects().Set(ctx, key, 1, state.WithTTL(20*time.Millisecond)))
-	written, err := st.KV().SetIfAbsent(ctx, state.NewKey("lease"), []byte("a"), state.WithTTL(20*time.Millisecond))
+	written, err := st.KeyValue().SetIfAbsent(ctx, state.NewKey("lease"), []byte("a"), state.WithTTL(20*time.Millisecond))
 	mustNoErr(t, err)
 	if !written {
 		t.Fatal("SetIfAbsent did not write")
 	}
 	time.Sleep(40 * time.Millisecond)
-	if _, ok, _ := st.KV().Get(ctx, key); ok {
+	if _, ok, _ := st.KeyValue().Get(ctx, key); ok {
 		t.Error("the key-value entry outlived its TTL")
 	}
 	if _, ok, _ := st.Objects().Get(ctx, key); ok {
 		t.Error("the object outlived its TTL")
 	}
-	written, err = st.KV().SetIfAbsent(ctx, state.NewKey("lease"), []byte("b"))
+	written, err = st.KeyValue().SetIfAbsent(ctx, state.NewKey("lease"), []byte("b"))
 	mustNoErr(t, err)
 	if !written {
 		t.Error("SetIfAbsent did not write over an expired lease")
@@ -159,7 +156,7 @@ func TestTTLExpiresEntries(t *testing.T) {
 }
 
 func TestValueTooLarge(t *testing.T) {
-	kv := NewTestStore().Private().KV()
+	kv := NewTestStore().Private().KeyValue()
 	key := state.NewKey("big")
 	if err := kv.Set(ctx, key, make([]byte, 64<<10+1)); !errors.Is(err, state.ErrValueTooLarge) {
 		t.Fatalf("Set of 64 KB + 1 = %v, want ErrValueTooLarge", err)
@@ -177,8 +174,8 @@ func TestInvalidKeys(t *testing.T) {
 	st := NewTestStore().Private()
 	w := state.Window{Size: time.Minute}
 	for _, key := range []state.Key{{}, state.NewKey(""), state.NewKey("a\nb"), state.NewKey(strings.Repeat("a", state.MaxKeyBytes+1))} {
-		errs := []error{st.KV().Set(ctx, key, nil), st.Objects().Set(ctx, key, 1)}
-		_, _, err := st.KV().Get(ctx, key)
+		errs := []error{st.KeyValue().Set(ctx, key, nil), st.Objects().Set(ctx, key, 1)}
+		_, _, err := st.KeyValue().Get(ctx, key)
 		errs = append(errs, err)
 		_, err = st.Counters().IncrBy(ctx, key, w, 1, state.Strict)
 		errs = append(errs, err)
@@ -201,7 +198,7 @@ func TestInvalidKeys(t *testing.T) {
 // FR-008: different key parts never reach the same entry, and states are separate.
 func TestKeysAndStatesAreKeptApart(t *testing.T) {
 	s := NewTestStore()
-	kv := s.Private().KV()
+	kv := s.Private().KeyValue()
 	keys := []state.Key{state.NewKey("a", "b"), state.NewKey("ab"), state.NewKey("a:b"), state.NewKey("1:a1:b"), state.NewKey("a", "", "b")}
 	for i, k := range keys {
 		mustNoErr(t, kv.Set(ctx, k, []byte{byte(i)}))
@@ -214,7 +211,7 @@ func TestKeysAndStatesAreKeptApart(t *testing.T) {
 	}
 	shared, err := s.Shared("other")
 	mustNoErr(t, err)
-	if _, ok, _ := shared.KV().Get(ctx, keys[0]); ok {
+	if _, ok, _ := shared.KeyValue().Get(ctx, keys[0]); ok {
 		t.Error("a shared state read the private state's entry")
 	}
 }
@@ -775,24 +772,24 @@ func TestFloatCounters(t *testing.T) {
 }
 
 func TestWithErrorFailsOnlyTheNamedOperation(t *testing.T) {
-	s := NewTestStore(WithError("KV.Set", state.ErrEvictionLimit), WithError("Counters.IncrBy", state.ErrUnavailable))
+	s := NewTestStore(WithError("KeyValue.Set", state.ErrEvictionLimit), WithError("Counters.IncrBy", state.ErrUnavailable))
 	shared, err := s.Shared("flags")
 	mustNoErr(t, err)
 	key := state.NewKey("k")
 	for _, st := range []state.State{s.Private(), shared} {
-		if err := st.KV().Set(ctx, key, []byte("v")); !errors.Is(err, state.ErrEvictionLimit) {
-			t.Errorf("KV.Set = %v, want ErrEvictionLimit", err)
+		if err := st.KeyValue().Set(ctx, key, []byte("v")); !errors.Is(err, state.ErrEvictionLimit) {
+			t.Errorf("KeyValue.Set = %v, want ErrEvictionLimit", err)
 		}
 		if _, err := st.Counters().IncrBy(ctx, key, state.Window{Size: time.Minute}, 1, state.Strict); !errors.Is(err, state.ErrUnavailable) {
 			t.Errorf("Counters.IncrBy = %v, want ErrUnavailable", err)
 		}
-		written, err := st.KV().SetIfAbsent(ctx, key, []byte("v"))
+		written, err := st.KeyValue().SetIfAbsent(ctx, key, []byte("v"))
 		mustNoErr(t, err)
 		if !written {
 			t.Error("SetIfAbsent did not write")
 		}
-		if _, _, err := st.KV().Get(ctx, key); err != nil {
-			t.Errorf("KV.Get = %v, want no error", err)
+		if _, _, err := st.KeyValue().Get(ctx, key); err != nil {
+			t.Errorf("KeyValue.Get = %v, want no error", err)
 		}
 		mustNoErr(t, st.Objects().Set(ctx, key, 1))
 	}
@@ -805,16 +802,16 @@ func TestWithErrorEveryOperation(t *testing.T) {
 		return nil, 0, nil
 	}
 	calls := map[string]func(st state.State) error{
-		"Objects.Get":       func(st state.State) error { _, _, err := st.Objects().Get(ctx, key); return err },
-		"Objects.Set":       func(st state.State) error { return st.Objects().Set(ctx, key, 1) },
-		"Objects.Delete":    func(st state.State) error { return st.Objects().Delete(ctx, key) },
-		"Objects.GetOrLoad": func(st state.State) error { _, err := st.Objects().GetOrLoad(ctx, key, never); return err },
-		"KV.Get":            func(st state.State) error { _, _, err := st.KV().Get(ctx, key); return err },
-		"KV.Set":            func(st state.State) error { return st.KV().Set(ctx, key, nil) },
-		"KV.Delete":         func(st state.State) error { return st.KV().Delete(ctx, key) },
-		"KV.SetIfAbsent":    func(st state.State) error { _, err := st.KV().SetIfAbsent(ctx, key, nil); return err },
-		"Counters.IncrBy":   func(st state.State) error { _, err := st.Counters().IncrBy(ctx, key, w, 1, state.Strict); return err },
-		"Counters.Get":      func(st state.State) error { _, err := st.Counters().Get(ctx, key, w, state.Strict); return err },
+		"Objects.Get":          func(st state.State) error { _, _, err := st.Objects().Get(ctx, key); return err },
+		"Objects.Set":          func(st state.State) error { return st.Objects().Set(ctx, key, 1) },
+		"Objects.Delete":       func(st state.State) error { return st.Objects().Delete(ctx, key) },
+		"Objects.GetOrLoad":    func(st state.State) error { _, err := st.Objects().GetOrLoad(ctx, key, never); return err },
+		"KeyValue.Get":         func(st state.State) error { _, _, err := st.KeyValue().Get(ctx, key); return err },
+		"KeyValue.Set":         func(st state.State) error { return st.KeyValue().Set(ctx, key, nil) },
+		"KeyValue.Delete":      func(st state.State) error { return st.KeyValue().Delete(ctx, key) },
+		"KeyValue.SetIfAbsent": func(st state.State) error { _, err := st.KeyValue().SetIfAbsent(ctx, key, nil); return err },
+		"Counters.IncrBy":      func(st state.State) error { _, err := st.Counters().IncrBy(ctx, key, w, 1, state.Strict); return err },
+		"Counters.Get":         func(st state.State) error { _, err := st.Counters().Get(ctx, key, w, state.Strict); return err },
 		"Counters.IncrByIfBelow": func(st state.State) error {
 			_, _, err := st.Counters().IncrByIfBelow(ctx, key, w, 1, 10)
 			return err
@@ -849,7 +846,8 @@ func TestWithErrorEveryOperation(t *testing.T) {
 }
 
 func TestWithErrorUnknownOperationPanics(t *testing.T) {
-	for _, op := range []string{"KV.set", "Set", "KV().Set", "", "Counters.Increment", "FloatCounters.Incr", "FloatCounter.IncrBy"} {
+	// "KV.Set" is the name before State.KV became State.KeyValue.
+	for _, op := range []string{"KV.Set", "KeyValue.set", "Set", "KeyValue().Set", "", "Counters.Increment", "FloatCounters.Incr", "FloatCounter.IncrBy"} {
 		func() {
 			defer func() {
 				if recover() == nil {
@@ -862,8 +860,8 @@ func TestWithErrorUnknownOperationPanics(t *testing.T) {
 }
 
 func TestWithNilErrorRemovesAnInjection(t *testing.T) {
-	s := NewTestStore(WithError("KV.Set", state.ErrFull), WithError("KV.Set", nil))
-	mustNoErr(t, s.Private().KV().Set(ctx, state.NewKey("k"), []byte("v")))
+	s := NewTestStore(WithError("KeyValue.Set", state.ErrFull), WithError("KeyValue.Set", nil))
+	mustNoErr(t, s.Private().KeyValue().Set(ctx, state.NewKey("k"), []byte("v")))
 }
 
 // FR-037: the test store imports only the standard library and the SDK.
@@ -890,19 +888,19 @@ func TestOptionThatReadsTheStoreDoesNotDeadlock(t *testing.T) {
 	st := NewTestStore().Private()
 	key := state.NewKey("k")
 	other := state.NewKey("other")
-	if err := st.KV().Set(ctx, other, []byte("v")); err != nil {
+	if err := st.KeyValue().Set(ctx, other, []byte("v")); err != nil {
 		t.Fatal(err)
 	}
 	reads := func(o *state.EntryOptions) {
-		if _, _, err := st.KV().Get(ctx, other); err != nil {
+		if _, _, err := st.KeyValue().Get(ctx, other); err != nil {
 			t.Error(err)
 		}
 		o.TTL = time.Minute
 	}
 	calls := map[string]func() error{
-		"KV.Set": func() error { return st.KV().Set(ctx, key, []byte("v"), reads) },
-		"KV.SetIfAbsent": func() error {
-			_, err := st.KV().SetIfAbsent(ctx, state.NewKey("lease"), []byte("v"), reads)
+		"KeyValue.Set": func() error { return st.KeyValue().Set(ctx, key, []byte("v"), reads) },
+		"KeyValue.SetIfAbsent": func() error {
+			_, err := st.KeyValue().SetIfAbsent(ctx, state.NewKey("lease"), []byte("v"), reads)
 			return err
 		},
 		"Objects.Set": func() error { return st.Objects().Set(ctx, key, 1, reads) },
@@ -925,7 +923,7 @@ func TestOptionThatReadsTheStoreDoesNotDeadlock(t *testing.T) {
 			t.Fatalf("%s deadlocked on an option that reads the store", name)
 		}
 	}
-	if _, ok, _ := st.KV().Get(ctx, key); !ok {
+	if _, ok, _ := st.KeyValue().Get(ctx, key); !ok {
 		t.Error("the write with the option was stored")
 	}
 }

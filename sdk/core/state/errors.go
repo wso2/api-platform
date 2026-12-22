@@ -55,8 +55,11 @@ var (
 	// error, since it could hold a key or a value.
 	ErrLoaderPanic = errors.New("state: loader panicked")
 
-	// ErrUnavailable means the distributed store is degraded and the operator chose
-	// the fail_closed failure mode. The policy decides how to respond.
+	// ErrUnavailable means the operator chose the fail_closed failure mode and the
+	// store couldn't serve the operation, because it has stopped sending operations to
+	// the distributed store or because the distributed store failed or didn't answer
+	// this one in time. The operation's outcome is unknown, and the policy decides how
+	// to respond.
 	ErrUnavailable = errors.New("state: store unavailable")
 
 	// ErrInvalidWindow means a counter's window is unusable: the zero Window, a fixed

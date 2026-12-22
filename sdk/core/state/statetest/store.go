@@ -19,7 +19,7 @@
 // policy can be tested without a running Policy Engine or Redis (SC-013). It imports
 // only the standard library and the state package.
 //
-//	store := statetest.NewTestStore(statetest.WithError("KV.Set", state.ErrEvictionLimit))
+//	store := statetest.NewTestStore(statetest.WithError("KeyValue.Set", state.ErrEvictionLimit))
 //	p, _ := GetPolicy(policy.PolicyMetadata{State: store}, params)
 package statetest
 
@@ -58,10 +58,10 @@ var operations = map[string]bool{
 	"Objects.Set":                 true,
 	"Objects.Delete":              true,
 	"Objects.GetOrLoad":           true,
-	"KV.Get":                      true,
-	"KV.Set":                      true,
-	"KV.Delete":                   true,
-	"KV.SetIfAbsent":              true,
+	"KeyValue.Get":                true,
+	"KeyValue.Set":                true,
+	"KeyValue.Delete":             true,
+	"KeyValue.SetIfAbsent":        true,
 	"Counters.IncrBy":             true,
 	"Counters.Get":                true,
 	"Counters.IncrByIfBelow":      true,
@@ -96,11 +96,12 @@ func withClock(now func() time.Time) Option {
 // WithError makes every call to the named operation return err, so a policy can test
 // how it handles errors the test store never produces on its own, such as
 // state.ErrFull, state.ErrEvictionLimit or state.ErrUnavailable. op names one method
-// of one interface, so a test can fail KV().Get without failing Objects().Get:
-// "Objects.Get", "Objects.Set", "Objects.Delete", "Objects.GetOrLoad", "KV.Get",
-// "KV.Set", "KV.Delete", "KV.SetIfAbsent", "Counters.IncrBy", "Counters.Get",
-// "Counters.IncrByIfBelow", "Counters.Reset", "FloatCounters.IncrBy",
-// "FloatCounters.Get", "FloatCounters.IncrByIfBelow" or "FloatCounters.Reset". It
+// of one interface, so a test can fail KeyValue().Get without failing Objects().Get:
+// "Objects.Get", "Objects.Set", "Objects.Delete", "Objects.GetOrLoad",
+// "KeyValue.Get", "KeyValue.Set", "KeyValue.Delete", "KeyValue.SetIfAbsent",
+// "Counters.IncrBy", "Counters.Get", "Counters.IncrByIfBelow", "Counters.Reset",
+// "FloatCounters.IncrBy", "FloatCounters.Get", "FloatCounters.IncrByIfBelow" or
+// "FloatCounters.Reset". It
 // applies in every state of the store. NewTestStore panics on any other name, so a
 // typo fails the test instead of injecting nothing. A later WithError for the same
 // op replaces an earlier one, and a nil err removes it.
@@ -120,10 +121,10 @@ func WithError(op string, err error) Option {
 // NewTestStore returns an in-memory store: key-value with TTL and set-if-absent,
 // whole-amount and float counters, and an object cache with coalesced GetOrLoad. It has no shards, quotas,
 // eviction, Redis or metrics, so it never returns state.ErrFull or
-// state.ErrEvictionLimit by itself. Every shared state is granted read-write, and
-// Degraded is always false. It follows the real store's copy rules: KV Set and
-// SetIfAbsent keep their own copy, KV Get returns a copy, and the object cache
-// returns the stored object itself. It validates keys and value sizes as the real
+// state.ErrEvictionLimit by itself. Every shared state is granted read-write. It
+// follows the real store's copy rules: KeyValue Set and SetIfAbsent keep their own
+// copy, KeyValue Get returns a copy, and the object cache returns the stored object
+// itself. It validates keys and value sizes as the real
 // store does, and applies the Policy Engine's default limits: a TTL <= 0 means 1
 // hour, a TTL above 24 hours is clamped to 24 hours, a value above 64 KB returns
 // state.ErrValueTooLarge, and a loader that runs past 5 seconds gives
@@ -167,8 +168,6 @@ func (s *store) Shared(name string) (state.State, error) {
 	}
 	return st, nil
 }
-
-func (s *store) Degraded() bool { return false }
 
 // injected returns the error WithError set for op, if any.
 func (s *store) injected(op string) error { return s.errs[op] }
@@ -220,7 +219,7 @@ func newTestState(s *store) *testState {
 }
 
 func (t *testState) Objects() state.ObjectCache { return (*objectCache)(t) }
-func (t *testState) KV() state.KeyValue         { return (*keyValue)(t) }
+func (t *testState) KeyValue() state.KeyValue   { return (*keyValue)(t) }
 func (t *testState) Counters() state.Counters   { return (*counters)(t) }
 func (t *testState) FloatCounters() state.FloatCounters {
 	return (*floatCounters)(t)
@@ -411,7 +410,7 @@ func (c *objectCache) run(k string, ld *load, fn state.Loader, opts []state.Entr
 type keyValue testState
 
 func (kv *keyValue) Get(_ context.Context, key state.Key) ([]byte, bool, error) {
-	if err := kv.s.injected("KV.Get"); err != nil {
+	if err := kv.s.injected("KeyValue.Get"); err != nil {
 		return nil, false, err
 	}
 	k, err := encode(key)
@@ -432,7 +431,7 @@ func (kv *keyValue) Get(_ context.Context, key state.Key) ([]byte, bool, error) 
 }
 
 func (kv *keyValue) Set(_ context.Context, key state.Key, value []byte, opts ...state.EntryOption) error {
-	if err := kv.s.injected("KV.Set"); err != nil {
+	if err := kv.s.injected("KeyValue.Set"); err != nil {
 		return err
 	}
 	_, err := kv.write(key, value, opts, false)
@@ -440,7 +439,7 @@ func (kv *keyValue) Set(_ context.Context, key state.Key, value []byte, opts ...
 }
 
 func (kv *keyValue) Delete(_ context.Context, key state.Key) error {
-	if err := kv.s.injected("KV.Delete"); err != nil {
+	if err := kv.s.injected("KeyValue.Delete"); err != nil {
 		return err
 	}
 	k, err := encode(key)
@@ -454,7 +453,7 @@ func (kv *keyValue) Delete(_ context.Context, key state.Key) error {
 }
 
 func (kv *keyValue) SetIfAbsent(_ context.Context, key state.Key, value []byte, opts ...state.EntryOption) (bool, error) {
-	if err := kv.s.injected("KV.SetIfAbsent"); err != nil {
+	if err := kv.s.injected("KeyValue.SetIfAbsent"); err != nil {
 		return false, err
 	}
 	return kv.write(key, value, opts, true)

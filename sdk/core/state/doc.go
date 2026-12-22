@@ -44,7 +44,7 @@
 //     never serialized and never sent outside the replica. GetOrLoad runs one load
 //     for all concurrent callers that miss the same key. Every caller gets the same
 //     object, so stored objects are read-only: to change one, store a new object.
-//   - The key-value store (State.KV) holds byte values with a time-to-live, and
+//   - The key-value store (State.KeyValue) holds byte values with a time-to-live, and
 //     offers SetIfAbsent for exclusive leases. It keeps its own copy of every value
 //     it stores and returns a copy on every read. In redis mode it is shared by
 //     every replica of the gateway.
