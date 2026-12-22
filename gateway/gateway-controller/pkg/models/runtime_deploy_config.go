@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -184,6 +184,12 @@ type RouteUpstream struct {
 	// the policy engine as the route's single default upstream field, regardless
 	// of which slot it is.
 	Default *policyenginev1.UpstreamInfo
+
+	// DefaultBackend names the global Backend this route's own upstream refers to: the API's
+	// upstream.main.ref (or upstream.sandbox.ref, on a sandbox route) names no entry of its
+	// upstreamDefinitions. Such a route has no compiled-in cluster: it always routes by
+	// cluster header, and the policy engine resolves the Backend per request. Empty otherwise.
+	DefaultBackend string
 }
 
 // PolicyChain is an ordered list of policies for a route.
@@ -219,6 +225,10 @@ type UpstreamCluster struct {
 	// request sent to it with 503, so it reaches nothing. Without it a cluster with
 	// no endpoints is not built at all.
 	FailClosed bool
+	// HostTemplate is set for a templated Backend: its endpoint as scheme://host[:port] with its
+	// placeholder, such as {env}. Such a cluster is a dynamic forward proxy cluster with no fixed
+	// endpoints: the host each request reaches is the one its key expands to.
+	HostTemplate string
 }
 
 // Endpoint is a single upstream host:port target.
@@ -310,8 +320,14 @@ func (rdc *RuntimeDeployConfig) EffectiveCanonicalChainKey(routeKey string, rout
 //     Envoy can route to that cluster directly (see PinnedCluster). Without a default the
 //     engine has no header to set, so the route is left as it is.
 //   - The route names no error format for the engine to render.
+//   - The route's own upstream is not a global Backend. Such a route has no cluster of its
+//     own: the engine binds each request to the Backend's current revision cluster, so it
+//     is needed even with an empty chain.
 func (rdc *RuntimeDeployConfig) RouteNeedsPolicyEngine(routeKey string, route *Route) bool {
 	if rdc == nil || route == nil {
+		return true
+	}
+	if route.Upstream.DefaultBackend != "" {
 		return true
 	}
 	if rdc.Metadata.Kind != string(KindRestApi) {
@@ -336,7 +352,7 @@ func (rdc *RuntimeDeployConfig) RouteNeedsPolicyEngine(routeKey string, route *R
 // its default cluster when no policy redirects it; without the engine the route names that
 // cluster directly. Any other route already names its cluster.
 func (r *RouteUpstream) PinnedCluster() (string, bool) {
-	if r == nil || !r.UseClusterHeader || r.DefaultCluster == "" {
+	if r == nil || !r.UseClusterHeader || r.DefaultCluster == "" || r.DefaultBackend != "" {
 		return "", false
 	}
 	return r.DefaultCluster, true

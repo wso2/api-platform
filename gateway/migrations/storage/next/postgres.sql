@@ -61,3 +61,20 @@ CREATE TABLE IF NOT EXISTS budgets (
 -- Postgres: the creating role owns this table. If a DBA applies the migration
 -- rather than the controller's own database user, grant it to that user or
 -- the gateway cannot read it.
+
+-- Global Backends: gateway-wide backends that APIs route to. Each row has an artifacts row.
+-- configuration is the Backend kind as JSON.
+CREATE TABLE IF NOT EXISTS backends (
+    uuid VARCHAR(40) NOT NULL,
+    gateway_id VARCHAR(64) NOT NULL,
+    handle VARCHAR(40) NOT NULL,
+    configuration BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (gateway_id, uuid),
+    UNIQUE(gateway_id, handle),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+-- Postgres: the creating role owns this table. If a DBA applies the migration
+-- rather than the controller's own database user, grant it to that user or
+-- the gateway cannot read it.

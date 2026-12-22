@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -543,9 +543,8 @@ func TestTranslateRequestActionsCore_BodyPreservesHeaderPhaseUpstream(t *testing
 	execCtx.upstreamDefinitionPaths = map[string]string{
 		"anthropic-provider": "/anthropic-provider",
 	}
-	execCtx.dynamicMetadata[constants.ExtProcFilterName] = map[string]interface{}{
-		constants.TargetUpstreamNameKey: "anthropic-provider",
-	}
+	// The header phase chose the provider's upstream definition.
+	execCtx.routing.set(strPtr("anthropic-provider"), nil, nil, nil)
 
 	result := &executor.RequestExecutionResult{
 		Results: []executor.RequestPolicyResult{{

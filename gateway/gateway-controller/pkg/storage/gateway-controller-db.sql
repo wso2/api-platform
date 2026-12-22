@@ -219,6 +219,30 @@ CREATE TABLE IF NOT EXISTS llm_provider_templates (
     UNIQUE(gateway_id, handle)
 );
 
+-- Global Backends table: gateway-wide backends that APIs reach through an upstream ref or a
+-- policy. Each row also has an artifacts row (kind 'Backend').
+CREATE TABLE IF NOT EXISTS backends (
+    -- Primary identifier (UUID)
+    uuid VARCHAR(40) NOT NULL,
+
+    -- Gateway identifier
+    gateway_id VARCHAR(64) NOT NULL,
+
+    -- Backend name (metadata.name), unique within a gateway
+    handle VARCHAR(40) NOT NULL,
+
+    -- Full Backend configuration as JSON
+    configuration BLOB NOT NULL,
+
+    -- Timestamps
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (gateway_id, uuid),
+    UNIQUE(gateway_id, handle),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
 -- Table for API keys
 CREATE TABLE IF NOT EXISTS api_keys (
     -- UUID v7 from platform API, or locally generated if not provided

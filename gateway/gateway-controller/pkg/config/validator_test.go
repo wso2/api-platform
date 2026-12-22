@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,6 +19,7 @@
 package config
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -929,7 +930,7 @@ func TestValidateUpstreamRef_ValidRef(t *testing.T) {
 		},
 	}
 
-	errors := validator.validateUpstreamRef("main", &ref, definitions)
+	errors := validator.validateUpstreamRef("main", &ref, definitions, false)
 	assert.Empty(t, errors)
 }
 
@@ -951,10 +952,11 @@ func TestValidateUpstreamRef_RefNotFound(t *testing.T) {
 		},
 	}
 
-	errors := validator.validateUpstreamRef("main", &ref, definitions)
+	// Without Backends, a ref must name one of the API's upstream definitions.
+	errors := validator.validateUpstreamRef("main", &ref, definitions, false)
 	require.Len(t, errors, 1)
 	assert.Equal(t, "spec.upstream.main.ref", errors[0].Field)
-	assert.Contains(t, errors[0].Message, "Referenced upstream definition 'non-existent' not found")
+	assert.Equal(t, "Referenced upstream definition 'non-existent' not found in upstreamDefinitions", errors[0].Message)
 }
 
 func TestValidateUpstreamRef_NoDefinitions(t *testing.T) {
@@ -962,10 +964,114 @@ func TestValidateUpstreamRef_NoDefinitions(t *testing.T) {
 
 	ref := "my-upstream"
 
-	errors := validator.validateUpstreamRef("main", &ref, nil)
+	errors := validator.validateUpstreamRef("main", &ref, nil, false)
 	require.Len(t, errors, 1)
 	assert.Equal(t, "spec.upstream.main.ref", errors[0].Field)
-	assert.Contains(t, errors[0].Message, "no upstreamDefinitions provided")
+	assert.Equal(t, "Referenced upstream definition 'my-upstream' not found: no upstreamDefinitions provided", errors[0].Message)
+}
+
+// A ref that names none of the API's upstream definitions names a gateway-wide Backend, which
+// must exist: the API is refused as a ref to an unknown definition is, and an undeploy is not.
+func TestValidateUpstreamRef_Backend(t *testing.T) {
+	backends := map[string]bool{"orders-eu": true}
+	var looked []string
+	validator := NewAPIValidator()
+	validator.SetBackendLookup(func(name string) (bool, error) {
+		looked = append(looked, name)
+		if name == "broken-db" {
+			return false, fmt.Errorf("database is down")
+		}
+		return backends[name], nil
+	})
+	definitions := &[]api.UpstreamDefinition{{Name: "orders-eu"}, {Name: "catalog"}}
+
+	t.Run("an existing Backend", func(t *testing.T) {
+		looked = nil
+		assert.Empty(t, validator.validateUpstreamRef("main", api.Ptr("orders-eu"), nil, false))
+		assert.Equal(t, []string{"orders-eu"}, looked)
+	})
+
+	t.Run("the API's own definition wins, with no lookup", func(t *testing.T) {
+		looked = nil
+		assert.Empty(t, validator.validateUpstreamRef("main", api.Ptr("catalog"), definitions, false))
+		assert.Empty(t, looked)
+	})
+
+	t.Run("a missing Backend", func(t *testing.T) {
+		errors := validator.validateUpstreamRef("sandbox", api.Ptr("orders-us"), definitions, false)
+		require.Len(t, errors, 1)
+		assert.Equal(t, "spec.upstream.sandbox.ref", errors[0].Field)
+		assert.Equal(t, "Referenced upstream definition 'orders-us' not found in upstreamDefinitions, "+
+			"and no Backend named 'orders-us' exists", errors[0].Message)
+
+		errors = validator.validateUpstreamRef("main", api.Ptr("orders-us"), nil, false)
+		require.Len(t, errors, 1)
+		assert.Equal(t, "Referenced upstream definition 'orders-us' not found: no upstreamDefinitions provided, "+
+			"and no Backend named 'orders-us' exists", errors[0].Message)
+	})
+
+	t.Run("a name no Backend can have is refused without a lookup", func(t *testing.T) {
+		for _, invalid := range []string{"ab", "My-Upstream", "my--upstream", "my_upstream", strings.Repeat("a", 41)} {
+			looked = nil
+			errors := validator.validateUpstreamRef("main", &invalid, nil, false)
+			require.Len(t, errors, 1, invalid)
+			assert.Equal(t, "Referenced upstream definition '"+invalid+"' not found: no upstreamDefinitions provided",
+				errors[0].Message, invalid)
+			assert.Empty(t, looked, invalid)
+		}
+	})
+
+	t.Run("a failed lookup refuses", func(t *testing.T) {
+		errors := validator.validateUpstreamRef("main", api.Ptr("broken-db"), nil, false)
+		require.Len(t, errors, 1)
+		assert.Contains(t, errors[0].Message, "could not check for a Backend named 'broken-db'; try again")
+		assert.NotContains(t, errors[0].Message, "database is down", "the store's error is not returned to the caller")
+	})
+
+	t.Run("an undeploy is not refused for a missing Backend", func(t *testing.T) {
+		looked = nil
+		assert.Empty(t, validator.validateUpstreamRef("main", api.Ptr("orders-us"), nil, true))
+		assert.Empty(t, looked)
+		errors := validator.validateUpstreamRef("main", api.Ptr("Orders_US"), nil, true)
+		require.Len(t, errors, 1, "a name no Backend can have is still refused")
+	})
+}
+
+// The deployment state reaches the ref check: a RestApi deployed to a missing Backend is refused,
+// the same RestApi undeployed is not.
+func TestValidateRestAPI_UpstreamRefToMissingBackend(t *testing.T) {
+	validator := NewAPIValidator()
+	validator.SetBackendLookup(func(string) (bool, error) { return false, nil })
+
+	cfg := api.RestAPI{
+		ApiVersion: api.RestAPIApiVersionGatewayApiPlatformWso2Comv1,
+		Kind:       api.RestAPIKindRestApi,
+		Metadata:   api.Metadata{Name: "orders-v1"},
+		Spec: api.APIConfigData{
+			DisplayName: "Orders",
+			Version:     "v1.0",
+			Context:     "/orders",
+			Operations:  []api.Operation{{Method: api.Ptr(api.OperationMethodGET), Path: api.Ptr("/items")}},
+		},
+	}
+	cfg.Spec.Upstream.Main = api.Upstream{Ref: api.Ptr("orders-eu")}
+
+	errors := validator.Validate(&cfg)
+	require.NotEmpty(t, errors)
+	found := false
+	for _, e := range errors {
+		if e.Field == "spec.upstream.main.ref" {
+			found = true
+			assert.Contains(t, e.Message, "no Backend named 'orders-eu' exists")
+		}
+	}
+	assert.True(t, found, errors)
+
+	undeployed := api.APIConfigDataDeploymentStateUndeployed
+	cfg.Spec.DeploymentState = &undeployed
+	for _, e := range validator.Validate(&cfg) {
+		assert.NotEqual(t, "spec.upstream.main.ref", e.Field, e.Message)
+	}
 }
 
 func TestValidateUpstream_WithRefAndDefinitions(t *testing.T) {
@@ -989,6 +1095,6 @@ func TestValidateUpstream_WithRefAndDefinitions(t *testing.T) {
 		},
 	}
 
-	errors := validator.validateUpstream("main", upstream, definitions)
+	errors := validator.validateUpstream("main", upstream, definitions, false)
 	assert.Empty(t, errors)
 }
