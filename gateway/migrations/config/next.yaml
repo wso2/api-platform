@@ -204,9 +204,11 @@ spec:
               default: 300000
           action: |
             none - the DNS cache serves only templated Backends, which are new, so nothing
-            used it before. Raise max_hosts if more than 1024 distinct hosts are reached
-            through templated Backends within host_ttl_ms; a request for a host beyond it
-            gets 503 until an entry expires.
+            used it before. max_hosts caps the hosts held at once, and a host no request
+            has used for host_ttl_ms leaves the cache only at its next DNS refresh (every
+            60 seconds by default). Raise max_hosts if templated Backends reach more than
+            1024 distinct hosts within host_ttl_ms plus one refresh. A request for a new
+            host beyond the limit gets 503 until an idle entry leaves at its refresh.
 
             A config file copied from config-template.toml already has the
             [router.upstream.backend_dns_cache] table: change max_hosts there. Add the
