@@ -325,3 +325,29 @@ var errUpdateReached = errors.New("update reached the repository")
 type savingMCPProxyRepository struct{ mockMCPProxyRepository }
 
 func (m *savingMCPProxyRepository) Update(*model.MCPProxy) error { return errUpdateReached }
+
+// A stored credential that names a secret held only on the gateway cannot be
+// read by the control plane, so a refetch says so with a dedicated 422 instead
+// of a generic 500. The handle is not echoed back.
+func TestFetchServerInfoGatewayOnlyStoredCredential(t *testing.T) {
+	proxy := &model.MCPProxy{
+		Handle: "mcp-proxy-1",
+		Configuration: model.MCPProxyConfiguration{
+			Upstream: model.UpstreamConfig{
+				Main: &model.UpstreamEndpoint{
+					URL:  "https://mcp.example.com/mcp",
+					Auth: &model.UpstreamAuth{Header: "X-API-Key", Value: `{{ secret "gateway-only-key" }}`},
+				},
+			},
+		},
+	}
+	repo := &mockMCPProxyRepository{getByHandleResult: proxy}
+	service := NewMCPProxyService(repo, nil, nil, nil, nil, slog.Default(), &noopAuditRepo{}, &config.Server{}, newTestIdentityService())
+	service.WithSecretService(NewSecretService(newMockRepo(), &mockVault{}, newTestIdentityService(), nil))
+
+	proxyID := "mcp-proxy-1"
+	_, err := service.FetchServerInfo("org-1", &api.MCPServerInfoFetchRequest{ProxyId: &proxyID})
+	require.Error(t, err)
+	assert.True(t, apperror.SecretNotInControlPlane.Is(err), "got %v", err)
+	assert.NotContains(t, err.Error(), "gateway-only-key")
+}

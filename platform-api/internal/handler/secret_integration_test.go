@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package handler
@@ -28,6 +29,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
@@ -882,8 +884,8 @@ func TestSecretService_DecryptReturnsOriginalPlaintext(t *testing.T) {
 	}
 }
 
-// TC-62: Creating a resource referencing a DEPRECATED secret handle is rejected at
-// validation time (ValidateSecretRefs returns ErrSecretRefMissing for DEPRECATED).
+// TC-62: Creating a resource referencing a DEPRECATED (deleted) secret handle is
+// refused at save time, unlike a handle the control plane has never held.
 func TestSecretService_ValidateSecretRefs_DeprecatedHandleRejected(t *testing.T) {
 	tmpDir := t.TempDir()
 	dbPath := filepath.Join(tmpDir, "test-val.db")
@@ -916,14 +918,19 @@ func TestSecretService_ValidateSecretRefs_DeprecatedHandleRejected(t *testing.T)
 		t.Fatalf("delete: %v", err)
 	}
 
-	// Validate a config that references the now-DEPRECATED handle — must be rejected
-	config := `{{ secret "wso2-openai-key" }}`
-	err = svc.ValidateSecretRefs("org-val-it", config)
-	if err == nil {
-		t.Fatal("expected validation error for DEPRECATED secret ref, got nil")
-	}
+	// A gateway may still hold the copy it synced, so a new ref to the deleted
+	// handle would bring the secret back into use.
+	err = svc.ValidateSecretRefs("org-val-it", `{{ secret "wso2-openai-key" }}`)
 	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected ValidationFailed, got %v", err)
+		t.Fatalf("expected ValidationFailed for a deleted secret, got %v", err)
+	}
+	if strings.Contains(err.Error(), "wso2-openai-key") {
+		t.Errorf("the handle leaked into the error: %v", err)
+	}
+
+	// Positive control: a handle this store has never held is accepted.
+	if err := svc.ValidateSecretRefs("org-val-it", `{{ secret "gateway-only-key" }}`); err != nil {
+		t.Errorf("expected a gateway-only handle to be accepted, got %v", err)
 	}
 }
 

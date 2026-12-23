@@ -24,7 +24,6 @@ import (
 	"testing"
 
 	"github.com/wso2/api-platform/platform-api/api"
-	"github.com/wso2/api-platform/platform-api/internal/apperror"
 	"github.com/wso2/api-platform/platform-api/internal/constants"
 	"github.com/wso2/api-platform/platform-api/internal/dto"
 	"github.com/wso2/api-platform/platform-api/internal/model"
@@ -168,26 +167,20 @@ func TestUpstreamAuthOverride_RefusesAValueThatIsNotAString(t *testing.T) {
 	}
 }
 
-// The reference has to name a secret this organization actually has, so a typo is
-// refused at deploy time rather than reaching the gateway as an unresolvable placeholder.
-func TestUpstreamAuthOverride_RefusesAReferenceToASecretTheOrganizationDoesNotHave(t *testing.T) {
+// A reference to a secret that is not in the control plane is accepted: the
+// gateway may hold that secret in its own local store.
+func TestUpstreamAuthOverride_AcceptsAReferenceToAGatewayOnlySecret(t *testing.T) {
 	svc := &LLMProviderDeploymentService{secretService: NewSecretService(newMockRepo(), nil, nil, nil)}
 	rendered := providerWithUpstreamAuth("api-key", "")
 
 	err := svc.applyUpstreamOverrides(rendered, map[string]interface{}{
-		constants.MetadataKeyUpstreamAuthValue: `{{ secret "missing-key" }}`,
+		constants.MetadataKeyUpstreamAuthValue: `{{ secret "gateway-only-key" }}`,
 	}, "org-1")
-
-	if err == nil {
-		t.Fatal("expected a reference to an unknown secret to be refused")
+	if err != nil {
+		t.Fatalf("expected a gateway-only secret reference to be accepted, got: %v", err)
 	}
-	// The refusal must not carry the handle: it reaches the client verbatim and is
-	// logged with the request, and the caller already knows what it sent.
-	if strings.Contains(err.Error(), "missing-key") {
-		t.Errorf("message %q names the secret handle", err.Error())
-	}
-	if !apperror.LLMProviderDeploymentValidationFailed.Is(err) {
-		t.Errorf("error %v is not a deployment validation failure", err)
+	if got := upstreamValue(rendered); got != `{{ secret "gateway-only-key" }}` {
+		t.Errorf("upstream auth value = %q, want the reference", got)
 	}
 }
 

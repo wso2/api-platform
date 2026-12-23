@@ -1,18 +1,18 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
-# Version 2.0 (the "License"); you may not use this file except in compliance
-# with the License. You may obtain a copy of the License at
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
 #
 # http://www.apache.org/licenses/LICENSE-2.0
 #
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-# --------------------------------------------------------------------
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
 
 @apip-cloud
 Feature: APIP cloud secrets
@@ -66,17 +66,6 @@ Feature: APIP cloud secrets
       | policies | [{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"x-apip-secret-probe","value":"${CTX:cloudSecretReference}"}]}}}] |
     Then the cloud API response status code should be 400
     And the cloud API error code should be "VALIDATION_FAILED"
-
-  @TC_APIP_SEC_006 @ID_APIP_SECRETS_005
-  Scenario: A REST API that references a secret that does not exist is refused when it is created
-    Given I obtain an APIP cloud console token
-    And I find the APIP test project
-    And I choose a synthetic secret handle without creating the secret
-    When I submit a synthetic REST API creation request with:
-      | policies | [{"name":"set-headers","version":"v1","params":{"request":{"headers":[{"name":"x-apip-secret-probe","value":"${CTX:cloudSecretReference}"}]}}}] |
-    Then the cloud API response status code should be 400
-    And the cloud API error code should be "VALIDATION_FAILED"
-    And the cloud API response body should contain "${CTX:cloudSecretID}"
 
   # The cloud counterpart of the on-premises platform-api secret deployment of a REST API with a
   # secret-backed upstream credential, asserted through the data plane. The credential never reaches

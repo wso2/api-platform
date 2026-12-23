@@ -978,17 +978,11 @@ func (s *LLMProviderDeploymentService) applyUpstreamAuthOverride(
 			"Metadata %q must be a secret reference of the form {{ secret \"handle\" }}, so the credential itself is not stored on the deployment.",
 			constants.MetadataKeyUpstreamAuthValue))
 	}
+	// A handle that is not in the control plane is allowed: the secret may have
+	// been added to the gateway itself through its REST API. Only a failed
+	// lookup is an error here.
 	if s.secretService != nil {
 		if err := s.secretService.ValidateSecretRefs(orgUUID, value); err != nil {
-			// The validator names the handles it could not resolve, which is how it
-			// reports a whole config at once. Here there is exactly one, and the caller
-			// supplied it, so naming it back buys nothing and puts a secret handle into
-			// the response body and the request log. Say only that it did not resolve.
-			if apperror.ValidationFailed.Is(err) {
-				return apperror.LLMProviderDeploymentValidationFailed.New(fmt.Sprintf(
-					"Metadata %q references a secret that does not exist in this organization.",
-					constants.MetadataKeyUpstreamAuthValue))
-			}
 			return err
 		}
 	}

@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package service
 
 import (
@@ -1682,111 +1700,6 @@ func TestLLMProviderServiceUpdate_DisabledTemplate_Rejected(t *testing.T) {
 	}
 	if providerRepo.updated != nil {
 		t.Error("expected provider update to be aborted, but repo.Update was called")
-	}
-}
-
-// TestLLMProviderServiceCreate_PolicySecretRef_Rejected proves secret-ref
-// validation now covers the whole request, not just upstream.auth — a
-// placeholder embedded in a policy param (not upstream) must also be rejected.
-func TestLLMProviderServiceCreate_PolicySecretRef_Rejected(t *testing.T) {
-	now := time.Now()
-	providerRepo := &mockLLMProviderRepo{}
-	templateRepo := &mockLLMTemplateRepo{
-		getByIDFunc: func(templateID, orgUUID string) (*model.LLMProviderTemplate, error) {
-			return &model.LLMProviderTemplate{UUID: "tpl-1", ID: templateID, Enabled: true, CreatedAt: now, UpdatedAt: now}, nil
-		},
-	}
-	orgRepo := &mockOrganizationRepo{org: &model.Organization{ID: "org-1"}}
-	secretService := NewSecretService(newMockRepo(), &mockVault{}, newTestIdentityService(), nil)
-	service := NewLLMProviderService(providerRepo, templateRepo, orgRepo, nil, nil, nil, nil, slog.Default(), &noopAuditRepo{}, &config.Server{}, newTestIdentityService())
-	service.SetSecretService(secretService)
-
-	request := validProviderRequest("openai")
-	params := map[string]interface{}{"value": `{{ secret "nonexistent-policy-secret" }}`}
-	request.GlobalPolicies = &[]api.Policy{{Name: "set-headers", Version: "v1", Params: &params}}
-
-	_, err := service.Create("org-1", "alice", request)
-	if err == nil {
-		t.Fatal("expected error for non-existent secret placeholder in a policy param, got nil")
-	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected a validation error for missing secret ref, got: %v", err)
-	}
-	if providerRepo.created != nil {
-		t.Error("expected provider creation to be aborted, but repo.Create was called")
-	}
-}
-
-func TestLLMProxyServiceCreate_MissingSecretRef_Rejected(t *testing.T) {
-	proxyRepo := &mockLLMProxyRepo{}
-	providerRepo := &mockLLMProviderRepo{
-		getByIDFunc: func(providerID, orgUUID string) (*model.LLMProvider, error) {
-			return &model.LLMProvider{UUID: "provider-uuid", ID: providerID}, nil
-		},
-	}
-	secretService := NewSecretService(newMockRepo(), &mockVault{}, newTestIdentityService(), nil)
-	service := NewLLMProxyService(proxyRepo, providerRepo, nil, nil, nil, nil, slog.Default(), &noopAuditRepo{}, &config.Server{}, newTestIdentityService())
-	service.SetSecretService(secretService)
-
-	request := validProxyRequest("provider-1", "project-1")
-	request.Provider.Auth = &api.UpstreamAuth{
-		Type:   upstreamAuthTypePtr("api-key"),
-		Header: stringPtr("Authorization"),
-		Value:  stringPtr(`{{ secret "nonexistent-proxy-secret" }}`),
-	}
-
-	_, err := service.Create("org-1", "alice", request)
-	if err == nil {
-		t.Fatal("expected error for non-existent secret placeholder, got nil")
-	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected a validation error for missing secret ref, got: %v", err)
-	}
-	if proxyRepo.created != nil {
-		t.Error("expected proxy creation to be aborted, but repo.Create was called")
-	}
-}
-
-func TestLLMProxyServiceUpdate_MissingSecretRef_Rejected(t *testing.T) {
-	now := time.Now()
-	proxyRepo := &mockLLMProxyRepo{
-		getByIDFunc: func(proxyID, orgUUID string) (*model.LLMProxy, error) {
-			return &model.LLMProxy{
-				UUID: "proxy-uuid", ID: proxyID, Name: "Old Proxy", Version: "v1.0",
-				ProjectUUID: "project-1", ProviderUUID: "provider-uuid",
-				CreatedAt: now, UpdatedAt: now,
-				Configuration: model.LLMProxyConfig{
-					Provider:     "provider-1",
-					UpstreamAuth: &model.UpstreamAuth{Type: "api-key", Header: "Authorization", Value: `{{ secret "existing-handle" }}`},
-				},
-			}, nil
-		},
-	}
-	providerRepo := &mockLLMProviderRepo{
-		getByIDFunc: func(providerID, orgUUID string) (*model.LLMProvider, error) {
-			return &model.LLMProvider{UUID: "provider-uuid", ID: providerID}, nil
-		},
-	}
-	secretService := NewSecretService(newMockRepo(), &mockVault{}, newTestIdentityService(), nil)
-	service := NewLLMProxyService(proxyRepo, providerRepo, nil, nil, nil, nil, slog.Default(), &noopAuditRepo{}, &config.Server{}, newTestIdentityService())
-	service.SetSecretService(secretService)
-
-	request := validProxyRequest("provider-1", "project-1")
-	request.Provider.Auth = &api.UpstreamAuth{
-		Type:   upstreamAuthTypePtr("api-key"),
-		Header: stringPtr("Authorization"),
-		Value:  stringPtr(`{{ secret "nonexistent-proxy-secret" }}`),
-	}
-
-	_, err := service.Update("org-1", "proxy-1", "alice", request)
-	if err == nil {
-		t.Fatal("expected error for non-existent secret placeholder, got nil")
-	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected a validation error for missing secret ref, got: %v", err)
-	}
-	if proxyRepo.updated != nil {
-		t.Error("expected proxy update to be aborted, but repo.Update was called")
 	}
 }
 

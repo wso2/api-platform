@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 // Tests for TC-48 through TC-51: LLM provider secret placeholder validation.
@@ -32,10 +33,11 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/wso2/api-platform/platform-api/api"
-	"github.com/wso2/api-platform/platform-api/internal/apperror"
+	"github.com/wso2/api-platform/platform-api/internal/constants"
 	"github.com/wso2/api-platform/platform-api/internal/database"
 	"github.com/wso2/api-platform/platform-api/internal/dto"
 	"github.com/wso2/api-platform/platform-api/internal/repository"
@@ -102,19 +104,16 @@ func TestLLMProviderService_Create_ValidPlaceholder_Accepted(t *testing.T) {
 	}
 }
 
-// TC-49: Upstream config containing {{ secret "handle" }} for a non-existent secret is rejected.
-func TestLLMProviderService_Create_InvalidPlaceholder_Rejected(t *testing.T) {
+// TC-49: Upstream config containing {{ secret "handle" }} for a secret that is not in the control
+// plane is accepted: the gateway may hold it in its own local store.
+func TestLLMProviderService_Create_GatewayOnlyPlaceholder_Accepted(t *testing.T) {
 	const orgID = "org-llm-49"
 	svc, cleanup := setupLLMSecretTestEnv(t, orgID)
 	defer cleanup()
 
 	config := `{{ secret "nonexistent-key" }}`
-	err := svc.ValidateSecretRefs(orgID, config)
-	if err == nil {
-		t.Fatal("expected error for non-existent secret placeholder, got nil")
-	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected VALIDATION_FAILED, got: %v", err)
+	if err := svc.ValidateSecretRefs(orgID, config); err != nil {
+		t.Errorf("expected a ref missing from the control plane to be accepted, got: %v", err)
 	}
 }
 
@@ -135,54 +134,44 @@ func TestLLMProviderService_Update_ValidPlaceholder_Accepted(t *testing.T) {
 	}
 }
 
-// TC-51: Updated upstream config containing {{ secret "handle" }} for a non-existent secret is rejected.
-func TestLLMProviderService_Update_InvalidPlaceholder_Rejected(t *testing.T) {
+// TC-51: Updated upstream config containing {{ secret "handle" }} for a secret that is not in the
+// control plane is accepted.
+func TestLLMProviderService_Update_GatewayOnlyPlaceholder_Accepted(t *testing.T) {
 	const orgID = "org-llm-51"
 	svc, cleanup := setupLLMSecretTestEnv(t, orgID)
 	defer cleanup()
 
 	config := `{{ secret "missing-key" }}`
-	err := svc.ValidateSecretRefs(orgID, config)
-	if err == nil {
-		t.Fatal("expected error for non-existent placeholder on update config, got nil")
-	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected VALIDATION_FAILED, got: %v", err)
+	if err := svc.ValidateSecretRefs(orgID, config); err != nil {
+		t.Errorf("expected a ref missing from the control plane to be accepted, got: %v", err)
 	}
 }
 
-// TC-93: MCP proxy upstream config with a {{ secret "handle" }} referencing a non-existent secret is
-// rejected during Create. MCPProxyService delegates to the same ValidateSecretRefs path as LLMProviderService.
-func TestMCPProxyService_Create_MissingSecretRef_Rejected(t *testing.T) {
+// TC-93: MCP proxy upstream config with a {{ secret "handle" }} referencing a secret that is not in the
+// control plane is accepted during Create. MCPProxyService delegates to the same ValidateSecretRefs path as
+// LLMProviderService.
+func TestMCPProxyService_Create_GatewayOnlySecretRef_Accepted(t *testing.T) {
 	const orgID = "org-mcp-93"
 	svc, cleanup := setupLLMSecretTestEnv(t, orgID)
 	defer cleanup()
 
 	// Simulate the upstream JSON the MCP service would marshal — a raw template string in a URL field.
 	config := `{"main":{"url":"https://mcp.example.com","auth":{"value":"{{ secret \"nonexistent-mcp-secret\" }}"}}}`
-	err := svc.ValidateSecretRefs(orgID, config)
-	if err == nil {
-		t.Fatal("expected a validation error for MCP proxy create with missing secret ref, got nil")
-	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected VALIDATION_FAILED, got: %v", err)
+	if err := svc.ValidateSecretRefs(orgID, config); err != nil {
+		t.Errorf("expected a ref missing from the control plane to be accepted, got: %v", err)
 	}
 }
 
-// TC-94: MCP proxy upstream config with a {{ secret "handle" }} referencing a non-existent secret is
-// rejected during Update.
-func TestMCPProxyService_Update_MissingSecretRef_Rejected(t *testing.T) {
+// TC-94: MCP proxy upstream config with a {{ secret "handle" }} referencing a secret that is not in the
+// control plane is accepted during Update.
+func TestMCPProxyService_Update_GatewayOnlySecretRef_Accepted(t *testing.T) {
 	const orgID = "org-mcp-94"
 	svc, cleanup := setupLLMSecretTestEnv(t, orgID)
 	defer cleanup()
 
 	config := `{"main":{"url":"https://mcp.example.com","auth":{"value":"{{ secret \"deleted-mcp-secret\" }}"}}}`
-	err := svc.ValidateSecretRefs(orgID, config)
-	if err == nil {
-		t.Fatal("expected ErrSecretRefMissing for MCP proxy update with missing secret ref, got nil")
-	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected VALIDATION_FAILED, got: %v", err)
+	if err := svc.ValidateSecretRefs(orgID, config); err != nil {
+		t.Errorf("expected a ref missing from the control plane to be accepted, got: %v", err)
 	}
 }
 
@@ -223,14 +212,14 @@ func TestLLMProxy_SecretValidationCoversEveryAttachment(t *testing.T) {
 		t.Fatalf("marshal request: %v", err)
 	}
 
-	// The unknown handle is on an *additional* provider, which had no credential
-	// field at all. Validation must still catch it.
-	err = svc.ValidateSecretRefs(orgID, configJSON)
-	if err == nil {
-		t.Fatal("expected the unknown secret on an additional provider to be rejected")
+	// The handle is on an *additional* provider, which had no credential field
+	// at all. The payload validation scans must still reach it.
+	var handles []string
+	for _, m := range constants.SecretPlaceholderRe.FindAllStringSubmatch(configJSON, -1) {
+		handles = append(handles, m[1])
 	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected VALIDATION_FAILED, got: %v", err)
+	if !slices.Contains(handles, "additional-key-that-does-not-exist") {
+		t.Fatalf("expected the additional provider's placeholder in the validated payload, got handles %v", handles)
 	}
 
 	// With both handles known, the same payload validates.
