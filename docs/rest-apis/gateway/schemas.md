@@ -2372,6 +2372,9 @@ and
     "timeout": "15s",
     "idleTimeout": "0s"
   },
+  "subscriptionPlans": [
+    "string"
+  ],
   "a2a": {
     "protocolVersion": "1.0",
     "operationConfigs": {
@@ -2501,6 +2504,7 @@ continued
 |---|---|---|---|---|
 |deploymentState|string|false|none|Desired deployment state - 'deployed' (default) or 'undeployed'. When set to 'undeployed', the Agent is removed from router traffic but configuration and policies are preserved for potential redeployment.|
 |resilience|[Resilience](#schemaresilience)|false|none|Agent-level backend/route timeout configuration. Applies to the traffic-forwarding routes generated for this Agent. Because A2A streaming operations are long-lived streams, the route timeout defaults to disabled ("0s") for the JSON-RPC route and for streaming HTTP+JSON routes unless a timeout is set here (unlike REST/LLM, which fall back to the gateway's global route timeout); the idle timeout remains the liveness guard.|
+|subscriptionPlans|[string]|false|none|Names of the subscription plans this Agent offers. A subscription to the Agent that names a plan must name one of them; a subscription may also have no plan, and an update can remove its plan by sending subscriptionPlanId as null. When empty, any active plan can be used.|
 |a2a|[A2AConfig](#schemaa2aconfig)|true|none|A2A-specific agent configuration.|
 
 ##### Enumerated Values

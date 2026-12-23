@@ -113,7 +113,7 @@ func (sm *SnapshotManager) UpdateSnapshot(ctx context.Context) error {
 	}
 
 	// Map every identifier a subscription may be keyed by to the local (gateway) API
-	// UUID, for the kinds that take subscriptions (REST APIs and MCP proxies). A
+	// UUID, for the kinds that take subscriptions (REST APIs, MCP proxies and Agents). A
 	// bottom-up (DP->CP) synced API keeps its
 	// locally generated UUID and records the control-plane UUID as cp_artifact_id
 	localAPIIDs := make(map[string]string)
@@ -137,7 +137,7 @@ func (sm *SnapshotManager) UpdateSnapshot(ctx context.Context) error {
 	for apiID, list := range subsByAPI {
 		localAPIID, known := localAPIIDs[apiID]
 		if !known {
-			sm.logger.Warn("Skipping subscriptions for an API with no matching REST API or MCP proxy config",
+			sm.logger.Warn("Skipping subscriptions for an API with no matching REST API, MCP proxy or Agent config",
 				slog.String("api_id", apiID),
 				slog.Int("skipped_subscription_count", len(list)))
 			continue
