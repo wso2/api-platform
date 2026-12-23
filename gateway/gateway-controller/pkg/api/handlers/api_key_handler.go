@@ -28,6 +28,7 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/middleware"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/service/subscription"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/httpkit/httputil"
@@ -414,65 +415,61 @@ func (s *APIServer) ListAPIKeys(w http.ResponseWriter, r *http.Request, id strin
 
 // resolveAPIIDByHandle resolves a REST API or MCP proxy ID or handle to its internal deployment ID.
 // Returns (apiID, nil) on success; on failure writes the HTTP response and returns ("", err).
+//
+// The resolution itself lives in the subscription service so a caller without an
+// http.ResponseWriter can perform it too; this wrapper only maps that service's
+// errors onto the responses the REST API has always returned.
 func (s *APIServer) resolveAPIIDByHandle(w http.ResponseWriter, r *http.Request, handle string, log *slog.Logger) (string, error) {
-	// First, try treating the input as a deployment ID.
-	cfgByID, err := s.db.GetConfig(handle)
+	apiID, err := s.getSubscriptionService().ResolveAPIID(handle)
 	if err != nil {
-		if !storage.IsNotFoundError(err) {
-			log.Error("Failed to look up API configuration by ID",
-				slog.String("id", handle),
-				slog.Any("error", err))
-			httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
-				Status:  "error",
-				Message: "Failed to resolve API identifier",
-			})
-			return "", fmt.Errorf("database error")
-		}
-	} else if cfgByID != nil {
-		if !models.TakesSubscriptions(cfgByID.Kind) {
-			log.Warn("Configuration is not a REST API or MCP proxy",
-				slog.String("id", handle),
-				slog.String("kind", cfgByID.Kind))
-			httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
-				Status:  "error",
-				Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST API or MCP proxy", handle),
-			})
-			return "", fmt.Errorf("invalid api kind")
-		}
-		return cfgByID.UUID, nil
+		writeAPIIdentifierError(w, handle, log, err)
+		return "", err
 	}
+	return apiID, nil
+}
 
-	// Fallback: resolve by handle (metadata.name). A REST API keeps its handle, as before MCP proxies
-	// took subscriptions: an MCP proxy is resolved by handle only when no REST API has it, and by ID always.
-	cfg, err := s.db.GetConfigByKindAndHandle(models.KindRestApi, handle)
-	if storage.IsNotFoundError(err) {
-		cfg, err = s.db.GetConfigByKindAndHandle(models.KindMcp, handle)
-	}
-	if err != nil {
-		if storage.IsNotFoundError(err) {
-			log.Warn("API configuration not found", slog.String("handle_or_id", handle))
-			httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
-				Status:  "error",
-				Message: fmt.Sprintf("REST API or MCP proxy with identifier '%s' not found", handle),
-			})
-			return "", fmt.Errorf("api not found")
-		}
-		log.Error("Failed to look up API configuration by handle",
-			slog.String("handle", handle),
-			slog.Any("error", err))
-		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
+// isAPIIdentifierError reports whether err came from resolving an API identifier.
+func isAPIIdentifierError(err error) bool {
+	var notRestAPI *subscription.NotRestAPIError
+	var opErr *subscription.OpError
+	return errors.As(err, &notRestAPI) || errors.Is(err, subscription.ErrAPINotFound) ||
+		(errors.As(err, &opErr) && (opErr.Op == subscription.OpResolveByID || opErr.Op == subscription.OpResolveByHandle))
+}
+
+// writeAPIIdentifierError writes the response, and logs the line, for a failed API identifier resolution.
+func writeAPIIdentifierError(w http.ResponseWriter, handle string, log *slog.Logger, err error) {
+	var notRestAPI *subscription.NotRestAPIError
+	var opErr *subscription.OpError
+	switch {
+	case errors.As(err, &notRestAPI):
+		log.Warn("Configuration is not a REST API or MCP proxy",
+			slog.String("id", handle),
+			slog.String("kind", notRestAPI.Kind))
+		httputil.WriteJSON(w, http.StatusBadRequest, api.ErrorResponse{
 			Status:  "error",
-			Message: "Failed to resolve API identifier",
+			Message: fmt.Sprintf("Configuration with identifier '%s' is not a REST API or MCP proxy", handle),
 		})
-		return "", fmt.Errorf("database error")
-	}
-	if cfg == nil {
+	case errors.Is(err, subscription.ErrAPINotFound):
 		log.Warn("API configuration not found", slog.String("handle_or_id", handle))
 		httputil.WriteJSON(w, http.StatusNotFound, api.ErrorResponse{
 			Status:  "error",
 			Message: fmt.Sprintf("REST API or MCP proxy with identifier '%s' not found", handle),
 		})
-		return "", fmt.Errorf("api not found")
+	case errors.As(err, &opErr) && opErr.Op == subscription.OpResolveByID:
+		log.Error("Failed to look up API configuration by ID",
+			slog.String("id", handle),
+			slog.Any("error", opErr.Cause))
+		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
+			Status:  "error",
+			Message: "Failed to resolve API identifier",
+		})
+	default:
+		log.Error("Failed to look up API configuration by handle",
+			slog.String("handle", handle),
+			slog.Any("error", storageCause(err)))
+		httputil.WriteJSON(w, http.StatusInternalServerError, api.ErrorResponse{
+			Status:  "error",
+			Message: "Failed to resolve API identifier",
+		})
 	}
-	return cfg.UUID, nil
 }

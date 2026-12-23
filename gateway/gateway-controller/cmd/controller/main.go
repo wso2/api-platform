@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -34,6 +35,7 @@ import (
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/common/webhooksecret"
 	"github.com/wso2/api-platform/gateway/common/counterstore"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/adminserver"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption/aesgcm"
@@ -958,11 +960,84 @@ func main() {
 	// same mux — HandlerWithOptions registers routes on the BaseRouter in-place.
 	mux := http.NewServeMux()
 
+	// MCP endpoint wiring. Built before route registration because the
+	// challenge middleware needs the resolved scope sets.
+	var (
+		mcpChallenge        api.MiddlewareFunc
+		mcpResourceMetadata string
+	)
+
+	var mcpRoutePatterns = map[string]bool{
+		"POST " + managementAPIBasePath + "/mcp": true,
+	}
+
+	if cfg.Controller.Server.MCPServer.Enabled {
+		// Trimmed as validateMCPServerConfig trims it, so the published URLs use
+		// the value that passed validation.
+		base := strings.TrimRight(strings.TrimSpace(cfg.Controller.Server.ExternalBaseURL), "/")
+		const mcpRelPath = "/mcp"
+		mcpResource := base + managementAPIBasePath + mcpRelPath
+		// OAuth discovery (RFC 9728 metadata and the Bearer challenge) is only
+		// meaningful when an IdP issues the tokens. With basic auth alone there is
+		// no authorization server to name, and the MCP spec requires the metadata
+		// document to list at least one, so neither is published.
+		oauthDiscovery := cfg.Controller.Auth.IDP.Enabled
+		if oauthDiscovery {
+			// RFC 9728 path-insertion form, for a resource whose URI has a path.
+			mcpResourceMetadata = base + "/.well-known/oauth-protected-resource" +
+				managementAPIBasePath + mcpRelPath
+		}
+
+		roleMapping := cfg.Controller.Auth.IDP.RoleMapping
+		mcpHandler := apiServer.EnableMCP(authConfig.ResourceRoles, roleMapping, mcpResourceMetadata)
+
+		// Translated once here. Everything downstream - the metadata document
+		// and both challenge middlewares receives IdP scope names only.
+		advertisedScopes := resolveAdvertisedScopes(
+			"management", "controller.server.mcp_server.advertised_scopes",
+			cfg.Controller.Server.MCPServer.AdvertisedScopes,
+			mcpHandler.MCPBaselineRoles(), roleMapping, log)
+
+		if oauthDiscovery {
+			mcpChallenge = onlyForPatterns(
+				handlers.MCPChallengeMiddleware(mcpResourceMetadata, advertisedScopes),
+				mcpRoutePatterns)
+
+			// Unauthenticated discovery document. Registered directly on the mux,
+			// outside every auth middleware: a client with no token must be able to
+			// read it to begin the OAuth flow. Exact patterns, not a prefix, so
+			// metadata is never served for some other path.
+			prHandler := handlers.NewProtectedResourceMetadataHandler(handlers.ProtectedResourceMetadata{
+				Resource:               mcpResource,
+				AuthorizationServers:   []string{cfg.Controller.Auth.IDP.Issuer},
+				ScopesSupported:        advertisedScopes,
+				BearerMethodsSupported: []string{"header"},
+			})
+			mux.HandleFunc("GET /.well-known/oauth-protected-resource"+managementAPIBasePath+mcpRelPath, prHandler)
+			mux.HandleFunc("GET /.well-known/oauth-protected-resource", prHandler)
+		}
+	}
+
+	// Per-route middleware. The generated wrapper applies these as
+	// `handler = mw(handler)`, so the LAST entry is outermost and runs first.
+	// Order, outermost inward: MCP challenge -> immutable -> authn -> authz.
+	// Slices are built explicitly rather than appended to a shared base, so the
+	// two registrations cannot alias one backing array.
+	versionedMW := []api.MiddlewareFunc{
+		authenticators.AuthorizationMiddleware(authConfig, log),
+		authMiddleWare,
+		exceptPatterns(igw.Middleware(), mcpRoutePatterns),
+	}
+
+	if mcpChallenge != nil {
+		versionedMW = append(versionedMW, mcpChallenge)
+	}
+
 	// Versioned routes under managementAPIBasePath.
 	api.HandlerWithOptions(apiServer, api.StdHTTPServerOptions{
 		BaseURL:     managementAPIBasePath,
 		BaseRouter:  mux,
-		Middlewares: append(perRouteMiddlewares, igw.Middleware()),
+		Middlewares: versionedMW,
 	})
 
 	// Legacy unprefixed routes — deprecated; responses include RFC 8594 headers.
@@ -995,6 +1070,50 @@ func main() {
 	// become available now that the controller is running.
 	if controllerAdminServer != nil {
 		controllerAdminServer.SetAPIServer(apiServer)
+
+		// Administrative MCP endpoint. Its handler is built from the API server, so it is
+		// handed to the already running admin server here, after SetAPIServer.
+		if cfg.Controller.AdminServer.MCPServer.Enabled {
+			// Trimmed as validateAdminMCPServerConfig trims it.
+			base := strings.TrimRight(strings.TrimSpace(cfg.Controller.AdminServer.ExternalBaseURL), "/")
+			const adminMcpRelPath = "/mcp"
+			adminMcpRoutePatterns := map[string]bool{
+				"POST " + adminAPIBasePath + adminMcpRelPath: true,
+			}
+			adminMcpResource := base + adminAPIBasePath + adminMcpRelPath
+			// As on the management endpoint: OAuth discovery only when an IdP
+			// issues the tokens.
+			oauthDiscovery := cfg.Controller.Auth.IDP.Enabled
+			adminMcpResourceMetadata := ""
+			if oauthDiscovery {
+				// RFC 9728 path-insertion form, for a resource whose URI has a path.
+				adminMcpResourceMetadata = base + "/.well-known/oauth-protected-resource" +
+					adminAPIBasePath + adminMcpRelPath
+			}
+
+			roleMapping := cfg.Controller.Auth.IDP.RoleMapping
+			adminMcpHandler := apiServer.EnableAdminMCP(
+				adminResourceRoles(), roleMapping, adminMcpResourceMetadata)
+
+			advertisedScopes := resolveAdvertisedScopes(
+				"admin", "controller.admin_server.mcp_server.advertised_scopes",
+				cfg.Controller.AdminServer.MCPServer.AdvertisedScopes,
+				adminMcpHandler.MCPBaselineRoles(), roleMapping, log)
+
+			adminMcp := &adminserver.MCPConfig{Handler: adminMcpHandler}
+			if oauthDiscovery {
+				adminMcp.Challenge = onlyForPatterns(
+					handlers.MCPChallengeMiddleware(adminMcpResourceMetadata, advertisedScopes),
+					adminMcpRoutePatterns)
+				adminMcp.Metadata = handlers.NewProtectedResourceMetadataHandler(handlers.ProtectedResourceMetadata{
+					Resource:               adminMcpResource,
+					AuthorizationServers:   []string{cfg.Controller.Auth.IDP.Issuer},
+					ScopesSupported:        advertisedScopes,
+					BearerMethodsSupported: []string{"header"},
+				})
+			}
+			controllerAdminServer.SetMCP(adminMcp)
+		}
 	}
 
 	// Start metrics server if enabled
@@ -1344,6 +1463,8 @@ func generateAuthConfig(config *config.Config) (commonmodels.AuthConfig, error) 
 		"GET /secrets/{id}":    {"admin"},
 		"PUT /secrets/{id}":    {"admin"},
 		"DELETE /secrets/{id}": {"admin"},
+
+		"POST /mcp": {"admin", "developer", "consumer"},
 	}
 
 	// Populate both the versioned and legacy (unprefixed) keys so the auth
@@ -1417,6 +1538,7 @@ func adminResourceRoles() map[string][]string {
 	relativeRoles := map[string][]string{
 		"GET /config_dump":     {adminRole},
 		"GET /xds_sync_status": {adminRole},
+		"POST /mcp":            {adminRole},
 	}
 
 	// pprof endpoints are registered directly on the mux (not via a BaseURL), so
@@ -1499,4 +1621,69 @@ func newCounterStore(cfg *config.Config, log *slog.Logger) (counters.Store, *cou
 	costStore := counters.NewCostStore(log)
 	log.Info("AI cost counters reported to this controller are kept only in its memory")
 	return counters.NewRouting(shared, costStore), costStore, inRedis, memory
+}
+
+// resolveAdvertisedScopes turns an operator-configured entry set (LOCAL ROLE
+// names, the same names every other authorization surface here uses) into the
+// IdP scope names published as the endpoint's scopes_supported. An empty entry
+// set means "every role the endpoint admits".
+func resolveAdvertisedScopes(
+	endpoint string,
+	configKey string,
+	entryRoles []string,
+	baselineRoles []string,
+	roleMapping map[string][]string,
+	log *slog.Logger,
+) []string {
+	if len(entryRoles) == 0 {
+		entryRoles = baselineRoles
+	}
+	for _, r := range entryRoles {
+		if !slices.Contains(baselineRoles, r) {
+			log.Error("invalid "+configKey+" entry — refusing to start; "+
+				"entries must be local role names, which are translated through auth.idp.role_mapping",
+				slog.String("entry", r),
+				slog.Any("roles_accepted_by_mcp_operations", baselineRoles))
+			os.Exit(1)
+		}
+	}
+	scopes := authenticators.MapRolesToScopes(roleMapping, entryRoles)
+	log.Info("MCP endpoint advertising scopes",
+		slog.String("endpoint", endpoint),
+		slog.Any("entry_roles", entryRoles),
+		slog.Any("advertised_scopes", scopes))
+	return scopes
+}
+
+// onlyForPatterns applies mw on the listed routes and is a pass-through on every
+// other route. Used to keep the MCP OAuth challenge off the REST routes, whose
+// 401s have nothing to do with the MCP endpoint's protected-resource metadata.
+func onlyForPatterns(mw func(http.Handler) http.Handler, patterns map[string]bool) api.MiddlewareFunc {
+	return func(next http.Handler) http.Handler {
+		wrapped := mw(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if patterns[r.Pattern] {
+				wrapped.ServeHTTP(w, r)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// exceptPatterns is used for the immutable-mode middleware, which
+// rejects every POST: because every MCP message is a POST, applying it to the
+// MCP route would disable reads as well as writes. The MCP write tools enforce
+// immutability themselves instead.
+func exceptPatterns(mw func(http.Handler) http.Handler, patterns map[string]bool) api.MiddlewareFunc {
+	return func(next http.Handler) http.Handler {
+		wrapped := mw(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if patterns[r.Pattern] {
+				next.ServeHTTP(w, r)
+				return
+			}
+			wrapped.ServeHTTP(w, r)
+		})
+	}
 }
