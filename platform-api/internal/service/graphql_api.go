@@ -172,7 +172,7 @@ func (s *GraphQLAPIService) toGraphQLAPIDetail(m *model.GraphQLAPI) (*api.GraphQ
 // suppliedGraphQLContext reports the context a caller supplied, or "" when the caller supplied
 // none. A blank value — nil, empty, or whitespace-only — is an omission rather than a context:
 // the documented contract derives the default for a blank context, so it must not reach the
-// leading-slash check below as if it were a malformed path.
+// format check below as if it were a malformed path.
 func suppliedGraphQLContext(context *string) string {
 	if context == nil {
 		return ""
@@ -181,6 +181,25 @@ func suppliedGraphQLContext(context *string) string {
 		return ""
 	}
 	return *context
+}
+
+// maxGraphQLContextLength is the longest context the gateway-controller deploys.
+const maxGraphQLContextLength = 200
+
+// validateSuppliedGraphQLContext applies the rules the gateway-controller applies to a context
+// at deploy time (config.APIValidator.ValidateContext): a leading slash, no trailing slash
+// except on the root context, and at most 200 characters. An omitted context is not checked.
+func validateSuppliedGraphQLContext(context *string) error {
+	supplied := suppliedGraphQLContext(context)
+	if supplied == "" {
+		return nil
+	}
+	if !strings.HasPrefix(supplied, "/") ||
+		(strings.HasSuffix(supplied, "/") && supplied != "/") ||
+		len(supplied) > maxGraphQLContextLength {
+		return apperror.ValidationFailed.New("Invalid API context format.")
+	}
+	return nil
 }
 
 // defaultGraphQLContext derives the routing context a GraphQL API gets when
@@ -228,8 +247,8 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 	// nothing later reports it — the create succeeds, the deploy succeeds, and the API is
 	// unreachable. The REST side refuses the same string, so a GraphQL API must not be the way
 	// in for it. An omitted context keeps the documented default (see defaultGraphQLContext).
-	if supplied := suppliedGraphQLContext(req.Context); supplied != "" && !strings.HasPrefix(supplied, "/") {
-		return nil, apperror.ValidationFailed.New("Invalid API context format.")
+	if err := validateSuppliedGraphQLContext(req.Context); err != nil {
+		return nil, err
 	}
 
 	// Validate {{ secret "..." }} placeholders anywhere in the request — the
@@ -771,8 +790,8 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 	}
 	// Same rule as Create: a context the gateway cannot serve is refused before it reaches a
 	// deployment. An omitted context keeps the documented default (see defaultGraphQLContext).
-	if supplied := suppliedGraphQLContext(req.Context); supplied != "" && !strings.HasPrefix(supplied, "/") {
-		return nil, apperror.ValidationFailed.New("Invalid API context format.")
+	if err := validateSuppliedGraphQLContext(req.Context); err != nil {
+		return nil, err
 	}
 
 	// Validate {{ secret "..." }} placeholders anywhere in the request — see

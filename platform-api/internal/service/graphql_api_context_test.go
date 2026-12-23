@@ -19,6 +19,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/wso2/api-platform/platform-api/api"
@@ -34,9 +35,14 @@ import (
 // can never match. The Platform API accepted the string anyway, so the failure surfaced only
 // when a deployment was attempted, against a field the create had already accepted. The REST
 // side refuses the same string at create with "Invalid API context format.", so the GraphQL
-// side has to refuse it there too.
-func TestGraphQLCreate_ContextMustStartWithSlash(t *testing.T) {
-	refused := []string{"countries", "graphql/countries", " /countries", "v1/countries"}
+// side has to refuse it there too. The same goes for the gateway's other two context rules: no
+// trailing slash except on "/", and at most 200 characters.
+func TestGraphQLCreate_RefusesContextTheGatewayRejects(t *testing.T) {
+	refused := []string{
+		"countries", "graphql/countries", " /countries", "v1/countries",
+		"/countries/", "/countries/v1.0/graphql/", "//",
+		"/" + strings.Repeat("a", 200),
+	}
 	for _, context := range refused {
 		repo := &mockGraphQLAPIRepo{}
 		svc := newGraphQLTestService(repo, &model.Project{ID: "project-uuid", OrganizationID: "org-1"})
@@ -74,6 +80,8 @@ func TestGraphQLCreate_AcceptedContexts(t *testing.T) {
 		{"root-relative context", graphQLStrPtr("/countries")},
 		{"context with the version placeholder", graphQLStrPtr("/countries/$version")},
 		{"context ending in /graphql", graphQLStrPtr("/countries/v1.0/graphql")},
+		{"root context", graphQLStrPtr("/")},
+		{"context of 200 characters", graphQLStrPtr("/" + strings.Repeat("a", 199))},
 		{"context omitted", nil},
 		{"whitespace-only context", graphQLStrPtr("   ")},
 	}
@@ -130,7 +138,7 @@ func TestGraphQLContext_SharedHelperIsStricterThanTheDefault(t *testing.T) {
 
 // Update takes the same context, and a caller who supplies a broken one on update has to be
 // told before the new deployment carries it.
-func TestGraphQLUpdate_ContextMustStartWithSlash(t *testing.T) {
+func TestGraphQLUpdate_RefusesContextTheGatewayRejects(t *testing.T) {
 	stored := &model.GraphQLAPI{
 		ID:             "some-uuid",
 		Handle:         "countries-graphql-api",
@@ -145,22 +153,24 @@ func TestGraphQLUpdate_ContextMustStartWithSlash(t *testing.T) {
 		},
 	}
 	svc := newGraphQLTestService(repo, nil)
-	req := &api.GraphQLAPI{
-		DisplayName: "Countries GraphQL API",
-		Context:     graphQLStrPtr("countries"),
-		Version:     "v1.0",
-		Sdl:         graphQLStrPtr(validCountriesGraphQLSDL),
-		Upstream:    api.Upstream{Main: api.UpstreamDefinition{Url: graphQLStrPtr("https://example.com/graphql")}},
-	}
+	for _, context := range []string{"countries", "/countries/", "/" + strings.Repeat("a", 200)} {
+		req := &api.GraphQLAPI{
+			DisplayName: "Countries GraphQL API",
+			Context:     graphQLStrPtr(context),
+			Version:     "v1.0",
+			Sdl:         graphQLStrPtr(validCountriesGraphQLSDL),
+			Upstream:    api.Upstream{Main: api.UpstreamDefinition{Url: graphQLStrPtr("https://example.com/graphql")}},
+		}
 
-	_, err := svc.Update("org-1", "countries-graphql-api", "updater-uuid", req)
-	if err == nil {
-		t.Fatal("Update accepted a context without a leading slash")
-	}
-	if code := graphQLCatalogCode(t, err); code != apperror.CodeCommonValidationFailed {
-		t.Errorf("Update refused the context with %q, want %q", code, apperror.CodeCommonValidationFailed)
-	}
-	if repo.updated != nil {
-		t.Fatal("Update stored an API for the refused context")
+		_, err := svc.Update("org-1", "countries-graphql-api", "updater-uuid", req)
+		if err == nil {
+			t.Fatalf("Update accepted the context %q, which the gateway rejects when the API is deployed", context)
+		}
+		if code := graphQLCatalogCode(t, err); code != apperror.CodeCommonValidationFailed {
+			t.Errorf("Update refused the context %q with %q, want %q", context, code, apperror.CodeCommonValidationFailed)
+		}
+		if repo.updated != nil {
+			t.Fatalf("Update stored an API for the refused context %q", context)
+		}
 	}
 }
