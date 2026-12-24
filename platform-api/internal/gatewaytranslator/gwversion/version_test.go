@@ -43,6 +43,9 @@ func TestParseVersion(t *testing.T) {
 		{"not-a-version", Version{1, 0, 0}, false},
 		{"1.2", Version{1, 2, 0}, true},
 		{"1", Version{1, 0, 0}, false},
+		{"1.1.0.9", Version{1, 1, 0}, false},
+		{"1.1.0.9-SNAPSHOT", Version{1, 1, 0}, false},
+		{"1.2.0.9", Version{1, 2, 0}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.version, func(t *testing.T) {
@@ -57,11 +60,11 @@ func TestParseVersion(t *testing.T) {
 // Parse must keep "unknown" apart from "old": the deploy path treats an
 // unparseable version as a current build, never as 1.0.0.
 func TestParse_DistinguishesUnknownFromOld(t *testing.T) {
-	for _, raw := range []string{"", "   ", "it-e2e", "not-a-version", "v"} {
+	for _, raw := range []string{"", "   ", "it-e2e", "not-a-version", "v", "1.2.0.x", "1.2.0.9.9"} {
 		_, ok := Parse(raw)
 		assert.Falsef(t, ok, "%q must not parse", raw)
 	}
-	for _, raw := range []string{"1.0.0", "1.1", "v1.2.0-rc", "1"} {
+	for _, raw := range []string{"1.0.0", "1.1", "v1.2.0-rc", "1", "1.2.0.9"} {
 		_, ok := Parse(raw)
 		assert.Truef(t, ok, "%q must parse", raw)
 	}
