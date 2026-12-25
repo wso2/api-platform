@@ -115,7 +115,7 @@ test('label helpers show a value they have no label for as it is', () => {
 
 test('a stored partial keeps @root of the page, and falls back to the default one', () => {
     const errors = [];
-    const stored = (source) => storedPartial(source, () => 'default {{name}}', (error) => errors.push(error.message));
+    const stored = (source) => storedPartial('card', source, () => 'default {{name}}', (error) => errors.push(error.message));
     const page = Handlebars.compile('{{#each items}}{{> card}};{{/each}}');
     const context = { base: '/p', items: [{ name: 'a' }, { name: 'b' }] };
     assert.strictEqual(page(context, { partials: { card: stored('{{name}}{{@root.base}}') } }), 'a/p;b/p;');
@@ -125,9 +125,22 @@ test('a stored partial keeps @root of the page, and falls back to the default on
 });
 
 test('a stored template includes the partials of the page, but not itself', () => {
-    const partials = { ...PORTAL_PARTIALS, header: storedPartial('mine {{> header }}', () => 'default {{> sidebar }}', () => {}) };
+    const partials = { ...PORTAL_PARTIALS, header: storedPartial('header', 'mine {{> header }}', () => 'default {{> sidebar }}', () => {}) };
     assert.strictEqual(renderStoredTemplate('{{> sidebar baseUrl="/x" }}', {}, { partials }), '<nav>/x</nav>');
     assert.strictEqual(renderStoredTemplate('{{> header baseUrl="/y" }}', {}, { partials }), 'default <nav>/y</nav>');
+});
+
+test('a stored partial that includes itself is replaced as a whole', () => {
+    const header = storedPartial('header', 'mine {{> header }}', () => 'default', () => {});
+    const page = Handlebars.compile('{{> header }}|{{> header }}');
+    assert.strictEqual(page({}, { partials: { header } }), 'default|default');
+
+    const viaPortalPartial = storedPartial('header', 'mine {{> sidebar }}', () => 'default', () => {});
+    assert.strictEqual(page({}, { partials: { header: viaPortalPartial, sidebar: '<nav>{{> header }}</nav>' } }), 'default|default');
+
+    const footer = storedPartial('footer', 'foot {{> header }}', () => 'default foot', () => {});
+    const both = { footer, header: storedPartial('header', 'head {{> footer }}', () => 'default', () => {}) };
+    assert.strictEqual(page({}, { partials: both }), 'head default foot|head default foot');
 });
 
 test('a stored template that cannot be rendered leaves the page slots as they were', () => {
@@ -136,7 +149,7 @@ test('a stored template that cannot be rendered leaves the page slots as they we
     assert.throws(() => renderStoredTemplate(source + '{{> missing }}', { slots }));
     assert.deepStrictEqual([slots.head, slots.scripts], ['<meta>', undefined]);
 
-    const partials = { card: storedPartial(source + '{{> missing }}', () => '{{#pageScripts}}default{{/pageScripts}}', () => {}) };
+    const partials = { card: storedPartial('card', source + '{{> missing }}', () => '{{#pageScripts}}default{{/pageScripts}}', () => {}) };
     Handlebars.compile('{{#each items}}{{> card slots=@root.slots }}{{/each}}')({ items: [1], slots }, { partials });
     assert.deepStrictEqual([slots.head, slots.scripts], ['<meta>', 'default']);
 

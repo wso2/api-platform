@@ -138,13 +138,15 @@ const registerPartialsFromAPI = async (req, orgId, partials) => {
     fileType: 'partial',
     viewName: viewName
   });
+  // A theme can have two files of the same name, so keep the default ones apart.
+  const defaultPartials = { ...partials };
   storedFiles.forEach(file => {
     const partialName = file.file_name.split(".")[0];
     if (constants.CUSTOMIZABLE_FILES.includes(partialName)) {
-      const defaultTemplate = partials[partialName] ?? '';
       partials[partialName] = storedPartial(
+        partialName,
         file.file_content.toString(constants.CHARSET_UTF8),
-        () => defaultTemplate,
+        () => defaultPartials[partialName] ?? '',
         (error) => logger.warn('Theme partial could not be rendered, using the default one', {
           orgId, viewName, partial: partialName, error: error.message
         }));

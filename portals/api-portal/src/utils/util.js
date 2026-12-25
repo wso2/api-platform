@@ -414,7 +414,7 @@ async function renderTemplateFromAPI(templateContent, orgId, orgName, filePath, 
 function renderTextPage(pagePath, content, name, stored, defaultPath) {
     const read = (file) => fs.readFileSync(path.join(process.cwd(), filePrefix + file), constants.CHARSET_UTF8);
     const partial = stored
-        ? storedPartial(stored.file_content.toString(constants.CHARSET_UTF8), () => read(defaultPath), (error) => {
+        ? storedPartial(name, stored.file_content.toString(constants.CHARSET_UTF8), () => read(defaultPath), (error) => {
             logger.warn('Stored text template could not be rendered, using the default one', { partial: name, error: error.message });
         })
         : read(defaultPath);

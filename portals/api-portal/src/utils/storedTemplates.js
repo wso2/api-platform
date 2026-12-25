@@ -93,25 +93,13 @@ function checkSyntax(node, partialNames, loopDepth = 0) {
     }
 }
 
-// Partials being rendered for a stored template. Rendering is synchronous, so this never
-// holds those of another request.
-const rendering = new Set();
-
 /** Renders one of the page's partials for a stored template. */
 function includePartial(name, context, { data, partials }) {
     if (!Object.hasOwn(partials, name)) {
         throw new Error(`Partial "${name}" is not available in stored templates`);
     }
-    if (rendering.has(name)) {
-        throw new Error(`Partial "${name}" includes itself`);
-    }
-    rendering.add(name);
-    try {
-        const partial = typeof partials[name] === 'function' ? partials[name] : Handlebars.compile(partials[name]);
-        return partial(context, { data, partials });
-    } finally {
-        rendering.delete(name);
-    }
+    const partial = typeof partials[name] === 'function' ? partials[name] : Handlebars.compile(partials[name]);
+    return partial(context, { data, partials });
 }
 
 /**
@@ -145,23 +133,34 @@ function renderStoredTemplate(source, context, { data, partials = {} } = {}) {
     }
 }
 
+// Stored partials being rendered. Rendering is synchronous, so this never holds those of
+// another request.
+const rendering = new Set();
+
 /**
  * A partial that renders a stored template. The default template is rendered instead when
- * the stored one cannot be.
+ * the stored one cannot be, or includes itself.
  *
+ * @param {string} name The name of the partial.
  * @param {string} source The stored template.
  * @param {Function} defaultSource Returns the template that ships with the portal.
  * @param {Function} onError Called with the error when the default one is used.
  * @returns {Function} The partial.
  */
-function storedPartial(source, defaultSource, onError) {
+function storedPartial(name, source, defaultSource, onError) {
     return (context, { data, partials }) => {
+        if (rendering.has(name)) {
+            throw new Error(`Partial "${name}" includes itself`);
+        }
+        rendering.add(name);
         try {
             return renderStoredTemplate(source, context, { data, partials });
         } catch (error) {
             onError(error);
-            return Handlebars.compile(defaultSource())(context, { data, partials });
+        } finally {
+            rendering.delete(name);
         }
+        return Handlebars.compile(defaultSource())(context, { data, partials });
     };
 }
 

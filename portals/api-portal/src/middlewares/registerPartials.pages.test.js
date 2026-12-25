@@ -58,6 +58,7 @@ const file = (name, content) => ({ file_name: name, file_content: Buffer.from(co
 const THEMES = {
     first: [file('header.hbs', '<header>first {{baseUrl}}</header>')],
     second: [file('header.hbs', '<header>second {{baseUrl}}</header>')],
+    twice: [file('header.hbs', '<header>twice</header>'), file('header.hbs', '{{> no-such-partial}}')],
     broken: [file('header.hbs', '{{#pageHead}}<style>.unused{}</style>{{/pageHead}}{{> no-such-partial}}')],
 };
 const LANDING = { pets: '<p>about pets</p>', cats: '<p>about cats</p>' };
@@ -140,6 +141,12 @@ test('a view without a theme shows the default one after a themed page', async (
 
 test('the settings page shows the theme of the view it falls back to', async () => {
     assert.match(await (await open('/settings'))('page'), /<header>first/);
+});
+
+test('a theme with two partials of the same name falls back to the default one', async () => {
+    const html = await (await view('twice'))('page');
+    assert.match(html, /<header>\s*<nav class="navbar/);
+    assert.match(html, /<main>page<\/main>/);
 });
 
 test('a theme partial that cannot be rendered leaves nothing in the page head', async () => {
