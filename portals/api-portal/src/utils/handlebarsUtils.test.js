@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -24,7 +24,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Handlebars = require('handlebars');
 const { marked } = require('marked');
-const { ownValue, renderedPartial, templateOf } = require('./handlebarsUtils');
+const { ownValue } = require('./handlebarsUtils');
 
 const API_DOC_TEMPLATE = fs.readFileSync(
     path.join(__dirname, '..', 'defaultContent', 'pages', 'docs', 'partials', 'api-doc.hbs'), 'utf8');
@@ -33,8 +33,7 @@ const API_DOC_TEMPLATE = fs.readFileSync(
 function renderDocPage(markdown) {
     const hb = Handlebars.create();
     const html = hb.compile(API_DOC_TEMPLATE)({ baseUrl: '/b', apiMD: marked.parse(markdown) });
-    hb.registerPartial('api-doc', renderedPartial(html, API_DOC_TEMPLATE));
-    return hb.compile('<main>{{> api-doc}}</main>')({ baseUrl: '/b' });
+    return hb.compile('<main>{{> api-doc}}</main>')({ baseUrl: '/b' }, { partials: { 'api-doc': () => html } });
 }
 
 test('getValue returns own properties', () => {
@@ -57,8 +56,3 @@ test('a document page shows the rendered Markdown', () => {
     assert.match(out, /^<main>[\s\S]*api-markdown-content[\s\S]*<\/main>$/);
 });
 
-test('templateOf returns the template of a rendered partial', () => {
-    assert.strictEqual(templateOf('<p>{{title}}</p>'), '<p>{{title}}</p>');
-    assert.strictEqual(templateOf(renderedPartial('<p>done</p>', '<p>{{title}}</p>')), '<p>{{title}}</p>');
-    assert.strictEqual(templateOf(undefined), undefined);
-});

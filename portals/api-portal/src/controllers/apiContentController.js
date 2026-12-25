@@ -23,7 +23,6 @@ const logger = require('../config/logger');
 const { logUserAction } = require('../middlewares/auditLogger');
 const fs = require('fs');
 const path = require('path');
-const exphbs = require('express-handlebars');
 const util = require('../utils/util');
 const constants = require('../utils/constants');
 const orgDao = require('../dao/organizationDao');
@@ -38,6 +37,7 @@ const sampleApiLoader = require('../utils/sampleApiLoader');
 const apiWorkflowService = require('../services/apiWorkflowService');
 const { buildSchema, getIntrospectionQuery, graphql: executeGraphQL } = require('graphql');
 const yaml = require('../utils/yaml');
+const { pagePartials } = require('../utils/pagePartials');
 const { renderPublisherMarkdown } = require('../utils/publisherContent');
 const generateArray = (length) => Array.from({ length });
 
@@ -176,7 +176,6 @@ const loadAPIs = async (req, res, next) => {
 const loadAPIContent = async (req, res, next) => {
 
     let html;
-    const hbs = exphbs.create({});
     let { orgName, apiHandle, viewName } = req.params;
 
     if (config.designMode?.enabled) {
@@ -194,7 +193,7 @@ const loadAPIContent = async (req, res, next) => {
         let schemaDefinition = '';
 
         if (fs.existsSync(hbsContentPath)) {
-            hbs.handlebars.registerPartial('api-content', fs.readFileSync(hbsContentPath, constants.CHARSET_UTF8));
+            pagePartials(req)['api-content'] = fs.readFileSync(hbsContentPath, constants.CHARSET_UTF8);
         } else {
             loadDefault = true;
             if (isMCP) {

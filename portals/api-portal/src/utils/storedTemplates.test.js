@@ -54,7 +54,6 @@ const PORTAL_PARTIALS = {
     footer: read('partials/footer.hbs'),
     'delete-confirmation': '<div>{{modalTitle}}</div>',
 };
-test.beforeEach(() => Handlebars.registerPartial(PORTAL_PARTIALS));
 
 const API = {
     id: 'pets', name: 'Pets', version: '1.0', type: 'RestApi', description: "Ann's <b>API</b>", tags: ['a', 'b'],
@@ -81,8 +80,9 @@ test('the default theme renders the same when it is stored', () => {
         'pages/llms-txt/partials/llms-txt.hbs': lists,
     };
     for (const [file, context] of Object.entries(files)) {
-        const expected = Handlebars.compile(read(file))(context);
-        assert.strictEqual(renderStoredTemplate(read(file), context), expected, file);
+        const page = { partials: PORTAL_PARTIALS };
+        const expected = Handlebars.compile(read(file))(context, page);
+        assert.strictEqual(renderStoredTemplate(read(file), context, page), expected, file);
         assert.ok(expected.trim().length > 0, file);
     }
 });
@@ -96,7 +96,7 @@ test('expressions, blocks, helpers and @ variables work', () => {
 test('other syntax is not supported', () => {
     const nested = '{{#each items}}'.repeat(6) + 'x' + '{{/each}}'.repeat(6);
     for (const source of ['{{#*inline "a"}}x{{/inline}}', '{{> (lookup . "type") }}', '{{> no-such-partial }}', '{{log "x"}}', '{{unknown "x"}}', nested, '{{#each']) {
-        assert.throws(() => renderStoredTemplate(source, { items: [1], type: 'header' }), undefined, source);
+        assert.throws(() => renderStoredTemplate(source, { items: [1], type: 'header' }, { partials: PORTAL_PARTIALS }), undefined, source);
     }
 });
 
@@ -124,16 +124,29 @@ test('a stored partial keeps @root of the page, and falls back to the default on
     assert.strictEqual(errors.length, 2);
 });
 
-test('a stored template includes the portal partials, but not itself', () => {
-    assert.strictEqual(renderStoredTemplate('{{> sidebar baseUrl="/x" }}', {}), '<nav>/x</nav>');
-    Handlebars.registerPartial('header', storedPartial('mine {{> header }}', () => 'default', () => {}));
-    assert.strictEqual(renderStoredTemplate('{{> header }}', {}), 'default');
+test('a stored template includes the partials of the page, but not itself', () => {
+    const partials = { ...PORTAL_PARTIALS, header: storedPartial('mine {{> header }}', () => 'default {{> sidebar }}', () => {}) };
+    assert.strictEqual(renderStoredTemplate('{{> sidebar baseUrl="/x" }}', {}, { partials }), '<nav>/x</nav>');
+    assert.strictEqual(renderStoredTemplate('{{> header baseUrl="/y" }}', {}, { partials }), 'default <nav>/y</nav>');
+});
+
+test('a stored template that cannot be rendered leaves the page slots as they were', () => {
+    const source = '{{#pageHead}}<style></style>{{/pageHead}}{{#pageScripts}}<script></script>{{/pageScripts}}';
+    const slots = { head: '<meta>' };
+    assert.throws(() => renderStoredTemplate(source + '{{> missing }}', { slots }));
+    assert.deepStrictEqual([slots.head, slots.scripts], ['<meta>', undefined]);
+
+    const partials = { card: storedPartial(source + '{{> missing }}', () => '{{#pageScripts}}default{{/pageScripts}}', () => {}) };
+    Handlebars.compile('{{#each items}}{{> card slots=@root.slots }}{{/each}}')({ items: [1], slots }, { partials });
+    assert.deepStrictEqual([slots.head, slots.scripts], ['<meta>', 'default']);
+
+    renderStoredTemplate(source, { slots });
+    assert.deepStrictEqual([slots.head, slots.scripts], ['<meta><style></style>', 'default<script></script>']);
 });
 
 test('a partial is found by its exact name', () => {
-    Handlebars.registerPartial('a]b', 'found {{name}}');
-    test.after(() => Handlebars.unregisterPartial('a]b'));
-    assert.strictEqual(renderStoredTemplate('{{> "a]b" }}', { name: 'x' }), 'found x');
-    assert.throws(() => renderStoredTemplate('{{> "a]c" }}', {}), /"a\]c" is not available/);
-    assert.throws(() => renderStoredTemplate('{{> toString }}', {}), /"toString" is not available/);
+    const partials = { 'a]b': 'found {{name}}' };
+    assert.strictEqual(renderStoredTemplate('{{> "a]b" }}', { name: 'x' }, { partials }), 'found x');
+    assert.throws(() => renderStoredTemplate('{{> "a]c" }}', {}, { partials }), /"a\]c" is not available/);
+    assert.throws(() => renderStoredTemplate('{{> toString }}', {}, { partials }), /"toString" is not available/);
 });

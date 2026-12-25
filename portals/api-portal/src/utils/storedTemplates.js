@@ -22,8 +22,8 @@
  * partials, the theme layout and API landing pages (api-content.hbs).
  *
  * They have their own Handlebars instance. It supports the syntax the default theme uses:
- * expressions, blocks, the portal's helpers and the portal's partials. The portal's own
- * pages and partials are rendered with the default instance.
+ * expressions, blocks, the portal's helpers and the partials of the page (pagePartials.js).
+ * The portal's own pages and partials are rendered with the default instance.
  */
 
 const Handlebars = require('handlebars');
@@ -97,9 +97,9 @@ function checkSyntax(node, partialNames, loopDepth = 0) {
 // holds those of another request.
 const rendering = new Set();
 
-/** Renders one of the portal's registered partials for a stored template. */
-function includePartial(name, context, data) {
-    if (!Object.hasOwn(Handlebars.partials, name)) {
+/** Renders one of the page's partials for a stored template. */
+function includePartial(name, context, { data, partials }) {
+    if (!Object.hasOwn(partials, name)) {
         throw new Error(`Partial "${name}" is not available in stored templates`);
     }
     if (rendering.has(name)) {
@@ -107,29 +107,42 @@ function includePartial(name, context, data) {
     }
     rendering.add(name);
     try {
-        return Handlebars.compile('{{> included }}')(context, { data, partials: { included: Handlebars.partials[name] } });
+        const partial = typeof partials[name] === 'function' ? partials[name] : Handlebars.compile(partials[name]);
+        return partial(context, { data, partials });
     } finally {
         rendering.delete(name);
     }
 }
 
 /**
- * Renders a stored template.
+ * Renders a stored template. When it cannot be rendered, what it added to the page's slots
+ * (pageHead, pageScripts) is taken out again, so that something else can be rendered instead.
  *
  * @param {string} source The template.
  * @param {object} context
- * @param {object} [data] The data frame of the page that includes the template (@root).
+ * @param {object} [page]
+ * @param {object} [page.data] The data frame of the page that includes the template (@root).
+ * @param {Object<string, string|Function>} [page.partials] The partials it can include.
  * @returns {string} The rendered text.
  * @throws {Error} When the template cannot be rendered.
  */
-function renderStoredTemplate(source, context, data) {
+function renderStoredTemplate(source, context, { data, partials = {} } = {}) {
     const template = Handlebars.parse(source);
     const partialNames = new Set();
     checkSyntax(template, partialNames);
-    const partials = Object.fromEntries([...partialNames].map((name) => [
-        name, (partialContext, options) => includePartial(name, partialContext, options.data),
+    const included = Object.fromEntries([...partialNames].map((name) => [
+        name, (partialContext, options) => includePartial(name, partialContext, { data: options.data, partials }),
     ]));
-    return storedTemplates.compile(template, { knownHelpers, knownHelpersOnly: true })(context, { data, partials });
+    const slots = (data?.root ?? context)?.slots;
+    const { head, scripts } = slots ?? {};
+    try {
+        return storedTemplates.compile(template, { knownHelpers, knownHelpersOnly: true })(context, { data, partials: included });
+    } catch (error) {
+        if (slots) {
+            Object.assign(slots, { head, scripts });
+        }
+        throw error;
+    }
 }
 
 /**
@@ -142,12 +155,12 @@ function renderStoredTemplate(source, context, data) {
  * @returns {Function} The partial.
  */
 function storedPartial(source, defaultSource, onError) {
-    return (context, options) => {
+    return (context, { data, partials }) => {
         try {
-            return renderStoredTemplate(source, context, options.data);
+            return renderStoredTemplate(source, context, { data, partials });
         } catch (error) {
             onError(error);
-            return Handlebars.compile(defaultSource())(context, { data: options.data });
+            return Handlebars.compile(defaultSource())(context, { data, partials });
         }
     };
 }
