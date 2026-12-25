@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,27 @@ func TestHandlePolicyError(t *testing.T) {
 // =============================================================================
 // getModeOverride Tests
 // =============================================================================
+
+func TestGetModeOverride_DebugLogging(t *testing.T) {
+	var logs bytes.Buffer
+	var level slog.LevelVar
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: &level})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	ec := &PolicyExecutionContext{
+		phase:       phaseRequestHeaders,
+		policyChain: &registry.PolicyChain{RequiresRequestBody: true},
+	}
+	mode := ec.getModeOverride()
+	assert.Empty(t, logs.String())
+
+	level.Set(slog.LevelDebug)
+	assert.Equal(t, mode, ec.getModeOverride())
+	assert.Contains(t, logs.String(), "request_body_mode=BUFFERED")
+	assert.Contains(t, logs.String(), "response_header_mode=SEND")
+	assert.Contains(t, logs.String(), "response_body_mode=NONE")
+}
 
 func TestGetModeOverride_NoBodyRequired(t *testing.T) {
 	kernel := NewKernel()
