@@ -36,6 +36,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/wso2/api-platform/httpkit/httpclient"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
@@ -246,7 +248,13 @@ func main() {
 	}
 
 	// Initialize chain executor
-	chainExecutor := executor.NewChainExecutor(reg, celEvaluator, otel.Tracer(serviceName))
+	var chainTracer trace.Tracer
+	if cfg.TracingConfig.Enabled {
+		chainTracer = otel.Tracer(serviceName)
+	} else {
+		chainTracer = noop.NewTracerProvider().Tracer(serviceName)
+	}
+	chainExecutor := executor.NewChainExecutor(reg, celEvaluator, chainTracer)
 
 	// Policy registration happens automatically via Builder-generated plugin_registry.go
 	slog.InfoContext(ctx, "Policies registered via Builder-generated code")

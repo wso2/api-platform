@@ -35,6 +35,12 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
+)
+
+var (
+	noopSpan         trace.Span   = noop.Span{}
+	legacyNoopTracer trace.Tracer = trace.NewNoopTracerProvider().Tracer("")
 )
 
 // ─── Request header phase ─────────────────────────────────────────────────────
@@ -76,15 +82,7 @@ func (c *ChainExecutor) ExecuteRequestHeaderPolicies(
 		spec := specs[i]
 		policyStartTime := time.Now()
 
-		spanCtx, span := c.tracer.Start(ctx, fmt.Sprintf(constants.SpanPolicyRequestFormat, spec.Name),
-			trace.WithSpanKind(trace.SpanKindInternal))
-		if span.IsRecording() {
-			span.SetAttributes(
-				attribute.String(constants.AttrPolicyName, spec.Name),
-				attribute.String(constants.AttrPolicyVersion, spec.Version),
-				attribute.Bool(constants.AttrPolicyEnabled, spec.Enabled),
-			)
-		}
+		spanCtx, span := c.startPolicySpan(ctx, constants.SpanPolicyRequestFormat, spec)
 
 		headerPol, ok := pol.(policy.RequestHeaderPolicy)
 		if !ok {
@@ -239,17 +237,7 @@ func (c *ChainExecutor) ExecuteRequestPolicies(ctx context.Context, policyList [
 		policyStartTime := time.Now()
 
 		// Create span for individual policy execution - NoOp if tracing disabled
-		spanCtx, span := c.tracer.Start(ctx, fmt.Sprintf(constants.SpanPolicyRequestFormat, spec.Name),
-			trace.WithSpanKind(trace.SpanKindInternal))
-
-		// Add policy metadata attributes
-		if span.IsRecording() {
-			span.SetAttributes(
-				attribute.String(constants.AttrPolicyName, spec.Name),
-				attribute.String(constants.AttrPolicyVersion, spec.Version),
-				attribute.Bool(constants.AttrPolicyEnabled, spec.Enabled),
-			)
-		}
+		spanCtx, span := c.startPolicySpan(ctx, constants.SpanPolicyRequestFormat, spec)
 
 		// Execute policy via RequestPolicy sub-interface
 		rp, ok := pol.(policy.RequestPolicy)
@@ -415,15 +403,7 @@ func (c *ChainExecutor) ExecuteResponseHeaderPolicies(
 		spec := specs[i]
 		policyStartTime := time.Now()
 
-		spanCtx, span := c.tracer.Start(ctx, fmt.Sprintf(constants.SpanPolicyResponseFormat, spec.Name),
-			trace.WithSpanKind(trace.SpanKindInternal))
-		if span.IsRecording() {
-			span.SetAttributes(
-				attribute.String(constants.AttrPolicyName, spec.Name),
-				attribute.String(constants.AttrPolicyVersion, spec.Version),
-				attribute.Bool(constants.AttrPolicyEnabled, spec.Enabled),
-			)
-		}
+		spanCtx, span := c.startPolicySpan(ctx, constants.SpanPolicyResponseFormat, spec)
 
 		headerPol, ok := pol.(policy.ResponseHeaderPolicy)
 		if !ok {
@@ -569,17 +549,7 @@ func (c *ChainExecutor) ExecuteResponsePolicies(ctx context.Context, policyList 
 		policyStartTime := time.Now()
 
 		// Create span for individual policy execution - NoOp if tracing disabled
-		spanCtx, span := c.tracer.Start(ctx, fmt.Sprintf(constants.SpanPolicyResponseFormat, spec.Name),
-			trace.WithSpanKind(trace.SpanKindInternal))
-
-		// Add policy metadata attributes
-		if span.IsRecording() {
-			span.SetAttributes(
-				attribute.String(constants.AttrPolicyName, spec.Name),
-				attribute.String(constants.AttrPolicyVersion, spec.Version),
-				attribute.Bool(constants.AttrPolicyEnabled, spec.Enabled),
-			)
-		}
+		spanCtx, span := c.startPolicySpan(ctx, constants.SpanPolicyResponseFormat, spec)
 
 		// Execute policy via ResponsePolicy sub-interface
 		rp, ok := pol.(policy.ResponsePolicy)
@@ -1048,15 +1018,7 @@ func (c *ChainExecutor) startStreamPolicySpan(ctx context.Context, spans *Stream
 			return ps
 		}
 	}
-	spanCtx, span := c.tracer.Start(ctx, fmt.Sprintf(nameFormat, spec.Name),
-		trace.WithSpanKind(trace.SpanKindInternal))
-	if span.IsRecording() {
-		span.SetAttributes(
-			attribute.String(constants.AttrPolicyName, spec.Name),
-			attribute.String(constants.AttrPolicyVersion, spec.Version),
-			attribute.Bool(constants.AttrPolicyEnabled, spec.Enabled),
-		)
-	}
+	spanCtx, span := c.startPolicySpan(ctx, nameFormat, spec)
 	ps := &streamPolicySpan{ctx: spanCtx, span: span, persistent: spans != nil}
 	if spans != nil {
 		spans.byIndex[index] = ps
@@ -1242,9 +1204,34 @@ func applyResponseModifications(ctx *policy.ResponseContext, mods *policy.Downst
 
 // ChainExecutor represents the policy chain execution engine
 type ChainExecutor struct {
-	registry     *registry.PolicyRegistry
-	celEvaluator CELEvaluator
-	tracer       trace.Tracer
+	registry       *registry.PolicyRegistry
+	celEvaluator   CELEvaluator
+	tracer         trace.Tracer
+	tracingEnabled bool
+}
+
+func isNoopTracer(t trace.Tracer) bool {
+	if t == nil || t == legacyNoopTracer {
+		return true
+	}
+	_, ok := t.(noop.Tracer)
+	return ok
+}
+
+func (c *ChainExecutor) startPolicySpan(ctx context.Context, nameFormat string, spec policy.PolicySpec) (context.Context, trace.Span) {
+	if !c.tracingEnabled {
+		return ctx, noopSpan
+	}
+	spanCtx, span := c.tracer.Start(ctx, fmt.Sprintf(nameFormat, spec.Name),
+		trace.WithSpanKind(trace.SpanKindInternal))
+	if span.IsRecording() {
+		span.SetAttributes(
+			attribute.String(constants.AttrPolicyName, spec.Name),
+			attribute.String(constants.AttrPolicyVersion, spec.Version),
+			attribute.Bool(constants.AttrPolicyEnabled, spec.Enabled),
+		)
+	}
+	return spanCtx, span
 }
 
 // CELEvaluator interface for condition evaluation
@@ -1278,10 +1265,15 @@ func executionStatus(action any) string {
 
 // NewChainExecutor creates a new ChainExecutor execution engine
 func NewChainExecutor(reg *registry.PolicyRegistry, celEvaluator CELEvaluator, tracer trace.Tracer) *ChainExecutor {
+	enabled := !isNoopTracer(tracer)
+	if tracer == nil {
+		tracer = noop.NewTracerProvider().Tracer("")
+	}
 	return &ChainExecutor{
-		registry:     reg,
-		celEvaluator: celEvaluator,
-		tracer:       tracer,
+		registry:       reg,
+		celEvaluator:   celEvaluator,
+		tracer:         tracer,
+		tracingEnabled: enabled,
 	}
 }
 

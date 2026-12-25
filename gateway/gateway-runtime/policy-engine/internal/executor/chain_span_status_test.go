@@ -27,7 +27,10 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/testutils"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
@@ -213,3 +216,70 @@ func assertConditionEvalFailure(t *testing.T, span sdktrace.ReadOnlySpan) {
 	assert.Equal(t, "exception", span.Events()[0].Name)
 }
 
+func TestChainExecutor_DisabledTracingFastPath(t *testing.T) {
+	spec := newPolicySpec("reqhdr", "v1.0.0", true, nil)
+
+	t.Run("nil tracer skips span creation with zero allocations", func(t *testing.T) {
+		exec := NewChainExecutor(nil, nil, nil)
+		assert.False(t, exec.tracingEnabled)
+		ctx := context.Background()
+		gotCtx, span := exec.startPolicySpan(ctx, constants.SpanPolicyRequestFormat, spec)
+		assert.Equal(t, ctx, gotCtx)
+		assert.Equal(t, noopSpan, span)
+		assert.False(t, span.IsRecording())
+		span.End()
+		allocs := testing.AllocsPerRun(100, func() {
+			_, s := exec.startPolicySpan(ctx, constants.SpanPolicyRequestFormat, spec)
+			s.End()
+		})
+		assert.Equal(t, float64(0), allocs)
+	})
+
+	t.Run("legacy NewNoopTracerProvider tracer is detected as noop", func(t *testing.T) {
+		exec := NewChainExecutor(nil, nil, trace.NewNoopTracerProvider().Tracer("test"))
+		assert.False(t, exec.tracingEnabled)
+		ctx := context.Background()
+		allocs := testing.AllocsPerRun(100, func() {
+			_, s := exec.startPolicySpan(ctx, constants.SpanPolicyRequestFormat, spec)
+			s.End()
+		})
+		assert.Equal(t, float64(0), allocs)
+	})
+
+	t.Run("noop tracer skips span creation while executing policies", func(t *testing.T) {
+		exec := NewChainExecutor(nil, nil, noop.NewTracerProvider().Tracer("test"))
+		assert.False(t, exec.tracingEnabled)
+		pol := &countingRequestHeaderPolicy{mode: policy.ProcessingMode{RequestHeaderMode: policy.HeaderModeProcess}}
+		reqCtx := &policy.RequestHeaderContext{
+			SharedContext: testutils.NewTestSharedContext(),
+			Headers:       policy.NewHeaders(map[string][]string{}),
+		}
+		res, err := exec.ExecuteRequestHeaderPolicies(context.Background(), []policy.Policy{pol}, reqCtx, []policy.PolicySpec{spec}, "api", "route", false)
+		require.NoError(t, err)
+		assert.Equal(t, 1, pol.calls)
+		assert.Len(t, res.Results, 1)
+	})
+
+	t.Run("recording tracer still records span and attributes", func(t *testing.T) {
+		exec, sr := newRecordedChainExecutor(t, nil)
+		assert.True(t, exec.tracingEnabled)
+		pol := &countingRequestHeaderPolicy{mode: policy.ProcessingMode{RequestHeaderMode: policy.HeaderModeProcess}}
+		reqCtx := &policy.RequestHeaderContext{
+			SharedContext: testutils.NewTestSharedContext(),
+			Headers:       policy.NewHeaders(map[string][]string{}),
+		}
+		res, err := exec.ExecuteRequestHeaderPolicies(context.Background(), []policy.Policy{pol}, reqCtx, []policy.PolicySpec{spec}, "api", "route", false)
+		require.NoError(t, err)
+		assert.Equal(t, 1, pol.calls)
+		assert.Len(t, res.Results, 1)
+		span := findSpanByName(sr.Ended(), "policy.request.reqhdr")
+		require.NotNil(t, span)
+		attrMap := make(map[string]any, len(span.Attributes()))
+		for _, attr := range span.Attributes() {
+			attrMap[string(attr.Key)] = attr.Value.AsInterface()
+		}
+		assert.Equal(t, "reqhdr", attrMap[constants.AttrPolicyName])
+		assert.Equal(t, "v1.0.0", attrMap[constants.AttrPolicyVersion])
+		assert.Equal(t, true, attrMap[constants.AttrPolicyEnabled])
+	})
+}
