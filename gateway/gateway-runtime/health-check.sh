@@ -30,6 +30,7 @@
 
 ROUTER_ADMIN_ENABLED="${ROUTER_ADMIN_ENABLED:-false}"
 ROUTER_ADMIN_PORT="${ROUTER_ADMIN_PORT:-9901}"
+ROUTER_ADMIN_SOCKET_PATH="${ROUTER_ADMIN_SOCKET_PATH:-/var/run/api-platform/envoy-admin.sock}"
 ROUTER_HTTP_PORT="${ROUTER_HTTP_PORT:-8080}"
 POLICY_ENGINE_ADMIN_PORT="${POLICY_ENGINE_ADMIN_PORT:-9002}"
 GATEWAY_HEALTH_ROUTE="${GATEWAY_HEALTH_ROUTE:-}"
@@ -53,22 +54,14 @@ if [ -n "${GATEWAY_HEALTH_ROUTE}" ]; then
   exit 0
 fi
 
-# Check Router (Envoy) readiness.
-# The admin interface (/ready) is disabled by default (see docker-entrypoint.sh /
-# ROUTER_ADMIN_ENABLED) — fall back to a raw TCP check against the main listener,
-# which confirms Envoy is up and accepting connections.
-if [ "${ROUTER_ADMIN_ENABLED}" = "true" ]; then
-  ROUTER_STATUS=$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:${ROUTER_ADMIN_PORT}/ready")
-  if [ "$ROUTER_STATUS" != "200" ]; then
-    echo "Router not ready (HTTP ${ROUTER_STATUS})"
-    exit 1
-  fi
-else
-  if ! (exec 3<>"/dev/tcp/127.0.0.1/${ROUTER_HTTP_PORT}") 2>/dev/null; then
-    echo "Router not accepting connections on port ${ROUTER_HTTP_PORT}"
-    exit 1
-  fi
-  exec 3<&- 3>&- 2>/dev/null || true
+# Check Router (Envoy) readiness via the admin /ready endpoint, over the admin unix
+# socket. That socket is always present, so this does not depend on the admin interface
+# being exposed on the network, and needs no credentials. bash cannot open a unix socket,
+# so this goes through the perl client next to this script.
+ROUTER_STATUS=$(/usr/local/bin/admin-request.pl "${ROUTER_ADMIN_SOCKET_PATH}" GET /ready 2 2>/dev/null)
+if [ "$ROUTER_STATUS" != "200" ]; then
+  echo "Router not ready (HTTP ${ROUTER_STATUS:-unreachable})"
+  exit 1
 fi
 
 # Check Policy Engine health — expect HTTP 200

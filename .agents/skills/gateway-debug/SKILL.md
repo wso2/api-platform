@@ -71,13 +71,75 @@ the wrong process. Use config dumps to localise — config flows
 **controller → (xDS) → policy-engine + Envoy**, so the first dump that looks
 wrong is the culprit. Bring the stack up briefly in normal Docker mode if needed:
 
+> **Run setup first.** The compose stack enables the Router admin listener, which refuses
+> to start without a credential, and an existing checkout may have `api-platform.env` from
+> before that credential existed. `scripts/setup.sh` provisions what is missing and leaves
+> the encryption key, the TLS material and the controller credentials alone — see Step 2 for
+> the full prerequisite.
+>
+> Pass the controller credential here, not just in Step 2: on a fresh checkout the first run
+> is what writes `api-platform.env`, and a later run keeps that file rather than rewriting it.
+> Letting the first run generate a random password would leave the `-u admin:admin` examples
+> throughout this skill using the wrong one.
+>
+> If setup says it **wrote** the Router credential rather than keeping it — `router-admin/htpasswd
+> written (hash only)`, followed by the one-time password banner — and the stack was already
+> running, recreate the services that read those files. `docker compose up -d` leaves a running
+> container alone when only the *contents* of a mounted file changed, so it would keep serving
+> the previous credential; both read their copy at startup.
+
 ```bash
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 cd "$REPO_ROOT/gateway"
+ADMIN_USERNAME=admin ADMIN_PASSWORD=admin ./scripts/setup.sh   # safe to re-run; only adds what is absent
 docker compose up -d gateway-controller gateway-runtime sample-backend
+
+# only if setup regenerated the Router credential above, and the stack was already up:
+# docker compose up -d --force-recreate gateway-runtime
+# docker compose --profile metrics up -d --force-recreate prometheus   # only if metrics are on
 ```
 
 Then:
+
+> The Router admin listener needs the credential `scripts/setup.sh` printed once. Export the
+> password you saved, and keep the username setup actually used — it defaults to `admin`, but
+> `ROUTER_ADMIN_USERNAME` may have pinned another, so read it back rather than assuming:
+> ```bash
+> export ROUTER_ADMIN_USERNAME="$(cut -d: -f1 gateway-controller/router-admin/htpasswd)"
+> export ROUTER_ADMIN_PASSWORD='<the printed password>'
+> ```
+>
+> Lost it? Setup keeps the plaintext next to the hash, so read it rather than rotating
+> anything — `gateway-controller/router-admin/password` in a repo checkout,
+> `resources/router-admin/password` in the distribution:
+> The username is the field before the colon in the htpasswd beside it, so recover both —
+> a custom `ROUTER_ADMIN_USERNAME` would otherwise leave the exported `admin` wrong:
+> ```bash
+> # distribution: the two files are under resources/router-admin/ instead
+> export ROUTER_ADMIN_USERNAME="$(cut -d: -f1 gateway-controller/router-admin/htpasswd)"
+> export ROUTER_ADMIN_PASSWORD="$(cat gateway-controller/router-admin/password)"
+> ```
+> Only if that file is gone, regenerate the Router credential alone. This leaves the
+> encryption key, the TLS material and the controller credentials untouched, unlike
+> `--force`, which rotates all of them. Both containers read their copy at startup, so
+> recreate them afterwards or they keep serving the old credential:
+> ```bash
+> rm -f gateway-controller/router-admin/htpasswd gateway-controller/router-admin/password
+> ./scripts/setup.sh          # in the distribution, the files are under resources/router-admin/
+> docker compose up -d --force-recreate gateway-runtime
+> docker compose --profile metrics up -d --force-recreate prometheus   # only if metrics are on
+>
+> # setup ran in its own process and cannot export into this shell, so read the
+> # regenerated pair back before making any authenticated request
+> export ROUTER_ADMIN_USERNAME="$(cut -d: -f1 gateway-controller/router-admin/htpasswd)"
+> export ROUTER_ADMIN_PASSWORD="$(cat gateway-controller/router-admin/password)"
+> ```
+> Or skip the listener entirely and read the admin interface over its unix socket from inside
+> the container, which needs no credential:
+> ```bash
+> docker compose exec gateway-runtime \
+>   curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump | jq .
+> ```
 
 ```bash
 # Controller — what it decided to deploy (APIs, routes, clusters, policy chains)
@@ -88,8 +150,8 @@ curl -s http://localhost:9094/api/admin/v0.9/xds_sync_status    | jq .
 curl -s http://localhost:9002/config_dump                       | jq .
 
 # Envoy — live listeners/routes/clusters + per-endpoint health
-curl -s http://localhost:9901/config_dump                       | jq .
-curl -s http://localhost:9901/clusters
+curl -s -u "$ROUTER_ADMIN_USERNAME:$ROUTER_ADMIN_PASSWORD" http://localhost:9901/config_dump                       | jq .
+curl -s -u "$ROUTER_ADMIN_USERNAME:$ROUTER_ADMIN_PASSWORD" http://localhost:9901/clusters
 ```
 
 > **Admin port** for the controller is `9092` everywhere except the *dev*
@@ -245,7 +307,7 @@ fetches itself (such as a JWKS URL), publish the port (`docker run … -p 3001:3
 
 Envoy will sit waiting for xDS from `host.docker.internal:18000` (controller)
 and ext_proc on `host.docker.internal:9001` (policy engine). Until you launch
-those in Step 3, `curl http://localhost:9901/ready` returns 503 — that's
+those in Step 3, `curl -u "$ROUTER_ADMIN_USERNAME:$ROUTER_ADMIN_PASSWORD" http://localhost:9901/ready` returns 503 — that's
 expected and clears once Step 3 brings both up.
 
 ## Step 3: Launch the chosen component under `dlv`
@@ -535,8 +597,8 @@ even attach `dlv`.
 curl -s http://localhost:9092/api/admin/v0.9/config_dump      | jq .   # controller (local mode)
 curl -s http://localhost:9092/api/admin/v0.9/xds_sync_status  | jq .   # has the push gone out?
 curl -s http://localhost:9002/config_dump                     | jq .   # policy engine
-curl -s http://localhost:9901/config_dump                     | jq .   # envoy router
-curl -s http://localhost:9901/clusters                                  # per-endpoint health
+curl -s -u "$ROUTER_ADMIN_USERNAME:$ROUTER_ADMIN_PASSWORD" http://localhost:9901/config_dump                     | jq .   # envoy router
+curl -s -u "$ROUTER_ADMIN_USERNAME:$ROUTER_ADMIN_PASSWORD" http://localhost:9901/clusters                                  # per-endpoint health
 ```
 
 `xds_sync_status` returns a tiny `{component, policy_chain_version, timestamp}`

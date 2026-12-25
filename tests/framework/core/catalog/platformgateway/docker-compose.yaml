@@ -56,6 +56,10 @@ services:
       - LOG_LEVEL=info
       - ROUTER_ADMIN_ENABLED=true
       - ROUTER_ADMIN_HOST=0.0.0.0
+      # The suite's helpers call the admin endpoint without credentials, so this
+      # environment opts out of the listener's basic auth explicitly.
+      - ROUTER_ADMIN_AUTH_DISABLED=true
+      - ROUTER_ADMIN_HOST=0.0.0.0
       - ROUTER_DRAIN_TIME_SECONDS=2
       - AWS_ENDPOINT_URL_BEDROCK_RUNTIME=http://testbench:3006
       - SSL_CERT_DIR=/etc/ssl/certs:/etc/testbench-ca

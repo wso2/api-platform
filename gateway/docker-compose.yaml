@@ -70,9 +70,19 @@ services:
       - path: api-platform.env
         required: true
         format: raw
+    environment:
+      # The Router admin interface lives on a unix socket inside the container. These two
+      # lines put a basic-auth listener in front of it on the port mapped above, which is
+      # what the metrics profile's `router` scrape job talks to. Its credential comes from
+      # the htpasswd mounted below; scripts/setup.sh writes it and ROUTER_ADMIN_HTPASSWD_FILE
+      # into api-platform.env. Drop both lines to keep the admin interface off the network,
+      # and the `router` scrape will simply report down.
+      - ROUTER_ADMIN_ENABLED=true
+      - ROUTER_ADMIN_HOST=0.0.0.0
     volumes:
       - ./configs/config.toml:/etc/policy-engine/config.toml:ro
       - ./configs/llm-pricing/model_prices.json:/etc/policy-engine/llm-pricing/model_prices.json:ro
+      - ./gateway-controller/router-admin/htpasswd:/etc/gateway-runtime/router-admin-htpasswd:ro
     networks:
       - gateway-network
 
@@ -159,6 +169,10 @@ services:
     image: prom/prometheus:v3.3.1
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Credential for scraping the Router admin listener; written by scripts/setup.sh.
+      # The runtime service above enables that listener, so the metrics profile works
+      # without further configuration.
+      - ./gateway-controller/router-admin/password:/etc/prometheus/router-admin-password:ro
       - prometheus-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'

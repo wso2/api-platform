@@ -30,6 +30,13 @@ layered_runtime:
             error_level: ${APIP_GW_ROUTER_RE2_MAX_PROGRAM_SIZE}
 
 static_resources:
+  # docker-entrypoint.sh renders this from the ROUTER_ADMIN_* variables: an empty
+  # list when the admin interface is not exposed on the network, or the single
+  # front listener that authenticates callers and forwards them to the admin unix
+  # socket. Every other listener arrives over LDS. Substituted on its own line, so
+  # the entrypoint supplies the indentation along with the block.
+  listeners:
+${ROUTER_ADMIN_LISTENER}
   clusters:
     - name: xds_cluster
       type: STRICT_DNS
@@ -72,3 +79,7 @@ static_resources:
                     socket_address:
                       address: ${XDS_SERVER_HOST}
                       port_value: ${XDS_SERVER_PORT}
+    # The upstream the front listener above forwards to: the admin interface on
+    # its unix socket. Rendered empty (a blank line, which YAML ignores) when the
+    # admin interface is not exposed on the network.
+${ROUTER_ADMIN_CLUSTER}

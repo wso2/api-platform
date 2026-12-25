@@ -60,7 +60,7 @@ services:
     ports:
       - "8080:8080"   # HTTP traffic (Envoy)
       - "8443:8443"   # HTTPS traffic (Envoy)
-      - "9901:9901"   # Envoy admin
+      - "127.0.0.1:9901:9901"   # Envoy admin (host loopback only)
       - "8081:8081"
       - "8082:8082"
       - "8083:8083"
@@ -75,9 +75,13 @@ services:
       - LOG_LEVEL=info
       # Envoy admin is disabled by default in the image; enabled here for local
       # dev convenience since the port is already mapped to the host above.
+      # The admin listener's credential comes from api-platform.env, which
+      # scripts/setup.sh provisions; it is never hardcoded here.
       - ROUTER_ADMIN_ENABLED=true
+      - ROUTER_ADMIN_HOST=0.0.0.0
     volumes:
       - ./configs/config.toml:/etc/policy-engine/config.toml:ro
+      - ./gateway-controller/router-admin/htpasswd:/etc/gateway-runtime/router-admin-htpasswd:ro
     networks:
       - gateway-network
   netty:
@@ -179,6 +183,8 @@ services:
     image: prom/prometheus:v3.3.1
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Credential for scraping the Router admin listener; written by scripts/setup.sh.
+      - ./gateway-controller/router-admin/password:/etc/prometheus/router-admin-password:ro
       - prometheus-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'

@@ -55,7 +55,7 @@ services:
       - "8080:8080"   # HTTP ingress
       - "8443:8443"   # HTTPS ingress
       - "8081:8081"   # xDS-managed API listener
-      - "9901:9901"   # Envoy admin
+      - "127.0.0.1:9901:9901"   # Envoy admin (host loopback only)
       # Policy Engine
       - "9002:9002"   # Admin API
       - "9003:9003"   # Metrics
@@ -65,12 +65,17 @@ services:
         format: raw
     environment:
       - GATEWAY_CONTROLLER_HOST=gateway-controller
-      # Envoy admin is disabled by default in the image; enabled here for local
-      # dev convenience since the port is already mapped to the host above.
+      # The Router admin interface lives on a unix socket inside the container, which is
+      # all the health check and the shutdown drain need. These two lines put a basic-auth
+      # listener in front of it on the port mapped above; its credential comes from the
+      # htpasswd file mounted below, which scripts/setup.sh generates and whose password it
+      # prints once. Drop both lines to keep the admin interface off the network entirely.
       - ROUTER_ADMIN_ENABLED=true
+      - ROUTER_ADMIN_HOST=0.0.0.0
     volumes:
       - ./configs/config.toml:/etc/policy-engine/config.toml:ro
       - ./configs/llm-pricing/model_prices.json:/etc/policy-engine/llm-pricing/model_prices.json:ro
+      - ./resources/router-admin/htpasswd:/etc/gateway-runtime/router-admin-htpasswd:ro
     networks:
       - gateway-network
 
@@ -148,6 +153,8 @@ services:
     image: prom/prometheus:v3.3.1
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # Credential for scraping the Router admin listener; written by scripts/setup.sh.
+      - ./resources/router-admin/password:/etc/prometheus/router-admin-password:ro
       - prometheus-data:/prometheus
     command:
       - '--config.file=/etc/prometheus/prometheus.yml'

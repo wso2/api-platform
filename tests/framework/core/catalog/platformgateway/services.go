@@ -189,11 +189,14 @@ func GatewayRuntime() *components.Definition {
 		Wiring: components.TypedWiring[GatewayRuntimeWiring](),
 
 		Env: map[string]string{
-			"GATEWAY_CONTROLLER_HOST":   aliasGatewayController,
-			"LOG_LEVEL":                 "info",
-			"ROUTER_ADMIN_ENABLED":      "true",
-			"ROUTER_ADMIN_HOST":         "0.0.0.0",
-			"ROUTER_DRAIN_TIME_SECONDS": "2",
+			"GATEWAY_CONTROLLER_HOST": aliasGatewayController,
+			"LOG_LEVEL":               "info",
+			"ROUTER_ADMIN_ENABLED":    "true",
+			"ROUTER_ADMIN_HOST":       "0.0.0.0",
+			// The suite's helpers call the admin endpoint without credentials, so this
+			// environment opts out of the listener's basic auth explicitly.
+			"ROUTER_ADMIN_AUTH_DISABLED": "true",
+			"ROUTER_DRAIN_TIME_SECONDS":  "2",
 		},
 
 		DependsOn: []string{"gateway-controller"},

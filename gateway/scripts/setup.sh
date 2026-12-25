@@ -52,6 +52,20 @@ else
   ENC_KEY_FILE="resources/aesgcm-keys/default-aesgcm256-v1.bin"
 fi
 
+# Credential material for the Router (Envoy) admin listener.
+#   htpasswd : what Envoy verifies against — the password's SHA-1 hash, never the password.
+#   password : the plaintext, needed only because Prometheus authenticates its scrape of
+#              /stats/prometheus with HTTP basic auth and must send the real password. It is
+#              protected exactly like the at-rest encryption key beside it (0600 + an ACL for
+#              the container UID), and is read by nothing else.
+if [[ -d gateway-controller ]]; then
+  ROUTER_ADMIN_DIR="gateway-controller/router-admin"
+else
+  ROUTER_ADMIN_DIR="resources/router-admin"
+fi
+ROUTER_ADMIN_HTPASSWD_FILE_PATH="$ROUTER_ADMIN_DIR/htpasswd"
+ROUTER_ADMIN_PASSWORD_FILE_PATH="$ROUTER_ADMIN_DIR/password"
+
 # Controller config file — read only to detect whether basic auth is enabled,
 # which determines whether admin credentials are required in api-platform.env.
 CONFIG_FILE="configs/config.toml"
@@ -77,6 +91,10 @@ Admin credentials (gateway-controller REST/management API basic auth):
   When unset and stdin is a TTY the script prompts; username defaults to "admin" and an empty
   password is randomly generated. Only the bcrypt hash is stored (in api-platform.env); the
   plaintext password is printed once and never written to disk.
+
+Router admin credentials (Envoy admin interface, only used when ROUTER_ADMIN_ENABLED=true):
+  A separate credential is generated, stored as a hash in an htpasswd file, and printed once
+  with the admin password. Set ROUTER_ADMIN_USERNAME / ROUTER_ADMIN_PASSWORD to pin it.
 
 Compose project name (data isolation):
   Setup writes COMPOSE_PROJECT_NAME into .env on the first run, unique to this copy of the
@@ -108,23 +126,64 @@ command -v openssl >/dev/null 2>&1 || { echo "error: openssl is required" >&2; e
 
 log() { echo "[setup] $*"; }
 
-# Every gateway image runs as this fixed non-root UID
+# Every gateway image runs as this fixed non-root UID. Its primary group is the matching
+# wso2 group, NOT group 0: the Dockerfiles do `useradd -u 10001 -g wso2`, and the separate
+# `chown -R wso2:0` on the writable directories does not put the user in group 0. A group
+# fallback therefore has to use 10001 — granting group 0 would leave the encryption key,
+# the listener private key and the Router htpasswd unreadable, and the controller exits at
+# startup when it cannot read the encryption key.
 CONTAINER_UID=10001
+CONTAINER_GID=10001
+
+# prom/prometheus runs as its image's default "nobody" user, not the gateway UID, so the
+# one file Prometheus reads (the Router admin password) has to be granted to that UID
+# instead. Granting it to CONTAINER_UID would leave the scrape unable to read it.
+PROMETHEUS_UID=65534
+PROMETHEUS_GID=65534
 
 # Non-sensitive files (the public listener certificate) — left world-readable so
 # the container UID above can read them across the bind mount.
 FILE_MODE=644
 
+# Lock a secret down to its owner, then make it readable by the container UID without
+# widening it to everyone. Order of preference:
+#   1. POSIX ACL for exactly CONTAINER_UID — the narrowest grant.
+#   2. Group-read for the group the images run in (GID 0), which is how the runtime
+#      images are built (chown -R wso2:0 / chmod -R 775).
+#   3. Owner-only, with a warning naming the fix.
+# A secret is never downgraded to world-readable: on a Linux host without `acl` the
+# container may be unable to read a 0600 bind mount, and the right answer there is to
+# install acl, not to publish the file to every local user. (Docker Desktop on macOS
+# translates ownership across the mount, so 0600 is already readable there.)
+# Make a secret readable by the one container that consumes it, as narrowly as the host
+# allows. $2/$3 name that container's UID/GID, defaulting to the gateway images'; pass
+# PROMETHEUS_UID/GID for a file Prometheus reads.
+#
+# Narrowest first, because how narrow we can be depends entirely on the host:
+#   1. POSIX ACL for exactly that UID — needs `acl` installed and a filesystem that
+#      supports it.
+#   2. Group read for that container's group — needs the operator to be a member of it,
+#      which a non-root user generally is not.
+#   3. World-readable. Not good, and deliberately the last resort — but these files are
+#      bind-mounted into containers that run as a fixed UID, and a Linux host without
+#      `acl` gives a non-root operator no other way to hand that UID the file. Without
+#      this step the gateway would simply fail to start there, so the fallback stays and
+#      says so loudly. macOS and Windows never reach it: Docker Desktop translates
+#      ownership across the mount, so tier 1 or 2 already succeeds.
 restrict_secret_file() {
-  local file="$1"
-  if command -v setfacl >/dev/null 2>&1; then
-    chmod 600 "$file"
-    if setfacl -m "u:${CONTAINER_UID}:r" "$file" 2>/dev/null; then
-      return
-    fi
-    log "  - WARNING: setfacl failed on $file; falling back to world-readable so the container (UID ${CONTAINER_UID}) can still read it"
+  local file="$1" uid="${2:-$CONTAINER_UID}" gid="${3:-$CONTAINER_GID}"
+  chmod 600 "$file"
+  if command -v setfacl >/dev/null 2>&1 && setfacl -m "u:${uid}:r" "$file" 2>/dev/null; then
+    return
+  fi
+  if chgrp "$gid" "$file" 2>/dev/null && chmod 640 "$file" 2>/dev/null; then
+    return
   fi
   chmod "$FILE_MODE" "$file"
+  log "  - WARNING: $file had to be made readable by every local user so the container"
+  log "             (UID ${uid}) can read it across the bind mount. Install 'acl'"
+  log "             (apt install acl / dnf install acl) and re-run setup to narrow it to"
+  log "             that UID alone."
 }
 
 # bcrypt isn't in openssl; use htpasswd when available, else the httpd image.
@@ -168,6 +227,59 @@ gen_encryption_key() {
   ( umask 177; openssl rand 32 > "$ENC_KEY_FILE" )
   restrict_secret_file "$ENC_KEY_FILE"
   log "  - AES-256 encryption key generated at $ENC_KEY_FILE"
+}
+
+# The Router (Envoy) admin interface is on a unix socket inside the container unless
+# ROUTER_ADMIN_ENABLED=true puts an authenticated listener in front of it. The credential is
+# provisioned either way, so enabling the listener later needs no second setup run. It is its
+# own credential rather than the controller's: a different interface, a different privilege.
+#
+# Additive: an existing credential is kept and never rotated unless --force is given, so this
+# is safe to call on the "api-platform.env already exists" path, where rotating anything would
+# be wrong.
+ROUTER_ADMIN_CREDENTIAL_GENERATED=false
+provision_router_admin_credential() {
+  # Both files or neither: the htpasswd alone leaves Prometheus without the password it
+  # must send, and an earlier build of this script wrote only the htpasswd, so that state
+  # exists in the wild. Regenerate the pair rather than keeping half of it.
+  if [[ "$FORCE" == false && -f "$ROUTER_ADMIN_HTPASSWD_FILE_PATH" && -f "$ROUTER_ADMIN_PASSWORD_FILE_PATH" ]]; then
+    restrict_secret_file "$ROUTER_ADMIN_HTPASSWD_FILE_PATH"
+    restrict_secret_file "$ROUTER_ADMIN_PASSWORD_FILE_PATH" "$PROMETHEUS_UID" "$PROMETHEUS_GID"
+    log "  - $ROUTER_ADMIN_HTPASSWD_FILE_PATH already exists — keeping it"
+    return
+  fi
+  if [[ "$FORCE" == false && -f "$ROUTER_ADMIN_HTPASSWD_FILE_PATH" ]]; then
+    log "  - $ROUTER_ADMIN_PASSWORD_FILE_PATH is missing; regenerating the Router admin credential"
+  fi
+
+  ROUTER_ADMIN_USERNAME="${ROUTER_ADMIN_USERNAME:-admin}"
+  ROUTER_ADMIN_PASSWORD="${ROUTER_ADMIN_PASSWORD:-$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-20)}"
+  mkdir -p "$ROUTER_ADMIN_DIR"
+  ( umask 177
+    printf '%s:{SHA}%s\n' "$ROUTER_ADMIN_USERNAME" \
+      "$(printf '%s' "$ROUTER_ADMIN_PASSWORD" | openssl sha1 -binary | openssl base64 -A)" \
+      > "$ROUTER_ADMIN_HTPASSWD_FILE_PATH"
+    printf '%s' "$ROUTER_ADMIN_PASSWORD" > "$ROUTER_ADMIN_PASSWORD_FILE_PATH" )
+  # Both are bind-mounted into containers that run as CONTAINER_UID, so 0600 owned by the
+  # host user is not enough on its own — restrict_secret_file adds the ACL for that UID.
+  restrict_secret_file "$ROUTER_ADMIN_HTPASSWD_FILE_PATH"
+  restrict_secret_file "$ROUTER_ADMIN_PASSWORD_FILE_PATH" "$PROMETHEUS_UID" "$PROMETHEUS_GID"
+  ROUTER_ADMIN_CREDENTIAL_GENERATED=true
+  log "  - $ROUTER_ADMIN_HTPASSWD_FILE_PATH written (hash only)"
+}
+
+# Append ROUTER_ADMIN_HTPASSWD_FILE to an env file that predates it, so an operator upgrading
+# without --force gets a working listener instead of a gateway that refuses to start.
+ensure_router_admin_env_key() {
+  grep -qE '^[[:space:]]*ROUTER_ADMIN_HTPASSWD_FILE=' "$ENV_FILE" && return
+  cat >> "$ENV_FILE" <<EOF
+
+# Added by scripts/setup.sh on $(date -u +"%Y-%m-%dT%H:%M:%SZ").
+# Credential for the Router (Envoy) admin listener, used only when ROUTER_ADMIN_ENABLED=true.
+# The file holds a password hash, not the password.
+ROUTER_ADMIN_HTPASSWD_FILE=/etc/gateway-runtime/router-admin-htpasswd
+EOF
+  log "  - ROUTER_ADMIN_HTPASSWD_FILE added to $ENV_FILE"
 }
 
 # --- Compose project name -------------------------------------------------------
@@ -322,6 +434,9 @@ gen_encryption_key
 log "Provisioning the docker compose project name ..."
 provision_project_name
 
+log "Provisioning the Router admin credential ..."
+provision_router_admin_credential
+
 if [[ "$FORCE" == false && -f "$ENV_FILE" ]]; then
   log "$ENV_FILE already exists — keeping it (rerun with --force to rewrite it)"
 
@@ -362,6 +477,11 @@ if [[ "$FORCE" == false && -f "$ENV_FILE" ]]; then
     check_env_key APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_USERNAME
     check_env_key APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_PASSWORD_HASH
   fi
+  # Provisioned above, so wire it into the kept env file too — an operator upgrading
+  # from a distribution that predates the admin listener must not have to rerun with
+  # --force, which would rotate the encryption key and the controller credentials.
+  ensure_router_admin_env_key
+  check_env_key ROUTER_ADMIN_HTPASSWD_FILE
 
   echo
   if [[ "$missing" -gt 0 ]]; then
@@ -375,6 +495,17 @@ if [[ "$FORCE" == false && -f "$ENV_FILE" ]]; then
 
   log "Setup complete."
   echo
+  if [[ "$ROUTER_ADMIN_CREDENTIAL_GENERATED" == true ]]; then
+    echo "  =================================================================="
+    echo "   ROUTER ADMIN CREDENTIALS  (only used when ROUTER_ADMIN_ENABLED=true)"
+    echo
+    echo "     Username:  $ROUTER_ADMIN_USERNAME"
+    echo "     Password:  $ROUTER_ADMIN_PASSWORD"
+    echo
+    echo "   !!  THIS PASSWORD WILL NOT BE SHOWN AGAIN — COPY IT NOW  !!"
+    echo "  =================================================================="
+    echo
+  fi
   echo "  Compose project:  $PROJECT_NAME   (pinned in $DOTENV_FILE)"
   echo
   echo "  Next step:"
@@ -406,7 +537,7 @@ log "Writing $ENV_FILE ..."
 umask 177
 cat > "$ENV_FILE" <<EOF
 # Generated by scripts/setup.sh on $(date -u +"%Y-%m-%dT%H:%M:%SZ").
-# The admin password is not stored here; it was printed once by scripts/setup.sh.
+# No password is stored here; both were printed once by scripts/setup.sh.
 #
 # Required runtime settings — read directly by the gateway-runtime entrypoint / policy-engine:
 GATEWAY_CONTROLLER_HOST=gateway-controller
@@ -414,6 +545,10 @@ LOG_LEVEL=info
 
 APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_USERNAME=$ADMIN_USERNAME
 APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_PASSWORD_HASH=$ADMIN_PASSWORD_HASH
+
+# Credential for the Router (Envoy) admin listener, used only when ROUTER_ADMIN_ENABLED=true.
+# The file holds a password hash, not the password.
+ROUTER_ADMIN_HTPASSWD_FILE=/etc/gateway-runtime/router-admin-htpasswd
 EOF
 umask 022
 log "  - $ENV_FILE written"
@@ -427,7 +562,19 @@ echo
 echo "     Username:  $ADMIN_USERNAME"
 echo "     Password:  $ADMIN_PASSWORD"
 echo
-echo "   !!  THIS PASSWORD WILL NOT BE SHOWN AGAIN — COPY IT NOW  !!"
+if [[ "$ROUTER_ADMIN_CREDENTIAL_GENERATED" == true ]]; then
+  echo "   ROUTER ADMIN CREDENTIALS  (only used when ROUTER_ADMIN_ENABLED=true)"
+  echo
+  echo "     Username:  $ROUTER_ADMIN_USERNAME"
+  echo "     Password:  $ROUTER_ADMIN_PASSWORD"
+  echo
+  echo "   !!  THESE PASSWORDS WILL NOT BE SHOWN AGAIN — COPY THEM NOW  !!"
+else
+  echo "   ROUTER ADMIN CREDENTIALS  (only used when ROUTER_ADMIN_ENABLED=true)"
+  echo
+  echo "     Kept the existing credential; the password is in"
+  echo "     $ROUTER_ADMIN_PASSWORD_FILE_PATH"
+fi
 echo "  =================================================================="
 echo
 echo "  Compose project:  $PROJECT_NAME   (pinned in $DOTENV_FILE)"

@@ -63,6 +63,20 @@ if (Test-Path -LiteralPath 'gateway-controller' -PathType Container) {
     $EncKeyFile = 'resources/aesgcm-keys/default-aesgcm256-v1.bin'
 }
 
+# Credential material for the Router (Envoy) admin listener.
+#   htpasswd : what Envoy verifies against - the password's SHA-1 hash, never the password.
+#   password : the plaintext, needed only because Prometheus authenticates its scrape of
+#              /stats/prometheus with HTTP basic auth and must send the real password. It is
+#              protected exactly like the at-rest encryption key beside it, and read by
+#              nothing else.
+if (Test-Path -LiteralPath 'gateway-controller' -PathType Container) {
+    $RouterAdminDir = 'gateway-controller/router-admin'
+} else {
+    $RouterAdminDir = 'resources/router-admin'
+}
+$RouterAdminHtpasswdFile = "$RouterAdminDir/htpasswd"
+$RouterAdminPasswordFile = "$RouterAdminDir/password"
+
 # Controller config file - read only to detect whether basic auth is enabled,
 # which determines whether admin credentials are required in api-platform.env.
 $ConfigFile = 'configs/config.toml'
@@ -489,6 +503,73 @@ function Set-ProjectName {
     Write-Log "  - COMPOSE_PROJECT_NAME=$chosen written to $DotEnvFile ($source)"
 }
 
+# Mirrors setup.sh's provision_router_admin_credential. Additive: an existing credential is
+# kept and never rotated unless --force, so this is safe on the "api-platform.env already
+# exists" path, where rotating anything would be wrong.
+$script:RouterAdminCredentialGenerated = $false
+$script:RouterAdminUsername = ''
+$script:RouterAdminPassword = ''
+function New-RouterAdminCredential {
+    # Both files or neither: the htpasswd alone leaves Prometheus without the password it
+    # must send, and an earlier build of this script wrote only the htpasswd, so that state
+    # exists in the wild. Regenerate the pair rather than keeping half of it.
+    if ((-not $Force) -and (Test-Path -LiteralPath $RouterAdminHtpasswdFile) -and (Test-Path -LiteralPath $RouterAdminPasswordFile)) {
+        Set-OwnerOnlyAcl $RouterAdminHtpasswdFile
+        Set-OwnerOnlyAcl $RouterAdminPasswordFile
+        Write-Log "  - $RouterAdminHtpasswdFile already exists - keeping it"
+        return
+    }
+    if ((-not $Force) -and (Test-Path -LiteralPath $RouterAdminHtpasswdFile)) {
+        Write-Log "  - $RouterAdminPasswordFile is missing; regenerating the Router admin credential"
+    }
+
+    $user = $env:ROUTER_ADMIN_USERNAME
+    if ([string]::IsNullOrEmpty($user)) { $user = 'admin' }
+    $pass = $env:ROUTER_ADMIN_PASSWORD
+    if ([string]::IsNullOrEmpty($pass)) {
+        $pass = Invoke-OpenSslQuiet { & openssl rand -base64 24 } 'openssl failed to generate a password'
+        $pass = ($pass -replace '[/+=]', '')
+        $pass = $pass.Substring(0, [Math]::Min(20, $pass.Length))
+    }
+
+    $sha1 = [System.Security.Cryptography.SHA1]::Create()
+    try {
+        $hash = [Convert]::ToBase64String($sha1.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($pass)))
+    } finally {
+        $sha1.Dispose()
+    }
+
+    New-Item -ItemType Directory -Force -Path $RouterAdminDir | Out-Null
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path (Get-Location) $RouterAdminHtpasswdFile), ($user + ':{SHA}' + $hash + "`n"), $utf8NoBom)
+    [System.IO.File]::WriteAllText((Join-Path (Get-Location) $RouterAdminPasswordFile), $pass, $utf8NoBom)
+    Set-OwnerOnlyAcl $RouterAdminHtpasswdFile
+    Set-OwnerOnlyAcl $RouterAdminPasswordFile
+
+    $script:RouterAdminUsername = $user
+    $script:RouterAdminPassword = $pass
+    $script:RouterAdminCredentialGenerated = $true
+    Write-Log "  - $RouterAdminHtpasswdFile written (hash only)"
+}
+
+# Append ROUTER_ADMIN_HTPASSWD_FILE to an env file that predates it, so an operator upgrading
+# without --force gets a working listener instead of a gateway that refuses to start.
+function Add-RouterAdminEnvKey {
+    $existing = @(Get-Content -LiteralPath $EnvFile)
+    if (@($existing | Where-Object { $_ -match '^\s*ROUTER_ADMIN_HTPASSWD_FILE=' }).Count -gt 0) { return }
+    $timestamp = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $added = $existing + @(
+        ''
+        "# Added by scripts/setup.ps1 on $timestamp."
+        '# Credential for the Router (Envoy) admin listener, used only when ROUTER_ADMIN_ENABLED=true.'
+        '# The file holds a password hash, not the password.'
+        'ROUTER_ADMIN_HTPASSWD_FILE=/etc/gateway-runtime/router-admin-htpasswd'
+    )
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path (Get-Location) $EnvFile), (($added -join "`n") + "`n"), $utf8NoBom)
+    Write-Log "  - ROUTER_ADMIN_HTPASSWD_FILE added to $EnvFile"
+}
+
 Write-Log 'Provisioning listener TLS certificate ...'
 New-ListenerCert
 
@@ -505,6 +586,9 @@ New-EncryptionKey
 Write-Log 'Provisioning the docker compose project name ...'
 Set-ProjectName
 
+Write-Log 'Provisioning the Router admin credential ...'
+New-RouterAdminCredential
+
 if (-not $Force -and (Test-Path -LiteralPath $EnvFile)) {
     Write-Log "$EnvFile already exists - keeping it (rerun with --force to rewrite it)"
 
@@ -520,6 +604,11 @@ if (-not $Force -and (Test-Path -LiteralPath $EnvFile)) {
         Test-EnvKey 'APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_USERNAME'
         Test-EnvKey 'APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_PASSWORD_HASH'
     }
+    # Provisioned above, so wire it into the kept env file too - an operator upgrading from a
+    # distribution that predates the admin listener must not have to rerun with --force, which
+    # would rotate the encryption key and the controller credentials.
+    Add-RouterAdminEnvKey
+    Test-EnvKey 'ROUTER_ADMIN_HTPASSWD_FILE'
 
     Write-Host ''
     if ($script:missing -gt 0) {
@@ -533,6 +622,17 @@ if (-not $Force -and (Test-Path -LiteralPath $EnvFile)) {
 
     Write-Log 'Setup complete.'
     Write-Host ''
+    if ($script:RouterAdminCredentialGenerated) {
+        Write-Host '  =================================================================='
+        Write-Host '   ROUTER ADMIN CREDENTIALS  (only used when ROUTER_ADMIN_ENABLED=true)'
+        Write-Host ''
+        Write-Host "     Username:  $($script:RouterAdminUsername)"
+        Write-Host "     Password:  $($script:RouterAdminPassword)"
+        Write-Host ''
+        Write-Host '   !!  THIS PASSWORD WILL NOT BE SHOWN AGAIN - COPY IT NOW  !!'
+        Write-Host '  =================================================================='
+        Write-Host ''
+    }
     Write-Host "  Compose project:  $ProjectName   (pinned in $DotEnvFile)"
     Write-Host ''
     Write-Host '  Next step:'
@@ -576,7 +676,7 @@ $timestamp = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
 # LF line endings + UTF-8 without BOM so docker-compose env_file parses cleanly.
 $lines = @(
     "# Generated by scripts/setup.ps1 on $timestamp."
-    '# The admin password is not stored here; it was printed once by scripts/setup.ps1.'
+    '# No password is stored here; both were printed once by scripts/setup.ps1.'
     '#'
     '# Required runtime settings - read directly by the gateway-runtime entrypoint / policy-engine:'
     'GATEWAY_CONTROLLER_HOST=gateway-controller'
@@ -584,6 +684,10 @@ $lines = @(
     ''
     "APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_USERNAME=$adminUsername"
     "APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_PASSWORD_HASH=$adminPasswordHash"
+    ''
+    '# Credential for the Router (Envoy) admin listener, used only when ROUTER_ADMIN_ENABLED=true.'
+    '# The file holds a password hash, not the password.'
+    'ROUTER_ADMIN_HTPASSWD_FILE=/etc/gateway-runtime/router-admin-htpasswd'
     ''
 )
 $content = ($lines -join "`n")
@@ -601,7 +705,17 @@ Write-Host ''
 Write-Host "     Username:  $adminUsername"
 Write-Host "     Password:  $adminPassword"
 Write-Host ''
-Write-Host '   !!  THIS PASSWORD WILL NOT BE SHOWN AGAIN - COPY IT NOW  !!'
+Write-Host '   ROUTER ADMIN CREDENTIALS  (only used when ROUTER_ADMIN_ENABLED=true)'
+Write-Host ''
+if ($script:RouterAdminCredentialGenerated) {
+    Write-Host "     Username:  $($script:RouterAdminUsername)"
+    Write-Host "     Password:  $($script:RouterAdminPassword)"
+    Write-Host ''
+    Write-Host '   !!  THESE PASSWORDS WILL NOT BE SHOWN AGAIN - COPY THEM NOW  !!'
+} else {
+    Write-Host '     Kept the existing credential; the password is in'
+    Write-Host "     $RouterAdminPasswordFile"
+}
 Write-Host '  =================================================================='
 Write-Host ''
 Write-Host "  Compose project:  $ProjectName   (pinned in $DotEnvFile)"

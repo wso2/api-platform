@@ -204,7 +204,14 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     dnsutils \
     iproute2 \
     iputils-ping \
-    net-tools
+    net-tools \
+    openssl
+
+# admin-request.pl reaches the Router admin interface over its unix socket, for the
+# health check and the shutdown drain. perl and IO::Socket::UNIX are part of the base
+# image rather than installed above, so assert them here: a base image that stopped
+# shipping them must fail the build, not the health check.
+RUN perl -MIO::Socket::UNIX -e 'exit 0'
 
 RUN mkdir -p /app /var/run/api-platform /coverage
 
@@ -215,10 +222,11 @@ COPY router/config/envoy-bootstrap.yaml /etc/envoy/envoy.yaml
 COPY router/config/config-override.yaml /etc/envoy/config-override.yaml
 COPY docker-entrypoint-debug.sh /usr/local/bin/docker-entrypoint.sh
 COPY health-check.sh /usr/local/bin/health-check.sh
+COPY admin-request.pl /usr/local/bin/admin-request.pl
 COPY --from=target configs/llm-pricing/ /home/wso2/conf/llm-pricing/
 COPY --from=target LICENSE /app/LICENSE
 
-RUN chmod +x /app/policy-engine /usr/local/bin/dlv /usr/local/bin/docker-entrypoint.sh /usr/local/bin/health-check.sh
+RUN chmod +x /app/policy-engine /usr/local/bin/dlv /usr/local/bin/docker-entrypoint.sh /usr/local/bin/health-check.sh /usr/local/bin/admin-request.pl
 
 ENV GATEWAY_CONTROLLER_HOST=gateway-controller \
     LOG_LEVEL=info
@@ -247,7 +255,14 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     iproute2 \
     iputils-ping \
     net-tools \
-    python3
+    python3 \
+    openssl
+
+# admin-request.pl reaches the Router admin interface over its unix socket, for the
+# health check and the shutdown drain. perl and IO::Socket::UNIX are part of the base
+# image rather than installed above, so assert them here: a base image that stopped
+# shipping them must fail the build, not the health check.
+RUN perl -MIO::Socket::UNIX -e 'exit 0'
 
 RUN mkdir -p /app /var/run/api-platform /coverage
 
@@ -269,10 +284,11 @@ COPY router/config/envoy-bootstrap.yaml /etc/envoy/envoy.yaml
 COPY router/config/config-override.yaml /etc/envoy/config-override.yaml
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY health-check.sh /usr/local/bin/health-check.sh
+COPY admin-request.pl /usr/local/bin/admin-request.pl
 COPY --from=target configs/llm-pricing/ /home/wso2/conf/llm-pricing/
 COPY --from=target LICENSE /app/LICENSE
 
-RUN chmod +x /app/policy-engine /usr/local/bin/docker-entrypoint.sh /usr/local/bin/health-check.sh
+RUN chmod +x /app/policy-engine /usr/local/bin/docker-entrypoint.sh /usr/local/bin/health-check.sh /usr/local/bin/admin-request.pl
 
 # Writable paths are owned by the root group with group perms matching the owner,
 # so OpenShift's arbitrary UID (always in GID 0) can write to them.
