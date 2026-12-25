@@ -118,6 +118,67 @@ detect_cpus() {
 }
 AVAILABLE_CPUS=$(detect_cpus)
 
+# Detect the container memory limit in bytes (cgroup v2, falling back to v1).
+# Prints nothing when unlimited, non-numeric, or >= host MemTotal so callers
+# fall back safely to Go's default GC settings.
+detect_mem_limit_bytes() {
+    local v2_path="${CGROUP_MEMORY_MAX_PATH:-/sys/fs/cgroup/memory.max}"
+    local v1_path="${CGROUP_V1_MEMORY_LIMIT_PATH:-/sys/fs/cgroup/memory/memory.limit_in_bytes}"
+    local meminfo_path="${PROC_MEMINFO_PATH:-/proc/meminfo}"
+    local raw=""
+
+    if [ -r "$v2_path" ]; then
+        read -r raw < "$v2_path" || true
+    elif [ -r "$v1_path" ]; then
+        read -r raw < "$v1_path" || true
+    fi
+
+    case "${raw:-}" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+
+    # Ignore kernel "unlimited" sentinels (>= 1 PiB).
+    if [ "$raw" -ge 1125899906842624 ]; then
+        return 0
+    fi
+
+    # On cgroup v1 (or some hosts), unlimited is reported as host MemTotal.
+    if [ -r "$meminfo_path" ]; then
+        local total_kb=""
+        total_kb=$(awk '/^MemTotal:/ { print $2; exit }' "$meminfo_path" 2>/dev/null || true)
+        case "${total_kb:-}" in
+            ''|*[!0-9]*) ;;
+            *)
+                local total_bytes=$(( total_kb * 1024 ))
+                if [ "$total_bytes" -gt 0 ] && [ "$raw" -ge "$total_bytes" ]; then
+                    return 0
+                fi
+                ;;
+        esac
+    fi
+
+    echo "$raw"
+}
+
+# Derive a safe Go soft memory limit (50% of container memory limit, reserving the
+# remaining 50% for Envoy, optional Python executor, and OS overhead) and raise
+# GOGC only when a memory limit is active so Go does not GC excessively under
+# CPU throttling while remaining bounded against OOM kills.
+configure_go_gc() {
+    local mem_bytes=""
+    mem_bytes=$(detect_mem_limit_bytes)
+
+    if [ -z "${GOMEMLIMIT+x}" ] && [ -n "$mem_bytes" ] && [ "$mem_bytes" -ge 536870912 ]; then
+        local limit_mib=$(( mem_bytes / 2 / 1048576 ))
+        export GOMEMLIMIT="${limit_mib}MiB"
+    fi
+
+    # Only relax GOGC when GOMEMLIMIT is active (and not explicitly disabled).
+    if [ -n "${GOMEMLIMIT:-}" ] && [ "${GOMEMLIMIT}" != "off" ]; then
+        export GOGC="${GOGC-400}"
+    fi
+}
+
 # Prefix each line of a process's output with a tag. awk reads in blocks and
 # flushes per line; a bash `while read` loop reads one byte per syscall and
 # costs a full core under per-request logging.
@@ -139,6 +200,7 @@ prefix_lines() {
 DEFAULT_GOMAXPROCS=$(( (AVAILABLE_CPUS + 1) / 2 ))
 [ "$DEFAULT_GOMAXPROCS" -lt 2 ] && DEFAULT_GOMAXPROCS=2
 export GOMAXPROCS="${GOMAXPROCS:-$DEFAULT_GOMAXPROCS}"
+configure_go_gc
 ROUTER_CONCURRENCY="${ROUTER_CONCURRENCY:-0}"
 [ "$ROUTER_CONCURRENCY" = "0" ] && ROUTER_CONCURRENCY="$AVAILABLE_CPUS"
 export ROUTER_CONCURRENCY
@@ -252,6 +314,8 @@ log "  Log Level: ${LOG_LEVEL}"
 log "  Policy Engine Socket: ${POLICY_ENGINE_SOCKET}"
 log "  Available CPUs: ${AVAILABLE_CPUS}"
 log "  GOMAXPROCS: ${GOMAXPROCS}"
+log "  GOMEMLIMIT: ${GOMEMLIMIT:-(unset)}"
+log "  GOGC: ${GOGC:-(default)}"
 log "  Router Concurrency: ${ROUTER_CONCURRENCY}"
 log "  Router RE2 Max Program Size: ${APIP_GW_ROUTER_RE2_MAX_PROGRAM_SIZE}"
 log "  Router xDS Keepalive: ping ${XDS_KEEPALIVE_INTERVAL_SECONDS}s/${XDS_KEEPALIVE_TIMEOUT_SECONDS}s, tcp ${XDS_TCP_KEEPALIVE_TIME_SECONDS}s/${XDS_TCP_KEEPALIVE_INTERVAL_SECONDS}s x${XDS_TCP_KEEPALIVE_PROBES}"
