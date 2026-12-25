@@ -529,6 +529,21 @@ func TestSecretService_ValidateSecretRefs_HandleLength(t *testing.T) {
 	}
 }
 
+// The limit counts characters: 40 two-byte characters fit, 41 do not.
+func TestSecretService_ValidateSecretRefs_HandleLengthCountsCharacters(t *testing.T) {
+	fits := strings.Repeat("é", 40)
+	repo := newMockRepo()
+	repo.secrets[fits] = &model.Secret{Handle: fits, Status: model.SecretStatusActive}
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
+
+	if err := svc.ValidateSecretRefs("org1", `{{ secret "`+fits+`" }}`); err != nil {
+		t.Errorf("a 40-character multibyte handle should be accepted, got %v", err)
+	}
+	if err := svc.ValidateSecretRefs("org1", `{{ secret "`+fits+`é" }}`); !apperror.ValidationFailed.Is(err) {
+		t.Errorf("expected ValidationFailed for a 41-character multibyte handle, got %v", err)
+	}
+}
+
 // A failed lookup is still an error: the check must not pass a ref it could
 // not look up.
 func TestSecretService_ValidateSecretRefs_LookupErrorReturned(t *testing.T) {

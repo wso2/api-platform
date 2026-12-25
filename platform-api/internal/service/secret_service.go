@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
 	"github.com/wso2/api-platform/platform-api/internal/constants"
@@ -315,9 +316,10 @@ func (s *SecretService) ValidateSecretRefs(orgID, configText string) error {
 		}
 		seen[handle] = struct{}{}
 
-		// Artifact refs store the handle in a VARCHAR(40) column, the same limit
-		// secret creation enforces, so a longer handle can never be referenced.
-		if len(handle) > maxSecretHandleLength {
+		// Artifact refs store the handle in a VARCHAR(40) column, like the secret
+		// itself, so a longer handle can never be referenced. The column counts
+		// characters, not bytes: a secret may have a multibyte handle.
+		if utf8.RuneCountInString(handle) > maxSecretHandleLength {
 			return apperror.ValidationFailed.New(fmt.Sprintf(
 				"A secret reference handle must be at most %d characters.", maxSecretHandleLength))
 		}
