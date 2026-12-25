@@ -29,6 +29,7 @@ const orgContext = require('../utils/orgContext');
 const apiMetadataService = require('../services/apiMetadataService');
 const util = require('../utils/util');
 const { renderedPartial, templateOf } = require('../utils/handlebarsUtils');
+const { renderStoredTemplate, storedPartial } = require('../utils/storedTemplates');
 const { validationResult } = require('express-validator');
 const logger = require('../config/logger');
 const hbs = exphbs.create({});
@@ -184,6 +185,17 @@ const registerAllPartialsFromFile = async (baseURL, req, filePrefix) => {
   await registerPartialsFromFile(baseURL, base("pages", "api-workflows", "detail", "partials"), req);
 }
 
+// Where the default theme keeps the partials that a theme can replace.
+const CUSTOMIZABLE_PARTIAL_DIRS = ['partials', 'pages/home/partials', 'pages/apis/partials', 'pages/api-landing/partials'];
+
+/** The default theme's template of a partial, or '' when it has none of that name. */
+function defaultPartialSource(name) {
+  const file = CUSTOMIZABLE_PARTIAL_DIRS
+    .map((dir) => path.resolve('./src/defaultContent', dir, name + '.hbs'))
+    .find((candidate) => fs.existsSync(candidate));
+  return file ? fs.readFileSync(file, constants.CHARSET_UTF8) : '';
+}
+
 const registerPartialsFromAPI = async (req, orgId) => {
 
   const viewName = req.params.viewName;
@@ -201,7 +213,12 @@ const registerPartialsFromAPI = async (req, orgId) => {
   });
   Object.keys(partialObject).forEach((partialName) => {
     if (constants.CUSTOMIZABLE_FILES.includes(partialName)) {
-      hbs.handlebars.registerPartial(partialName, partialObject[partialName]);
+      hbs.handlebars.registerPartial(partialName, storedPartial(
+        partialObject[partialName],
+        () => defaultPartialSource(partialName),
+        (error) => logger.warn('Theme partial could not be rendered, using the default one', {
+          orgId, viewName, partial: partialName, error: error.message
+        })));
     }
   });
 };
@@ -238,11 +255,16 @@ async function registerAPILandingContent(req, orgId, partialObject) {
     partialObject[constants.FILE_NAME.API_CONTENT_PARTIAL_NAME] = additionalAPIContent ? additionalAPIContent : "";
     // Register the rendered HTML as the partial.
     const contentTemplate = partialObject[constants.FILE_NAME.API_CONTENT_PARTIAL_NAME];
-    hbs.handlebars.partials[constants.FILE_NAME.API_CONTENT_PARTIAL_NAME] = renderedPartial(
-      hbs.handlebars.compile(contentTemplate)({
+    let contentHtml = '';
+    try {
+      contentHtml = renderStoredTemplate(contentTemplate, {
         apiContent: markdownHtml,
         apiMetadata: metaData
-      }), contentTemplate);
+      });
+    } catch (error) {
+      logger.warn('API landing page content could not be rendered', { orgId, apiId, error: error.message });
+    }
+    hbs.handlebars.partials[constants.FILE_NAME.API_CONTENT_PARTIAL_NAME] = renderedPartial(contentHtml, contentTemplate);
   }
 
 }

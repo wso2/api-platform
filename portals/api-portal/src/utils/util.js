@@ -24,6 +24,7 @@ const Handlebars = require('handlebars');
 const logger = require('../config/logger');
 const { CustomError, NotFoundError, ValidationError, ConflictError } = require('../utils/errors/customErrors');
 const { validateTemplateAttributes } = require('./themeTemplateCheck');
+const { renderStoredTemplate, storedPartial } = require('./storedTemplates');
 const orgDao = require('../dao/organizationDao');
 const constants = require('../utils/constants');
 const unzipper = require('unzipper');
@@ -403,6 +404,19 @@ async function renderTemplateFromAPI(templateContent, orgId, orgName, filePath, 
 
 }
 
+/**
+ * Registers the partial that holds the content of a text page (Markdown, llms.txt): the view's
+ * stored one, or the default one when it has none.
+ */
+function registerTextPartial(name, stored, defaultPath) {
+    const defaultSource = () => fs.readFileSync(path.join(process.cwd(), filePrefix + defaultPath), constants.CHARSET_UTF8);
+    Handlebars.registerPartial(name, stored
+        ? storedPartial(stored.file_content.toString(constants.CHARSET_UTF8), defaultSource, (error) => {
+            logger.warn('Stored text template could not be rendered, using the default one', { partial: name, error: error.message });
+        })
+        : defaultSource());
+}
+
 async function renderLlmsTxt(templateContent, orgId, viewName) {
 
     const dbPartial = await orgDao.getContent({
@@ -411,13 +425,7 @@ async function renderLlmsTxt(templateContent, orgId, viewName) {
         viewName: viewName,
         fileName: 'llms-txt.hbs'
     });
-    const partialSource = dbPartial
-        ? dbPartial.file_content.toString(constants.CHARSET_UTF8)
-        : fs.readFileSync(
-            path.join(process.cwd(), filePrefix + 'pages/llms-txt/partials/llms-txt.hbs'),
-            constants.CHARSET_UTF8
-        );
-    Handlebars.registerPartial('llms-txt', partialSource);
+    registerTextPartial('llms-txt', dbPartial, 'pages/llms-txt/partials/llms-txt.hbs');
 
     const pageSource = fs.readFileSync(
         path.join(process.cwd(), filePrefix + 'pages/llms-txt/page.hbs'),
@@ -435,13 +443,7 @@ async function renderMarkdownTemplateFromAPI(templateContent, orgId, filePath, v
         viewName: viewName,
         fileName: partialName + '.hbs'
     });
-    const partialSource = dbPartial
-        ? dbPartial.file_content.toString(constants.CHARSET_UTF8)
-        : fs.readFileSync(
-            path.join(process.cwd(), filePrefix + filePath + '/partials/' + partialName + '.hbs'),
-            constants.CHARSET_UTF8
-        );
-    Handlebars.registerPartial(partialName, partialSource);
+    registerTextPartial(partialName, dbPartial, filePath + '/partials/' + partialName + '.hbs');
 
     const pageSource = fs.readFileSync(
         path.join(process.cwd(), filePrefix + filePath + '/page-md.hbs'),
@@ -450,11 +452,15 @@ async function renderMarkdownTemplateFromAPI(templateContent, orgId, filePath, v
     return Handlebars.compile(pageSource)(templateContent);
 }
 
-/** orgId, when given, decides whether the sidebar shows the subscriber's Billing pages. */
+/**
+ * Renders a page inside the given layout, which can be the view's stored one. The default layout is
+ * used when that one cannot be rendered.
+ *
+ * orgId, when given, decides whether the sidebar shows the subscriber's Billing pages.
+ */
 async function renderGivenTemplate(templatePage, layoutPage, templateContent, orgId) {
 
     const template = Handlebars.compile(templatePage.toString());
-    const layout = Handlebars.compile(layoutPage.toString());
     const slots = {};
     const flags = artifactFlags();
     // No view is threaded through here (applications, settings, api-workflows), so
@@ -464,7 +470,7 @@ async function renderGivenTemplate(templatePage, layoutPage, templateContent, or
     const billingEnabled = await resolveBillingEnabled(orgId);
     const access = await resolvePageAccess();
     const enrichedContent = { ...flags, aiEnabled: true, ...templateContent, billingEnabled, access, slots };
-    return layout({
+    const layoutContent = {
         ...enrichedContent,
         body: template(enrichedContent),
         apiPortalApiConfig: {
@@ -473,7 +479,14 @@ async function renderGivenTemplate(templatePage, layoutPage, templateContent, or
             version: constants.API_PORTAL_API.VERSION,
         },
         devReloadEnabled: process.env.NODE_ENV === 'development',
-    });
+    };
+    try {
+        return renderStoredTemplate(layoutPage.toString(), layoutContent);
+    } catch (error) {
+        logger.warn('Layout could not be rendered, using the default one', { orgId, error: error.message });
+        const defaultLayout = fs.readFileSync(path.join(process.cwd(), filePrefix + 'layout/main.hbs'), constants.CHARSET_UTF8);
+        return Handlebars.compile(defaultLayout)(layoutContent);
+    }
 }
 
 const HTTP_CODE_TO_CATALOG = {
