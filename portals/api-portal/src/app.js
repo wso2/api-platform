@@ -39,7 +39,6 @@ const mcpRegistryRoute = require('./routes/pages/mcpRegistryRoute');
 const { config, ORG_HANDLE_PATTERN } = require('./config/configLoader');
 const { loadOrgArdManifest, loadRootArdManifest } = require('./controllers/agentContentController');
 const { orgGuardMiddleware } = require('./middlewares/orgGuard');
-const Handlebars = require('handlebars');
 const constants = require("./utils/constants");
 const designRoute = require('./routes/pages/designModeRoute');
 const settingsRoute = require('./routes/pages/settingsRoute');
@@ -387,12 +386,6 @@ app.use(async (err, req, res, next) => {
         req.session.destroy(() => {});
         sessionCookies.clearPortalCookies(res);
     }
-
-    // Ensure chrome partials exist — registered by registerPartials for normal requests,
-    // but may be absent for early-pipeline errors (unmatched route, startup crash).
-    ['header', 'sidebar', 'footer', 'delete-confirmation'].forEach(name => {
-        if (!Handlebars.partials[name]) Handlebars.registerPartial(name, '');
-    });
 
     const errorType = err.errorType || (status === 404 ? '404' : status === 403 ? '403' : '500');
     // Always this instance's own organization — never the first path segment of the

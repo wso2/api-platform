@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -35,31 +35,4 @@ function ownValue(obj, key) {
     return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
 
-/**
- * A partial that returns HTML that has already been rendered.
- *
- * The partial table is shared by every request, so a concurrent request can read this entry
- * before its own registration replaces it. The template it was rendered from is kept on the
- * function, so that request still renders from the template (templateOf).
- *
- * @param {string} html The rendered HTML.
- * @param {string} sourceTemplate The template the HTML was rendered from.
- * @returns {Function} A partial that returns the HTML.
- */
-function renderedPartial(html, sourceTemplate) {
-    const partial = () => html;
-    partial.sourceTemplate = sourceTemplate;
-    return partial;
-}
-
-/**
- * The template source of a partial: the string itself, or what a rendered partial came from.
- *
- * @param {string|Function|undefined} partial A registered partial.
- * @returns {string|undefined} The partial's template source.
- */
-function templateOf(partial) {
-    return typeof partial === 'function' ? partial.sourceTemplate : partial;
-}
-
-module.exports = { ownValue, renderedPartial, templateOf };
+module.exports = { ownValue };

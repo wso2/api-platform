@@ -22,6 +22,9 @@ const constants = require('../utils/constants');
 const { ownValue } = require('../utils/handlebarsUtils');
 const { typeLabel } = require('../keymanagers/core/registry');
 
+/** The label a table gives for a value, or undefined when it has none. */
+const labelOf = (labels, value) => (Object.hasOwn(labels, value) ? labels[value] : undefined);
+
 const helpers = {
     // The portal's hardcoded URL prefix (constants.ROUTE.BASE_PATH). Every absolute
     // asset/link in a template is written as `{{basePath}}/styles/...` rather than a
@@ -49,7 +52,7 @@ const helpers = {
         const shouldInclude = typeof include === 'boolean' ? include : true;
         return array.filter(item => item && (shouldInclude ? item[property] === value : item[property] !== value));
     },
-    contains: (array, value) => array && array.includes(value),
+    contains: (array, value) => (Array.isArray(array) || typeof array === 'string') && array.includes(value),
     getSubIDs: (subAPIs) => JSON.stringify(subAPIs.map(api => api.subId)),
     every: function (array, key, options) {
         if (!Array.isArray(array)) return options.inverse(this);
@@ -84,11 +87,11 @@ const helpers = {
             REQUEST_COUNT: 'req', EVENT_COUNT: 'events', BANDWIDTH: 'bytes', TOTAL_TOKEN_COUNT: 'tokens',
             TOOL_CALL_COUNT: 'tool calls', PROMPT_TOKEN_COUNT: 'prompt tokens', COMPLETION_TOKEN_COUNT: 'completion tokens',
         };
-        return map[String(type)] || String(type || '').toLowerCase().replace(/_/g, ' ');
+        return labelOf(map, String(type)) || String(type || '').toLowerCase().replace(/_/g, ' ');
     },
     timeUnitLabel: (unit) => {
         const map = { MINUTE: 'min', HOUR: 'hr', DAY: 'day', MONTH: 'mo' };
-        return map[String(unit)] || String(unit || '').toLowerCase();
+        return labelOf(map, String(unit)) || String(unit || '').toLowerCase();
     },
     jsonBeautify: (context) => typeof context === 'string' ? context : JSON.stringify(context ?? {}, null, 2),
     jsonSafeSubscriptions: function (context) {
@@ -114,7 +117,7 @@ const helpers = {
     apiTypeLabel: (type) => {
         const map = { mcp: 'MCP', restapi: 'REST', rest: 'REST', graphql: 'GraphQL', soap: 'SOAP', ws: 'WebSocket', websubapi: 'WebSub' };
         if (!type) return 'Unknown';
-        return map[String(type).toLowerCase()] || String(type);
+        return labelOf(map, String(type).toLowerCase()) || String(type);
     },
     isMcpType: (type) => String(type || '').toLowerCase() === 'mcp',
     // A date without its time, for "since" columns.
@@ -134,11 +137,11 @@ const helpers = {
     capitalize: (str) => typeof str === 'string' && str.length
         ? str.charAt(0).toUpperCase() + str.slice(1)
         : str,
-    firstTwoLetters: (text) => text ? text.substring(0, 2).toUpperCase() : '',
+    firstTwoLetters: (text) => typeof text === 'string' ? text.substring(0, 2).toUpperCase() : '',
     beforeSeparator: (value, separator) => typeof value === 'string' && typeof separator === 'string' ? value.split(separator)[0] : value,
     stripMdExtension: (value) => typeof value === 'string' && value.endsWith('.md') ? value.slice(0, -3) : value,
     startsWith: function (str, includeStr, options) {
-        return str && str.startsWith(includeStr) ? options.fn(this) : options.inverse(this);
+        return typeof str === 'string' && str.startsWith(includeStr) ? options.fn(this) : options.inverse(this);
     },
 
     // Comparison / logic helpers
@@ -176,7 +179,7 @@ const helpers = {
 
     // Display / formatting helpers
     isMiddle: (index, length) => index === Math.floor(length / 2),
-    maskToken: (token) => (!token || token.length <= 4) ? '****' : '****' + token.slice(-4),
+    maskToken: (token) => (typeof token !== 'string' || token.length <= 4) ? '****' : '****' + token.slice(-4),
     isCurrentPlan: (planName, subs) => Array.isArray(subs) && !!planName && subs.some(s => (s.policyName || s.subscriptionPlanName) === planName),
     // Markdown views only: text as a code span. HTML escaping would show in it literally, so the text is kept
     // as it is, on one line, inside more backticks than it contains.
@@ -230,8 +233,9 @@ const helpers = {
     },
 };
 
-function registerHelpers() {
-    Object.entries(helpers).forEach(([name, fn]) => Handlebars.registerHelper(name, fn));
+/** @param {object} [instance] The Handlebars instance to register the helpers on. */
+function registerHelpers(instance = Handlebars) {
+    Object.entries(helpers).forEach(([name, fn]) => instance.registerHelper(name, fn));
 }
 
 module.exports = { registerHelpers };
