@@ -141,7 +141,9 @@ Find the **root cause** — do not just rerun.
 5. **Compare config dumps** to find which component holds the wrong configuration — config flows
    controller → (xDS) → policy engine and Envoy, so the first dump that looks wrong is where the
    bug is: the controller's `/api/admin/v1/config_dump` (and `/xds_sync_status`), the policy
-   engine's `/config_dump` (port 9002) and Envoy's `/config_dump` and `/clusters` (port 9901).
+   engine's `/config_dump` (port 9002) and Envoy's `/config_dump` and `/clusters` (port 9901, which
+   the framework opens without authentication; other stacks keep it on a unix socket, see
+   [[gateway-debug]]).
 6. **Debug the gateway itself** when the bug is in gateway code (controller deploy, xDS push,
    policy execution): hand off to [[gateway-debug]], which runs gateway-controller and
    policy-engine under `dlv` against the standalone stack. The failing scenario's resource values

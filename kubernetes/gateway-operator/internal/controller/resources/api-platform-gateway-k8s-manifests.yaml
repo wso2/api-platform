@@ -34,8 +34,8 @@ spec:
     - name: "8080"
       port: 8080
       targetPort: 8080
-    # Envoy admin (9901) is intentionally NOT published here — it's disabled by
-    # default in the image (ROUTER_ADMIN_ENABLED=false) and, even when enabled,
+    # Envoy admin (9901) is intentionally NOT published here — it has no
+    # port by default (ROUTER_ADMIN_ENABLED=false) and, even when enabled,
     # binds loopback-only; publishing it on a Service would defeat that. See
     # kubernetes/helm/gateway-helm-chart's expose.routerAdmin (default false).
   selector:

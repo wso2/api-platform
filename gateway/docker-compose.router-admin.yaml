@@ -1,0 +1,36 @@
+# Opt-in: expose the Router (Envoy) admin interface on http://localhost:9901.
+#
+# By default that interface exists only as a unix socket inside the gateway-runtime
+# container, which is all the health check and the shutdown drain need, so no credential is
+# involved. Add this file only to reach it from outside the container, or to have Prometheus
+# scrape the Router's own metrics. You choose the password:
+#
+#   export ROUTER_ADMIN_PASSWORD='<password>'
+#   docker compose -f docker-compose.yaml -f docker-compose.router-admin.yaml --profile metrics up
+#
+#   curl -u "admin:$ROUTER_ADMIN_PASSWORD" http://localhost:9901/stats/prometheus
+#
+# Or serve it without authentication, for a local stack only. The password is then left empty:
+#
+#   export ROUTER_ADMIN_AUTH_ENABLED=false ROUTER_ADMIN_PASSWORD=
+services:
+  gateway-runtime:
+    ports:
+      - "127.0.0.1:9901:9901"   # Envoy admin (host loopback only)
+    environment:
+      - ROUTER_ADMIN_ENABLED=true
+      - ROUTER_ADMIN_HOST=0.0.0.0
+      - ROUTER_ADMIN_AUTH_ENABLED=${ROUTER_ADMIN_AUTH_ENABLED:-true}
+      # Must match basic_auth.username in observability/prometheus/router-scrape.yml.
+      - ROUTER_ADMIN_USERNAME=admin
+      - ROUTER_ADMIN_PASSWORD=${ROUTER_ADMIN_PASSWORD?export ROUTER_ADMIN_PASSWORD to expose the Router admin interface}
+
+  prometheus:
+    volumes:
+      - ./observability/prometheus/router-scrape.yml:/etc/prometheus/scrape.d/router.yml:ro
+    secrets:
+      - router-admin-password
+
+secrets:
+  router-admin-password:
+    environment: ROUTER_ADMIN_PASSWORD

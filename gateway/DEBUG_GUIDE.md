@@ -195,7 +195,7 @@ graph TB
     end
 
     subgraph "Docker Compose"
-        Router[Gateway Runtime<br/>Envoy Router<br/>HTTP: :8080<br/>HTTPS: :8443<br/>Admin: :9901]
+        Router[Gateway Runtime<br/>Envoy Router<br/>HTTP: :8080<br/>HTTPS: :8443]
     end
 
     Router -->|host.docker.internal:9001| PE
@@ -263,7 +263,6 @@ services:
       - "8081:8081"   # xDS-managed API listener
       - "8082:8082"   # WebSub Hub dynamic forward proxy
       - "8083:8083"   # WebSub Hub internal listener
-      - "9901:9901"   # Envoy admin
       # Policy Engine - comment these out
       # - "9002:9002"   # Admin API
       # - "9003:9003"   # Metrics
@@ -333,7 +332,7 @@ graph TB
     end
 
     subgraph "Docker Compose"
-        Router["Gateway Runtime<br/>Envoy Router<br/>HTTP: :8080<br/>HTTPS: :8443<br/>Admin: :9901"]
+        Router["Gateway Runtime<br/>Envoy Router<br/>HTTP: :8080<br/>HTTPS: :8443"]
     end
 
     Router -->|"host.docker.internal:9001"| PE
@@ -421,7 +420,6 @@ services:
       - "8081:8081"   # xDS-managed API listener
       - "8082:8082"   # WebSub Hub dynamic forward proxy
       - "8083:8083"   # WebSub Hub internal listener
-      - "9901:9901"   # Envoy admin
       # Policy Engine - comment these out
       # - "9002:9002"   # Admin API
       # - "9003:9003"   # Metrics
@@ -534,8 +532,14 @@ import pdb; pdb.set_trace()
 | 9010 | Python Executor | gRPC (TCP) |
 | 8080 | Router HTTP ingress | HTTP |
 | 8443 | Router HTTPS ingress | HTTPS |
-| 9901 | Router (Envoy) Admin | HTTP |
 | 15000 | Sample Backend | HTTP |
+
+The Router (Envoy) admin interface has no port by default. Read it from inside the container:
+
+```bash
+docker compose exec gateway-runtime \
+  curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump
+```
 
 ### Python Executor Environment Variables
 

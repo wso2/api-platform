@@ -268,6 +268,7 @@ dist: clean-dist ## Build standalone gateway distribution zip
 	@cp gateway-controller/pkg/storage/gateway-controller-db.postgres.sql  $(DIST_DIR)/resources/gateway-controller/db-scripts/
 	@cp gateway-controller/pkg/storage/gateway-controller-db.sqlserver.sql $(DIST_DIR)/resources/gateway-controller/db-scripts/
 	@cp distribution/docker-compose.yaml $(DIST_DIR)/docker-compose.yaml
+	@cp docker-compose.router-admin.yaml $(DIST_DIR)/docker-compose.router-admin.yaml
 	@mkdir -p $(DIST_DIR)/scripts
 	@cp scripts/setup.sh $(DIST_DIR)/scripts/setup.sh
 	@cp scripts/setup.ps1 $(DIST_DIR)/scripts/setup.ps1

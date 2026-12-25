@@ -124,6 +124,13 @@ Configuration is via environment variables. The `docker-entrypoint.sh` script ap
 | `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
 | `ROUTER_CONCURRENCY` | `0` (auto) | Envoy worker threads. Unset or `0` means one per available CPU (the cgroup CPU limit when one is set) |
 | `GOMAXPROCS` | half the available CPUs, minimum 2 | Max Go CPU cores for the Policy Engine |
+| `ROUTER_ADMIN_SOCKET_PATH` | `/var/run/api-platform/envoy-admin.sock` | Unix socket of the Router admin interface, inside the container |
+| `ROUTER_ADMIN_ENABLED` | `false` | Expose the Router admin interface on a port, over plain HTTP, with basic auth unless `ROUTER_ADMIN_AUTH_ENABLED=false`. See [Router admin interface](#router-admin-interface) |
+| `ROUTER_ADMIN_HOST` / `ROUTER_ADMIN_PORT` | `127.0.0.1` / `9901` | Address of that listener |
+| `ROUTER_ADMIN_HTPASSWD_FILE` | — | htpasswd file (`{SHA}` entries) for that listener. Preferred over the two below |
+| `ROUTER_ADMIN_USERNAME` / `ROUTER_ADMIN_PASSWORD` | — | Credential for that listener, when no htpasswd file is given. The username may contain only letters, digits, `.`, `_` and `-`, and the password must not start or end with whitespace; otherwise the container exits at startup |
+| `ROUTER_ADMIN_AUTH_ENABLED` | `true` | `false` serves that listener without authentication, and no credential is needed. For local and test stacks only |
+| `ROUTER_DRAIN_TIME_SECONDS` | `5` | How long shutdown waits for in-flight requests; `0` skips the drain. The container's stop timeout (Docker 10 s, Kubernetes 30 s by default) must cover this plus up to 3 s for the drain request and the time the processes take to exit |
 | `PYTHON_POLICY_WORKERS` | `4` | Python Executor gRPC worker pool size |
 | `PYTHON_POLICY_MAX_CONCURRENT` | `100` | Max concurrent Python policy executions |
 | `PYTHON_POLICY_TIMEOUT` | `30` | Python policy execution timeout (seconds) |
@@ -154,8 +161,36 @@ docker run gateway-runtime --py.workers 8
 |---|---|
 | `8080` | HTTP (API traffic) |
 | `8443` | HTTPS (API traffic) |
-| `9901` | Envoy admin interface |
+| `9901` | Envoy admin interface — only when `ROUTER_ADMIN_ENABLED=true` |
 | `9002` | Policy Engine metrics |
+
+### Router admin interface
+
+Envoy's admin interface listens on a unix socket inside the container
+(`ROUTER_ADMIN_SOCKET_PATH`), and on no port. The health check and the shutdown drain
+use that socket, so neither needs any configuration. To read it yourself, no credential is needed:
+
+```bash
+docker compose exec gateway-runtime \
+  sh -c 'curl -s --unix-socket "${ROUTER_ADMIN_SOCKET_PATH:-/var/run/api-platform/envoy-admin.sock}" http://localhost/config_dump'
+```
+
+Only the read-only views (`/config_dump`, `/clusters`, `/listeners`, `/stats`, `/stats/prometheus`,
+`/server_info`, `/certs`, `/memory`, `/runtime`), `/ready` and `/drain_listeners` are served.
+Anything else, such as `/quitquitquit`, `/logging` or `/runtime_modify`, returns `403`.
+`/drain_listeners` is an action, not a view: a `POST` to it drains the Router, so a credential for
+the listener below is not read-only.
+
+Set `ROUTER_ADMIN_ENABLED=true` only to reach it from outside the container, for example to scrape
+Envoy's metrics with Prometheus. A credential is then required: the runtime refuses to start
+without one, unless `ROUTER_ADMIN_AUTH_ENABLED=false`. The listener binds to `127.0.0.1` by default,
+so also set `ROUTER_ADMIN_HOST` to an address the client can reach, such as `0.0.0.0`, and restrict
+who can reach the port at the network level. It serves plain HTTP, so the credential and the
+responses are not encrypted: expose it only on a trusted, isolated network or through an encrypted
+channel. It accepts connections once the Router has received its first configuration from the
+controller. For Docker Compose,
+`docker-compose.router-admin.yaml` sets all of this up; see the
+[Gateway README](../README.md#router-admin-interface).
 
 ## Development
 
@@ -168,6 +203,7 @@ gateway-runtime/
 ├── docker-entrypoint.sh            # Process orchestration
 ├── docker-entrypoint-debug.sh      # Debug variant (dlv on port 2346)
 ├── health-check.sh                 # Liveness/readiness probe
+├── admin-request.pl                # Client for the Router admin unix socket
 ├── api/
 │   └── proto/
 │       └── python_executor.proto   # gRPC contract for Python execution
