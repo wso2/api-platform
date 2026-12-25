@@ -16,7 +16,6 @@
  * under the License.
  */
 
-/* eslint-disable no-undef */
 const path = require('path');
 const fs = require('fs');
 const marked = require('marked');
@@ -376,7 +375,7 @@ async function renderTemplateFromAPI(templateContent, orgId, orgName, filePath, 
     const templateResponse = fs.readFileSync(path.join(process.cwd(), filePrefix + filePath + '/page.hbs'), constants.CHARSET_UTF8);
     const completeLayoutPath = path.join(process.cwd(), filePrefix + 'layout/main.hbs');
 
-    layoutResponse = fs.readFileSync(completeLayoutPath, constants.CHARSET_UTF8);
+    let layoutResponse = fs.readFileSync(completeLayoutPath, constants.CHARSET_UTF8);
     const styleContent = await orgDao.getContent({ orgId: orgId, fileType: 'style', viewName: viewName, fileName: 'main.css' });
     if (styleContent) {
         layoutResponse = rewriteViewStyles(layoutResponse, orgId, viewName);

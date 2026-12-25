@@ -66,6 +66,7 @@ stub('../config/logger.js', { warn: () => {}, error: () => {}, info: () => {}, d
 stub('../dao/organizationDao.js', {
     getId: async () => 'org-1',
     getContent: async ({ viewName, fileType, fileName }) => {
+        if (fileType === 'style') return viewName === 'first' ? file(fileName, 'body {}') : null;
         const theme = fileType === 'partial' ? THEMES[viewName] || [] : [];
         return fileName ? theme.find((f) => f.file_name === fileName) || null : theme;
     },
@@ -108,6 +109,13 @@ test('pages of two views rendered at the same time show their own theme', async 
     const second = await view('second');
     assert.match(await first('page'), /<header>first \/views\/first<\/header>/);
     assert.match(await second('page'), /<header>second \/views\/second<\/header>/);
+});
+
+test('pages of two views rendered at the same time link their own styles', async () => {
+    const [first, second] = await Promise.all(['first', 'second'].map(
+        (viewName) => util.renderTemplateFromAPI({ baseUrl: '/b' }, 'org-1', 'acme', 'pages/home', viewName)));
+    assert.match(first, /views\/first\/asset/);
+    assert.doesNotMatch(second, /views\/first\/asset/);
 });
 
 test('pages of two APIs rendered at the same time show their own content', async () => {

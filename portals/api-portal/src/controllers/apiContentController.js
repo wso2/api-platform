@@ -16,7 +16,6 @@
  * under the License.
  */
 
-/* eslint-disable no-undef */
 const { renderTemplate, renderTemplateFromAPI, isAiDisabledForPortal } = require('../utils/util');
 const { config } = require('../config/configLoader');
 const logger = require('../config/logger');
@@ -412,7 +411,7 @@ const loadAPIContent = async (req, res, next) => {
                 }
             }
 
-            templateContent = {
+            const templateContent = {
                 isAuthenticated: req.isAuthenticated(),
                 apiMetadata: metaData,
                 subscriptionPlans: subscriptionPlans,
@@ -774,6 +773,7 @@ const loadDocument = async (req, res, next) => {
             }
             templateContent.isAPIDefinition = true;
         }
+        let html;
         try {
             const orgId = await orgDao.getId(orgName);
             const apiId = await apiDao.getId(orgId, apiHandle);
