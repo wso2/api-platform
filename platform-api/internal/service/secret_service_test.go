@@ -21,6 +21,7 @@ package service
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -466,17 +467,94 @@ func TestSecretService_ValidateSecretRefs_AllExist(t *testing.T) {
 	}
 }
 
-func TestSecretService_ValidateSecretRefs_MissingHandle(t *testing.T) {
+// A handle that is not in the control plane is allowed: the gateway may hold
+// that secret in its own local store (added through the gateway REST API).
+func TestSecretService_ValidateSecretRefs_MissingHandleAllowed(t *testing.T) {
 	repo := newMockRepo()
 	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
-	config := `{{ secret "missing-key" }}`
-	err := svc.ValidateSecretRefs("org1", config)
-	if err == nil {
-		t.Fatal("expected error for missing secret handle")
+	config := `{{ secret "gateway-only-key" }}`
+	if err := svc.ValidateSecretRefs("org1", config); err != nil {
+		t.Errorf("expected a handle missing from the control plane to be allowed, got %v", err)
 	}
+}
+
+// A handle that was deleted here stays unusable: gateways keep the copy they
+// synced, so accepting a new ref would bring the secret back into use. One bad
+// ref is enough, wherever it sits, and the error does not name it.
+func TestSecretService_ValidateSecretRefs_DeletedHandleRejected(t *testing.T) {
+	repo := newMockRepo()
+	repo.secrets["retired-key"] = &model.Secret{Handle: "retired-key", Status: model.SecretStatusDeprecated}
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
+
+	err := svc.ValidateSecretRefs("org1", `{{ secret "gateway-only-key" }} {{ secret "retired-key" }}`)
 	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected ErrSecretRefMissing, got %v", err)
+		t.Fatalf("expected ValidationFailed for a deleted handle, got %v", err)
+	}
+	if strings.Contains(err.Error(), "retired-key") {
+		t.Errorf("the handle leaked into the error: %v", err)
+	}
+}
+
+// Failing to tell a deleted handle from an unknown one is an error, not a pass.
+func TestSecretService_ValidateSecretRefs_StatusLookupErrorReturned(t *testing.T) {
+	repo := newMockRepo()
+	repo.getByHandleFn = func(orgID, handle string) (*model.Secret, error) {
+		return nil, errors.New("db down")
+	}
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
+
+	err := svc.ValidateSecretRefs("org1", `{{ secret "some-key" }}`)
+	if err == nil || apperror.ValidationFailed.Is(err) {
+		t.Fatalf("expected the lookup error to be returned, got %v", err)
+	}
+}
+
+// A handle longer than the 40-character ref column is a validation error, not
+// a database error at save time. 40 characters is still fine.
+func TestSecretService_ValidateSecretRefs_HandleLength(t *testing.T) {
+	svc := NewSecretService(newMockRepo(), &mockVault{}, newTestIdentityService(), nil)
+
+	ok := strings.Repeat("a", 40)
+	if err := svc.ValidateSecretRefs("org1", `{{ secret "`+ok+`" }}`); err != nil {
+		t.Errorf("a 40-character handle should be accepted, got %v", err)
+	}
+	long := strings.Repeat("a", 41)
+	err := svc.ValidateSecretRefs("org1", `{{ secret "`+long+`" }}`)
+	if !apperror.ValidationFailed.Is(err) {
+		t.Fatalf("expected ValidationFailed for a 41-character handle, got %v", err)
+	}
+	if strings.Contains(err.Error(), long) {
+		t.Errorf("the handle leaked into the error: %v", err)
+	}
+}
+
+// The limit counts characters: 40 two-byte characters fit, 41 do not.
+func TestSecretService_ValidateSecretRefs_HandleLengthCountsCharacters(t *testing.T) {
+	fits := strings.Repeat("é", 40)
+	repo := newMockRepo()
+	repo.secrets[fits] = &model.Secret{Handle: fits, Status: model.SecretStatusActive}
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
+
+	if err := svc.ValidateSecretRefs("org1", `{{ secret "`+fits+`" }}`); err != nil {
+		t.Errorf("a 40-character multibyte handle should be accepted, got %v", err)
+	}
+	if err := svc.ValidateSecretRefs("org1", `{{ secret "`+fits+`é" }}`); !apperror.ValidationFailed.Is(err) {
+		t.Errorf("expected ValidationFailed for a 41-character multibyte handle, got %v", err)
+	}
+}
+
+// A failed lookup is still an error: the check must not pass a ref it could
+// not look up.
+func TestSecretService_ValidateSecretRefs_LookupErrorReturned(t *testing.T) {
+	repo := newMockRepo()
+	repo.existsFn = func(orgID, handle string) (bool, error) {
+		return false, errors.New("db down")
+	}
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
+
+	if err := svc.ValidateSecretRefs("org1", `{{ secret "key1" }}`); err == nil {
+		t.Fatal("expected the lookup error to be returned")
 	}
 }
 
@@ -490,20 +568,6 @@ func TestSecretService_ValidateSecretRefs_JSONEscapedForm(t *testing.T) {
 	config := `{{ secret \"my-key\" }}`
 	if err := svc.ValidateSecretRefs("org1", config); err != nil {
 		t.Errorf("unexpected error for JSON-escaped placeholder: %v", err)
-	}
-}
-
-func TestSecretService_ValidateSecretRefs_JSONEscapedForm_Missing(t *testing.T) {
-	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
-
-	config := `{{ secret \"nonexistent-key\" }}`
-	err := svc.ValidateSecretRefs("org1", config)
-	if err == nil {
-		t.Fatal("expected error for missing JSON-escaped secret handle")
-	}
-	if !apperror.ValidationFailed.Is(err) {
-		t.Errorf("expected ErrSecretRefMissing, got %v", err)
 	}
 }
 

@@ -351,7 +351,6 @@ func (s *Steps) registerGatewayConfigSteps(sc stepRegistrar) {
 // what a gateway sends upstream with it.
 func (s *Steps) registerSecretSteps(sc stepRegistrar) {
 	sc.Step(`^I create a synthetic secret$`, s.createSecret)
-	sc.Step(`^I choose a synthetic secret handle without creating the secret$`, s.chooseSecretHandle)
 	sc.Step(`^I rotate the synthetic secret$`, s.rotateSecret)
 	sc.Step(`^I read the synthetic secret$`, s.readSecret)
 	sc.Step(`^I list the secrets$`, s.listSecrets)

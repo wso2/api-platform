@@ -25,8 +25,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wso2/api-platform/platform-api/internal/apperror"
 	"github.com/wso2/api-platform/platform-api/internal/constants"
@@ -281,13 +281,25 @@ func (s *SecretService) cleanupRotatedSecret(orgUUID, oldValue, newValue, update
 	if oldHandle == extractSecretHandle(newValue) {
 		return
 	}
-	if err := s.Delete(orgUUID, oldHandle, updatedBy); err != nil && logger != nil {
-		logger.Warn("could not delete rotated-out secret", "handle", oldHandle, "err", err)
+	// A rotated-out handle that is not in the control plane was a gateway-only
+	// secret: there is nothing here to delete. Never log the handle itself.
+	if err := s.Delete(orgUUID, oldHandle, updatedBy); err != nil && !apperror.SecretNotFound.Is(err) && logger != nil {
+		logger.Warn("could not delete rotated-out secret", "err", err)
 	}
 }
 
-// ValidateSecretRefs checks that every {{ secret "handle" }} placeholder in configText
-// resolves to an active org-scoped secret.
+// maxSecretHandleLength is the longest handle a {{ secret "handle" }} reference
+// may name: artifact_secret_refs.secret_handle is VARCHAR(40).
+const maxSecretHandleLength = 40
+
+// ValidateSecretRefs checks the {{ secret "handle" }} placeholders in configText
+// against the org-scoped secret store.
+//
+// A handle the store has never held is allowed: it may name a secret that was
+// added to a self-hosted gateway through the gateway REST API, which the
+// gateway resolves from its own local store. A handle that was deleted here is
+// refused: gateways keep the copy they synced, so a new reference could bring a
+// deleted secret back into use. Errors never name the handle.
 func (s *SecretService) ValidateSecretRefs(orgID, configText string) error {
 	matches := constants.SecretPlaceholderRe.FindAllStringSubmatch(configText, -1)
 	if len(matches) == 0 {
@@ -295,7 +307,7 @@ func (s *SecretService) ValidateSecretRefs(orgID, configText string) error {
 	}
 
 	seen := make(map[string]struct{})
-	var missing []string
+	unknown := 0
 
 	for _, m := range matches {
 		handle := m[1]
@@ -304,18 +316,41 @@ func (s *SecretService) ValidateSecretRefs(orgID, configText string) error {
 		}
 		seen[handle] = struct{}{}
 
+		// Artifact refs store the handle in a VARCHAR(40) column, like the secret
+		// itself, so a longer handle can never be referenced. The column counts
+		// characters, not bytes: a secret may have a multibyte handle.
+		if utf8.RuneCountInString(handle) > maxSecretHandleLength {
+			return apperror.ValidationFailed.New(fmt.Sprintf(
+				"A secret reference handle must be at most %d characters.", maxSecretHandleLength))
+		}
+
 		found, err := s.repo.Exists(orgID, handle)
 		if err != nil {
 			return fmt.Errorf("failed to check existence of secret %q: %w", handle, err)
 		}
-		if !found {
-			missing = append(missing, handle)
+		if found {
+			continue
+		}
+
+		// Exists counts active secrets only; deleting one keeps its row as deprecated.
+		secret, err := s.repo.GetByHandle(orgID, handle)
+		if apperror.SecretNotFound.Is(err) {
+			unknown++
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("failed to look up a referenced secret: %w", err)
+		}
+		if secret.Status == model.SecretStatusDeprecated {
+			return apperror.ValidationFailed.New(
+				"A referenced secret has been deleted and can no longer be used. Reference a different secret.")
 		}
 	}
 
-	if len(missing) > 0 {
-		return apperror.ValidationFailed.New(fmt.Sprintf(
-			"The following referenced secrets do not exist: %s.", strings.Join(missing, ", ")))
+	// Log only the count: a handle names a tenant resource and stays out of logs.
+	if unknown > 0 {
+		slog.Debug("referenced secrets are not in the control plane; expecting the gateway to resolve them locally",
+			"org", orgID, "count", unknown)
 	}
 	return nil
 }
