@@ -73,6 +73,13 @@ type PolicyChain struct {
 	// It reflects callback participation intent.
 	RequiresResponseHeader bool
 
+	// Computed flag: true when no enabled policy in the chain requires Envoy to
+	// send the response_headers callback (every participating response-header
+	// policy can defer its work to post-request finalization, no policy requires
+	// response bodies, and no policy implements end-of-stream abort notification).
+	// Defaults to false (fail-closed) for hand-built chains.
+	ResponseHeadersSkippable bool
+
 	// FaultPolicies is the API's fault policies: an ordered list of policies that
 	// run ONLY on the fault path, never on a successful response. They are executed
 	// over a ResponseHeaderContext describing the error, so the existing policy
