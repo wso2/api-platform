@@ -169,6 +169,39 @@ func (s *GraphQLAPIService) toGraphQLAPIDetail(m *model.GraphQLAPI) (*api.GraphQ
 	return resp, nil
 }
 
+// suppliedGraphQLContext reports the context a caller supplied, or "" when the caller supplied
+// none. A blank value — nil, empty, or whitespace-only — is an omission rather than a context:
+// the documented contract derives the default for a blank context, so it must not reach the
+// format check below as if it were a malformed path.
+func suppliedGraphQLContext(context *string) string {
+	if context == nil {
+		return ""
+	}
+	if strings.TrimSpace(*context) == "" {
+		return ""
+	}
+	return *context
+}
+
+// maxGraphQLContextLength is the longest context the gateway-controller deploys.
+const maxGraphQLContextLength = 200
+
+// validateSuppliedGraphQLContext applies the rules the gateway-controller applies to a context
+// at deploy time (config.APIValidator.ValidateContext): a leading slash, no trailing slash
+// except on the root context, and at most 200 characters. An omitted context is not checked.
+func validateSuppliedGraphQLContext(context *string) error {
+	supplied := suppliedGraphQLContext(context)
+	if supplied == "" {
+		return nil
+	}
+	if !strings.HasPrefix(supplied, "/") ||
+		(strings.HasSuffix(supplied, "/") && supplied != "/") ||
+		len(supplied) > maxGraphQLContextLength {
+		return apperror.ValidationFailed.New("Invalid API context format.")
+	}
+	return nil
+}
+
 // defaultGraphQLContext derives the routing context a GraphQL API gets when
 // the caller doesn't supply one on create/update. Unlike REST, a GraphQL API
 // serves every operation from a single path a client discovers via
@@ -206,6 +239,16 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 	}
 	if req.ProjectId == "" {
 		return nil, apperror.ValidationFailed.New("The projectId field is required.")
+	}
+
+	// A supplied context has to be one the gateway can serve: the controller compiles it into
+	// the route regex "^" + QuoteMeta(context) + "/?$", and every request path starts with
+	// "/". A context without a leading slash produces a route that can never match, and
+	// nothing later reports it — the create succeeds, the deploy succeeds, and the API is
+	// unreachable. The REST side refuses the same string, so a GraphQL API must not be the way
+	// in for it. An omitted context keeps the documented default (see defaultGraphQLContext).
+	if err := validateSuppliedGraphQLContext(req.Context); err != nil {
+		return nil, err
 	}
 
 	// Validate {{ secret "..." }} placeholders anywhere in the request — the
@@ -306,7 +349,7 @@ func (s *GraphQLAPIService) Create(orgUUID, createdBy string, req *api.CreateGra
 		return nil, fmt.Errorf("failed to look up the subscription plans: %w", err)
 	}
 
-	apiContext := utils.ValueOrEmpty(req.Context)
+	apiContext := suppliedGraphQLContext(req.Context)
 	if apiContext == "" {
 		apiContext = defaultGraphQLContext(handle, req.Version)
 	}
@@ -745,6 +788,11 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 	if req.DisplayName == "" || req.Version == "" {
 		return nil, apperror.ValidationFailed.New("The displayName and version fields are required.")
 	}
+	// Same rule as Create: a context the gateway cannot serve is refused before it reaches a
+	// deployment. An omitted context keeps the documented default (see defaultGraphQLContext).
+	if err := validateSuppliedGraphQLContext(req.Context); err != nil {
+		return nil, err
+	}
 
 	// Validate {{ secret "..." }} placeholders anywhere in the request — see
 	// Create for why this covers the whole request, not just upstream.
@@ -819,7 +867,7 @@ func (s *GraphQLAPIService) Update(orgUUID, handle, updatedBy string, req *api.G
 		return nil, fmt.Errorf("failed to look up the subscription plans: %w", err)
 	}
 
-	apiContext := utils.ValueOrEmpty(req.Context)
+	apiContext := suppliedGraphQLContext(req.Context)
 	if apiContext == "" {
 		apiContext = defaultGraphQLContext(handle, req.Version)
 	}
