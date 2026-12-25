@@ -238,8 +238,8 @@ func TestComposeRuntimeBoundsItsShutdownDrain(t *testing.T) {
 
 	drain, ok := env["ROUTER_DRAIN_TIME_SECONDS"]
 	require.True(t, ok,
-		"gateway-runtime does not set ROUTER_DRAIN_TIME_SECONDS. The entrypoint defaults it to "+
-			"15s, which does not fit docker's 10s stop timeout, so every teardown is a SIGKILL")
+		"gateway-runtime does not set ROUTER_DRAIN_TIME_SECONDS. The entrypoint's own default "+
+			"leaves less headroom inside docker's 10s stop timeout than the suites need")
 	require.Equal(t, "2", drain,
 		"ROUTER_DRAIN_TIME_SECONDS is %q; it must stay well inside docker's stop timeout", drain)
 

@@ -70,9 +70,13 @@ services:
       - LOG_LEVEL=info
       # Envoy admin is disabled by default in the image; enabled here for local
       # dev convenience since the port is already mapped to the host above.
+      # The admin listener's credential comes from api-platform.env, which
+      # scripts/setup.sh provisions; it is never hardcoded here.
       - ROUTER_ADMIN_ENABLED=true
+      - ROUTER_ADMIN_HOST=0.0.0.0
     volumes:
       - ./configs/config.toml:/etc/policy-engine/config.toml:ro
+      - ./gateway-controller/router-admin/htpasswd:/etc/gateway-runtime/router-admin-htpasswd:ro
     networks:
       - gateway-network
     cap_add:

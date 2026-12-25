@@ -16,8 +16,15 @@ scrape_configs:
       - targets: ['gateway-runtime:9003']
     metrics_path: /metrics
 
-  # Envoy Router stats (built-in Prometheus format)
+  # Envoy Router stats (built-in Prometheus format).
+  # These are served by the Router admin listener, which requires HTTP basic auth.
+  # scripts/setup.sh provisions the credential; password_file is the plaintext it wrote
+  # next to the htpasswd, mounted read-only here. Change `username` to match if you set
+  # ROUTER_ADMIN_USERNAME to something other than the default.
   - job_name: 'router'
     static_configs:
       - targets: ['gateway-runtime:9901']
     metrics_path: /stats/prometheus
+    basic_auth:
+      username: admin
+      password_file: /etc/prometheus/router-admin-password

@@ -9,7 +9,13 @@ set -uo pipefail
 HEALTH_URL="${HEALTH_URL:-http://localhost:9094/health}"
 CONTROLLER_METRICS="${CONTROLLER_METRICS:-http://localhost:9011/metrics}"
 POLICY_ENGINE_METRICS="${POLICY_ENGINE_METRICS:-http://localhost:9003/metrics}"
+# The Router admin listener is behind basic auth. Credentials stay out of the URL and are
+# passed to curl separately below, so nothing this script prints can disclose the password.
+# Pass the one setup.sh printed:
+#   ROUTER_ADMIN_USER=<user> ROUTER_ADMIN_PASS=<password> ./test.sh
 ENVOY_METRICS="${ENVOY_METRICS:-http://localhost:9901/stats/prometheus}"
+ROUTER_ADMIN_USER="${ROUTER_ADMIN_USER:-admin}"
+ROUTER_ADMIN_PASS="${ROUTER_ADMIN_PASS:-}"
 PROMETHEUS_URL="${PROMETHEUS_URL:-http://localhost:9092}"
 JAEGER_URL="${JAEGER_URL:-http://localhost:16686}"
 GRAFANA_URL="${GRAFANA_URL:-http://localhost:3000}"
@@ -49,11 +55,14 @@ echo "════════════════════════�
 echo " Test 1: Metrics endpoints respond"
 echo "══════════════════════════════════════════════════"
 
-# Asserts an endpoint answers HTTP 200, recording a pass or a failure.
+# Asserts an endpoint answers HTTP 200, recording a pass or a failure. Extra curl arguments
+# go in $3.. and are never echoed, so a credential passed there cannot reach the output —
+# only the bare URL is printed, on success and on failure alike.
 check_endpoint() {
   local label="$1" url="$2"
+  shift 2
   local status
-  status=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 5 --max-time 15 "${url}")
+  status=$(curl -s -o /dev/null -w "%{http_code}" --connect-timeout 5 --max-time 15 "$@" "${url}")
   if [[ "${status}" == "200" ]]; then
     pass "${label}: HTTP 200 (${url})"
   else
@@ -63,7 +72,7 @@ check_endpoint() {
 
 check_endpoint "Gateway controller" "${CONTROLLER_METRICS}"
 check_endpoint "Policy engine"      "${POLICY_ENGINE_METRICS}"
-check_endpoint "Envoy router"       "${ENVOY_METRICS}"
+check_endpoint "Envoy router"       "${ENVOY_METRICS}" --user "${ROUTER_ADMIN_USER}:${ROUTER_ADMIN_PASS}"
 
 # ---------------------------------------------------------------------------
 # Test 2: Prometheus is scraping all of them
