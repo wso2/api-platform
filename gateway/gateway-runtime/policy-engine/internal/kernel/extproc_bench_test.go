@@ -39,6 +39,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/resolver"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
@@ -107,6 +108,14 @@ func (m *mockProcessStream) RecvMsg(interface{}) error    { return nil }
 // passthroughPolicy implements policy.Policy with no modifications.
 type passthroughPolicy struct{}
 
+var (
+	_ policy.RequestHeaderPolicy  = (*passthroughPolicy)(nil)
+	_ policy.ResponseHeaderPolicy = (*passthroughPolicy)(nil)
+	_ policy.RequestHeaderPolicy  = (*headerModifyPolicy)(nil)
+	_ policy.ResponseHeaderPolicy = (*headerModifyPolicy)(nil)
+	_ policy.RequestHeaderPolicy  = (*shortCircuitPolicy)(nil)
+)
+
 func (p *passthroughPolicy) Mode() policy.ProcessingMode {
 	return policy.ProcessingMode{
 		RequestHeaderMode:  policy.HeaderModeProcess,
@@ -116,12 +125,12 @@ func (p *passthroughPolicy) Mode() policy.ProcessingMode {
 	}
 }
 
-func (p *passthroughPolicy) OnRequestBody(_ context.Context, _ *policy.RequestContext, _ map[string]interface{}) policy.RequestAction {
-	return nil // passthrough - no modifications
+func (p *passthroughPolicy) OnRequestHeaders(_ context.Context, _ *policy.RequestHeaderContext, _ map[string]interface{}) policy.RequestHeaderAction {
+	return policy.UpstreamRequestHeaderModifications{}
 }
 
-func (p *passthroughPolicy) OnResponseBody(_ context.Context, _ *policy.ResponseContext, _ map[string]interface{}) policy.ResponseAction {
-	return nil // passthrough - no modifications
+func (p *passthroughPolicy) OnResponseHeaders(_ context.Context, _ *policy.ResponseHeaderContext, _ map[string]interface{}) policy.ResponseHeaderAction {
+	return policy.DownstreamResponseHeaderModifications{}
 }
 
 // headerModifyPolicy adds headers to measure modification overhead.
@@ -136,14 +145,14 @@ func (p *headerModifyPolicy) Mode() policy.ProcessingMode {
 	}
 }
 
-func (p *headerModifyPolicy) OnRequestBody(_ context.Context, _ *policy.RequestContext, _ map[string]interface{}) policy.RequestAction {
-	return policy.UpstreamRequestModifications{
+func (p *headerModifyPolicy) OnRequestHeaders(_ context.Context, _ *policy.RequestHeaderContext, _ map[string]interface{}) policy.RequestHeaderAction {
+	return policy.UpstreamRequestHeaderModifications{
 		HeadersToSet: map[string]string{"x-bench-header": "bench-value"},
 	}
 }
 
-func (p *headerModifyPolicy) OnResponseBody(_ context.Context, _ *policy.ResponseContext, _ map[string]interface{}) policy.ResponseAction {
-	return policy.DownstreamResponseModifications{
+func (p *headerModifyPolicy) OnResponseHeaders(_ context.Context, _ *policy.ResponseHeaderContext, _ map[string]interface{}) policy.ResponseHeaderAction {
+	return policy.DownstreamResponseHeaderModifications{
 		HeadersToSet: map[string]string{"x-bench-resp": "bench-resp-value"},
 	}
 }
@@ -160,16 +169,12 @@ func (p *shortCircuitPolicy) Mode() policy.ProcessingMode {
 	}
 }
 
-func (p *shortCircuitPolicy) OnRequestBody(_ context.Context, _ *policy.RequestContext, _ map[string]interface{}) policy.RequestAction {
+func (p *shortCircuitPolicy) OnRequestHeaders(_ context.Context, _ *policy.RequestHeaderContext, _ map[string]interface{}) policy.RequestHeaderAction {
 	return policy.ImmediateResponse{
 		StatusCode: 401,
 		Headers:    map[string]string{"content-type": "application/json"},
 		Body:       []byte(`{"error":"unauthorized"}`),
 	}
-}
-
-func (p *shortCircuitPolicy) OnResponseBody(_ context.Context, _ *policy.ResponseContext, _ map[string]interface{}) policy.ResponseAction {
-	return nil
 }
 
 // =============================================================================
@@ -181,6 +186,24 @@ func newBenchServer(routes map[string]*registry.PolicyChain) *ExternalProcessorS
 	// Create kernel with route mappings
 	kernel := NewKernel()
 	kernel.ApplyWholeRoutes(routes)
+	// The stream handler resolves the route configuration before selecting a chain.
+	configs := make(map[string]*RouteConfig, len(routes))
+	for name := range routes {
+		rc := &RouteConfig{Metadata: RouteMetadata{
+			RouteName:     name,
+			APIName:       "PetStore",
+			APIVersion:    "v1.0",
+			Context:       "/petstore",
+			OperationPath: "/pets/{id}",
+			APIId:         "abc-123",
+			APIKind:       string(policy.APIKindRestApi),
+		}}
+		if err := PrepareRoute(resolver.DefaultRegistry(), name, rc); err != nil {
+			panic(err)
+		}
+		configs[name] = rc
+	}
+	kernel.ApplyWholeRouteConfigs(configs)
 
 	// Create executor with no CEL evaluator and noop tracer.
 	// nil CELEvaluator means no condition evaluation overhead.
@@ -326,10 +349,9 @@ func BenchmarkProcess(b *testing.B) {
 					fmt.Sprintf("passthrough-%d", i), "v1.0", nil))
 			}
 
-			// Create server with routes
-			routes := make(map[string]*registry.PolicyChain)
-			if sc.numPolicies > 0 {
-				routes[routeName] = buildPolicyChain(policies, specs)
+			// An empty chain still needs a route. A missing route returns HTTP 500.
+			routes := map[string]*registry.PolicyChain{
+				routeName: buildPolicyChain(policies, specs),
 			}
 			server := newBenchServer(routes)
 
@@ -337,7 +359,10 @@ func BenchmarkProcess(b *testing.B) {
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				stream := newBenchStream(routeName)
-				_ = server.Process(stream)
+				if err := server.Process(stream); err != nil {
+					b.Error(err)
+					return
+				}
 			}
 		})
 	}
@@ -360,7 +385,10 @@ func BenchmarkProcessParallel(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			stream := newBenchStream(routeName)
-			_ = server.Process(stream)
+			if err := server.Process(stream); err != nil {
+				b.Error(err)
+				return
+			}
 		}
 	})
 }
@@ -387,7 +415,10 @@ func BenchmarkProcess_ShortCircuit(b *testing.B) {
 				buildRequestHeadersProcessingRequest(routeName),
 			},
 		}
-		_ = server.Process(stream)
+		if err := server.Process(stream); err != nil {
+			b.Error(err)
+			return
+		}
 	}
 }
 
@@ -415,7 +446,10 @@ func BenchmarkProcess_HeaderModification(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		stream := newBenchStream(routeName)
-		_ = server.Process(stream)
+		if err := server.Process(stream); err != nil {
+			b.Error(err)
+			return
+		}
 	}
 }
 
@@ -683,11 +717,74 @@ func BenchmarkThroughput_Target3000RPS(b *testing.B) {
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
 			stream := newBenchStream(routeName)
-			_ = server.Process(stream)
+			if err := server.Process(stream); err != nil {
+				b.Error(err)
+				return
+			}
 		}
 	})
 
 	// Note: After running, check ns/op. For 3000 RPS target:
 	// Target latency = 1,000,000,000 ns / 3000 = ~333,333 ns/op (~333µs)
 	// With parallelism, actual throughput = (parallelism * 1e9) / (ns/op)
+}
+
+// Capture responses outside the timed loops. Process can successfully send an HTTP
+// error and still return nil, so checking only its Go error cannot validate the fixture.
+func TestProcessBenchmarkFixtures(t *testing.T) {
+	const route = "bench-route"
+	for _, tc := range []struct {
+		name         string
+		impl         policy.Policy
+		deny, modify bool
+	}{
+		{name: "empty"},
+		{name: "passthrough", impl: &passthroughPolicy{}},
+		{name: "headers", impl: &headerModifyPolicy{}, modify: true},
+		{name: "short-circuit", impl: &shortCircuitPolicy{}, deny: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var policies []policy.Policy
+			var specs []policy.PolicySpec
+			if tc.impl != nil {
+				policies = append(policies, tc.impl)
+				specs = append(specs, buildPolicySpec(tc.name, "v1.0", nil))
+			}
+			server := newBenchServer(map[string]*registry.PolicyChain{route: buildPolicyChain(policies, specs)})
+			stream := newMockStream(newBenchStream(route).requests)
+			if tc.deny {
+				stream.requests = stream.requests[:1]
+			}
+			if err := server.Process(stream); err != nil {
+				t.Fatal(err)
+			}
+			if len(stream.responses) == 0 {
+				t.Fatal("no response")
+			}
+			code := stream.responses[0].GetImmediateResponse().GetStatus().GetCode()
+			if tc.deny {
+				if len(stream.responses) != 1 || code != 401 {
+					t.Fatalf("expected immediate 401, got %d", code)
+				}
+				return
+			}
+			if len(stream.responses) != 2 || stream.responses[0].GetRequestHeaders() == nil || stream.responses[1].GetResponseHeaders() == nil {
+				t.Fatalf("expected request and response headers, got immediate status %d", code)
+			}
+			if tc.modify {
+				check := func(response *extprocv3.HeadersResponse, name, value string) {
+					t.Helper()
+					for _, op := range response.GetResponse().GetHeaderMutation().GetSetHeaders() {
+						h := op.GetHeader()
+						if h.GetKey() == name && (string(h.GetRawValue()) == value || h.GetValue() == value) {
+							return
+						}
+					}
+					t.Errorf("missing header %s=%s", name, value)
+				}
+				check(stream.responses[0].GetRequestHeaders(), "x-bench-header", "bench-value")
+				check(stream.responses[1].GetResponseHeaders(), "x-bench-resp", "bench-resp-value")
+			}
+		})
+	}
 }
