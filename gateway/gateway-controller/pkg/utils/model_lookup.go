@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -19,6 +19,7 @@
 package utils
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
 // ModelLookup implements modelgateway.Lookup over the gateway's artifacts.
@@ -105,14 +107,31 @@ func (l *ModelLookup) Provider(handle string) (*modelgateway.Provider, error) {
 	return provider, err
 }
 
-// SensitiveValues returns the plaintext secrets of the providers this lookup has rendered.
+// TemporarySecretFailure identifies recoverable dependency errors.
+func TemporarySecretFailure(err error) bool {
+	if errors.Is(err, vault.ErrUnavailable) {
+		return true
+	}
+	var secretErr *funcs.SecretError
+	return errors.As(err, &secretErr) && !vault.IsExternalRef(secretErr.Key) && !storage.IsNotFoundError(secretErr.Cause)
+}
+func (l *ModelLookup) SecretReadError() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, e := range l.providers {
+		if TemporarySecretFailure(e.err) {
+			return e.err
+		}
+	}
+	return nil
+}
 func (l *ModelLookup) SensitiveValues() []string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out []string
-	for _, got := range l.providers {
-		if got.provider != nil {
-			out = append(out, got.provider.SensitiveValues...)
+	for _, g := range l.providers {
+		if g.provider != nil {
+			out = append(out, g.provider.SensitiveValues...)
 		}
 	}
 	return out
@@ -133,6 +152,12 @@ func (l *ModelLookup) renderProvider(handle string) (*modelgateway.Provider, err
 	source, ok := cfg.SourceConfiguration.(api.LLMProviderConfiguration)
 	if !ok {
 		return nil, fmt.Errorf("provider '%s' has unexpected source configuration %T", handle, cfg.SourceConfiguration)
+	}
+
+	if cfg.DesiredState != models.StateDeployed {
+		return &modelgateway.Provider{
+			UUID: cfg.UUID, DesiredState: cfg.DesiredState, Config: source,
+		}, nil
 	}
 
 	holder := &models.StoredConfig{Handle: cfg.Handle, Kind: cfg.Kind, Configuration: source}

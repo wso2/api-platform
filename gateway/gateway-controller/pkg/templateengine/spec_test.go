@@ -19,12 +19,16 @@
 package templateengine
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	neturl "net/url"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
 )
@@ -239,3 +243,100 @@ func TestRenderSpec_NilResolverNoSecrets(t *testing.T) {
 
 // Verify the SecretResolver interface is satisfied by the mock.
 var _ funcs.SecretResolver = (*mockResolver)(nil)
+
+func TestRenderSpec_UndeployedArtifactDoesNotReadSecrets(t *testing.T) {
+	apiKey := `{{ secret "vault://bao/retired" }}`
+	newCfg := func(state models.DesiredState) *models.StoredConfig {
+		c := testConfig{ApiVersion: "v1", Kind: "TestApi", Metadata: testMetadata{Name: "test-api"},
+			Spec: testSpec{DisplayName: "Test API", Upstream: testUpstream{APIKey: &apiKey}}}
+		return &models.StoredConfig{Handle: "test-api", Kind: "TestApi", Configuration: c, SourceConfiguration: c, DesiredState: state}
+	}
+	resolver := &mockResolver{secrets: map[string]string{}}
+
+	require.Error(t, RenderSpec(newCfg(models.StateDeployed), resolver, slog.Default()),
+		"positive control: a deployed artifact needs the secret")
+
+	cfg := newCfg(models.StateUndeployed)
+	require.NoError(t, RenderSpec(cfg, resolver, slog.Default()), "undeploying must not depend on the secret")
+	rendered := cfg.Configuration.(testConfig)
+	assert.Equal(t, UndeployedSecretPlaceholder, *rendered.Spec.Upstream.APIKey)
+}
+
+func TestRenderSpec_UndeployedSecretURLPassesUpstreamChecks(t *testing.T) {
+	// The API, Agent, MCP and LLM validators require an http(s) scheme and a
+	// host on upstream URLs, so a URL taken from a secret must still have both
+	// once the placeholder stands in for the secret.
+	for _, tmpl := range []string{`{{ secret "vault://bao/backend" }}`, `https://{{ secret "vault://bao/host" }}/v1`} {
+		url := tmpl
+		c := testConfig{ApiVersion: "v1", Kind: "TestApi", Metadata: testMetadata{Name: "test-api"},
+			Spec: testSpec{DisplayName: "Test API", Upstream: testUpstream{URL: url}}}
+		cfg := &models.StoredConfig{Handle: "test-api", Kind: "TestApi", Configuration: c, SourceConfiguration: c,
+			DesiredState: models.StateUndeployed}
+		require.NoError(t, RenderSpec(cfg, &mockResolver{secrets: map[string]string{}}, slog.Default()))
+
+		parsed, err := neturl.Parse(cfg.Configuration.(testConfig).Spec.Upstream.URL)
+		require.NoError(t, err, tmpl)
+		assert.Contains(t, []string{"http", "https"}, parsed.Scheme, tmpl)
+		assert.NotEmpty(t, parsed.Host, tmpl)
+	}
+}
+
+func TestRenderSpec_UndeployedSkipsPostRenderCheck(t *testing.T) {
+	calls := 0
+	SetPostRenderCheck(func(string, any) error { calls++; return errors.New("refused") })
+	t.Cleanup(func() { SetPostRenderCheck(nil) })
+
+	c := testConfig{ApiVersion: "v1", Kind: "TestApi", Metadata: testMetadata{Name: "test-api"},
+		Spec: testSpec{DisplayName: "Test API", Upstream: testUpstream{URL: `{{ secret "vault://bao/backend" }}`}}}
+	cfg := &models.StoredConfig{Handle: "test-api", Kind: "TestApi", Configuration: c, SourceConfiguration: c,
+		DesiredState: models.StateUndeployed}
+	require.NoError(t, RenderSpec(cfg, &mockResolver{secrets: map[string]string{}}, slog.Default()),
+		"an undeployed artifact gets no route, so nothing is checked")
+	assert.Zero(t, calls)
+}
+
+type changingRevision struct{ reads int }
+
+func (r *changingRevision) ResolveTracked(string) (string, string, string, error) {
+	r.reads++
+	return "temporary", "entry", fmt.Sprint(r.reads), nil
+}
+
+func (r *changingRevision) Resolve(string) (string, error) {
+	return "temporary", nil
+}
+
+func TestRenderSpecRejectsMixedRevisions(t *testing.T) {
+	key := `{{ secret "a" }}{{ secret "b" }}`
+	source := testConfig{Spec: testSpec{Upstream: testUpstream{APIKey: &key}}}
+	cfg := &models.StoredConfig{Configuration: source, DesiredState: models.StateDeployed}
+	err := RenderSpec(cfg, &changingRevision{}, nil)
+	require.ErrorContains(t, err, "secret changed during rendering")
+	require.Equal(t, source, cfg.Configuration)
+	require.Empty(t, cfg.SecretRevisions)
+}
+
+type contextualRevision struct {
+	changingRevision
+	seen context.Context
+}
+
+func (r *contextualRevision) GetTracked(ctx context.Context, ref string) (string, string, string, error) {
+	r.seen = ctx
+	return r.ResolveTracked(ref)
+}
+
+func TestRenderSpecContextTracksRetryDependencies(t *testing.T) {
+	key := `{{ secret "a" }}`
+	source := testConfig{Spec: testSpec{Upstream: testUpstream{APIKey: &key}}}
+	cfg := &models.StoredConfig{Configuration: source, DesiredState: models.StateDeployed}
+	resolver := &contextualRevision{}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	require.NoError(t, RenderSpecContext(ctx, cfg, resolver, nil))
+	require.Same(t, ctx, resolver.seen)
+	require.Equal(t, map[string]string{"entry": "1"}, cfg.SecretRevisions)
+	cancel()
+	require.ErrorIs(t, RenderSpecContext(ctx, cfg, resolver, nil), context.Canceled)
+	require.Equal(t, 1, resolver.reads)
+}
