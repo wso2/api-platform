@@ -20,6 +20,7 @@ package xds
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -33,6 +34,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/vault"
 )
 
 // slogAdapter adapts slog.Logger to the go-control-plane Logger interface
@@ -64,6 +66,8 @@ type StatusUpdateCallback func(configID string, success bool, correlationID stri
 
 // SnapshotManager manages xDS snapshots for Envoy
 type SnapshotManager struct {
+	secretRetry      chan struct{}
+	retryNeeded      bool
 	mu               sync.Mutex
 	cache            cache.SnapshotCache
 	translator       *Translator
@@ -87,6 +91,7 @@ func NewSnapshotManager(store *storage.ConfigStore, logger *slog.Logger, routerC
 	}
 
 	return &SnapshotManager{
+		secretRetry:      make(chan struct{}, 1),
 		cache:            snapshotCache,
 		translator:       translator,
 		store:            store,
@@ -104,7 +109,36 @@ func (sm *SnapshotManager) SetSDSSecretManager(sdsSecretManager *SDSSecretManage
 
 // SetStatusCallback sets the callback for status updates
 func (sm *SnapshotManager) SetStatusCallback(callback StatusUpdateCallback) {
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
 	sm.statusCallback = callback
+}
+
+// RetrySecretFailures coalesces failed translations, including failures before
+// the listener started. Every retry takes a new snapshot of the active store.
+func (sm *SnapshotManager) RetrySecretFailures(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sm.secretRetry:
+		}
+		// Once recovery starts, a different error (such as a cache write
+		// failure) must not strand the last good snapshot indefinitely.
+		for delay := time.Second; ; delay = min(2*delay, time.Minute) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			sm.mu.Lock()
+			needed := sm.retryNeeded
+			sm.mu.Unlock()
+			if !needed || ctx.Err() != nil || sm.UpdateSnapshot(ctx, "secret-recovery") == nil {
+				break
+			}
+		}
+	}
 }
 
 // UpdateSnapshot generates a new xDS snapshot from all configurations and updates the cache
@@ -132,6 +166,13 @@ func (sm *SnapshotManager) UpdateSnapshot(ctx context.Context, correlationID str
 
 	resources, err := sm.translator.TranslateConfigs(configs, correlationID)
 	if err != nil {
+		if errors.Is(err, vault.ErrUnavailable) && !sm.retryNeeded {
+			sm.retryNeeded = true
+			select {
+			case sm.secretRetry <- struct{}{}:
+			default:
+			}
+		}
 		log.Error("Failed to translate configurations", slog.Any("error", err))
 		metrics.SnapshotGenerationTotal.WithLabelValues("main", "error", trigger).Inc()
 		metrics.TranslationErrorsTotal.WithLabelValues("translation_failed").Inc()
@@ -231,6 +272,7 @@ func (sm *SnapshotManager) UpdateSnapshot(ctx context.Context, correlationID str
 		return fmt.Errorf("failed to set snapshot: %w", err)
 	}
 
+	sm.retryNeeded = false
 	log.Info("Updated xDS snapshot",
 		slog.Int64("version", version),
 		slog.Int("num_configs", len(configs)),

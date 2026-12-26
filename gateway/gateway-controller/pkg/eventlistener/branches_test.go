@@ -64,7 +64,7 @@ func TestHandleAPICreateOrUpdate_MissingConfigInDBDoesNotAddConfig(t *testing.T)
 	require.ErrorIs(t, err, storage.ErrNotFound)
 }
 
-func TestHandleAPIDelete_MissingConfigDoesNotCallXDS(t *testing.T) {
+func TestHandleAPIDelete_ClearsKeyXDSEvenWhenConfigIsMissing(t *testing.T) {
 	store := storage.NewConfigStore()
 	xdsManager := &mockAPIKeyXDSManager{}
 	listener := &EventListener{
@@ -78,7 +78,8 @@ func TestHandleAPIDelete_MissingConfigDoesNotCallXDS(t *testing.T) {
 		EventID:  "corr-delete-miss",
 	})
 
-	assert.Empty(t, xdsManager.removeCalls)
+	require.Len(t, xdsManager.removeCalls, 1)
+	assert.Equal(t, "missing-api", xdsManager.removeCalls[0].apiID)
 }
 
 func TestExtractAPINameVersion_NilConfig(t *testing.T) {
