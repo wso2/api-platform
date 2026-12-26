@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -351,6 +351,11 @@ type PolicyExecutionContext struct {
 	// returned. Matched by pointer identity in resolveTerminalOutcome so an
 	// engine-generated fault is never mislabelled as a policy denial.
 	generated generatedResponse
+
+	// origin says who decided the status of the response being built, for the access log. Nil for
+	// an ordinary response, and cleared once stamped (see stampResponseOrigin). An engine error is
+	// described by generated instead.
+	origin *responseOrigin
 
 	// responseStatusOverridden is set by processResponseBody /
 	// processResponseBodyForEmptyResponse when a response-body policy sets
@@ -1229,7 +1234,9 @@ func (ec *PolicyExecutionContext) processResponseBodyForEmptyResponse(
 	// Matters more than it looks: Envoy skips the ResponseBody phase entirely for a response
 	// with no body, so without this call every bodyless error — including an Envoy local reply
 	// that carries no payload — would lose fault-policies coverage.
+	responsePolicies := len(bodyResult.Results)
 	ec.handleFault(ctx, faultFromResponseBody(bodyResult, rejected))
+	ec.noteStatusDecision(bodyResult, responsePolicies)
 	return TranslateResponseHeaderActionsWithBodyMerge(headerResult, bodyResult, ec)
 }
 
@@ -1739,7 +1746,9 @@ func (ec *PolicyExecutionContext) processResponseBody(
 		// All three shapes of failure a response can carry are possible here — an outright
 		// replacement, a status-override rejection, and a pass-through error — so this is the
 		// one call site that hands over more than a short-circuit. See faultFromResponseBody.
+		responsePolicies := len(execResult.Results)
 		ec.handleFault(ctx, faultFromResponseBody(execResult, rejected))
+		ec.noteStatusDecision(execResult, responsePolicies)
 		return TranslateResponseBodyActions(execResult, ec)
 	}
 
@@ -1766,6 +1775,7 @@ func (ec *PolicyExecutionContext) processResponseBody(
 		}
 		execResult := &executor.ResponseExecutionResult{}
 		ec.handleFault(ctx, faultFromResponseBody(execResult, false))
+		ec.noteStatusDecision(execResult, 0)
 		return TranslateResponseBodyActions(execResult, ec)
 	}
 
@@ -1978,6 +1988,7 @@ func (ec *PolicyExecutionContext) processStreamingResponseBody(
 		ec.streamTerminated = true
 		if isFault, declared := streamTerminationIsFault(execResult.FinalAction); isFault {
 			ec.handleFault(ctx, faultFromStream(nil, declared))
+			ec.noteStreamCut(execResult)
 		}
 	}
 	return TranslateStreamingResponseChunkAction(ctx, execResult, flushChunk, ec)

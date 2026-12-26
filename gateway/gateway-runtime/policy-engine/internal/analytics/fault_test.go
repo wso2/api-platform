@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package analytics
@@ -26,10 +27,12 @@ import (
 	v3 "github.com/envoyproxy/go-control-plane/envoy/data/accesslog/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/dto"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 )
 
 // faultEntry builds a minimal access-log entry: the flags Envoy set, plus the
@@ -347,4 +350,34 @@ func TestPrepareAnalyticEvent_WritesFaultClassification(t *testing.T) {
 		assert.True(t, event.Target.ResponseCacheHit)
 		assert.Empty(t, event.ErrorType, "a cache hit is not a fault")
 	})
+}
+
+// The policy engine labels the responses it sends for the router's access log. Events must read as
+// they did when Envoy reported no details for them.
+func TestPrepareAnalyticEvent_ResponseLabelsChangeNothing(t *testing.T) {
+	event := func(status uint32, details string, origin *structpb.Struct) *dto.Event {
+		entry := createLogEntryWithMetadataValues(nil)
+		if origin != nil {
+			// A key of its own in the engine's namespace, beside analytics_data.
+			entry.CommonProperties.Metadata.FilterMetadata[constants.ExtProcFilterName].
+				Fields[constants.ResponseOriginKey] = structpb.NewStructValue(origin)
+		}
+		entry.CommonProperties.ResponseFlags = &v3.ResponseFlags{}
+		entry.Response = &v3.HTTPResponseProperties{ResponseCode: wrapperspb.UInt32(status), ResponseCodeDetails: details}
+		return NewAnalytics(&config.Config{}).prepareAnalyticEvent(entry)
+	}
+	origin, err := structpb.NewStruct(map[string]any{"detail": "policy_response{api-key-auth}", "policy": "api-key-auth"})
+	require.NoError(t, err)
+
+	for _, status := range []uint32{200, 400, 401, 422, 429, 500} {
+		want := event(status, "", nil)
+		for _, label := range []string{"policy_response{api-key-auth}", "policy_response{word-count-guardrail|fault}", "gateway_error{policy_error}"} {
+			assert.Equal(t, want, event(status, label, origin), "status %d, %s", status, label)
+		}
+	}
+
+	// Envoy's own details are still published, braces included.
+	for _, details := range []string{"via_upstream", "upstream_reset_before_response_started{connection_failure}"} {
+		assert.Equal(t, details, event(503, details, nil).Target.ResponseCodeDetail)
+	}
 }

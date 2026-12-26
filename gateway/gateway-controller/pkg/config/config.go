@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -1411,6 +1411,20 @@ func defaultGRPCEventServerConfig() GRPCEventServerConfig {
 // container's shared stdout.
 const routerLogComponentTag = "[rtr] "
 
+// accessLogResponseCodeDetails is the response-code-details field of the default access logs: the
+// policy engine's label when a policy or the engine decided the response
+// (policy_response{api-key-auth}), otherwise Envoy's own value. Envoy's alone would say via_upstream
+// for a backend response a policy rejected, and so blame the backend.
+const accessLogResponseCodeDetails = `%COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"` +
+	constants.ExtProcMetadataNamespace + `:` + constants.ExtProcResponseOriginKey +
+	`:detail"},"RESPONSE_CODE_DETAILS"]})%`
+
+// accessLogResponseOrigin is the access-log operator for one field of the policy engine's account
+// of a response. It is empty when no policy or engine error decided the response.
+func accessLogResponseOrigin(field string) string {
+	return "%DYNAMIC_METADATA(" + constants.ExtProcMetadataNamespace + ":" + constants.ExtProcResponseOriginKey + ":" + field + ")%"
+}
+
 // textAccessLogStartsWithComponentTag reports whether a text access-log format
 // opens with routerLogComponentTag. A deployer-supplied text_format replaces the
 // default outright, so the tag can go missing without anything else noticing.
@@ -1662,7 +1676,11 @@ func defaultConfig() *Config {
 					"upHost":     "%UPSTREAM_HOST%",
 					"upProto":    "%UPSTREAM_PROTOCOL%",
 					"upPath":     "%REQ(:PATH)%",
-					"respCdDtl":  "%RESPONSE_CODE_DETAILS%",
+					"respCdDtl":  accessLogResponseCodeDetails,
+					"plcy":       accessLogResponseOrigin("policy"),
+					"plcyPhase":  accessLogResponseOrigin("policyPhase"),
+					"origRespCd": accessLogResponseOrigin("originalStatus"),
+					"replyOwner": "%FILTER_STATE(envoy.filters.network.http_connection_manager.local_reply_owner:PLAIN)%",
 					"connTrmDtl": "%CONNECTION_TERMINATION_DETAILS%",
 					"reqTxDur":   "%REQUEST_TX_DURATION%",
 					"respTxDur":  "%RESPONSE_TX_DURATION%",
@@ -1678,7 +1696,7 @@ func defaultConfig() *Config {
 				// stdout; keep it when overriding. The JSON variant uses the "component"
 				// field instead.
 				TextFormat: routerLogComponentTag + "[%START_TIME%] \"%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%\" " +
-					"%REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS% " +
+					"%REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% " + accessLogResponseCodeDetails + " " +
 					"%CONNECTION_TERMINATION_DETAILS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% " +
 					"%REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% " +
 					"\"%REQ(X-FORWARDED-FOR)%\" \"%REQ(USER-AGENT)%\" \"%REQ(X-REQUEST-ID)%\" " +

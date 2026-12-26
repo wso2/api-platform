@@ -405,6 +405,53 @@ spec:
 
             Helm: template under gateway.config.traffic_logging.
 
+        - keys:
+            - key: router.access_logs.json_fields.plcy
+              type: string
+              default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policy)%"'
+            - key: router.access_logs.json_fields.plcyPhase
+              type: string
+              default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policyPhase)%"'
+            - key: router.access_logs.json_fields.origRespCd
+              type: string
+              default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:originalStatus)%"'
+            - key: router.access_logs.json_fields.replyOwner
+              type: string
+              default: '"%FILTER_STATE(envoy.filters.network.http_connection_manager.local_reply_owner:PLAIN)%"'
+          action: |
+            none - new fields in the default JSON access log, and you get them even with
+            your own json_fields. plcy, plcyPhase and origRespCd say which policy decided
+            the response, in which phase, and what status the backend had sent; they are
+            null when no policy did. replyOwner is the Envoy filter that replied in place
+            of the backend. The text format does not carry them.
+
+    # Keys that kept their name; the shipped default moved. Carries `was`.
+    redefaulted:
+
+      # A gateway that does nothing behaves exactly as before.
+      compatible:
+        - keys:
+            - key: router.access_logs.json_fields.respCdDtl
+              type: string
+              was: '"%RESPONSE_CODE_DETAILS%"'
+              default: "'%COALESCE({\"operators\":[{\"command\":\"DYNAMIC_METADATA\",\"param\":\"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail\"},\"RESPONSE_CODE_DETAILS\"]})%'"
+            - key: router.access_logs.text_format
+              type: string
+              was: '"... %RESPONSE_CODE_DETAILS% ..."'
+              default: "'... %COALESCE({\"operators\":[{\"command\":\"DYNAMIC_METADATA\",\"param\":\"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail\"},\"RESPONSE_CODE_DETAILS\"]})% ...'"
+          action: |
+            none - your config sets these and keeps logging Envoy's own value. Follow the
+            new default to see who decided a response: the field then reads
+            policy_response{api-key-auth} or gateway_error{payload_too_large}, and Envoy's
+            value only when neither a policy nor the gateway decided it. Without it, a
+            backend response that a policy rejected still reads via_upstream. In
+            text_format only this one operator changes, so the fields keep their positions:
+
+              [router.access_logs.json_fields]
+              respCdDtl = '%COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail"},"RESPONSE_CODE_DETAILS"]})%'
+
+            Helm: gateway.config.router.access_logs.json_fields.respCdDtl
+
     # Keys that moved to a new name.
     renamed:
 

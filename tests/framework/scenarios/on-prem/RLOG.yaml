@@ -1,0 +1,129 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Scenario list: Router Access Log (RLOG).
+#
+# The access log the gateway's router writes, and what it says about who decided each response.
+#
+# One entry per scenario, kept by hand. A scenario that automates an entry carries its ID
+# as a tag. Each layer (ui, it) records how it covers the ID:
+#   automated    the refs assert the expected result and run in CI
+#   known-issue  the refs assert it but carry @known-issue until `issue` is fixed
+#   exempt       the layer deliberately does not test the ID, for `reason`
+#   planned      not automated in this layer yet
+# Refs are feature paths relative to tests/framework plus the exact scenario name.
+code: RLOG
+title: Router Access Log
+scenarios:
+  - id: RLOG-001
+    title: "Send a request without credentials to an operation that requires an API key; 401, and the JSON access log line says policy_response with the policy's name and phase and no backend."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The router access log is the gateway container's output; no portal shows it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_access_log.feature
+          scenario: "A policy that refuses a request is named"
+  - id: RLOG-002
+    title: "Get a backend response that a response guardrail rejects; 422, and the line names the guardrail and the backend's 200, while a response the guardrail accepts is logged as the backend's with no policy."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The router access log is the gateway container's output; no portal shows it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_access_log.feature
+          scenario: "A response guardrail is named instead of the backend whose response it rejected"
+  - id: RLOG-003
+    title: "Call an operation that a policy answers with a 200; the line says policy_response with the policy's name and no fault mark."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The router access log is the gateway container's output; no portal shows it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_access_log.feature
+          scenario: "A policy that answers a request itself is named"
+  - id: RLOG-004
+    title: "Have a policy set the status of a backend 500 to 503, to 500 again and to 200; the line names the policy and the backend's 500, while a backend 500 the policy leaves alone is logged as the backend's."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The router access log is the gateway container's output; no portal shows it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_access_log.feature
+          scenario: "A policy that sets the status of a failed backend response is named beside the backend's status"
+  - id: RLOG-005
+    title: "Stream a backend response that a guardrail cuts; the client gets a 200, and the line names the guardrail with the fault mark and the phase response_body_stream."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The router access log is the gateway container's output; no portal shows it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_access_log.feature
+          scenario: "A guardrail that cuts a streamed response is named although the client got a 200"
+  - id: RLOG-006
+    title: "Send a body that is not in its declared Content-Encoding to an operation with a request guardrail; 400, and the line says gateway_error with the reason and names no policy."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The router access log is the gateway container's output; no portal shows it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_access_log.feature
+          scenario: "A request the gateway itself refuses carries the gateway's reason and no policy"
+  - id: RLOG-007
+    title: "Call an API whose backend refuses connections; 503, and the line keeps the router's own reason and names no policy."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The router access log is the gateway container's output; no portal shows it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_access_log.feature
+          scenario: "A failure to reach the backend stays the router's"
+  - id: RLOG-008
+    title: "Get a backend response that a guardrail rejects on an API whose fault policy changes the status to 400 and to 200; the line names the guardrail, not the fault policy, and carries the fault mark only with the 200."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The router access log is the gateway container's output; no portal shows it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_access_log.feature
+          scenario: "A fault policy that reshapes a rejection does not hide the policy that rejected"
+  - id: RLOG-009
+    title: "On a gateway with the default text access log, get a backend response that a guardrail rejects; 422, and the line names the guardrail where the response code details always were."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The router access log is the gateway container's output; no portal shows it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_access_log_text.feature
+          scenario: "The default text line names the response guardrail in place of the backend"

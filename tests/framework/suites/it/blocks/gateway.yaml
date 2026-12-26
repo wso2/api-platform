@@ -159,6 +159,12 @@ blocks:
         tags: "gateway-version>1.2.0"
         features:
           - features/gateway/core/fault_policies.feature
+      # The default text access log. The JSON format needs the overlay of
+      # gateway-mtls-observability-default-identity, whose block hosts the other scenarios.
+      - name: router-access-log-text
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/observability/router_access_log_text.feature
       - name: certificates
         tags: "gateway-version>1.2.0;~@certificate-refusal-1.2.0"
         features:
@@ -384,6 +390,11 @@ blocks:
         tags: "gateway-version>1.2.0"
         features:
           - features/gateway/mtls/observability.feature
+      # Shares this block for its JSON access log, and needs nothing from its certificates.
+      - name: router-access-log
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/observability/router_access_log.feature
       - name: mtls-default-identity-on
         tags: "gateway-version>1.2.0"
         features:

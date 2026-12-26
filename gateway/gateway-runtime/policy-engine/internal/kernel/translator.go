@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -248,7 +248,7 @@ func translateRequestActionsCore(result *executor.RequestExecutionResult, execCt
 
 			response := &extprocv3.ProcessingResponse{
 				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-					ImmediateResponse: buildImmediateResponse(immResp),
+					ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(result.Results).PolicyName, policy.PolicyPhaseRequestBody),
 				},
 			}
 
@@ -478,7 +478,15 @@ func recompressModifiedRequestBody(
 // Engine-generated faults (handlePolicyError, handlePayloadTooLarge) deliberately
 // do NOT come through here: an internal failure stays a sterile generic response
 // built from nothing but its own error kind (error-handling.md).
-func buildImmediateResponse(immResp policy.ImmediateResponse) *extprocv3.ImmediateResponse {
+//
+// policyName and phase say which policy short-circuited, taken from the last result of the chain, so
+// that the response's origin is recorded wherever one is built.
+func buildImmediateResponse(
+	execCtx *PolicyExecutionContext,
+	immResp policy.ImmediateResponse,
+	policyName, phase string,
+) *extprocv3.ImmediateResponse {
+	execCtx.noteImmediateResponse(immResp, policyName, phase)
 	return &extprocv3.ImmediateResponse{
 		Status:  &typev3.HttpStatus{Code: typev3.StatusCode(immResp.StatusCode)},
 		Headers: buildHeaderValueOptions(immResp.Headers),
@@ -575,7 +583,7 @@ func requestHeaderShortCircuitResponse(
 
 	response := &extprocv3.ProcessingResponse{
 		Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-			ImmediateResponse: buildImmediateResponse(immResp),
+			ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(result.Results).PolicyName, policy.PolicyPhaseRequestHeaders),
 		},
 	}
 
@@ -819,7 +827,7 @@ func mergeRequestHeaderAndBodyResults(
 		if immResp, ok := bodyResult.FinalAction.(policy.ImmediateResponse); ok {
 			response := &extprocv3.ProcessingResponse{
 				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-					ImmediateResponse: buildImmediateResponse(immResp),
+					ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(bodyResult.Results).PolicyName, policy.PolicyPhaseRequestBody),
 				},
 			}
 			// Both phases' earlier results count here: on the deferred path the
@@ -1006,7 +1014,7 @@ func TranslateResponseHeaderActions(result *executor.ResponseHeaderExecutionResu
 		if immResp, ok := result.FinalAction.(policy.ImmediateResponse); ok {
 			response := &extprocv3.ProcessingResponse{
 				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-					ImmediateResponse: buildImmediateResponse(immResp),
+					ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(result.Results).PolicyName, policy.PolicyPhaseResponseHeaders),
 				},
 			}
 			analyticsStruct, err := buildAnalyticsStruct(immResp.AnalyticsMetadata, execCtx)
@@ -1108,7 +1116,7 @@ func TranslateResponseHeaderActionsWithBodyMerge(
 		if immResp, ok := bodyResult.FinalAction.(policy.ImmediateResponse); ok {
 			response := &extprocv3.ProcessingResponse{
 				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-					ImmediateResponse: buildImmediateResponse(immResp),
+					ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(bodyResult.Results).PolicyName, policy.PolicyPhaseResponseBody),
 				},
 			}
 			analyticsStruct, err := buildAnalyticsStruct(immResp.AnalyticsMetadata, execCtx)
@@ -1349,7 +1357,7 @@ func translateResponseActionsCore(result *executor.ResponseExecutionResult, exec
 		if immResp, ok := result.FinalAction.(policy.ImmediateResponse); ok {
 			response := &extprocv3.ProcessingResponse{
 				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-					ImmediateResponse: buildImmediateResponse(immResp),
+					ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(result.Results).PolicyName, policy.PolicyPhaseResponseBody),
 				},
 			}
 
@@ -1659,6 +1667,7 @@ func buildDynamicMetadata(analyticsStruct *structpb.Struct, mutations *RequestMu
 			delete(metaStruct.Fields, "path")
 			delete(metaStruct.Fields, "method")
 			delete(metaStruct.Fields, "host")
+			delete(metaStruct.Fields, constants.ResponseOriginKey)
 		}
 		if existing, ok := namespaces[namespace]; ok {
 			for key, value := range metaStruct.Fields {

@@ -504,6 +504,12 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 			}
 		}
 
+		// The one place every response of an API request passes, so the access log's account of
+		// it is added here. The replies built with no execution context stamp themselves.
+		if execCtx != nil {
+			execCtx.stampResponseOrigin(resp)
+		}
+
 		// Send response back to Envoy
 		if err := stream.Send(resp); err != nil {
 			slog.ErrorContext(ctx, "Error sending response", "error", err)
@@ -626,6 +632,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 				shapeSignalsFromHeaders(policy.APIKind(rm.APIKind), rm.ErrorFormat, req.GetRequestHeaders()),
 				denial.failure,
 				resolutionFailureAnalytics(extractMetadataFromRouteMetadata(*rm), nil, denial.failure))
+			gatewayErrorOrigin(failureOutcome, 0).stamp(resp)
 			// Which resolver refused, in which of its phases, and why — bounded
 			// values only. Stamped on both spans because no later phase runs to do
 			// it: this response is the request's whole life.
@@ -689,7 +696,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 				},
 				http.StatusInternalServerError, errorID, sterileBody, "application/json")
 
-			return &extprocv3.ProcessingResponse{
+			resp := &extprocv3.ProcessingResponse{
 				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
 					ImmediateResponse: &extprocv3.ImmediateResponse{
 						Status: &typev3.HttpStatus{Code: typev3.StatusCode_InternalServerError},
@@ -699,7 +706,9 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 						Body: body,
 					},
 				},
-			}, nil
+			}
+			gatewayErrorOrigin(outcome, 0).stamp(resp)
+			return resp, nil
 		}
 		if span.IsRecording() {
 			span.SetAttributes(attribute.Int(constants.AttrPolicyCount, len((*execCtx).policyChain.Policies)))
@@ -957,13 +966,15 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		if *execCtx != nil {
 			(*execCtx).terminal = outcome
 		}
-		return &extprocv3.ProcessingResponse{
+		resp := &extprocv3.ProcessingResponse{
 			Response: &extprocv3.ProcessingResponse_ImmediateResponse{
 				ImmediateResponse: &extprocv3.ImmediateResponse{
 					Status: &typev3.HttpStatus{Code: typev3.StatusCode_InternalServerError},
 				},
 			},
-		}, nil
+		}
+		gatewayErrorOrigin(outcome, 0).stamp(resp)
+		return resp, nil
 	}
 }
 

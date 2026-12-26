@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -3203,4 +3203,60 @@ func TestLoadConfig_PolicyEngineEmptyChainBypass(t *testing.T) {
 			assert.Equal(t, tt.want, cfg.Router.PolicyEngine.EnableEmptyChainBypass)
 		})
 	}
+}
+
+const (
+	wantResponseCodeDetails = `%COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail"},"RESPONSE_CODE_DETAILS"]})%`
+	responseOriginOperator  = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:"
+)
+
+// The default access logs say who decided a response. The operators are spelled out because the
+// policy engine, a separate module, writes the metadata they read.
+func TestDefaultConfig_AccessLogsNameWhoDecidedTheResponse(t *testing.T) {
+	logs := defaultConfig().Router.AccessLogs
+	assert.Equal(t, wantResponseCodeDetails, logs.JSONFields["respCdDtl"])
+	assert.Equal(t, responseOriginOperator+"policy)%", logs.JSONFields["plcy"])
+	assert.Equal(t, responseOriginOperator+"policyPhase)%", logs.JSONFields["plcyPhase"])
+	assert.Equal(t, responseOriginOperator+"originalStatus)%", logs.JSONFields["origRespCd"])
+	assert.Equal(t, "%FILTER_STATE(envoy.filters.network.http_connection_manager.local_reply_owner:PLAIN)%", logs.JSONFields["replyOwner"])
+
+	// The label takes the place Envoy's value had, so a parser of the text line still finds every
+	// field where it was.
+	assert.Contains(t, logs.TextFormat, "%RESPONSE_FLAGS% "+wantResponseCodeDetails+" %CONNECTION_TERMINATION_DETAILS%")
+	assert.Equal(t, 1, strings.Count(logs.TextFormat, "RESPONSE_CODE_DETAILS"))
+}
+
+// The template documents the defaults, so the two must agree.
+func TestLoadConfig_AccessLogsTemplateMatchesTheDefaults(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "configs", "config-template.toml"))
+	require.NoError(t, err)
+	_, section, found := strings.Cut(string(raw), "\n[router.access_logs]\n")
+	require.True(t, found)
+	section, _, found = strings.Cut(section, "\n[router.downstream_tls]")
+	require.True(t, found)
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("[router.access_logs]\n"+section), 0o600))
+
+	cfg, err := LoadConfig(configPath)
+	require.NoError(t, err)
+	defaults := defaultConfig().Router.AccessLogs
+	assert.Equal(t, defaults.JSONFields, cfg.Router.AccessLogs.JSONFields)
+	assert.Equal(t, strings.TrimSpace(strings.TrimPrefix(defaults.TextFormat, routerLogComponentTag)),
+		strings.TrimSpace(cfg.Router.AccessLogs.TextFormat))
+}
+
+// A deployment with its own json_fields gets the new fields and keeps what it set.
+func TestLoadConfig_OwnJSONFieldsMergeWithTheDefaults(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+[router.access_logs]
+format = "json"
+json_fields = { respCdDtl = "%RESPONSE_CODE_DETAILS%", mine = "x" }
+`), 0o600))
+	cfg, err := LoadConfig(configPath)
+	require.NoError(t, err)
+	fields := cfg.Router.AccessLogs.JSONFields
+	assert.Equal(t, "%RESPONSE_CODE_DETAILS%", fields["respCdDtl"])
+	assert.Equal(t, "x", fields["mine"])
+	assert.Equal(t, responseOriginOperator+"policy)%", fields["plcy"])
 }

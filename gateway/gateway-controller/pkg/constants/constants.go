@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -91,9 +91,13 @@ const (
 	TLSVersionOrderTLS13 = 3
 
 	// External Processor (ext_proc) Filter
-	ExtProcFilterName                = "api_platform.policy_engine.envoy.filters.http.ext_proc"
-	ExtProcConfigType                = "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor"
-	ExtProcMetadataNamespace         = ExtProcFilterName
+	ExtProcFilterName        = "api_platform.policy_engine.envoy.filters.http.ext_proc"
+	ExtProcConfigType        = "type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor"
+	ExtProcMetadataNamespace = ExtProcFilterName
+	// ExtProcResponseOriginKey holds, in ExtProcMetadataNamespace, the policy engine's account of
+	// who decided a response's status. The default access-log format reads its fields. The name
+	// must match the policy engine's ResponseOriginKey: the modules share no type.
+	ExtProcResponseOriginKey         = "response_origin"
 	ExtProcRouteCacheActionDefault   = "DEFAULT"
 	ExtProcRouteCacheActionRetain    = "RETAIN"
 	ExtProcRouteCacheActionClear     = "CLEAR"

@@ -437,6 +437,9 @@ gateway:
 
         # JSON format fields - key-value pairs for structured logging
         # Uses Envoy command operators: https://www.envoyproxy.io/docs/envoy/latest/configuration/observability/access_log/usage
+        # COALESCE, in respCdDtl and in text_format below, needs Envoy 1.37: gateway 1.1.0 or later,
+        # or any date-named release. A 1.0.x image rejects the listener and serves no traffic; with
+        # one, replace the whole %COALESCE(...)% with %RESPONSE_CODE_DETAILS%.
         json_fields:
           t: "%START_TIME%"
           meth: "%REQ(:METHOD)%"
@@ -455,7 +458,11 @@ gateway:
           upHost: "%UPSTREAM_HOST%"
           upProto: "%UPSTREAM_PROTOCOL%"
           upPath: "%REQ(:PATH)%"
-          respCdDtl: "%RESPONSE_CODE_DETAILS%"
+          respCdDtl: '%COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail"},"RESPONSE_CODE_DETAILS"]})%'
+          plcy: "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policy)%"
+          plcyPhase: "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policyPhase)%"
+          origRespCd: "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:originalStatus)%"
+          replyOwner: "%FILTER_STATE(envoy.filters.network.http_connection_manager.local_reply_owner:PLAIN)%"
           connTrmDtl: "%CONNECTION_TERMINATION_DETAILS%"
           reqTxDur: "%REQUEST_TX_DURATION%"
           respTxDur: "%RESPONSE_TX_DURATION%"
@@ -465,7 +472,7 @@ gateway:
         # Text format template - used when format is "text"
         # Uses Envoy command operators: https://www.envoyproxy.io/docs/envoy/latest/configuration/observability/access_log/usage
         text_format: |
-          [%START_TIME%] "%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%" %REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS% %CONNECTION_TERMINATION_DETAILS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% %REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% "%REQ(X-FORWARDED-FOR)%" "%REQ(USER-AGENT)%" "%REQ(X-REQUEST-ID)%" "%REQ(:AUTHORITY)%" "%UPSTREAM_HOST%"
+          [%START_TIME%] "%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%" %REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% %COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail"},"RESPONSE_CODE_DETAILS"]})% %CONNECTION_TERMINATION_DETAILS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% %REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% "%REQ(X-FORWARDED-FOR)%" "%REQ(USER-AGENT)%" "%REQ(X-REQUEST-ID)%" "%REQ(:AUTHORITY)%" "%UPSTREAM_HOST%"
 
       # Listener port for incoming HTTP traffic (Envoy proxy port)
       listener_port: 8080
