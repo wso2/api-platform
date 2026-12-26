@@ -102,6 +102,14 @@ func (c *ModelGatewayCompiler) SetServingObserver(fn func(modelHandles []string)
 	c.servingObserver = fn
 }
 
+// SetSecretResolver switches the resolver used by future compilations while
+// retaining compile status history collected by the compiler.
+func (c *ModelGatewayCompiler) SetSecretResolver(resolver funcs.SecretResolver) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.secretResolver = resolver
+}
+
 // NotServed returns the endpoints among endpoints that last compiled without the Model, with the reason, in the
 // order given. An endpoint not compiled yet is left out: nothing is known about it.
 func (c *ModelGatewayCompiler) NotServed(modelHandle string, endpoints []string) []ModelNotServed {

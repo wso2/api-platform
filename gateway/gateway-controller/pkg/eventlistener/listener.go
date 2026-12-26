@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -76,6 +76,7 @@ type EventListener struct {
 	secretResolver        funcs.SecretResolver
 	policyVersionResolver utils.PolicyVersionResolver
 	webhookSecretHandler  WebhookSecretEventHandler
+	retries               *renderRetries
 	budgetResender        BudgetResender
 	modelServing          ModelServingTracker
 
@@ -151,6 +152,7 @@ func NewEventListener(
 		policyValidator:       config.NewPolicyValidator(policyDefinitions, nil),
 		secretResolver:        secretResolver,
 		policyVersionResolver: policyVersionResolver,
+		retries:               newRenderRetries(),
 		ctx:                   ctx,
 		cancel:                cancel,
 	}
@@ -219,6 +221,13 @@ func (l *EventListener) Stop() {
 
 // processEvents handles incoming events from the EventHub subscription
 func (l *EventListener) processEvents() {
+	// Replays share this loop with hub events, so the two never interleave. A
+	// replay is queued only once its secret store answers again (see
+	// fireRetry), so an outage keeps its reads off this loop.
+	var replays <-chan eventhub.Event
+	if l.retries != nil {
+		replays = l.retries.ch
+	}
 	for {
 		select {
 		case <-l.ctx.Done():
@@ -228,6 +237,8 @@ func (l *EventListener) processEvents() {
 				l.logger.Info("Event channel closed, stopping event processing")
 				return
 			}
+			l.processEventSafely(event)
+		case event := <-replays:
 			l.processEventSafely(event)
 		}
 	}

@@ -226,3 +226,18 @@ func extractFields(errs []ValidationError) map[string]bool {
 	}
 	return fields
 }
+
+func TestLocalSecretHandlesCannotOverlapVaultReferences(t *testing.T) {
+	for _, name := range []string{"vault://shared/key", "kv://shared/key"} {
+		cfg := api.SecretConfigurationRequest{
+			ApiVersion: api.SecretConfigurationRequestApiVersionGatewayApiPlatformWso2Comv1,
+			Kind:       api.SecretConfigurationRequestKindSecret,
+			Metadata:   api.Metadata{Name: name},
+			Spec:       api.SecretConfigData{DisplayName: "My Secret", Value: "test"},
+		}
+		errs := NewSecretValidator().Validate(&cfg)
+		if assert.Len(t, errs, 1) {
+			assert.Equal(t, "metadata.name", errs[0].Field)
+		}
+	}
+}
