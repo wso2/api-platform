@@ -33,7 +33,7 @@ Feature: Router access log names who returned a response
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
       | name                   | ${CTX:apiName}            |
-      | spec.displayName       | Rlog-Refuse               |
+      | spec.displayName       | ${CTX:apiName}            |
       | spec.version           | v1.0                      |
       | spec.context           | ${CTX:apiContext}         |
       | spec.upstream.main.url | http://testbench:3002     |
@@ -57,7 +57,7 @@ Feature: Router access log names who returned a response
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
       | name                   | ${CTX:apiName}            |
-      | spec.displayName       | Rlog-Guardrail            |
+      | spec.displayName       | ${CTX:apiName}            |
       | spec.version           | v1.0                      |
       | spec.context           | ${CTX:apiContext}         |
       | spec.upstream.main.url | http://testbench:3002     |
@@ -91,7 +91,7 @@ Feature: Router access log names who returned a response
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
       | name                   | ${CTX:apiName}            |
-      | spec.displayName       | Rlog-Answer               |
+      | spec.displayName       | ${CTX:apiName}            |
       | spec.version           | v1.0                      |
       | spec.context           | ${CTX:apiContext}         |
       | spec.upstream.main.url | http://testbench:3002     |
@@ -114,14 +114,15 @@ Feature: Router access log names who returned a response
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
       | name                   | ${CTX:apiName}            |
-      | spec.displayName       | Rlog-Override             |
+      | spec.displayName       | ${CTX:apiName}            |
       | spec.version           | v1.0                      |
       | spec.context           | ${CTX:apiContext}         |
       | spec.upstream.main.url | http://testbench:3002     |
       | spec.operations        | [{"method":"GET","path":"/status/{code}","policies":[{"name":"interceptor-service","version":"v1","params":{"endpoint":"http://testbench:3003/scripted/${CTX:apiName}","response":{"includeRequestHeaders":true}}}]}] |
     Then the response should be successful
     And the resource creation response should indicate successful deployment
-    When I send a "GET" request to "${CTX:apiContext}/status/500" until status 500
+    # A 200 comes only from the backend. The gateway answers a 500 itself until the API's policies arrive.
+    When I send a "GET" request to "${CTX:apiContext}/status/200" until status 200
     And I send a "GET" request to "${CTX:apiContext}/status/500"
     Then the response status code should be 500
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/status/500" with:
@@ -153,7 +154,7 @@ Feature: Router access log names who returned a response
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
       | name                   | ${CTX:apiName}            |
-      | spec.displayName       | Rlog-Stream               |
+      | spec.displayName       | ${CTX:apiName}            |
       | spec.version           | v1.0                      |
       | spec.context           | ${CTX:apiContext}         |
       | spec.upstream.main.url | http://testbench:3008/openai/v1 |
@@ -184,7 +185,7 @@ Feature: Router access log names who returned a response
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
       | name                   | ${CTX:apiName}            |
-      | spec.displayName       | Rlog-Engine               |
+      | spec.displayName       | ${CTX:apiName}            |
       | spec.version           | v1.0                      |
       | spec.context           | ${CTX:apiContext}         |
       | spec.upstream.main.url | http://testbench:3002     |
@@ -225,7 +226,7 @@ Feature: Router access log names who returned a response
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion}             |
       | name                   | ${CTX:apiName}                        |
-      | spec.displayName       | Rlog-Unreachable                      |
+      | spec.displayName       | ${CTX:apiName}                        |
       | spec.version           | v1.0                                  |
       | spec.context           | ${CTX:apiContext}                     |
       | spec.upstream.main.url | http://testbench:1                    |
@@ -249,7 +250,7 @@ Feature: Router access log names who returned a response
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
       | name                   | ${CTX:apiName}            |
-      | spec.displayName       | Rlog-Formatter            |
+      | spec.displayName       | ${CTX:apiName}            |
       | spec.version           | v1.0                      |
       | spec.context           | ${CTX:apiContext}         |
       | spec.upstream.main.url | http://testbench:3002     |

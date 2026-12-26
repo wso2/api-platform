@@ -1,31 +1,28 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
  *
- * Choreo Labs licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except
- * in compliance with the License.
- * You may obtain a copy of the License at
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
  *
- * http://www.apache.org/licenses/LICENSE-2.0
+ *  http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing,
- * software distributed under the License is distributed on an
- * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied.  See the License for the
- * specific language governing permissions and limitations
- * under the License.
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ *
  */
 
 package analytics
 
 import (
 	"net/http"
-	"strings"
 
 	v3 "github.com/envoyproxy/go-control-plane/envoy/data/accesslog/v3"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/dto"
-	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 )
 
 // responseCodeDetailsViaUpstream is the value Envoy sets when the upstream
@@ -152,9 +149,8 @@ type statusFault struct {
 //
 // This is an interim table. It exists because the flag path cannot see these
 // faults at all: the policy engine's own denials (api-key-auth's 401,
-// basic-ratelimit's 429) reach the access log with no response flag set, and with
-// response_code_details that name the policy rather than the kind of failure
-// (policy_response{api-key-auth}), so classifyFault has nothing else to key on. When
+// basic-ratelimit's 429) reach the access log with no response flag set and an
+// empty response_code_details, so classifyFault has nothing else to key on. When
 // the fault flow lands and reports the specific cause, it supersedes this table
 // and the sub-categories become exact (which limit was exceeded, which claim
 // failed) rather than the generic value used here.
@@ -214,21 +210,6 @@ func classifyFault(logEntry *v3.HTTPAccessLogEntry) faultClassification {
 	// An upstream-chosen status, or one the table does not name: still an error,
 	// in the category that claims nothing about the cause.
 	return faultClassification{ErrorType: dto.FaultCategoryOther, SubCategory: dto.OtherUnclassified}
-}
-
-// upstreamResponseDetail is Envoy's account of the response, published as
-// wso2.upstream.response.detail. It is empty for a response the policy engine sent: the engine
-// labels those for the router's access log, and they say nothing about the upstream.
-func upstreamResponseDetail(details string) string {
-	label, _, labelled := strings.Cut(details, "{")
-	if !labelled {
-		return details
-	}
-	switch label {
-	case constants.ResponseLabelPolicyResponse, constants.ResponseLabelGatewayError:
-		return ""
-	}
-	return details
 }
 
 // isCacheHit reports whether Envoy served the response from its cache filter.

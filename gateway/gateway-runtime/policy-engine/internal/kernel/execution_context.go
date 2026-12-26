@@ -352,11 +352,6 @@ type PolicyExecutionContext struct {
 	// engine-generated fault is never mislabelled as a policy denial.
 	generated generatedResponse
 
-	// origin says who decided the status of the response being built, for the access log. Nil for
-	// an ordinary response, and cleared once stamped (see stampResponseOrigin). An engine error is
-	// described by generated instead.
-	origin *responseOrigin
-
 	// responseStatusOverridden is set by processResponseBody /
 	// processResponseBodyForEmptyResponse when a response-body policy sets
 	// DownstreamResponseModifications.StatusCode, so resolveTerminalOutcome can
@@ -415,6 +410,13 @@ type PolicyExecutionContext struct {
 type generatedResponse struct {
 	resp    *extprocv3.ProcessingResponse
 	outcome tracing.HTTPOutcome
+}
+
+// setGenerated records that the engine itself produced resp: on ec for the span's outcome (see
+// resolveTerminalOutcome), and on resp for the router's access log.
+func (ec *PolicyExecutionContext) setGenerated(resp *extprocv3.ProcessingResponse, outcome tracing.HTTPOutcome) {
+	ec.generated = generatedResponse{resp: resp, outcome: outcome}
+	gatewayErrorOrigin(outcome.Reason, ec.originalResponseStatus()).stamp(resp)
 }
 
 // newPolicyExecutionContext creates a new execution context for a request
@@ -576,14 +578,11 @@ func (ec *PolicyExecutionContext) engineError(
 
 	// Tag this response as engine-generated so the span carries the reason and the same
 	// correlation id the client and the log see.
-	ec.generated = generatedResponse{
-		resp: resp,
-		outcome: tracing.HTTPOutcome{
-			StatusCode: imm.StatusCode,
-			Reason:     f.reason,
-			ErrorID:    f.errorID,
-		},
-	}
+	ec.setGenerated(resp, tracing.HTTPOutcome{
+		StatusCode: imm.StatusCode,
+		Reason:     f.reason,
+		ErrorID:    f.errorID,
+	})
 	return resp
 }
 
@@ -640,14 +639,11 @@ func (ec *PolicyExecutionContext) rejectUnsupportedEncoding(
 		},
 	}
 
-	ec.generated = generatedResponse{
-		resp: resp,
-		outcome: tracing.HTTPOutcome{
-			StatusCode: httpStatus,
-			Reason:     constants.TerminalReasonUnsupportedEncoding,
-			ErrorID:    errorID,
-		},
-	}
+	ec.setGenerated(resp, tracing.HTTPOutcome{
+		StatusCode: httpStatus,
+		Reason:     constants.TerminalReasonUnsupportedEncoding,
+		ErrorID:    errorID,
+	})
 	return resp
 }
 
@@ -725,14 +721,11 @@ func (ec *PolicyExecutionContext) rejectUndecodableBody(
 		},
 	}
 
-	ec.generated = generatedResponse{
-		resp: resp,
-		outcome: tracing.HTTPOutcome{
-			StatusCode: httpStatus,
-			Reason:     constants.TerminalReasonUnsupportedEncoding,
-			ErrorID:    errorID,
-		},
-	}
+	ec.setGenerated(resp, tracing.HTTPOutcome{
+		StatusCode: httpStatus,
+		Reason:     constants.TerminalReasonUnsupportedEncoding,
+		ErrorID:    errorID,
+	})
 	return resp
 }
 
@@ -1234,9 +1227,7 @@ func (ec *PolicyExecutionContext) processResponseBodyForEmptyResponse(
 	// Matters more than it looks: Envoy skips the ResponseBody phase entirely for a response
 	// with no body, so without this call every bodyless error — including an Envoy local reply
 	// that carries no payload — would lose fault-policies coverage.
-	responsePolicies := len(bodyResult.Results)
 	ec.handleFault(ctx, faultFromResponseBody(bodyResult, rejected))
-	ec.noteStatusDecision(bodyResult, responsePolicies)
 	return TranslateResponseHeaderActionsWithBodyMerge(headerResult, bodyResult, ec)
 }
 
@@ -1746,9 +1737,7 @@ func (ec *PolicyExecutionContext) processResponseBody(
 		// All three shapes of failure a response can carry are possible here — an outright
 		// replacement, a status-override rejection, and a pass-through error — so this is the
 		// one call site that hands over more than a short-circuit. See faultFromResponseBody.
-		responsePolicies := len(execResult.Results)
 		ec.handleFault(ctx, faultFromResponseBody(execResult, rejected))
-		ec.noteStatusDecision(execResult, responsePolicies)
 		return TranslateResponseBodyActions(execResult, ec)
 	}
 
@@ -1775,7 +1764,6 @@ func (ec *PolicyExecutionContext) processResponseBody(
 		}
 		execResult := &executor.ResponseExecutionResult{}
 		ec.handleFault(ctx, faultFromResponseBody(execResult, false))
-		ec.noteStatusDecision(execResult, 0)
 		return TranslateResponseBodyActions(execResult, ec)
 	}
 
@@ -1988,7 +1976,6 @@ func (ec *PolicyExecutionContext) processStreamingResponseBody(
 		ec.streamTerminated = true
 		if isFault, declared := streamTerminationIsFault(execResult.FinalAction); isFault {
 			ec.handleFault(ctx, faultFromStream(nil, declared))
-			ec.noteStreamCut(execResult)
 		}
 	}
 	return TranslateStreamingResponseChunkAction(ctx, execResult, flushChunk, ec)

@@ -34,6 +34,7 @@ import (
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 
+	"github.com/wso2/api-platform/gateway/common/responseorigin"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
@@ -246,18 +247,10 @@ func translateRequestActionsCore(result *executor.RequestExecutionResult, execCt
 				}
 			}
 
-			response := &extprocv3.ProcessingResponse{
-				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-					ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(result.Results).PolicyName, policy.PolicyPhaseRequestBody),
-				},
-			}
-
-			// Handle analytics metadata for immediate response
-			analyticsStruct, err := buildAnalyticsStruct(shortCircuitAnalyticsData, execCtx)
+			response, err := buildPolicyReply(execCtx, immResp, result.ShortCircuitedBy, policy.PolicyPhaseRequestBody, shortCircuitAnalyticsData)
 			if err != nil {
-				return nil, fmt.Errorf("failed to build analytics metadata for immediate response: %w", err)
+				return nil, err
 			}
-			response.DynamicMetadata = buildDynamicMetadata(analyticsStruct, nil, immResp.DynamicMetadata)
 			return &RequestTranslationResult{ImmediateResp: response}, nil
 		}
 	}
@@ -470,28 +463,42 @@ func recompressModifiedRequestBody(
 	return len(recompressed)
 }
 
-// buildImmediateResponse is the single construction site for an ext_proc
-// ImmediateResponse produced by a policy short-circuit — an auth denial, a rate
-// limit, a guardrail rejection. Every phase routes through it so a new
-// short-circuit path cannot be added that builds one a different way.
+// buildPolicyReply is the single construction site for the ext_proc response of a
+// policy that replied itself — an auth denial, a rate limit, a guardrail rejection, a
+// cached answer. Every phase routes through it so a new short-circuit path cannot be
+// added that builds one a different way, or that sends one without its analytics or
+// its origin.
+//
+// policyName is the policy that replied, and phase the one it ran in. analyticsData is
+// all that the response reports to analytics, so it includes reply.AnalyticsMetadata.
 //
 // Engine-generated faults (handlePolicyError, handlePayloadTooLarge) deliberately
 // do NOT come through here: an internal failure stays a sterile generic response
 // built from nothing but its own error kind (error-handling.md).
-//
-// policyName and phase say which policy short-circuited, taken from the last result of the chain, so
-// that the response's origin is recorded wherever one is built.
-func buildImmediateResponse(
+func buildPolicyReply(
 	execCtx *PolicyExecutionContext,
-	immResp policy.ImmediateResponse,
+	reply policy.ImmediateResponse,
 	policyName, phase string,
-) *extprocv3.ImmediateResponse {
-	execCtx.noteImmediateResponse(immResp, policyName, phase)
-	return &extprocv3.ImmediateResponse{
-		Status:  &typev3.HttpStatus{Code: typev3.StatusCode(immResp.StatusCode)},
-		Headers: buildHeaderValueOptions(immResp.Headers),
-		Body:    immResp.Body,
+	analyticsData map[string]any,
+) (*extprocv3.ProcessingResponse, error) {
+	analyticsStruct, err := buildAnalyticsStruct(analyticsData, execCtx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build analytics metadata for immediate response: %w", err)
 	}
+	response := &extprocv3.ProcessingResponse{
+		Response: &extprocv3.ProcessingResponse_ImmediateResponse{
+			ImmediateResponse: &extprocv3.ImmediateResponse{
+				Status:  &typev3.HttpStatus{Code: typev3.StatusCode(reply.StatusCode)},
+				Headers: buildHeaderValueOptions(reply.Headers),
+				Body:    reply.Body,
+			},
+		},
+		DynamicMetadata: buildDynamicMetadata(analyticsStruct, nil, reply.DynamicMetadata),
+	}
+	// reply is as the fault policies left it: they can have changed its status, but they
+	// leave IsFault as the policy set it.
+	policyOrigin(policyName, phase, reply.IsFault, execCtx.receivedStatus(reply), execCtx.originalResponseStatus()).stamp(response)
+	return response, nil
 }
 
 // collectShortCircuitAnalytics builds the analytics payload for a rejection raised
@@ -581,12 +588,6 @@ func requestHeaderShortCircuitResponse(
 		return nil, false, nil
 	}
 
-	response := &extprocv3.ProcessingResponse{
-		Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-			ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(result.Results).PolicyName, policy.PolicyPhaseRequestHeaders),
-		},
-	}
-
 	// Preserve request-header-phase analytics metadata from policies that executed
 	// before the short-circuit (e.g. request headers captured by the collector system
 	// policy) so an immediate response like a 401 still carries it to the ALS access
@@ -595,12 +596,8 @@ func requestHeaderShortCircuitResponse(
 	// request would be missing it.
 	shortCircuitAnalyticsData := collectShortCircuitAnalytics(execCtx, result.Results, nil, immResp)
 
-	analyticsStruct, err := buildAnalyticsStruct(shortCircuitAnalyticsData, execCtx)
-	if err != nil {
-		return nil, true, fmt.Errorf("failed to build analytics metadata for immediate response: %w", err)
-	}
-	response.DynamicMetadata = buildDynamicMetadata(analyticsStruct, nil, immResp.DynamicMetadata)
-	return response, true, nil
+	response, err := buildPolicyReply(execCtx, immResp, result.ShortCircuitedBy, policy.PolicyPhaseRequestHeaders, shortCircuitAnalyticsData)
+	return response, true, err
 }
 
 // TranslateRequestHeaderActions converts a RequestHeaderExecutionResult (from ExecuteRequestHeaderPolicies)
@@ -825,20 +822,14 @@ func mergeRequestHeaderAndBodyResults(
 
 	if bodyResult.ShortCircuited && bodyResult.FinalAction != nil {
 		if immResp, ok := bodyResult.FinalAction.(policy.ImmediateResponse); ok {
-			response := &extprocv3.ProcessingResponse{
-				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-					ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(bodyResult.Results).PolicyName, policy.PolicyPhaseRequestBody),
-				},
-			}
 			// Both phases' earlier results count here: on the deferred path the
 			// header policies ran in this same callback, so their analytics have
 			// never been emitted on any previous response.
-			analyticsStruct, err := buildAnalyticsStruct(
-				collectShortCircuitAnalytics(execCtx, headerResult.Results, bodyResult.Results, immResp), execCtx)
+			response, err := buildPolicyReply(execCtx, immResp, bodyResult.ShortCircuitedBy, policy.PolicyPhaseRequestBody,
+				collectShortCircuitAnalytics(execCtx, headerResult.Results, bodyResult.Results, immResp))
 			if err != nil {
-				return nil, fmt.Errorf("failed to build analytics metadata for immediate response: %w", err)
+				return nil, err
 			}
-			response.DynamicMetadata = buildDynamicMetadata(analyticsStruct, nil, immResp.DynamicMetadata)
 			return &mergedRequestResult{ImmediateResp: response}, nil
 		}
 	}
@@ -1012,17 +1003,7 @@ func TranslateResponseHeaderActions(result *executor.ResponseHeaderExecutionResu
 	// Check for short-circuit with immediate response
 	if result.ShortCircuited && result.FinalAction != nil {
 		if immResp, ok := result.FinalAction.(policy.ImmediateResponse); ok {
-			response := &extprocv3.ProcessingResponse{
-				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-					ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(result.Results).PolicyName, policy.PolicyPhaseResponseHeaders),
-				},
-			}
-			analyticsStruct, err := buildAnalyticsStruct(immResp.AnalyticsMetadata, execCtx)
-			if err != nil {
-				return nil, fmt.Errorf("failed to build analytics metadata for immediate response: %w", err)
-			}
-			response.DynamicMetadata = buildDynamicMetadata(analyticsStruct, nil, immResp.DynamicMetadata)
-			return response, nil
+			return buildPolicyReply(execCtx, immResp, result.ShortCircuitedBy, policy.PolicyPhaseResponseHeaders, immResp.AnalyticsMetadata)
 		}
 	}
 
@@ -1114,17 +1095,7 @@ func TranslateResponseHeaderActionsWithBodyMerge(
 	// when header policies did NOT short-circuit (see processResponseBodyForEmptyResponse).
 	if bodyResult.ShortCircuited && bodyResult.FinalAction != nil {
 		if immResp, ok := bodyResult.FinalAction.(policy.ImmediateResponse); ok {
-			response := &extprocv3.ProcessingResponse{
-				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-					ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(bodyResult.Results).PolicyName, policy.PolicyPhaseResponseBody),
-				},
-			}
-			analyticsStruct, err := buildAnalyticsStruct(immResp.AnalyticsMetadata, execCtx)
-			if err != nil {
-				return nil, fmt.Errorf("failed to build analytics metadata for immediate response: %w", err)
-			}
-			response.DynamicMetadata = buildDynamicMetadata(analyticsStruct, nil, immResp.DynamicMetadata)
-			return response, nil
+			return buildPolicyReply(execCtx, immResp, bodyResult.ShortCircuitedBy, policy.PolicyPhaseResponseBody, immResp.AnalyticsMetadata)
 		}
 	}
 
@@ -1267,6 +1238,7 @@ func TranslateResponseHeaderActionsWithBodyMerge(
 		return nil, fmt.Errorf("failed to build analytics metadata: %w", err)
 	}
 	response.DynamicMetadata = buildDynamicMetadata(analyticsStruct, nil, dynamicMetadata)
+	execCtx.stampStatusDecision(response, bodyResult.Results)
 
 	return response, nil
 }
@@ -1355,19 +1327,8 @@ func translateResponseActionsCore(result *executor.ResponseExecutionResult, exec
 	// Check for short-circuit with immediate response
 	if result.ShortCircuited && result.FinalAction != nil {
 		if immResp, ok := result.FinalAction.(policy.ImmediateResponse); ok {
-			response := &extprocv3.ProcessingResponse{
-				Response: &extprocv3.ProcessingResponse_ImmediateResponse{
-					ImmediateResponse: buildImmediateResponse(execCtx, immResp, lastOf(result.Results).PolicyName, policy.PolicyPhaseResponseBody),
-				},
-			}
-
-			// Handle analytics metadata for immediate response
-			analyticsStruct, err := buildAnalyticsStruct(immResp.AnalyticsMetadata, execCtx)
-			if err != nil {
-				return nil, nil, nil, nil, nil, fmt.Errorf("failed to build analytics metadata for immediate response: %w", err)
-			}
-			response.DynamicMetadata = buildDynamicMetadata(analyticsStruct, nil, immResp.DynamicMetadata)
-			return nil, nil, nil, nil, response, nil
+			response, err := buildPolicyReply(execCtx, immResp, result.ShortCircuitedBy, policy.PolicyPhaseResponseBody, immResp.AnalyticsMetadata)
+			return nil, nil, nil, nil, response, err
 		}
 	}
 
@@ -1610,12 +1571,10 @@ func TranslateResponseBodyActions(result *executor.ResponseExecutionResult, exec
 			return nil, fmt.Errorf("failed to build analytics metadata: %w", err)
 		}
 		response.DynamicMetadata = buildDynamicMetadata(analyticsStruct, nil, dynamicMetadata)
-		return response, nil
-	}
-
-	if len(dynamicMetadata) > 0 {
+	} else if len(dynamicMetadata) > 0 {
 		response.DynamicMetadata = buildDynamicMetadata(nil, nil, dynamicMetadata)
 	}
+	execCtx.stampStatusDecision(response, result.Results)
 
 	return response, nil
 }
@@ -1667,7 +1626,7 @@ func buildDynamicMetadata(analyticsStruct *structpb.Struct, mutations *RequestMu
 			delete(metaStruct.Fields, "path")
 			delete(metaStruct.Fields, "method")
 			delete(metaStruct.Fields, "host")
-			delete(metaStruct.Fields, constants.ResponseOriginKey)
+			delete(metaStruct.Fields, responseorigin.MetadataKey)
 		}
 		if existing, ok := namespaces[namespace]; ok {
 			for key, value := range metaStruct.Fields {
@@ -1923,10 +1882,11 @@ func TranslateStreamingResponseChunkAction(ctx context.Context, result *executor
 			return nil, fmt.Errorf("failed to build analytics metadata: %w", err)
 		}
 		resp.DynamicMetadata = buildDynamicMetadata(analyticsStruct, nil, dynamicMetadata)
-		return resp, nil
-	}
-	if len(dynamicMetadata) > 0 {
+	} else if len(dynamicMetadata) > 0 {
 		resp.DynamicMetadata = buildDynamicMetadata(nil, nil, dynamicMetadata)
+	}
+	if isFault, _ := streamTerminationIsFault(result.FinalAction); isFault {
+		execCtx.stampStreamCut(resp, result.TerminatedBy)
 	}
 
 	return resp, nil

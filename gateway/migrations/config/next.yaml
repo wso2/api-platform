@@ -421,9 +421,9 @@ spec:
           action: |
             none - new fields in the default JSON access log, and you get them even with
             your own json_fields. plcy, plcyPhase and origRespCd say which policy decided
-            the response, in which phase, and what status the backend had sent; they are
-            null when no policy did. replyOwner is the Envoy filter that replied in place
-            of the backend. The text format does not carry them.
+            the response, in which phase, and what status the backend had sent; each is null
+            when it does not apply. replyOwner is the Envoy filter that replied in place of
+            the backend. The text format does not carry them.
 
     # Keys that kept their name; the shipped default moved. Carries `was`.
     redefaulted:
@@ -440,12 +440,16 @@ spec:
               was: '"... %RESPONSE_CODE_DETAILS% ..."'
               default: "'... %COALESCE({\"operators\":[{\"command\":\"DYNAMIC_METADATA\",\"param\":\"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail\"},\"RESPONSE_CODE_DETAILS\"]})% ...'"
           action: |
-            none - your config sets these and keeps logging Envoy's own value. Follow the
-            new default to see who decided a response: the field then reads
-            policy_response{api-key-auth} or gateway_error{payload_too_large}, and Envoy's
-            value only when neither a policy nor the gateway decided it. Without it, a
-            backend response that a policy rejected still reads via_upstream. In
-            text_format only this one operator changes, so the fields keep their positions:
+            none - a config that sets these keeps logging Envoy's own value. One that does
+            not, such as the shipped config.toml or a Helm release on the default values,
+            now logs who decided the response, so check any alert or query that matches
+            this field. It reads policy_response{api-key-auth} or
+            gateway_error{payload_too_large}, and Envoy's value only when neither a policy
+            nor the gateway decided the response. Envoy's value alone is empty when a policy
+            replies itself, and via_upstream for a backend response that a policy rejected.
+
+            To log the same from a config of your own, set the new default. In text_format
+            only this one operator changes, so the fields keep their positions:
 
               [router.access_logs.json_fields]
               respCdDtl = '%COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail"},"RESPONSE_CODE_DETAILS"]})%'

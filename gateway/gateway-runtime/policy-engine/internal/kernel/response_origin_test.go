@@ -31,6 +31,7 @@ import (
 	"go.opentelemetry.io/otel/trace/noop"
 
 	"github.com/wso2/api-platform/gateway/common/agentproto"
+	"github.com/wso2/api-platform/gateway/common/responseorigin"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
@@ -38,9 +39,8 @@ import (
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
-// Every test here drives ExternalProcessorServer.Process and reads what it sent, because the
-// origin is added to the outgoing message: a test of the recording alone would pass with the stamp
-// missing from the wire.
+// Every test here drives ExternalProcessorServer.Process and reads what it sent, so a response path
+// that forgets the stamp fails.
 
 // ─── policies with a fixed answer, one type per phase ───────────────────────
 
@@ -109,9 +109,12 @@ type namedPolicy struct {
 	impl policy.Policy
 }
 
-// originChain builds a chain through BuildPolicyChain, so the body modes are the real ones.
+// originChain builds a chain through BuildPolicyChain, so the body modes are the real ones. It puts a
+// policy that takes part in no phase before the given ones, as the gateway puts its own policies: a
+// name taken from the wrong end of the chain is then a wrong name.
 func originChain(t *testing.T, policies, faults []namedPolicy) *registry.PolicyChain {
 	t.Helper()
+	policies = append([]namedPolicy{{"first-in-chain", originFault{}}}, policies...)
 	reg := &registry.PolicyRegistry{Policies: make(map[string]*registry.PolicyEntry)}
 	require.NoError(t, reg.SetConfig(map[string]interface{}{}))
 	specs := make([]policy.PolicySpec, 0, len(policies))
@@ -159,7 +162,7 @@ func bodylessResponse(status string) *extprocv3.ProcessingRequest {
 
 func originOf(resp *extprocv3.ProcessingResponse) map[string]interface{} {
 	value := resp.GetDynamicMetadata().GetFields()[constants.ExtProcFilterName].GetStructValue().
-		GetFields()[constants.ResponseOriginKey]
+		GetFields()[responseorigin.MetadataKey]
 	if value == nil {
 		return nil
 	}
@@ -178,8 +181,7 @@ func origin(detail, policyName, phase string, originalStatus int) map[string]int
 }
 
 // assertOrigin runs the exchange and checks that only its last response carries want, or that none
-// carries an origin when want is nil. An ImmediateResponse must carry the label as its details too.
-// It returns the last response.
+// carries an origin when want is nil. It returns the last response.
 func assertOrigin(t *testing.T, server *ExternalProcessorServer, exchange []*extprocv3.ProcessingRequest, want map[string]interface{}) *extprocv3.ProcessingResponse {
 	t.Helper()
 	stream := newMockStream(exchange)
@@ -193,9 +195,8 @@ func assertOrigin(t *testing.T, server *ExternalProcessorServer, exchange []*ext
 			continue
 		}
 		assert.Equal(t, want, originOf(resp))
-		if imm := resp.GetImmediateResponse(); imm != nil {
-			assert.Equal(t, want["detail"], imm.GetDetails())
-		}
+		assert.Empty(t, resp.GetImmediateResponse().GetDetails(),
+			"details reach every log that reads Envoy's own account, an operator's format included")
 	}
 	return stream.responses[len(stream.responses)-1]
 }
@@ -204,8 +205,11 @@ func setStatus(status int) policy.DownstreamResponseModifications {
 	return policy.DownstreamResponseModifications{StatusCode: &status}
 }
 
+// rejectWith is a guardrail's rejection. A real one carries analytics data as well, which the
+// translators handle on a branch of its own.
 func rejectWith(status int) policy.DownstreamResponseModifications {
-	return policy.DownstreamResponseModifications{StatusCode: &status, IsFault: true, Body: []byte("rejected")}
+	return policy.DownstreamResponseModifications{StatusCode: &status, IsFault: true, Body: []byte("rejected"),
+		AnalyticsMetadata: map[string]any{constants.GuardrailHitMetadataKey: true}}
 }
 
 // ─── policies that send the response themselves ─────────────────────────────
@@ -245,6 +249,18 @@ func TestResponseOrigin_ImmediateResponse(t *testing.T) {
 			policies: []namedPolicy{{"mcp-acl-list", originRequestHeaders{policy.ImmediateResponse{StatusCode: 200, IsFault: true}}}},
 			exchange: []*extprocv3.ProcessingRequest{get()},
 			want:     origin("policy_response{mcp-acl-list|fault}", "mcp-acl-list", "request_headers", 0),
+		},
+		{
+			name:     "request headers, a declared failure that Envoy sends as a gRPC 200",
+			policies: []namedPolicy{{"api-key-auth", originRequestHeaders{policy.ImmediateResponse{StatusCode: 401, IsFault: true}}}},
+			exchange: []*extprocv3.ProcessingRequest{withHeader(get(), "content-type", "application/grpc+proto")},
+			want:     origin("policy_response{api-key-auth|fault}", "api-key-auth", "request_headers", 0),
+		},
+		{
+			name:     "request headers, a declared failure that keeps its status because gRPC-Web is not gRPC",
+			policies: []namedPolicy{{"api-key-auth", originRequestHeaders{policy.ImmediateResponse{StatusCode: 401, IsFault: true}}}},
+			exchange: []*extprocv3.ProcessingRequest{withHeader(get(), "content-type", "application/grpc-web")},
+			want:     origin("policy_response{api-key-auth}", "api-key-auth", "request_headers", 0),
 		},
 		{
 			name:       "a fault policy sends a declared failure as a 200",
@@ -446,11 +462,25 @@ func TestResponseOrigin_BackendResponse(t *testing.T) {
 			wantStatus: "500",
 		},
 		{
-			name:           "a fault policy is named when no response policy decided",
-			faults:         formatter(503),
+			// Neither declares a failure: hiding a backend error is what they are for.
+			name: "the last fault policy is named when no response policy decided",
+			faults: []namedPolicy{
+				{"first-formatter", originFault{status: 503}}, {"error-response-formatter", originFault{status: 200}}},
 			upstreamFaults: true,
 			backend:        "500",
 			want:           origin("policy_response{error-response-formatter}", "error-response-formatter", "response_body", 500),
+			wantStatus:     "200",
+		},
+		{
+			// The mark depends on the status sent, which another policy set.
+			name: "a later policy declares a failure and leaves the status of an earlier rejection",
+			policies: []namedPolicy{
+				body("mcp-screening", policy.DownstreamResponseModifications{IsFault: true, Body: []byte("{}")}),
+				body("word-count-guardrail", rejectWith(422)),
+			},
+			backend:    "200",
+			want:       origin("policy_response{mcp-screening}", "mcp-screening", "response_body", 200),
+			wantStatus: "422",
 		},
 		{
 			name:     "only the body changed",
@@ -499,11 +529,19 @@ func TestResponseOrigin_StreamedResponse(t *testing.T) {
 	}
 
 	t.Run("cut as a failure, stamped once", func(t *testing.T) {
-		stream := run(t, "200", policy.TerminateResponseChunk{Body: []byte("data: stop\n\n"), IsFault: true},
+		stream := run(t, "200", policy.TerminateResponseChunk{Body: []byte("data: stop\n\n"), IsFault: true,
+			AnalyticsMetadata: map[string]any{constants.GuardrailHitMetadataKey: true}},
 			responseChunkReq("data: a\n\n", false), responseChunkReq("data: b\n\n", true))
 		assert.Equal(t, origin("policy_response{word-count-guardrail|fault}", "word-count-guardrail", "response_body_stream", 200),
 			originOf(stream.responses[2]))
 		assert.Nil(t, originOf(stream.responses[3]), "chunks suppressed after the cut say nothing new")
+	})
+
+	t.Run("cut as a failure on the last chunk", func(t *testing.T) {
+		stream := run(t, "200", policy.TerminateResponseChunk{Body: []byte("data: stop\n\n"), IsFault: true},
+			responseChunkReq("data: a\n\n", true))
+		assert.Equal(t, origin("policy_response{word-count-guardrail|fault}", "word-count-guardrail", "response_body_stream", 200),
+			originOf(stream.responses[2]))
 	})
 
 	t.Run("cut as a failure after an error status", func(t *testing.T) {
@@ -612,8 +650,8 @@ func TestResponseOrigin_UnresolvableBody(t *testing.T) {
 
 func TestResponseOrigin_PolicyCannotForgeIt(t *testing.T) {
 	forged := map[string]map[string]interface{}{constants.ExtProcFilterName: {
-		constants.ResponseOriginKey: map[string]interface{}{"detail": "policy_response{someone-else}"},
-		"own-key":                   "kept",
+		responseorigin.MetadataKey: map[string]interface{}{"detail": "policy_response{someone-else}"},
+		"own-key":                  "kept",
 	}}
 	server, k := newOriginServer(testMaxDecompressedBytes, nil)
 	registerTestRoute(k, originRoute, originChain(t, []namedPolicy{
@@ -628,22 +666,18 @@ func TestResponseOrigin_PolicyCannotForgeIt(t *testing.T) {
 		GetStructValue().GetFields()["own-key"].GetStringValue(), "the policy's own keys still pass")
 }
 
-// Whitespace would split a text access-log line; Envoy replaces it in details, so the two copies of
-// the label must agree on that.
+// Whitespace would split a text access-log line.
 func TestResponseLabel_HasNoWhitespace(t *testing.T) {
-	assert.Equal(t, "policy_response{my_own_policy}", responseLabel(constants.ResponseLabelPolicyResponse, "my own\tpolicy"))
+	assert.Equal(t, "policy_response{my_own_policy}", responseLabel(labelPolicyResponse, "my own\tpolicy"))
 }
 
 func TestResponseOrigin_OrdinaryResponseAllocatesNothing(t *testing.T) {
 	ec := &PolicyExecutionContext{}
 	resp := &extprocv3.ProcessingResponse{}
-	result := &executor.ResponseExecutionResult{Results: []executor.ResponsePolicyResult{
+	results := []executor.ResponsePolicyResult{
 		{PolicyName: "set-headers", Action: policy.DownstreamResponseModifications{HeadersToSet: map[string]string{"a": "b"}}},
 		{PolicyName: "skipped", Skipped: true},
-	}}
-	assert.Zero(t, testing.AllocsPerRun(100, func() {
-		ec.noteStatusDecision(result, len(result.Results))
-		ec.stampResponseOrigin(resp)
-	}))
+	}
+	assert.Zero(t, testing.AllocsPerRun(100, func() { ec.stampStatusDecision(resp, results) }))
 	assert.Nil(t, resp.DynamicMetadata)
 }

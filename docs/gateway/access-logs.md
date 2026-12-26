@@ -1,13 +1,15 @@
 # Router access logs
 
-The router writes one line to the `gateway-runtime` container's standard output for every request, whichever API it is for and whether or not the request reached a backend. Use it to find out who answered a request and, when the answer is an error, where to look first.
+The router writes one line to the `gateway-runtime` container's standard output for every request, whichever API it is for and whether or not the request reached a backend. Only the gateway's own health checks, under `/_gateway-health`, are left out. Use the log to find out who answered a request and, when the answer is an error, where to look first.
 
-The log is on by default. The default format is text. For named fields, set the JSON format in `config.toml`:
+The log is on by default. The default format is text, or JSON with the Helm chart. For named fields, set the JSON format in `config.toml`:
 
 ```toml
 [router.access_logs]
 format = "json"
 ```
+
+With the Helm chart, set `gateway.config.router.access_logs.format`.
 
 ## Find out who returned an error
 
@@ -19,12 +21,13 @@ Start with `respCdDtl`, the response code details:
 | `policy_response{<policy>\|fault}` | The named policy. It declared a failure, but the client got a status below 400 | The named policy, or `origRespCd` if that is 400 or above |
 | `gateway_error{<reason>}` | The gateway refused the request, or failed | The reason, then the gateway log |
 | `via_upstream` | The backend | The backend |
-| `ext_proc_error_...` | The router, because the policy engine failed or didn't answer in time | The gateway log and the health of the `gateway-runtime` container, not the backend |
-| Anything else, such as `upstream_reset_before_response_started{...}` | The router, usually because it couldn't reach the backend | `respFlg` and the backend's availability |
+| `direct_response` with a 404 | The router, because no API operation matches the request | The request's host, method and path, and the context and operations of the API |
+| `ext_proc_error_...` | The router, because the policy engine ended the call with an error or didn't answer in time | The text in braces, if there is any. It can be about the message itself, such as a compressed body that is over the size limit or can't be decoded. Otherwise, the gateway log and the health of the `gateway-runtime` container |
+| Anything else, such as `upstream_reset_before_response_started{...}` | The router, usually because it couldn't reach the backend | The value itself, then `respFlg` and the backend's availability |
 
 The `|fault` mark is there because the status hides the failure. For example, a guardrail cut a streamed response after its 200 was sent, or a policy sent an error inside a 200. At 400 or above there is no mark, because `respCd` already shows the error.
 
-To find every error that a policy returned, look for `policy_response` with a `respCd` of 400 or above, and for `|fault`.
+To find the errors that policies returned, look for `policy_response` with a `respCd` of 400 or above, and for `|fault`. This misses an error that a policy didn't declare and that was then sent with a status below 400.
 
 The JSON format adds these fields:
 
@@ -33,7 +36,7 @@ The JSON format adds these fields:
 | `plcy` | The policy that decided the response |
 | `plcyPhase` | The phase it ran in: `request_headers`, `request_body`, `response_headers`, `response_body`, or `response_body_stream` when it cut a streamed response |
 | `origRespCd` | The status the backend or the router sent, when the gateway then decided the response. It can equal `respCd` |
-| `replyOwner` | The Envoy filter that replied in place of the backend: `api_platform.policy_engine.envoy.filters.http.ext_proc` for a policy or the gateway, `envoy.filters.http.router` for the router. `null` when the backend's response was sent, even with a changed status |
+| `replyOwner` | The Envoy filter that replied in place of the backend: `api_platform.policy_engine.envoy.filters.http.ext_proc` for a policy, the gateway or an `ext_proc_error_...`, and `envoy.filters.http.router` for the router. If the router replied first and a policy then replaced that reply, it still names the router. `null` when the backend's response was sent, even with a changed status |
 
 They are `null` when they don't apply. An ordinary backend response has none of them.
 
@@ -60,26 +63,40 @@ A response guardrail rejects a successful backend response. The client gets a 42
 
 ## Which policy is named
 
-The log names the policy that decided the **status**:
+The log names the policy that decided the response:
 
 - A policy that replies itself is named.
-- When several policies set the status of a backend response, the last one to do so is named.
-- A policy under `faultPolicies` is named only when no other policy set the status. A formatter that reshapes a guardrail's rejection doesn't replace the guardrail's name.
-- A policy that changes only headers or the body isn't named. The status is still the backend's.
+- For a backend response, it is the last policy that set a status or declared a failure. Setting the status that the backend had already sent counts.
+- A policy under `faultPolicies` is named only when no other policy set the status or declared a failure. A formatter that reshapes a guardrail's rejection doesn't replace the guardrail's name.
+- A policy that changes only headers or the body, and declares no failure, isn't named. The status is still the backend's.
+- A name that starts with `wso2_apip_sys_` or `choreolabs_apip_sys_` is a policy that the gateway attaches itself, so you won't find it in the API definition. For example, `choreolabs_apip_sys_ai_cost` refuses calls once an [AI budget](ai-cost-management.md) is used up.
 
-So an empty `plcy` means that no policy decided the status. It doesn't mean that no policy ran, or that a conversion worked. For what each policy did, use traces: the `wso2.policy.action` attribute of a policy's span is `allow`, `modify` or `deny`.
+[Traffic logs and analytics](fault-policies.md#what-analytics-records-about-a-failure) can name another policy for the same request. They name the first one that set a status of 400 or above or declared a failure.
+
+An empty `plcy` means that no policy decided the response. It doesn't mean that no policy ran, or that what a policy did was right. For what each policy did, use traces: the `wso2.policy.action` attribute of a policy's span is `allow`, `modify` or `deny`.
 
 A custom policy must set a status, or declare the failure with `IsFault`, for its error to be named. One that only writes an error into the body looks like any other edit. One that sends the error with a status below 400 must declare it, or the line looks like a normal answer. See [Fault policies](fault-policies.md).
 
 ## Limits
 
 - A call to an LLM proxy passes through the gateway twice, so it writes two lines with the same `reqId`. When the provider's policy rejects it, the provider's line names the policy, and the proxy's line says `via_upstream`, because the provider is its backend.
-- If a policy crashes, the line says `gateway_error{policy_error}` and doesn't name the policy. The gateway log does.
-- A policy that ends a stream normally, for example after the last event, isn't named. Only a cut that the policy declares a failure is.
-- When a policy decides the response to a request that the router couldn't deliver, its label replaces Envoy's reason in `respCdDtl`. `respFlg` still shows the connection failure.
+- When a policy crashes, the line says `gateway_error{policy_error}` and doesn't name the policy. The gateway log does. A crash in a policy under `faultPolicies` changes nothing in the line.
+- A policy written in Python is different. When it fails, for example because it raises an exception, or because the Python executor is overloaded or doesn't answer in time, the client gets a 500 and the line names the policy. The gateway log shows the reason. If the policy was processing a streamed body, nothing in the line shows the failure: a request goes on without the policy, and a response is cut short.
+- A policy that ends a stream is named only when it declares a failure. Ending it normally, for example after the last event, is not one.
+- Envoy answers a gRPC request (`Content-Type: application/grpc`) with a 200 and puts the error in the `grpc-status` header. So `respCd` is 200 even when a policy refuses the request. The label has the `|fault` mark if the policy declared the failure.
+- A policy's label replaces Envoy's own reason in `respCdDtl`. When the router couldn't deliver the request, `respFlg` still shows the connection failure. When Envoy refuses a change that a policy made, such as an invalid header value, the client gets a 500, and only Envoy's reason says why. To log that reason as well, add a field for it as shown under [Your own format](#your-own-format).
 
 ## Your own format
 
-`json_fields` in your configuration is merged with the default fields, so you get the fields above alongside your own. `text_format` replaces the default line.
+`json_fields` in your configuration is merged with the default fields, so you get the fields above alongside your own. For example, this adds Envoy's own reason next to the gateway's label:
 
-If you set `respCdDtl` or `text_format` yourself with `%RESPONSE_CODE_DETAILS%`, you get only Envoy's value. It is correct when a policy replies itself, but it says `via_upstream` for a backend response that a policy rejected. To show the gateway's label there too, copy the `respCdDtl` value from [`config-template.toml`](../../gateway/configs/config-template.toml).
+```toml
+[router.access_logs.json_fields]
+envoyDtl = "%RESPONSE_CODE_DETAILS%"
+```
+
+With the Helm chart, set it under `gateway.config.router.access_logs.json_fields`.
+
+`text_format` replaces the default line.
+
+If you set `respCdDtl` or `text_format` yourself with `%RESPONSE_CODE_DETAILS%`, you get only Envoy's own value. It is empty when a policy or the gateway replies itself, and it says `via_upstream` for a backend response that a policy rejected. To log who decided the response instead, copy the `respCdDtl` value from [`config-template.toml`](../../gateway/configs/config-template.toml).

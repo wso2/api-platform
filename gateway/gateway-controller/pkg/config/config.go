@@ -39,6 +39,7 @@ import (
 	"github.com/wso2/api-platform/common/configinterpolate"
 	commonconstants "github.com/wso2/api-platform/common/constants"
 	"github.com/wso2/api-platform/gateway/common/counterstore"
+	"github.com/wso2/api-platform/gateway/common/responseorigin"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
@@ -1416,13 +1417,13 @@ const routerLogComponentTag = "[rtr] "
 // (policy_response{api-key-auth}), otherwise Envoy's own value. Envoy's alone would say via_upstream
 // for a backend response a policy rejected, and so blame the backend.
 const accessLogResponseCodeDetails = `%COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"` +
-	constants.ExtProcMetadataNamespace + `:` + constants.ExtProcResponseOriginKey +
-	`:detail"},"RESPONSE_CODE_DETAILS"]})%`
+	constants.ExtProcMetadataNamespace + `:` + responseorigin.MetadataKey + `:` + responseorigin.FieldDetail +
+	`"},"RESPONSE_CODE_DETAILS"]})%`
 
 // accessLogResponseOrigin is the access-log operator for one field of the policy engine's account
 // of a response. It is empty when no policy or engine error decided the response.
 func accessLogResponseOrigin(field string) string {
-	return "%DYNAMIC_METADATA(" + constants.ExtProcMetadataNamespace + ":" + constants.ExtProcResponseOriginKey + ":" + field + ")%"
+	return "%DYNAMIC_METADATA(" + constants.ExtProcMetadataNamespace + ":" + responseorigin.MetadataKey + ":" + field + ")%"
 }
 
 // textAccessLogStartsWithComponentTag reports whether a text access-log format
@@ -1677,9 +1678,9 @@ func defaultConfig() *Config {
 					"upProto":    "%UPSTREAM_PROTOCOL%",
 					"upPath":     "%REQ(:PATH)%",
 					"respCdDtl":  accessLogResponseCodeDetails,
-					"plcy":       accessLogResponseOrigin("policy"),
-					"plcyPhase":  accessLogResponseOrigin("policyPhase"),
-					"origRespCd": accessLogResponseOrigin("originalStatus"),
+					"plcy":       accessLogResponseOrigin(responseorigin.FieldPolicy),
+					"plcyPhase":  accessLogResponseOrigin(responseorigin.FieldPolicyPhase),
+					"origRespCd": accessLogResponseOrigin(responseorigin.FieldOriginalStatus),
 					"replyOwner": "%FILTER_STATE(envoy.filters.network.http_connection_manager.local_reply_owner:PLAIN)%",
 					"connTrmDtl": "%CONNECTION_TERMINATION_DETAILS%",
 					"reqTxDur":   "%REQUEST_TX_DURATION%",

@@ -1,19 +1,18 @@
 /*
- * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
  *
- * Choreo Labs licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except
- * in compliance with the License.
- * You may obtain a copy of the License at
+ *  Licensed under the Apache License, Version 2.0 (the "License");
+ *  you may not use this file except in compliance with the License.
+ *  You may obtain a copy of the License at
  *
- * http://www.apache.org/licenses/LICENSE-2.0
+ *  http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing,
- * software distributed under the License is distributed on an
- * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied.  See the License for the
- * specific language governing permissions and limitations
- * under the License.
+ *  Unless required by applicable law or agreed to in writing, software
+ *  distributed under the License is distributed on an "AS IS" BASIS,
+ *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *  See the License for the specific language governing permissions and
+ *  limitations under the License.
+ *
  */
 
 package analytics
@@ -393,10 +392,6 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 							// Reserved for analytics_data: a top-level key of this name
 							// comes from a policy and must not select a stored entry.
 							continue
-						} else if key == constants.ResponseOriginKey {
-							// For the router's access log only; events report the fault flow's
-							// own attribution (see applyFaultDetails).
-							continue
 						} else {
 							// Handle regular string values
 							metadataValue := value.AsInterface()
@@ -459,7 +454,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 		target.TargetResponseCode = int(logEntry.GetResponse().GetResponseCode().GetValue())
 		// target.Destination = keyValuePairsFromMetadata[DestinationKey]
 		target.Destination = logEntry.GetRequest().GetAuthority() + requestPath
-		target.ResponseCodeDetail = upstreamResponseDetail(logEntry.GetResponse().GetResponseCodeDetails())
+		target.ResponseCodeDetail = logEntry.GetResponse().GetResponseCodeDetails()
 	}
 
 	// Prepare Application

@@ -185,8 +185,8 @@ policy", not as missing data.
 `PolicyPhase` completes that sentence: *which policy, which version, doing what.* It is the phase the
 named policy was executing in, and it follows `Policy` exactly — **empty whenever `Policy` is**, for
 the same reason. A router failure or an engine error names no policy, so there is no policy phase to
-name; a failure raised mid-stream names neither, because once chunks are flowing the engine no longer
-knows which entry interrupted them. The values come from `policy.PolicyPhase*` in the SDK, which are
+name; a failure raised mid-stream names neither, because the fault context does not carry the policy that
+interrupted the stream. The [router access log](access-logs.md) names it. The values come from `policy.PolicyPhase*` in the SDK, which are
 the same strings the Python SDK's `ExecutionPhase` carries.
 
 There is deliberately **no `Trigger` field**, and `PolicyPhase` is not one in disguise.

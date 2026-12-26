@@ -52,6 +52,7 @@ type RequestHeaderPolicyResult struct {
 type RequestHeaderExecutionResult struct {
 	Results            []RequestHeaderPolicyResult
 	ShortCircuited     bool                       // true if chain stopped early due to ImmediateResponse
+	ShortCircuitedBy   string                     // the policy that stopped it, empty when none did
 	FinalAction        policy.RequestHeaderAction // Final action to apply
 	TotalExecutionTime time.Duration
 }
@@ -191,6 +192,7 @@ func (c *ChainExecutor) ExecuteRequestHeaderPolicies(
 			}
 			metrics.ShortCircuitsTotal.WithLabelValues("", spec.Name).Inc()
 			result.ShortCircuited = true
+			result.ShortCircuitedBy = spec.Name
 			result.FinalAction = action
 			span.End()
 			break
@@ -219,6 +221,7 @@ type RequestPolicyResult struct {
 type RequestExecutionResult struct {
 	Results            []RequestPolicyResult
 	ShortCircuited     bool                   // true if chain stopped early due to ImmediateResponse
+	ShortCircuitedBy   string                 // the policy that stopped it, empty when none did
 	FinalAction        policy.RequestAction   // Final action to apply
 	Metadata           map[string]interface{} // Metadata from SharedContext (for inter-policy communication)
 	TotalExecutionTime time.Duration
@@ -353,6 +356,7 @@ func (c *ChainExecutor) ExecuteRequestPolicies(ctx context.Context, policyList [
 				}
 				metrics.ShortCircuitsTotal.WithLabelValues("", spec.Name).Inc()
 				result.ShortCircuited = true
+				result.ShortCircuitedBy = spec.Name
 				result.FinalAction = action
 				span.End()
 				break
@@ -391,6 +395,7 @@ type ResponseHeaderPolicyResult struct {
 type ResponseHeaderExecutionResult struct {
 	Results            []ResponseHeaderPolicyResult
 	ShortCircuited     bool                        // true if chain stopped early due to ImmediateResponse
+	ShortCircuitedBy   string                      // the policy that stopped it, empty when none did
 	FinalAction        policy.ResponseHeaderAction // Final action to apply
 	TotalExecutionTime time.Duration
 }
@@ -520,6 +525,7 @@ func (c *ChainExecutor) ExecuteResponseHeaderPolicies(
 			}
 			metrics.ShortCircuitsTotal.WithLabelValues("", spec.Name).Inc()
 			result.ShortCircuited = true
+			result.ShortCircuitedBy = spec.Name
 			result.FinalAction = action
 			span.End()
 			break
@@ -543,12 +549,16 @@ type ResponsePolicyResult struct {
 	Error         error
 	ExecutionTime time.Duration
 	Skipped       bool // true if condition evaluated to false
+	// FaultPolicy is true for a policy of the fault chain, which ran because the exchange had
+	// already failed. This executor never sets it; the kernel adds those results.
+	FaultPolicy bool
 }
 
 // ResponseExecutionResult represents the result of executing all response policies in a chain
 type ResponseExecutionResult struct {
 	Results            []ResponsePolicyResult
 	ShortCircuited     bool                  // true if chain stopped early due to ImmediateResponse
+	ShortCircuitedBy   string                // the policy that stopped it, empty when none did
 	FinalAction        policy.ResponseAction // Final action to apply
 	TotalExecutionTime time.Duration
 }
@@ -683,6 +693,7 @@ func (c *ChainExecutor) ExecuteResponsePolicies(ctx context.Context, policyList 
 				}
 				metrics.ShortCircuitsTotal.WithLabelValues("", spec.Name).Inc()
 				result.ShortCircuited = true
+				result.ShortCircuitedBy = spec.Name
 				result.FinalAction = action
 				span.End()
 				break
@@ -856,7 +867,8 @@ type StreamingResponsePolicyResult struct {
 // StreamingResponseExecutionResult represents the result of executing all streaming response policies
 type StreamingResponseExecutionResult struct {
 	Results            []StreamingResponsePolicyResult
-	StreamTerminated   bool // true if a policy returned TerminateResponseChunk and the chain was stopped early
+	StreamTerminated   bool   // true if a policy returned TerminateResponseChunk and the chain was stopped early
+	TerminatedBy       string // the policy that did, empty when none did
 	FinalAction        policy.StreamingResponseAction
 	FinalChunk         *policy.StreamBody
 	TotalExecutionTime time.Duration
@@ -996,6 +1008,7 @@ func (c *ChainExecutor) ExecuteStreamingResponsePolicies(
 				"route", route,
 			)
 			result.StreamTerminated = true
+			result.TerminatedBy = spec.Name
 			break
 		}
 	}

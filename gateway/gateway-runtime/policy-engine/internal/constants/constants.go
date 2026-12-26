@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
  *
- * Choreo Labs licenses this file to you under the Apache License,
+ * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -205,21 +205,6 @@ const (
 	// conflicting-parameter, version-not-supported) is retained alongside it on the
 	// span and the metric, so the reason stays closed while the detail survives.
 	TerminalReasonA2AVersionRejected = "a2a-version-rejected"
-
-	// ResponseOriginKey is the key, in the ExtProcFilterName metadata namespace, that says who
-	// decided a response's status. The controller's default access-log format reads it, so the
-	// name must match there. Only the engine writes it.
-	ResponseOriginKey = "response_origin"
-
-	// The labels a response's origin is reported with, each followed by a name in braces: the
-	// policy's for the first, a TerminalReason* value for the second. They reach the access log's
-	// response-code-details field.
-	ResponseLabelPolicyResponse = "policy_response" // a policy decided the response, whatever its status
-	ResponseLabelGatewayError   = "gateway_error"   // the engine refused the request or failed
-
-	// ResponseLabelFaultMark follows the policy's name, inside the braces, when that policy
-	// declared a failure and the client still receives a status below 400.
-	ResponseLabelFaultMark = "|fault"
 
 	// Analytics metadata and property keys shared across packages.
 	GuardrailHitMetadataKey  = "isGuardrailHit"

@@ -33,7 +33,7 @@ Feature: Router text access log names who returned a response
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
       | name                   | ${CTX:apiName}            |
-      | spec.displayName       | Rlog-Text                 |
+      | spec.displayName       | ${CTX:apiName}            |
       | spec.version           | v1.0                      |
       | spec.context           | ${CTX:apiContext}         |
       | spec.upstream.main.url | http://testbench:3002     |

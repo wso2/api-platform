@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	commonconstants "github.com/wso2/api-platform/common/constants"
 	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
+	"gopkg.in/yaml.v3"
 )
 
 // validConfig returns a valid configuration for testing
@@ -3210,8 +3212,8 @@ const (
 	responseOriginOperator  = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:"
 )
 
-// The default access logs say who decided a response. The operators are spelled out because the
-// policy engine, a separate module, writes the metadata they read.
+// The default access logs say who decided a response. The operators are spelled out because
+// deployments copy them into their own configuration, where a renamed key would go unnoticed.
 func TestDefaultConfig_AccessLogsNameWhoDecidedTheResponse(t *testing.T) {
 	logs := defaultConfig().Router.AccessLogs
 	assert.Equal(t, wantResponseCodeDetails, logs.JSONFields["respCdDtl"])
@@ -3241,8 +3243,73 @@ func TestLoadConfig_AccessLogsTemplateMatchesTheDefaults(t *testing.T) {
 	require.NoError(t, err)
 	defaults := defaultConfig().Router.AccessLogs
 	assert.Equal(t, defaults.JSONFields, cfg.Router.AccessLogs.JSONFields)
+	for field := range defaults.JSONFields { // the load above fills in a field the template lacks
+		if field != "component" { // left out on purpose: it marks the router's lines
+			assert.Contains(t, section, "\n"+field+" = ")
+		}
+	}
 	assert.Equal(t, strings.TrimSpace(strings.TrimPrefix(defaults.TextFormat, routerLogComponentTag)),
 		strings.TrimSpace(cfg.Router.AccessLogs.TextFormat))
+}
+
+// The Helm chart and the operator carry their own copies of the default formats. A JSON field they
+// leave out falls back to the default, so the ones they set must equal it.
+func TestDefaultConfig_AccessLogCopiesMatch(t *testing.T) {
+	kubernetes := filepath.Join("..", "..", "..", "..", "kubernetes")
+	defaults := defaultConfig().Router.AccessLogs
+	originFields := []string{"respCdDtl", "plcy", "plcyPhase", "origRespCd", "replyOwner"}
+
+	for _, file := range []string{
+		"helm/gateway-helm-chart/values.yaml",
+		"gateway-operator/config/gateway_values.yaml",
+	} {
+		t.Run(file, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(kubernetes, file))
+			require.NoError(t, err)
+			var values struct {
+				Gateway struct {
+					Config struct {
+						Router struct {
+							AccessLogs struct {
+								JSONFields map[string]string `yaml:"json_fields"`
+								TextFormat string            `yaml:"text_format"`
+							} `yaml:"access_logs"`
+						} `yaml:"router"`
+					} `yaml:"config"`
+				} `yaml:"gateway"`
+			}
+			require.NoError(t, yaml.Unmarshal(raw, &values))
+			logs := values.Gateway.Config.Router.AccessLogs
+			for _, field := range originFields {
+				assert.Contains(t, logs.JSONFields, field)
+			}
+			for field, operator := range logs.JSONFields {
+				assert.Equal(t, defaults.JSONFields[field], operator, field)
+			}
+			assert.Equal(t, strings.TrimSpace(strings.TrimPrefix(defaults.TextFormat, routerLogComponentTag)),
+				strings.TrimSpace(logs.TextFormat))
+		})
+	}
+
+	// These hold a whole configuration as one string, with shorter formats of their own.
+	for file, hasJSONFields := range map[string]bool{
+		"gateway-operator/config/samples/api_v1_apigateway.yaml":                                 true,
+		"gateway-operator/config/samples/gateway-custom-config.yaml":                             false,
+		"gateway-operator/internal/controller/resources/api-platform-gateway-k8s-manifests.yaml": true,
+	} {
+		t.Run(file, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(kubernetes, file))
+			require.NoError(t, err)
+			assert.Contains(t, string(raw), "%RESPONSE_FLAGS% "+wantResponseCodeDetails+" %CONNECTION_TERMINATION_DETAILS%")
+			assert.NotContains(t, string(raw), "%RESPONSE_CODE_DETAILS%")
+			if !hasJSONFields {
+				return
+			}
+			for _, field := range originFields {
+				assert.Regexp(t, `(?m)^\s+`+field+`: ["']`+regexp.QuoteMeta(defaults.JSONFields[field])+`["']$`, string(raw))
+			}
+		})
+	}
 }
 
 // A deployment with its own json_fields gets the new fields and keeps what it set.

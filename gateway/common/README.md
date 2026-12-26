@@ -24,6 +24,10 @@ definition of something. Put it in root `common/` instead when anything outside
   (`sdk/core/counters`): the messages a policy engine and its gateway-controller
   exchange on the counter sync stream, a JSON codec for gRPC, and the method name.
   Both ends must encode the same messages, so they are defined once, here.
+- `responseorigin/` — the names of the dynamic metadata in which the policy engine
+  tells the router's access log who decided a response. The engine writes it, and
+  the controller's default access-log format reads it by name. A mismatch would only
+  leave log fields empty, so the names are spelled once, here.
 
 ## Usage
 

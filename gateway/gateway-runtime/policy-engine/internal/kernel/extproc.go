@@ -504,12 +504,6 @@ func (s *ExternalProcessorServer) Process(stream extprocv3.ExternalProcessor_Pro
 			}
 		}
 
-		// The one place every response of an API request passes, so the access log's account of
-		// it is added here. The replies built with no execution context stamp themselves.
-		if execCtx != nil {
-			execCtx.stampResponseOrigin(resp)
-		}
-
 		// Send response back to Envoy
 		if err := stream.Send(resp); err != nil {
 			slog.ErrorContext(ctx, "Error sending response", "error", err)
@@ -632,7 +626,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 				shapeSignalsFromHeaders(policy.APIKind(rm.APIKind), rm.ErrorFormat, req.GetRequestHeaders()),
 				denial.failure,
 				resolutionFailureAnalytics(extractMetadataFromRouteMetadata(*rm), nil, denial.failure))
-			gatewayErrorOrigin(failureOutcome, 0).stamp(resp)
+			gatewayErrorOrigin(failureOutcome.Reason, 0).stamp(resp)
 			// Which resolver refused, in which of its phases, and why — bounded
 			// values only. Stamped on both spans because no later phase runs to do
 			// it: this response is the request's whole life.
@@ -707,7 +701,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 					},
 				},
 			}
-			gatewayErrorOrigin(outcome, 0).stamp(resp)
+			gatewayErrorOrigin(outcome.Reason, 0).stamp(resp)
 			return resp, nil
 		}
 		if span.IsRecording() {
@@ -973,7 +967,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 				},
 			},
 		}
-		gatewayErrorOrigin(outcome, 0).stamp(resp)
+		gatewayErrorOrigin(outcome.Reason, 0).stamp(resp)
 		return resp, nil
 	}
 }
