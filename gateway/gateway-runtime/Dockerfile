@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 # Gateway Runtime Dockerfile
 # Combines Envoy Router and Policy Engine into a single container
@@ -275,12 +273,14 @@ COPY --from=target LICENSE /app/LICENSE
 RUN chmod +x /app/policy-engine /usr/local/bin/docker-entrypoint.sh /usr/local/bin/health-check.sh
 
 # Writable paths are owned by the root group with group perms matching the owner,
-# so OpenShift's arbitrary UID (always in GID 0) can write to them.
+# so OpenShift's arbitrary UID (always in GID 0) can write to them. /var/log/wso2 is
+# the default directory of the policy event file output; the file itself is 0600.
 RUN groupadd -r -g 10001 wso2 && \
     useradd -r -u 10001 -g wso2 -s /sbin/nologin -c "WSO2 Application User" wso2 && \
     mkdir -p /home/wso2/conf/llm-pricing && \
     chown -R wso2:0 /app /var/run/api-platform /coverage /home/wso2 && \
-    chmod -R 775 /app /var/run/api-platform /coverage /home/wso2
+    chmod -R 775 /app /var/run/api-platform /coverage /home/wso2 && \
+    mkdir -p /var/log/wso2 && chown wso2:0 /var/log/wso2 && chmod 770 /var/log/wso2
 
 # Set GOCOVERDIR for coverage data collection (only effective when binary is built with -cover)
 ENV GOCOVERDIR=/coverage

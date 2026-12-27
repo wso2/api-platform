@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package publishers
@@ -60,9 +61,11 @@ const (
 // Rename-then-recreate is logrotate's "create" mode, which a tailing reader such as
 // Fluent Bit follows correctly via inode tracking.
 type fileSink struct {
-	mu   sync.Mutex
-	f    *os.File
-	path string
+	// label identifies the sink in metrics and logs ("file" for the traffic log).
+	label string
+	mu    sync.Mutex
+	f     *os.File
+	path  string
 	// size tracks the live file's length in bytes. It is seeded from Stat at open
 	// so an append to a file left behind by a previous run is accounted for, and
 	// maintained from write results afterwards — this sink is the only writer, so
@@ -80,6 +83,13 @@ type fileSink struct {
 // config.Validate has already performed this same open during startup validation,
 // so a failure here means the environment changed underneath us in the interim.
 func newFileSink(cfg config.TrafficLogFileConfig) (*fileSink, error) {
+	return newLabelledFileSink(cfg, sinkNameFile)
+}
+
+// newLabelledFileSink builds the sink with label as its metric and log identifier, so a
+// second stream (policy events) can share the implementation without its
+// counts landing in the traffic log's series.
+func newLabelledFileSink(cfg config.TrafficLogFileConfig, label string) (*fileSink, error) {
 	path, err := config.ResolveTrafficLogFilePath(cfg.Path)
 	if err != nil {
 		return nil, err
@@ -109,18 +119,19 @@ func newFileSink(cfg config.TrafficLogFileConfig) (*fileSink, error) {
 	}
 
 	s := &fileSink{
+		label:    label,
 		f:        f,
 		path:     path,
 		size:     info.Size(),
 		maxBytes: int64(cfg.MaxSizeMB) * bytesPerMiB,
 	}
-	slog.Info("Traffic logging file sink ready",
+	slog.Info("File sink ready", "sink", label,
 		"path", path, "maxSizeMB", cfg.MaxSizeMB, "existingBytes", info.Size())
 	return s, nil
 }
 
 // Name returns the sink's identifier.
-func (s *fileSink) Name() string { return sinkNameFile }
+func (s *fileSink) Name() string { return s.label }
 
 // Write appends the line, rotating first if it would push the file past the size
 // ceiling. A failure drops the line and counts it; it never falls back to stdout
@@ -130,7 +141,7 @@ func (s *fileSink) Write(line []byte) {
 	defer s.mu.Unlock()
 
 	if s.f == nil { // closed
-		mDropped(sinkNameFile, dropReasonWriteFailed, 1)
+		mDropped(s.label, dropReasonWriteFailed, 1)
 		return
 	}
 
@@ -139,11 +150,11 @@ func (s *fileSink) Write(line []byte) {
 	// rotation on every subsequent write and churning the backup away each time.
 	if s.maxBytes > 0 && s.size > 0 && s.size+int64(len(line))+1 > s.maxBytes {
 		if err := s.rotate(); err != nil {
-			mWriteError(sinkNameFile, errCodeRotate, 1)
+			mWriteError(s.label, errCodeRotate, 1)
 			if s.f == nil {
 				// No usable handle: the line genuinely cannot be written.
-				mDropped(sinkNameFile, dropReasonRotateFailed, 1)
-				s.throttle.logError("Failed to rotate traffic-log file; dropping event", sinkNameFile, err)
+				mDropped(s.label, dropReasonRotateFailed, 1)
+				s.throttle.logError("Failed to rotate traffic-log file; dropping event", s.label, err)
 				return
 			}
 			// Rotation failed but the file is still writable — typically a
@@ -151,7 +162,7 @@ func (s *fileSink) Write(line []byte) {
 			// unrotated rather than dropping. The file may now exceed
 			// max_size_mb, which is why this is logged as an error and counted.
 			s.throttle.logError("Failed to rotate traffic-log file; continuing to write "+
-				"unrotated, so the file may exceed max_size_mb", sinkNameFile, err)
+				"unrotated, so the file may exceed max_size_mb", s.label, err)
 		}
 	}
 
@@ -161,12 +172,12 @@ func (s *fileSink) Write(line []byte) {
 	// below the real length and defeat the rotation threshold.
 	s.size += int64(n)
 	if err != nil {
-		mDropped(sinkNameFile, dropReasonWriteFailed, 1)
-		mWriteError(sinkNameFile, errCodeWrite, 1)
-		s.throttle.logError("Failed to write traffic-log event to file; dropping event", sinkNameFile, err)
+		mDropped(s.label, dropReasonWriteFailed, 1)
+		mWriteError(s.label, errCodeWrite, 1)
+		s.throttle.logError("Failed to write traffic-log event to file; dropping event", s.label, err)
 		return
 	}
-	mWritten(sinkNameFile, 1)
+	mWritten(s.label, 1)
 }
 
 // rotate renames the live file to <path>.1 and reopens a fresh one. Callers must

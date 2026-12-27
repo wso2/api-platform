@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package publishers
@@ -295,4 +296,27 @@ func TestNewSinks_CleanupIsBounded(t *testing.T) {
 	case <-time.After(sinkCleanupTimeout + 5*time.Second):
 		t.Fatal("newSinks did not return: the cleanup close is not bounded")
 	}
+}
+
+// A second stream (policy events) builds the same sinks under its own labels, so
+// its counts never land in the traffic log's sink="file" series.
+func TestNewSinksExported_LabelsSecondStream(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy-events.log")
+	sinks, err := NewSinks([]string{config.TrafficLogSinkFile, config.TrafficLogSinkStdout},
+		config.TrafficLogFileConfig{Path: path, MaxSizeMB: 10}, config.TrafficLogHTTPConfig{},
+		"policy_events_", "policy_engine.policy_events")
+	require.NoError(t, err)
+	t.Cleanup(func() { closeAll(t, sinks) })
+	assert.Equal(t, []string{"policy_events_file", "policy_events_stdout"}, sinkNames(sinks))
+
+	sinks[0].Write([]byte(`{"event":"guardrail.evaluation"}`))
+	assert.Equal(t, []string{`{"event":"guardrail.evaluation"}`}, readFileLines(t, path))
+}
+
+func TestNewSinksExported_UnusableFileFailsClosedWithItsOwnPrefix(t *testing.T) {
+	_, err := NewSinks([]string{config.TrafficLogSinkStdout, config.TrafficLogSinkFile},
+		config.TrafficLogFileConfig{Path: "relative/policy-events.log"}, config.TrafficLogHTTPConfig{},
+		"policy_events_", "policy_engine.policy_events")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "policy_engine.policy_events.file")
 }

@@ -591,6 +591,17 @@ data:
     [policy_engine.logging]
     level = {{ $pe.logging.level | quote }}
     format = {{ $pe.logging.format | quote }}
+    {{- $pev := $pe.policy_events | default dict }}
+    {{- $pevFile := $pev.file | default dict }}
+
+    [policy_engine.policy_events]
+    enabled = {{ ne $pev.enabled false }}
+    include_passes = {{ $pev.include_passes | default false }}
+    outputs = [{{- range $i, $o := ($pev.outputs | default (list "file")) }}{{ if $i }}, {{ end }}{{ $o | quote }}{{- end }}]
+
+    [policy_engine.policy_events.file]
+    path = {{ $pevFile.path | default "/var/log/wso2/policy-events.log" | quote }}
+    max_size_mb = {{ $pevFile.max_size_mb | default 100 }}
 
     [policy_engine.health]
     cache_ttl = {{ $pe.health.cache_ttl | quote }}

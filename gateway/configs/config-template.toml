@@ -946,6 +946,24 @@ path = ""
 level = "info"
 format = "text"
 
+[policy_engine.policy_events]
+# Writes policy events (guardrail interventions, failures, bypasses and restores)
+# to the outputs below, whatever the log level, and never to stdout unless it is
+# listed. Outputs: "file", "otel", "http", "stdout"; an output that cannot start
+# fails startup. include_passes also logs clean passes. Trace events follow [tracing].
+enabled = true
+include_passes = false
+outputs = ["file"]
+
+[policy_engine.policy_events.file]
+# Rotates to <path>.1 at max_size_mb, so the worst case is twice that. Use a
+# per-pod volume; the same single-writer rule as [traffic_logging.file] applies.
+path = "/var/log/wso2/policy-events.log"
+max_size_mb = 100
+
+# [policy_engine.policy_events.otel] takes the keys of [analytics.publishers.otel],
+# and [policy_engine.policy_events.http] those of [traffic_logging.http].
+
 # Health check behaviour. Every key is optional; the values shown are the defaults.
 # [policy_engine.health]
 # cache_ttl = "3s"        # how long an evaluated health result is reused

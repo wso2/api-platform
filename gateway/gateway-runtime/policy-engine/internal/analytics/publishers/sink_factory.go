@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package publishers
@@ -20,6 +21,7 @@ package publishers
 import (
 	"context"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
@@ -91,7 +93,16 @@ func newSinks(cfg *config.TrafficLoggingConfig) ([]Sink, error) {
 	if err != nil {
 		return nil, err
 	}
+	return NewSinks(outputs, cfg.File, cfg.HTTP, "", "traffic_logging")
+}
 
+// NewSinks builds one sink per name in outputs ("stdout", "file", "http"), with
+// the same fail-closed contract as newSinks. labelPrefix is prepended to each
+// sink's metric and log label, so a second stream ("policy_events_") keeps its
+// counts apart from the traffic log's; the traffic log passes "". cfgPrefix names
+// the config table in errors ("traffic_logging", "policy_engine.policy_events").
+// outputs must already be validated: an unknown name is an error.
+func NewSinks(outputs []string, fileCfg config.TrafficLogFileConfig, httpCfg config.TrafficLogHTTPConfig, labelPrefix, cfgPrefix string) ([]Sink, error) {
 	sinks := make([]Sink, 0, len(outputs))
 	closeAll := func() {
 		// Bounded, and deliberately shared across every sink so the whole cleanup
@@ -106,29 +117,29 @@ func newSinks(cfg *config.TrafficLoggingConfig) ([]Sink, error) {
 	}
 
 	for _, name := range outputs {
+		label := labelPrefix + name
 		switch name {
 		case sinkNameStdout:
-			sinks = append(sinks, newStdoutSink())
+			sinks = append(sinks, newWriterSink(os.Stdout, label, nil))
 		case sinkNameFile:
-			s, err := newFileSink(cfg.File)
+			s, err := newLabelledFileSink(fileCfg, label)
 			if err != nil {
 				closeAll()
-				return nil, fmt.Errorf("traffic_logging.file: %w", err)
+				return nil, fmt.Errorf("%s.file: %w", cfgPrefix, err)
 			}
 			sinks = append(sinks, s)
 		case sinkNameHTTP:
-			s, err := newHTTPSink(cfg.HTTP)
+			s, err := newLabelledHTTPSink(httpCfg, label)
 			if err != nil {
 				closeAll()
-				return nil, fmt.Errorf("traffic_logging.http: %w", err)
+				return nil, fmt.Errorf("%s.http: %w", cfgPrefix, err)
 			}
 			sinks = append(sinks, s)
 		default:
-			// Unreachable: NormalizeTrafficLogOutputs rejects unknown names.
 			closeAll()
-			return nil, fmt.Errorf("unsupported traffic_logging.outputs entry %q", name)
+			return nil, fmt.Errorf("unsupported %s.outputs entry %q", cfgPrefix, name)
 		}
-		initSinkMetrics(name)
+		initSinkMetrics(name, label)
 	}
 	return sinks, nil
 }
@@ -166,11 +177,11 @@ var sinkFailureLabels = map[string]struct {
 // metrics path is broken" — an unacceptable ambiguity for the one series that
 // makes silent traffic-log loss visible. Creating the series up front costs a
 // handful of samples and removes the ambiguity.
-func initSinkMetrics(sink string) {
+func initSinkMetrics(kind, sink string) {
 	// No nil guard needed here: every m* helper is guarded, so this is safe
 	// before metrics.Init() and consistent with the write paths.
 	mWritten(sink, 0)
-	labels, ok := sinkFailureLabels[sink]
+	labels, ok := sinkFailureLabels[kind]
 	if !ok {
 		return
 	}
