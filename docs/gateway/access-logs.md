@@ -46,14 +46,13 @@ The JSON format has these fields as well:
 | `plcy` | The policy that decided the response |
 | `plcyPhase` | The phase it ran in: `request_headers`, `request_body`, `response_headers`, `response_body`, or `response_body_stream` when it cut a streamed response |
 | `origRespCd` | The status the backend or the router sent, when the gateway then decided the response. It can equal `respCd` |
-| `replyOwner` | The Envoy filter that replied in place of the backend: `api_platform.policy_engine.envoy.filters.http.ext_proc` for a policy, the gateway or an `ext_proc_error_...`, and `envoy.filters.http.router` for the router. If the router replied first and a policy then replaced that reply, it still names the router. `null` when the backend's response was sent, even with a changed status, and for a few replies that Envoy sends itself, such as `response_payload_too_large`. `respCdDtl` shows those |
 
 They are `null` when they don't apply. An ordinary backend response has none of them.
 
 When a policy returned an error, `origRespCd` separates two cases that look alike:
 
 - **Below 400:** the backend was fine, and the policy turned its response into an error.
-- **400 or above:** the backend, or the router trying to reach it, had already failed before the policy ran. `replyOwner` is `envoy.filters.http.router` when it was the router.
+- **400 or above:** the backend, or the router trying to reach it, had already failed before the policy ran. When it was the router, `respFlg` usually shows the connection failure, for example `UF`.
 
 ### Example
 
@@ -67,8 +66,7 @@ A response guardrail rejects a successful backend response. The client gets a 42
   "plcy": "word-count-guardrail",
   "plcyPhase": "response_body",
   "origRespCd": 200,
-  "upHost": "10.0.0.7:9080",
-  "replyOwner": null
+  "upHost": "10.0.0.7:9080"
 }
 ```
 

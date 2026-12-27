@@ -85,7 +85,6 @@ Feature: Router access log names who returned a response
       | "plcyPhase":"response_body"                     |
       | "origRespCd":200                                |
       | not "upHost":null                               |
-      | "replyOwner":null                               |
 
   @RLOG-003
   Scenario: A policy that answers a request itself is named
@@ -248,7 +247,6 @@ Feature: Router access log names who returned a response
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything" with:
       | "respCdDtl":"upstream_reset_before_response_started{ |
       | "gwDtl":null                                         |
-      | "replyOwner":"envoy.filters.http.router"             |
       | "plcy":null                                          |
       | "plcyPhase":null                                     |
       | "origRespCd":null                                    |

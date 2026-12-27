@@ -1674,7 +1674,6 @@ func defaultConfig() *Config {
 					"plcy":       accessLogResponseOrigin(responseorigin.FieldPolicy),
 					"plcyPhase":  accessLogResponseOrigin(responseorigin.FieldPolicyPhase),
 					"origRespCd": accessLogResponseOrigin(responseorigin.FieldOriginalStatus),
-					"replyOwner": "%FILTER_STATE(envoy.filters.network.http_connection_manager.local_reply_owner:PLAIN)%",
 					"connTrmDtl": "%CONNECTION_TERMINATION_DETAILS%",
 					"reqTxDur":   "%REQUEST_TX_DURATION%",
 					"respTxDur":  "%RESPONSE_TX_DURATION%",

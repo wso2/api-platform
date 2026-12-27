@@ -3220,7 +3220,6 @@ func TestDefaultConfig_AccessLogsNameWhoDecidedTheResponse(t *testing.T) {
 	assert.Equal(t, responseOriginOperator+"policy)%", logs.JSONFields["plcy"])
 	assert.Equal(t, responseOriginOperator+"policyPhase)%", logs.JSONFields["plcyPhase"])
 	assert.Equal(t, responseOriginOperator+"originalStatus)%", logs.JSONFields["origRespCd"])
-	assert.Equal(t, "%FILTER_STATE(envoy.filters.network.http_connection_manager.local_reply_owner:PLAIN)%", logs.JSONFields["replyOwner"])
 
 	assert.Contains(t, logs.TextFormat, "%RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS% %CONNECTION_TERMINATION_DETAILS%")
 	assert.True(t, strings.HasSuffix(logs.TextFormat, ` "%UPSTREAM_HOST%" `+responseOriginOperator+"detail)%\n"), logs.TextFormat)
@@ -3256,7 +3255,7 @@ func TestLoadConfig_AccessLogsTemplateMatchesTheDefaults(t *testing.T) {
 func TestDefaultConfig_AccessLogCopiesMatch(t *testing.T) {
 	kubernetes := filepath.Join("..", "..", "..", "..", "kubernetes")
 	defaults := defaultConfig().Router.AccessLogs
-	originFields := []string{"gwDtl", "plcy", "plcyPhase", "origRespCd", "replyOwner"}
+	originFields := []string{"gwDtl", "plcy", "plcyPhase", "origRespCd"}
 
 	for _, file := range []string{
 		"helm/gateway-helm-chart/values.yaml",

@@ -418,17 +418,13 @@ spec:
             - key: router.access_logs.json_fields.origRespCd
               type: string
               default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:originalStatus)%"'
-            - key: router.access_logs.json_fields.replyOwner
-              type: string
-              default: '"%FILTER_STATE(envoy.filters.network.http_connection_manager.local_reply_owner:PLAIN)%"'
           action: |
             none - new fields in the default JSON access log, and you get them even with
             your own json_fields. No existing field changes. gwDtl says who decided the
             response when a policy or the gateway did, such as
             policy_response{api-key-auth} or gateway_error{payload_too_large}. plcy,
             plcyPhase and origRespCd give the policy, its phase and the status the backend
-            or the router had sent. Each is null when it does not apply. replyOwner is the
-            Envoy filter that replied in place of the backend.
+            or the router had sent. Each is null when it does not apply.
 
     # Keys that kept their name; the shipped default moved. Carries `was`.
     redefaulted:

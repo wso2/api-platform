@@ -97,7 +97,6 @@ gateway:
           plcy: "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policy)%"
           plcyPhase: "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policyPhase)%"
           origRespCd: "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:originalStatus)%"
-          replyOwner: "%FILTER_STATE(envoy.filters.network.http_connection_manager.local_reply_owner:PLAIN)%"
           connTrmDtl: "%CONNECTION_TERMINATION_DETAILS%"
           reqTxDur: "%REQUEST_TX_DURATION%"
           respTxDur: "%RESPONSE_TX_DURATION%"
