@@ -1,18 +1,20 @@
 /*
-Copyright 2025.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
 
 package controller
 
@@ -25,6 +27,7 @@ import (
 	"sync"
 	"time"
 
+	choreolabsv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/choreolabs/v1"
 	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/auth"
 	"github.com/wso2/api-platform/kubernetes/gateway-operator/internal/config"
@@ -72,6 +75,9 @@ type APITrackingEntry struct {
 	// GatewayObserved is the target gateway's Programmed state when the latest
 	// deployment attempt called it (see gatewayReprogrammedSinceFailure).
 	GatewayObserved gatewayObservation
+	// BackendsObserved is the Programmed state of the Backends the API's upstream names when
+	// the latest deployment attempt called the gateway (see backendsProgrammedSinceFailure).
+	BackendsObserved backendsObservation
 }
 
 // APITracker manages in-memory tracking of API deployment states
@@ -284,6 +290,31 @@ func (r *RestApiReconciler) decideAndProcess(
 				return r.processDeployment(ctx, apiConfig, trackingKey, crGeneration)
 			}
 		}
+
+		// The gateway refused the API because a Backend its upstream names did not exist yet.
+		// Deploy it again when such a Backend becomes Programmed.
+		if programmedCond != nil && programmedCond.Status == metav1.ConditionFalse &&
+			programmedCond.Reason == apiv1.APIProgrammedReasonBackendNotFound {
+			var observed backendsObservation
+			var gatewayObserved gatewayObservation
+			if hasTrackingEntry && trackingEntry != nil && trackingEntry.Generation == crGeneration {
+				observed = trackingEntry.BackendsObserved
+				gatewayObserved = trackingEntry.GatewayObserved
+			}
+			if backendsProgrammedSinceFailure(ctx, r.Client, apiConfig, observed) {
+				log.Info("A Backend this API's upstream names is now Programmed; retrying deployment",
+					slog.String("name", apiConfig.Name),
+					slog.Any("backends", restApiBackendRefs(apiConfig)),
+					slog.Int64("generation", crGeneration))
+				r.apiTracker.Set(trackingKey, &APITrackingEntry{
+					Generation:       crGeneration,
+					Status:           TrackingStatusRetrying,
+					GatewayObserved:  gatewayObserved,
+					BackendsObserved: observed,
+				})
+				return r.processDeployment(ctx, apiConfig, trackingKey, crGeneration)
+			}
+		}
 	}
 
 	// Case 2: CR generation > status observed generation
@@ -360,9 +391,11 @@ func (r *RestApiReconciler) processDeployment(
 	existingEntry, hasExisting := r.apiTracker.Get(trackingKey)
 	retryCount := 0
 	var previouslyObserved gatewayObservation
+	var previouslyObservedBackends backendsObservation
 	if hasExisting && existingEntry.Generation == generation {
 		retryCount = existingEntry.RetryCount
 		previouslyObserved = existingEntry.GatewayObserved
+		previouslyObservedBackends = existingEntry.BackendsObserved
 
 		// Respect backoff if set
 		if !existingEntry.NextRetryTime.IsZero() {
@@ -378,11 +411,12 @@ func (r *RestApiReconciler) processDeployment(
 
 	// Update tracker to Processing
 	entry := &APITrackingEntry{
-		Generation:      generation,
-		Status:          TrackingStatusProcessing,
-		GatewayKey:      gatewayKey,
-		RetryCount:      retryCount,
-		GatewayObserved: previouslyObserved,
+		Generation:       generation,
+		Status:           TrackingStatusProcessing,
+		GatewayKey:       gatewayKey,
+		RetryCount:       retryCount,
+		GatewayObserved:  previouslyObserved,
+		BackendsObserved: previouslyObservedBackends,
 	}
 	r.apiTracker.Set(trackingKey, entry)
 
@@ -400,6 +434,7 @@ func (r *RestApiReconciler) processDeployment(
 	// retry after it is not lost.
 	observed := *entry
 	observed.GatewayObserved = observeGateway(ctx, r.Client, gateway)
+	observed.BackendsObserved = observeBackends(ctx, r.Client, apiConfig)
 	entry = &observed
 	r.apiTracker.Set(trackingKey, entry)
 
@@ -533,7 +568,7 @@ func (r *RestApiReconciler) handleDeploymentError(
 	entry *APITrackingEntry,
 	err error,
 ) (ctrl.Result, error) {
-	switch e := err.(type) {
+	switch e := retryBackendLookupFailure(err).(type) {
 	case *gatewayclient.RetryableError:
 		return r.handleRetryableError(ctx, apiConfig, trackingKey, entry, e)
 	case *gatewayclient.NonRetryableError:
@@ -643,6 +678,9 @@ func (r *RestApiReconciler) handleNonRetryableError(
 	reason := apiv1.APIProgrammedReasonDeploymentFailed
 	if err.StatusCode == http.StatusBadRequest || err.StatusCode == http.StatusUnprocessableEntity {
 		reason = apiv1.APIProgrammedReasonInvalid
+	}
+	if isBackendNotFound(apiConfig, err) {
+		reason = apiv1.APIProgrammedReasonBackendNotFound
 	}
 
 	// Update status
@@ -945,5 +983,8 @@ func (r *RestApiReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.ConfigMap{},
 			handler.EnqueueRequestsFromMapFunc(r.enqueueRestApisForConfigMap),
 			builder.WithPredicates(configMapMutationPredicate())).
+		Watches(&choreolabsv1.Backend{},
+			handler.EnqueueRequestsFromMapFunc(r.enqueueRestApisForBackend),
+			builder.WithPredicates(backendProgrammedPredicate())).
 		Complete(r)
 }

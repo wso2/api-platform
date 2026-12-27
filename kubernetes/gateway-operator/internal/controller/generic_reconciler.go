@@ -1,18 +1,20 @@
 /*
-Copyright 2026.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
 
 package controller
 
@@ -397,6 +399,13 @@ func (r *GenericReconciler) decideAndProcess(
 func (r *GenericReconciler) processDeployment(ctx context.Context, obj client.Object, trackingKey string, generation int64) (ctrl.Result, error) {
 	gateway := r.findTargetGateway(obj)
 	if gateway == nil {
+		// Forget any earlier deployment of this generation. handleNoGateway records
+		// Programmed=False with observedGeneration 0, and a tracker entry still saying
+		// "deployed" would make the next reconcile read that as a deploy whose status write
+		// was lost: it would report Programmed=True without deploying, and a resource that
+		// redeploys on external drift (a relabelled Backend that no gateway selects any more)
+		// would then alternate between the two statuses on every reconcile.
+		r.Tracker.Delete(trackingKey)
 		return r.handleNoGateway(ctx, obj)
 	}
 	gatewayKey := fmt.Sprintf("%s/%s", gateway.Namespace, gateway.Name)
@@ -725,6 +734,17 @@ func (r *GenericReconciler) reconcileDeletion(ctx context.Context, obj client.Ob
 
 	if err := r.cleanupAllGateways(ctx, obj); err != nil {
 		log.Error("failed to clean up deployments", slog.Any("error", err))
+		var refused *gatewayclient.NonRetryableError
+		if errors.As(err, &refused) && refused.StatusCode == http.StatusConflict {
+			// The gateway refuses the delete while something on it still uses the resource (a
+			// Backend that an API's upstream or a policy names, a certificate in use). Say so
+			// on the resource, and look again at a steady pace: nothing wakes it when its users
+			// go, and the default error backoff grows to many minutes.
+			if statusErr := r.reportDeletionRefused(ctx, obj, err); statusErr != nil {
+				return ctrl.Result{}, statusErr
+			}
+			return ctrl.Result{RequeueAfter: deletionRefusedRequeue}, nil
+		}
 		return ctrl.Result{}, err
 	}
 
@@ -736,6 +756,33 @@ func (r *GenericReconciler) reconcileDeletion(ctx context.Context, obj client.Ob
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// deletionRefusedRequeue is how often a delete the gateway refused with 409 is tried again.
+const deletionRefusedRequeue = 30 * time.Second
+
+// reportDeletionRefused records, on a resource that is being deleted, why it is still there: the
+// gateway's refusal becomes the Programmed condition's message. The condition's status and reason
+// stay as they are, since the resource is still on the gateway. Writing the same message again is
+// a no-op, so a refusal that persists does not cause a status write per attempt.
+func (r *GenericReconciler) reportDeletionRefused(ctx context.Context, obj client.Object, refusal error) error {
+	latest := r.Adapter.NewObject()
+	if err := r.Get(ctx, types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}, latest); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	status := r.Adapter.GetStatus(latest)
+	cond := meta.FindStatusCondition(status.Conditions, apiv1.ConditionProgrammed)
+	if cond == nil {
+		return nil
+	}
+	message := fmt.Sprintf("Deletion refused by the gateway, retrying every %s: %s", deletionRefusedRequeue, refusal.Error())
+	if cond.Message == message {
+		return nil
+	}
+	cond.Message = message
+	now := metav1.Now()
+	status.LastUpdateTime = &now
+	return r.Status().Update(ctx, latest)
 }
 
 func (r *GenericReconciler) cleanupAllGateways(ctx context.Context, obj client.Object) error {
