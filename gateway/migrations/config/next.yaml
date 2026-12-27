@@ -406,6 +406,9 @@ spec:
             Helm: template under gateway.config.traffic_logging.
 
         - keys:
+            - key: router.access_logs.json_fields.gwDtl
+              type: string
+              default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail)%"'
             - key: router.access_logs.json_fields.plcy
               type: string
               default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policy)%"'
@@ -420,41 +423,39 @@ spec:
               default: '"%FILTER_STATE(envoy.filters.network.http_connection_manager.local_reply_owner:PLAIN)%"'
           action: |
             none - new fields in the default JSON access log, and you get them even with
-            your own json_fields. plcy, plcyPhase and origRespCd say which policy decided
-            the response, in which phase, and what status the backend had sent; each is null
-            when it does not apply. replyOwner is the Envoy filter that replied in place of
-            the backend. The text format does not carry them.
+            your own json_fields. No existing field changes. gwDtl says who decided the
+            response when a policy or the gateway did, such as
+            policy_response{api-key-auth} or gateway_error{payload_too_large}. plcy,
+            plcyPhase and origRespCd give the policy, its phase and the status the backend
+            or the router had sent. Each is null when it does not apply. replyOwner is the
+            Envoy filter that replied in place of the backend.
 
     # Keys that kept their name; the shipped default moved. Carries `was`.
     redefaulted:
 
-      # A gateway that does nothing behaves exactly as before.
-      compatible:
+      # Upgrade without acting and the gateway behaves differently,
+      # or refuses to start.
+      breaking:
         - keys:
-            - key: router.access_logs.json_fields.respCdDtl
-              type: string
-              was: '"%RESPONSE_CODE_DETAILS%"'
-              default: "'%COALESCE({\"operators\":[{\"command\":\"DYNAMIC_METADATA\",\"param\":\"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail\"},\"RESPONSE_CODE_DETAILS\"]})%'"
             - key: router.access_logs.text_format
               type: string
-              was: '"... %RESPONSE_CODE_DETAILS% ..."'
-              default: "'... %COALESCE({\"operators\":[{\"command\":\"DYNAMIC_METADATA\",\"param\":\"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail\"},\"RESPONSE_CODE_DETAILS\"]})% ...'"
+              was: "'... \"%UPSTREAM_HOST%\"'"
+              default: "'... \"%UPSTREAM_HOST%\" %DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail)%'"
           action: |
-            none - a config that sets these keeps logging Envoy's own value. One that does
-            not, such as the shipped config.toml or a Helm release on the default values,
-            now logs who decided the response, so check any alert or query that matches
-            this field. It reads policy_response{api-key-auth} or
-            gateway_error{payload_too_large}, and Envoy's value only when neither a policy
-            nor the gateway decided the response. Envoy's value alone is empty when a policy
-            replies itself, and via_upstream for a backend response that a policy rejected.
+            set - only if something reads the text line to its end. The line has one more
+            value after the backend's address: who decided the response, such as
+            policy_response{api-key-auth}, or - when neither a policy nor the gateway did.
+            Every field before it keeps its place and its value. To leave the line as it
+            was, copy text_format from config-template.toml and delete its last value. If
+            your config.toml had no text_format, also start the line with "[rtr] ", which
+            the built-in default adds.
 
-            To log the same from a config of your own, set the new default. In text_format
-            only this one operator changes, so the fields keep their positions:
-
-              [router.access_logs.json_fields]
-              respCdDtl = '%COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail"},"RESPONSE_CODE_DETAILS"]})%'
-
-            Helm: gateway.config.router.access_logs.json_fields.respCdDtl
+            Helm: gateway.config.router.access_logs.text_format
+          detail: >
+            A config that sets text_format, as one copied from the template does, keeps
+            its line. The shipped config.toml does not set it and logs in text, so its
+            lines get the new value. A parser that expects the line to end at the
+            backend's address then stops matching.
 
     # Keys that moved to a new name.
     renamed:

@@ -35,9 +35,9 @@ import (
 //
 // Envoy's own account (response_code_details) is empty for a response the engine sends, and
 // "via_upstream" for a backend response whose status a policy rewrote. So the engine reports it, in
-// dynamic metadata that the default access-log format prefers over Envoy's account. It is not set as
-// the ImmediateResponse's details as well: that would change the lines of an operator whose own
-// format logs Envoy's account, and what analytics reports about the upstream.
+// dynamic metadata that the default access-log format shows in fields of its own. It is not set as the
+// ImmediateResponse's details as well: that would change Envoy's account, which the log and analytics
+// report too.
 //
 // A response is stamped where it is built: a policy's own reply in buildPolicyReply, a backend
 // response in the translator that applies the policies' changes to it, and an engine error in

@@ -512,21 +512,21 @@ msg="Successfully processed and ACKed discovery response" type_url=...PolicyChai
 ```
 
 **Envoy `[rtr]` access log** — one line per request, columns
-`"METHOD path PROTO" rewritten-path - STATUS RESPONSE_FLAGS WHO-DECIDED … "upstream-host" "upstream-address"`.
+`"METHOD path PROTO" rewritten-path - STATUS RESPONSE_FLAGS RESPONSE_CODE_DETAILS … "upstream-host" "upstream-address" WHO-DECIDED`.
 `WHO-DECIDED` names the policy or the gateway's own reason when one of them decided the
-response, and is Envoy's `RESPONSE_CODE_DETAILS` otherwise.
+response, and is `-` otherwise. It is `gwDtl` in the JSON format.
 [docs/gateway/access-logs.md](../../../docs/gateway/access-logs.md) explains the values.
 Real examples from the same reproducer:
 
 ```
-[rtr] [...Z] "GET /echo/anything?statusCode=503 HTTP/1.1" /anything?statusCode=503 HTTP/1.1 503 - via_upstream 0 162 1085 12 1 0 11 "-" "curl/8.7.1" "<x-req-id>" "sample-backend:5000" "172.18.0.4:5000"
-[rtr] [...Z] "GET /echo/anything HTTP/1.1" /echo/anything - 401 - policy_response{api-key-auth} - 0 59 1 - - 0 - "-" "curl/8.7.1" "<x-req-id>" "localhost:8080" "-"
-[rtr] [...Z] "GET /this/does/not/exist HTTP/1.1" /this/does/not/exist - 404 - direct_response 0 21 0 - - 0 - "-" "curl/8.7.1" "<x-req-id>" "localhost:8080" "-"
+[rtr] [...Z] "GET /echo/anything?statusCode=503 HTTP/1.1" /anything?statusCode=503 HTTP/1.1 503 - via_upstream 0 162 1085 12 1 0 11 "-" "curl/8.7.1" "<x-req-id>" "sample-backend:5000" "172.18.0.4:5000" -
+[rtr] [...Z] "GET /echo/anything HTTP/1.1" /echo/anything - 401 -  - 0 59 1 - - 0 - "-" "curl/8.7.1" "<x-req-id>" "localhost:8080" "-" policy_response{api-key-auth}
+[rtr] [...Z] "GET /this/does/not/exist HTTP/1.1" /this/does/not/exist - 404 - direct_response 0 21 0 - - 0 - "-" "curl/8.7.1" "<x-req-id>" "localhost:8080" "-" -
 ```
 
 Read those three at a glance:
 - `503` + `via_upstream` + concrete upstream address → request reached upstream, **upstream returned 503** (here driven by `?statusCode=503` on the sample backend; in real traffic, an actual upstream 5xx). Bug is upstream-side or upstream-config; not the gateway logic.
-- `401` + `policy_response{api-key-auth}` + `"-"` upstream → request was **rejected by the named policy** before any upstream selection. Bug is in policy config / api-key store.
+- `401` + `policy_response{api-key-auth}` at the end + `"-"` upstream → request was **rejected by the named policy** before any upstream selection. Bug is in policy config / api-key store.
 - `404` + `direct_response` → **route not matched** by Envoy at all. Bug is route config from controller (missing/wrong `context`/`operations`).
 
 These three patterns cover most "wrong HTTP status" debug sessions before you

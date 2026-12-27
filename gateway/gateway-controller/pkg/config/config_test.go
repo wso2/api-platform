@@ -3207,25 +3207,24 @@ func TestLoadConfig_PolicyEngineEmptyChainBypass(t *testing.T) {
 	}
 }
 
-const (
-	wantResponseCodeDetails = `%COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail"},"RESPONSE_CODE_DETAILS"]})%`
-	responseOriginOperator  = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:"
-)
+// The operators are spelled out because deployments copy them into their own configuration, where a
+// renamed key would go unnoticed.
+const responseOriginOperator = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:"
 
-// The default access logs say who decided a response. The operators are spelled out because
-// deployments copy them into their own configuration, where a renamed key would go unnoticed.
+// The default access logs say who decided a response in fields of their own. The ones that were there
+// keep their values and, in the text line, their positions.
 func TestDefaultConfig_AccessLogsNameWhoDecidedTheResponse(t *testing.T) {
 	logs := defaultConfig().Router.AccessLogs
-	assert.Equal(t, wantResponseCodeDetails, logs.JSONFields["respCdDtl"])
+	assert.Equal(t, "%RESPONSE_CODE_DETAILS%", logs.JSONFields["respCdDtl"], "Envoy's own account")
+	assert.Equal(t, responseOriginOperator+"detail)%", logs.JSONFields["gwDtl"])
 	assert.Equal(t, responseOriginOperator+"policy)%", logs.JSONFields["plcy"])
 	assert.Equal(t, responseOriginOperator+"policyPhase)%", logs.JSONFields["plcyPhase"])
 	assert.Equal(t, responseOriginOperator+"originalStatus)%", logs.JSONFields["origRespCd"])
 	assert.Equal(t, "%FILTER_STATE(envoy.filters.network.http_connection_manager.local_reply_owner:PLAIN)%", logs.JSONFields["replyOwner"])
 
-	// The label takes the place Envoy's value had, so a parser of the text line still finds every
-	// field where it was.
-	assert.Contains(t, logs.TextFormat, "%RESPONSE_FLAGS% "+wantResponseCodeDetails+" %CONNECTION_TERMINATION_DETAILS%")
-	assert.Equal(t, 1, strings.Count(logs.TextFormat, "RESPONSE_CODE_DETAILS"))
+	assert.Contains(t, logs.TextFormat, "%RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS% %CONNECTION_TERMINATION_DETAILS%")
+	assert.True(t, strings.HasSuffix(logs.TextFormat, ` "%UPSTREAM_HOST%" `+responseOriginOperator+"detail)%\n"), logs.TextFormat)
+	assert.Equal(t, 1, strings.Count(logs.TextFormat, "response_origin"))
 }
 
 // The template documents the defaults, so the two must agree.
@@ -3257,7 +3256,7 @@ func TestLoadConfig_AccessLogsTemplateMatchesTheDefaults(t *testing.T) {
 func TestDefaultConfig_AccessLogCopiesMatch(t *testing.T) {
 	kubernetes := filepath.Join("..", "..", "..", "..", "kubernetes")
 	defaults := defaultConfig().Router.AccessLogs
-	originFields := []string{"respCdDtl", "plcy", "plcyPhase", "origRespCd", "replyOwner"}
+	originFields := []string{"gwDtl", "plcy", "plcyPhase", "origRespCd", "replyOwner"}
 
 	for _, file := range []string{
 		"helm/gateway-helm-chart/values.yaml",
@@ -3291,7 +3290,10 @@ func TestDefaultConfig_AccessLogCopiesMatch(t *testing.T) {
 		})
 	}
 
-	// These hold a whole configuration as one string, with shorter formats of their own.
+	// These hold a whole configuration as one string. Their text line is the default one without the
+	// detailed durations.
+	line := strings.Replace(strings.TrimPrefix(defaults.TextFormat, routerLogComponentTag),
+		"%REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% ", "", 1)
 	for file, hasJSONFields := range map[string]bool{
 		"gateway-operator/config/samples/api_v1_apigateway.yaml":                                 true,
 		"gateway-operator/config/samples/gateway-custom-config.yaml":                             false,
@@ -3300,12 +3302,11 @@ func TestDefaultConfig_AccessLogCopiesMatch(t *testing.T) {
 		t.Run(file, func(t *testing.T) {
 			raw, err := os.ReadFile(filepath.Join(kubernetes, file))
 			require.NoError(t, err)
-			assert.Contains(t, string(raw), "%RESPONSE_FLAGS% "+wantResponseCodeDetails+" %CONNECTION_TERMINATION_DETAILS%")
-			assert.NotContains(t, string(raw), "%RESPONSE_CODE_DETAILS%")
+			assert.Contains(t, string(raw), line)
 			if !hasJSONFields {
 				return
 			}
-			for _, field := range originFields {
+			for _, field := range append([]string{"respCdDtl"}, originFields...) {
 				assert.Regexp(t, `(?m)^\s+`+field+`: ["']`+regexp.QuoteMeta(defaults.JSONFields[field])+`["']$`, string(raw))
 			}
 		})
@@ -3318,12 +3319,12 @@ func TestLoadConfig_OwnJSONFieldsMergeWithTheDefaults(t *testing.T) {
 	require.NoError(t, os.WriteFile(configPath, []byte(`
 [router.access_logs]
 format = "json"
-json_fields = { respCdDtl = "%RESPONSE_CODE_DETAILS%", mine = "x" }
+json_fields = { ua = "hidden", mine = "x" }
 `), 0o600))
 	cfg, err := LoadConfig(configPath)
 	require.NoError(t, err)
 	fields := cfg.Router.AccessLogs.JSONFields
-	assert.Equal(t, "%RESPONSE_CODE_DETAILS%", fields["respCdDtl"])
+	assert.Equal(t, "hidden", fields["ua"])
 	assert.Equal(t, "x", fields["mine"])
-	assert.Equal(t, responseOriginOperator+"policy)%", fields["plcy"])
+	assert.Equal(t, responseOriginOperator+"detail)%", fields["gwDtl"])
 }

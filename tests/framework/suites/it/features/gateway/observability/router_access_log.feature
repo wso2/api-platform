@@ -44,11 +44,12 @@ Feature: Router access log names who returned a response
     And I send a "GET" request to "${CTX:apiContext}/secured"
     Then the response status code should be 401
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/secured" with:
-      | "respCdDtl":"policy_response{api-key-auth}" |
-      | "plcy":"api-key-auth"                       |
-      | "plcyPhase":"request_headers"               |
-      | "origRespCd":null                           |
-      | "upHost":null                               |
+      | "respCdDtl":""                          |
+      | "gwDtl":"policy_response{api-key-auth}" |
+      | "plcy":"api-key-auth"                   |
+      | "plcyPhase":"request_headers"           |
+      | "origRespCd":null                       |
+      | "upHost":null                           |
 
   @RLOG-002
   Scenario: A response guardrail is named instead of the backend whose response it rejected
@@ -69,6 +70,7 @@ Feature: Router access log names who returned a response
     Then the response status code should be 200
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything" with:
       | "respCdDtl":"via_upstream" |
+      | "gwDtl":null               |
       | "plcy":null                |
       | "plcyPhase":null           |
       | "origRespCd":null          |
@@ -76,13 +78,14 @@ Feature: Router access log names who returned a response
     And I send a "GET" request to "${CTX:apiContext}/json"
     Then the response status code should be 422
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/json" with:
-      | "respCd":422                                        |
-      | "respCdDtl":"policy_response{word-count-guardrail}" |
-      | "plcy":"word-count-guardrail"                       |
-      | "plcyPhase":"response_body"                         |
-      | "origRespCd":200                                    |
-      | not "upHost":null                                   |
-      | "replyOwner":null                                   |
+      | "respCd":422                                    |
+      | "respCdDtl":"via_upstream"                      |
+      | "gwDtl":"policy_response{word-count-guardrail}" |
+      | "plcy":"word-count-guardrail"                   |
+      | "plcyPhase":"response_body"                     |
+      | "origRespCd":200                                |
+      | not "upHost":null                               |
+      | "replyOwner":null                               |
 
   @RLOG-003
   Scenario: A policy that answers a request itself is named
@@ -102,10 +105,11 @@ Feature: Router access log names who returned a response
     And I send a "GET" request to "${CTX:apiContext}/mock"
     Then the response status code should be 200
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/mock" with:
-      | "respCdDtl":"policy_response{respond}" |
-      | "plcy":"respond"                       |
-      | "origRespCd":null                      |
-      | "upHost":null                          |
+      | "respCdDtl":""                     |
+      | "gwDtl":"policy_response{respond}" |
+      | "plcy":"respond"                   |
+      | "origRespCd":null                  |
+      | "upHost":null                      |
 
   @RLOG-004
   Scenario Outline: A policy that sets the status of a failed backend response is named beside the backend's status
@@ -127,6 +131,7 @@ Feature: Router access log names who returned a response
     Then the response status code should be 500
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/status/500" with:
       | "respCdDtl":"via_upstream" |
+      | "gwDtl":null               |
       | "plcy":null                |
       | "plcyPhase":null           |
       | "origRespCd":null          |
@@ -135,10 +140,11 @@ Feature: Router access log names who returned a response
     And I send a "GET" request to "${CTX:apiContext}/status/500?reply=<status>"
     Then the response status code should be <status>
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/status/500?reply=<status>" with:
-      | "respCd":<status>                                  |
-      | "respCdDtl":"policy_response{interceptor-service}" |
-      | "plcy":"interceptor-service"                       |
-      | "origRespCd":500                                   |
+      | "respCd":<status>                              |
+      | "respCdDtl":"via_upstream"                     |
+      | "gwDtl":"policy_response{interceptor-service}" |
+      | "plcy":"interceptor-service"                   |
+      | "origRespCd":500                               |
 
     # Each reply is base64 of {"responseCode":<status>}.
     Examples:
@@ -172,11 +178,12 @@ Feature: Router access log names who returned a response
       """
     Then the response status code should be 200
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/chat/completions" with:
-      | "respCd":200                                               |
-      | "respCdDtl":"policy_response{word-count-guardrail\|fault}" |
-      | "plcy":"word-count-guardrail"                              |
-      | "plcyPhase":"response_body_stream"                         |
-      | "origRespCd":200                                           |
+      | "respCd":200                                           |
+      | "respCdDtl":"via_upstream"                             |
+      | "gwDtl":"policy_response{word-count-guardrail\|fault}" |
+      | "plcy":"word-count-guardrail"                          |
+      | "plcyPhase":"response_body_stream"                     |
+      | "origRespCd":200                                       |
 
   @RLOG-006
   Scenario: A request the gateway itself refuses carries the gateway's reason and no policy
@@ -203,6 +210,7 @@ Feature: Router access log names who returned a response
     Then the response status code should be 200
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything" with:
       | "respCdDtl":"via_upstream" |
+      | "gwDtl":null               |
       | "plcy":null                |
       | "plcyPhase":null           |
       | "origRespCd":null          |
@@ -214,10 +222,11 @@ Feature: Router access log names who returned a response
       """
     Then the response status code should be 400
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything?encoded=gzip" with:
-      | "respCdDtl":"gateway_error{unsupported_encoding}" |
-      | "plcy":null                                       |
-      | "plcyPhase":null                                  |
-      | "origRespCd":null                                 |
+      | "respCdDtl":""                                |
+      | "gwDtl":"gateway_error{unsupported_encoding}" |
+      | "plcy":null                                   |
+      | "plcyPhase":null                              |
+      | "origRespCd":null                             |
 
   @RLOG-007
   Scenario: A failure to reach the backend stays the router's
@@ -238,6 +247,7 @@ Feature: Router access log names who returned a response
     Then the response status code should be 503
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything" with:
       | "respCdDtl":"upstream_reset_before_response_started{ |
+      | "gwDtl":null                                         |
       | "replyOwner":"envoy.filters.http.router"             |
       | "plcy":null                                          |
       | "plcyPhase":null                                     |
@@ -262,10 +272,11 @@ Feature: Router access log names who returned a response
     And I send a "GET" request to "${CTX:apiContext}/json"
     Then the response status code should be <status>
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/json" with:
-      | "respCd":<status>                         |
-      | "respCdDtl":"policy_response{<labelled>}" |
-      | "plcy":"word-count-guardrail"             |
-      | "origRespCd":200                          |
+      | "respCd":<status>                     |
+      | "respCdDtl":"via_upstream"            |
+      | "gwDtl":"policy_response{<labelled>}" |
+      | "plcy":"word-count-guardrail"         |
+      | "origRespCd":200                      |
 
     # The status hides the rejection only in the second case, so only that one is marked.
     Examples:

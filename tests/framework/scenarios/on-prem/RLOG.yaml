@@ -29,7 +29,7 @@ code: RLOG
 title: Router Access Log
 scenarios:
   - id: RLOG-001
-    title: "Send a request without credentials to an operation that requires an API key; 401, and the JSON access log line says policy_response with the policy's name and phase and no backend."
+    title: "Send a request without credentials to an operation that requires an API key; 401, and the JSON access log line has policy_response with the policy's name in gwDtl, the phase in plcyPhase, and no backend."
     priority: P0
     ui:
       status: exempt
@@ -40,7 +40,7 @@ scenarios:
         - feature: suites/it/features/gateway/observability/router_access_log.feature
           scenario: "A policy that refuses a request is named"
   - id: RLOG-002
-    title: "Get a backend response that a response guardrail rejects; 422, and the line names the guardrail and the backend's 200, while a response the guardrail accepts is logged as the backend's with no policy."
+    title: "Get a backend response that a response guardrail rejects; 422, and the line names the guardrail and the backend's 200 beside Envoy's own via_upstream, while a response the guardrail accepts is logged with no policy."
     priority: P0
     ui:
       status: exempt
@@ -117,7 +117,7 @@ scenarios:
         - feature: suites/it/features/gateway/observability/router_access_log.feature
           scenario: "A fault policy that reshapes a rejection does not hide the policy that rejected"
   - id: RLOG-009
-    title: "On a gateway with the default text access log, get a backend response that a guardrail rejects; 422, and the line names the guardrail where the response code details always were."
+    title: "On a gateway with the default text access log, get a backend response that a guardrail rejects; 422, and the line keeps the status, flags and details in place and names the guardrail, while a response the guardrail accepts names no policy."
     priority: P1
     ui:
       status: exempt
@@ -126,4 +126,4 @@ scenarios:
       status: automated
       refs:
         - feature: suites/it/features/gateway/observability/router_access_log_text.feature
-          scenario: "The default text line names the response guardrail in place of the backend"
+          scenario: "The default text line names the response guardrail beside Envoy's own values"

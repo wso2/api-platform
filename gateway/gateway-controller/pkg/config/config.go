@@ -1412,16 +1412,8 @@ func defaultGRPCEventServerConfig() GRPCEventServerConfig {
 // container's shared stdout.
 const routerLogComponentTag = "[rtr] "
 
-// accessLogResponseCodeDetails is the response-code-details field of the default access logs: the
-// policy engine's label when a policy or the engine decided the response
-// (policy_response{api-key-auth}), otherwise Envoy's own value. Envoy's alone would say via_upstream
-// for a backend response a policy rejected, and so blame the backend.
-const accessLogResponseCodeDetails = `%COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"` +
-	constants.ExtProcMetadataNamespace + `:` + responseorigin.MetadataKey + `:` + responseorigin.FieldDetail +
-	`"},"RESPONSE_CODE_DETAILS"]})%`
-
 // accessLogResponseOrigin is the access-log operator for one field of the policy engine's account
-// of a response. It is empty when no policy or engine error decided the response.
+// of who decided a response. It is empty when neither a policy nor the engine did.
 func accessLogResponseOrigin(field string) string {
 	return "%DYNAMIC_METADATA(" + constants.ExtProcMetadataNamespace + ":" + responseorigin.MetadataKey + ":" + field + ")%"
 }
@@ -1677,7 +1669,8 @@ func defaultConfig() *Config {
 					"upHost":     "%UPSTREAM_HOST%",
 					"upProto":    "%UPSTREAM_PROTOCOL%",
 					"upPath":     "%REQ(:PATH)%",
-					"respCdDtl":  accessLogResponseCodeDetails,
+					"respCdDtl":  "%RESPONSE_CODE_DETAILS%",
+					"gwDtl":      accessLogResponseOrigin(responseorigin.FieldDetail),
 					"plcy":       accessLogResponseOrigin(responseorigin.FieldPolicy),
 					"plcyPhase":  accessLogResponseOrigin(responseorigin.FieldPolicyPhase),
 					"origRespCd": accessLogResponseOrigin(responseorigin.FieldOriginalStatus),
@@ -1697,11 +1690,11 @@ func defaultConfig() *Config {
 				// stdout; keep it when overriding. The JSON variant uses the "component"
 				// field instead.
 				TextFormat: routerLogComponentTag + "[%START_TIME%] \"%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%\" " +
-					"%REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% " + accessLogResponseCodeDetails + " " +
+					"%REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS% " +
 					"%CONNECTION_TERMINATION_DETAILS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% " +
 					"%REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% " +
 					"\"%REQ(X-FORWARDED-FOR)%\" \"%REQ(USER-AGENT)%\" \"%REQ(X-REQUEST-ID)%\" " +
-					"\"%REQ(:AUTHORITY)%\" \"%UPSTREAM_HOST%\"\n",
+					"\"%REQ(:AUTHORITY)%\" \"%UPSTREAM_HOST%\" " + accessLogResponseOrigin(responseorigin.FieldDetail) + "\n",
 			},
 			ListenerPort: 8080,
 			HTTPSEnabled: true,

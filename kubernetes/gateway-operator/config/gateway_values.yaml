@@ -92,7 +92,8 @@ gateway:
           upHost: "%UPSTREAM_HOST%"
           upProto: "%UPSTREAM_PROTOCOL%"
           upPath: "%REQ(:PATH)%"
-          respCdDtl: '%COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail"},"RESPONSE_CODE_DETAILS"]})%'
+          respCdDtl: "%RESPONSE_CODE_DETAILS%"
+          gwDtl: "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail)%"
           plcy: "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policy)%"
           plcyPhase: "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policyPhase)%"
           origRespCd: "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:originalStatus)%"
@@ -102,11 +103,8 @@ gateway:
           respTxDur: "%RESPONSE_TX_DURATION%"
           reqDur: "%REQUEST_DURATION%"
           respDur: "%RESPONSE_DURATION%"
-        # COALESCE, here and in respCdDtl above, needs Envoy 1.37: gateway 1.1.0 or later, or any
-        # date-named release. A 1.0.x image rejects the listener and serves no traffic; with one,
-        # replace the whole %COALESCE(...)% with %RESPONSE_CODE_DETAILS%.
         text_format: |
-          [%START_TIME%] "%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%" %REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% %COALESCE({"operators":[{"command":"DYNAMIC_METADATA","param":"api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail"},"RESPONSE_CODE_DETAILS"]})% %CONNECTION_TERMINATION_DETAILS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% %REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% "%REQ(X-FORWARDED-FOR)%" "%REQ(USER-AGENT)%" "%REQ(X-REQUEST-ID)%" "%REQ(:AUTHORITY)%" "%UPSTREAM_HOST%"
+          [%START_TIME%] "%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%" %REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS% %CONNECTION_TERMINATION_DETAILS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% %REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% "%REQ(X-FORWARDED-FOR)%" "%REQ(USER-AGENT)%" "%REQ(X-REQUEST-ID)%" "%REQ(:AUTHORITY)%" "%UPSTREAM_HOST%" %DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail)%
       downstream_tls:
         cert_path: "./listener-certs/default-listener.crt"
         key_path: "./listener-certs/default-listener.key"

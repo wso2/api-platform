@@ -14,8 +14,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# The default access log is text. Only its response-code-details field carries the label, in the
-# position it always had: status, flags, details.
+# The default access log is text. The label is the last value of the line; every value before it
+# stays where it was.
 @RLOG @router-access-log
 Feature: Router text access log names who returned a response
   As a gateway operator on the default access log format
@@ -27,7 +27,7 @@ Feature: Router text access log names who returned a response
     And I authenticate using basic auth as "admin"
 
   @RLOG-009
-  Scenario: The default text line names the response guardrail in place of the backend
+  Scenario: The default text line names the response guardrail beside Envoy's own values
     Given I generate a unique value from "rlog-text-api" and store it as "apiName"
     And I generate a unique API context from "/rlog-text" and store it as "apiContext"
     When I create API from "resources/templates/rest-api.yaml" with values:
@@ -37,10 +37,13 @@ Feature: Router text access log names who returned a response
       | spec.version           | v1.0                      |
       | spec.context           | ${CTX:apiContext}         |
       | spec.upstream.main.url | http://testbench:3002     |
-      | spec.operations        | [{"method":"GET","path":"/json","policies":[{"name":"word-count-guardrail","version":"v1","params":{"response":{"enabled":true,"min":1,"max":2,"jsonPath":"$.slideshow.title"}}}]},{"method":"GET","path":"/anything"}] |
+      | spec.operations        | [{"method":"GET","path":"/json","policies":[{"name":"word-count-guardrail","version":"v1","params":{"response":{"enabled":true,"min":1,"max":2,"jsonPath":"$.slideshow.title"}}}]},{"method":"GET","path":"/anything","policies":[{"name":"word-count-guardrail","version":"v1","params":{"response":{"enabled":true,"min":1,"max":2,"jsonPath":"$.path"}}}]}] |
     Then the response should be successful
     And the resource creation response should indicate successful deployment
     When I send a "GET" request to "${CTX:apiContext}/anything" until status 200
-    Then the "gateway-runtime" log since the latest request should contain ""GET ${CTX:apiContext}/anything HTTP/1.1" /anything HTTP/1.1 200 - via_upstream - "
+    Then the "gateway-runtime" service log event containing "GET ${CTX:apiContext}/anything HTTP/1.1" should contain " /anything HTTP/1.1 200 - via_upstream - "
+    And the "gateway-runtime" service log event containing "GET ${CTX:apiContext}/anything HTTP/1.1" should not contain "policy_response"
+    # Envoy's own reason stays where it was, and the policy's name is added to the same line.
     When I send a "GET" request to "${CTX:apiContext}/json" until status 422
-    Then the "gateway-runtime" log since the latest request should contain ""GET ${CTX:apiContext}/json HTTP/1.1" /json HTTP/1.1 422 - policy_response{word-count-guardrail} - "
+    Then the "gateway-runtime" service log event containing "GET ${CTX:apiContext}/json HTTP/1.1" should contain " /json HTTP/1.1 422 - via_upstream - "
+    And the "gateway-runtime" service log event containing "GET ${CTX:apiContext}/json HTTP/1.1" should contain " policy_response{word-count-guardrail}"
