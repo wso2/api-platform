@@ -98,6 +98,7 @@ type stream struct {
 	key         streamKey
 	address     string
 	name        string // empty until the first request identifies the replica
+	sentName    bool   // name is the one the replica sent, not its address
 	component   Component
 	connectedAt time.Time
 	closedAt    time.Time // zero while connected
@@ -121,7 +122,8 @@ type resource struct {
 
 	// named is set once the replica has asked for resources by name, and unsubscribed
 	// when it then asks for none: Envoy no longer uses the type and may leave a
-	// response for it unanswered.
+	// response for it unanswered. This holds even when the xDS server skips the request
+	// for its stale nonce, so the type is left out of the status either way.
 	named        bool
 	unsubscribed bool
 
@@ -196,6 +198,9 @@ func (t *Tracker) StreamClosed(server Server, id int64) {
 		t.updateMetric(s, typeURL)
 	}
 	t.logger.Info("Gateway replica disconnected", s.logAttrs()...)
+	if t.replacedLocked(s) {
+		delete(t.streams, s.key)
+	}
 	t.pruneLocked()
 }
 
@@ -235,7 +240,9 @@ func (t *Tracker) Request(server Server, id int64, req *discovery.DiscoveryReque
 			t.accepted(s, typeURL, r)
 		case server == ServerPolicy:
 			// A policy engine or event gateway that predates error details rejects an
-			// update by answering with the version it kept.
+			// update by answering with the version it kept. If it kept that version from
+			// another controller and the numbers happen to be equal, the rejection can't
+			// be told from an accept and is recorded as one.
 			t.rejected(s, typeURL, r, req)
 		default:
 			// Envoy always gives an error when it rejects. Without one it dropped the
@@ -248,9 +255,13 @@ func (t *Tracker) Request(server Server, id int64, req *discovery.DiscoveryReque
 	r.named = r.named || len(req.GetResourceNames()) > 0
 	r.unsubscribed = r.named && len(req.GetResourceNames()) == 0
 	if r.unsubscribed {
-		r.outstanding, r.rejected, r.warned = false, false, false
+		// outstanding is kept: the update still has to be accepted if the replica
+		// subscribes again.
+		r.rejected, r.warned = false, false
 		r.behindSince = time.Time{}
 		r.stopTimer()
+	} else if wasUnsubscribed && r.outstanding {
+		t.startBehind(s, typeURL, r)
 	}
 	if !seen || r.unsubscribed != wasUnsubscribed {
 		t.updateMetric(s, typeURL)
@@ -275,16 +286,18 @@ func (t *Tracker) Response(server Server, id int64, resp *discovery.DiscoveryRes
 		s.resources[typeURL] = r
 	}
 	r.sentVersion, r.sentNonce, r.sentAt = resp.GetVersionInfo(), resp.GetNonce(), t.now()
-	if r.unsubscribed {
-		return
-	}
 	r.outstanding = true
-	if !r.behindSince.IsZero() {
-		return // already behind: the period started with an earlier update
+	if r.unsubscribed || !r.behindSince.IsZero() {
+		return // not used, or already behind since an earlier update
 	}
-	r.behindSince = r.sentAt
-	r.timer = time.AfterFunc(t.threshold, func() { t.warnIfBehind(s, typeURL, r) })
+	t.startBehind(s, typeURL, r)
 	t.updateMetric(s, typeURL)
+}
+
+// startBehind starts the period in which an update waits to be accepted.
+func (t *Tracker) startBehind(s *stream, typeURL string, r *resource) {
+	r.behindSince = t.now()
+	r.timer = time.AfterFunc(t.threshold, func() { t.warnIfBehind(s, typeURL, r) })
 }
 
 func (t *Tracker) accepted(s *stream, typeURL string, r *resource) {
@@ -329,7 +342,7 @@ func (t *Tracker) warnIfBehind(s *stream, typeURL string, r *resource) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	// The update may have been answered, and another sent, while this waited for the lock.
-	if s.closed() || !r.outstanding || r.warned || t.now().Sub(r.behindSince) < t.threshold {
+	if s.closed() || !r.outstanding || r.unsubscribed || r.warned || t.now().Sub(r.behindSince) < t.threshold {
 		return
 	}
 	r.warned = true
@@ -352,6 +365,27 @@ func (t *Tracker) dropReplacedLocked(s *stream, typeURL string) {
 			delete(t.streams, key)
 		}
 	}
+}
+
+// replacedLocked reports whether the replica of the closing stream s already connected again:
+// the old connection of a replica that lost it is often noticed only after the new one is up.
+// Replicas known only by address are not matched, because several can share one.
+func (t *Tracker) replacedLocked(s *stream) bool {
+	if !s.sentName {
+		return false
+	}
+	for _, other := range t.streams {
+		if other.closed() || other.key.server != s.key.server || other.key.id < s.key.id ||
+			other.component != s.component || !other.sentName || other.name != s.name {
+			continue
+		}
+		for typeURL := range s.resources {
+			if _, ok := other.resources[typeURL]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // pruneLocked forgets closed streams past their retention, and the oldest over the limit.
@@ -419,7 +453,8 @@ func (s *stream) identify(node *core.Node) {
 		s.component = ComponentPolicyEngine
 	}
 	s.name = node.GetMetadata().GetFields()[ReplicaNameMetadataKey].GetStringValue()
-	if !replicaNamePattern.MatchString(s.name) {
+	s.sentName = replicaNamePattern.MatchString(s.name)
+	if !s.sentName {
 		// A runtime that predates replica names: its address still tells it apart.
 		s.name = s.address
 	}

@@ -462,7 +462,7 @@ components:
 
     XDSReplicaStatus:
       type: object
-      required: [name, component, address, state, connected_at, resources]
+      required: [name, component, address, state, connectedAt, resources]
       properties:
         name:
           type: string
@@ -477,14 +477,14 @@ components:
           description: IP address the replica connected from
         state:
           $ref: "#/components/schemas/XDSReplicaState"
-        behind_since:
+        behindSince:
           type: string
           format: date-time
           description: When the oldest update the replica has not accepted was sent; present only while there is one
-        connected_at:
+        connectedAt:
           type: string
           format: date-time
-        disconnected_at:
+        disconnectedAt:
           type: string
           format: date-time
           description: Present only when disconnected
@@ -499,34 +499,34 @@ components:
       description: |
         State of one xDS resource type on a replica. A version and its time are present once the
         event has happened on the current connection.
-      required: [type_url, state]
+      required: [typeUrl, state]
       properties:
-        type_url:
+        typeUrl:
           type: string
           example: type.googleapis.com/envoy.config.route.v3.RouteConfiguration
         state:
           $ref: "#/components/schemas/XDSReplicaState"
-        behind_since:
+        behindSince:
           type: string
           format: date-time
           description: When the oldest update not accepted was sent; present only while there is one
-        sent_version:
+        sentVersion:
           type: string
-        sent_at:
-          type: string
-          format: date-time
-        accepted_version:
-          type: string
-        accepted_at:
+        sentAt:
           type: string
           format: date-time
-        rejected_version:
+        acceptedVersion:
+          type: string
+        acceptedAt:
+          type: string
+          format: date-time
+        rejectedVersion:
           type: string
           description: Latest version the replica rejected
-        rejected_at:
+        rejectedAt:
           type: string
           format: date-time
-        last_error:
+        lastError:
           type: string
           description: Reason the replica gave for the latest rejection
 

@@ -316,9 +316,57 @@ func TestUnsubscribedTypeIsNotBehind(t *testing.T) {
 	assert.Len(t, r.Resources, 1)
 	assert.NotContains(t, gauge(t), "pod-a "+routes)
 
-	f.Request(ServerMain, 1, subscribe(nil, routes, "shared"))
-	f.Response(ServerMain, 1, sent(routes, "4", "3"))
-	assert.Equal(t, StateUpdating, f.replica("pod-a").State, "subscribed again")
+	// Subscribed again, it still has to accept what it left unanswered.
+	f.Request(ServerMain, 1, answer(routes, "1", "0", "shared"))
+	r = f.replica("pod-a")
+	assert.Equal(t, StateUpdating, r.State)
+	assert.Equal(t, f.clock, r.BehindSince, "not since before it stopped using the type")
+	f.Request(ServerMain, 1, answer(routes, "3", "2", "shared"))
+	assert.Equal(t, StateInSync, f.replica("pod-a").State)
+}
+
+// A connection that died silently is closed only after its keepalive times out, by when the
+// replica is back on a new one.
+func TestOldConnectionClosingAfterTheNewOneIsUp(t *testing.T) {
+	f := newFixture(t)
+	for id := range int64(2) {
+		f.open(ServerMain, id, "10.0.0.1")
+		f.Request(ServerMain, id, subscribe(node("pod-a"), clusters))
+		f.Response(ServerMain, id, sent(clusters, fmt.Sprint(id), "1"))
+	}
+	f.Request(ServerMain, 1, answer(clusters, "1", "1"))
+	f.StreamClosed(ServerMain, 0)
+	r := f.replica("pod-a")
+	assert.Equal(t, StateInSync, r.State)
+	assert.Equal(t, "1", r.Resources[0].AcceptedVersion)
+	assert.Equal(t, map[string]float64{"pod-a " + clusters: 0}, gauge(t))
+
+	f.StreamClosed(ServerMain, 1)
+	assert.Equal(t, StateDisconnected, f.replica("pod-a").State, "the newest connection is not replaced by an older one")
+}
+
+func TestReplicasSharingAnAddressDoNotReplaceEachOther(t *testing.T) {
+	f := newFixture(t)
+	for id := range int64(2) {
+		f.open(ServerMain, id, "127.0.0.6")
+		f.Request(ServerMain, id, subscribe(node(""), clusters))
+	}
+	f.StreamClosed(ServerMain, 0)
+	assert.Equal(t, StateDisconnected, f.replica("127.0.0.6").State, "it can be another replica that is still connected")
+}
+
+func TestEquallyStaleStreamsShowTheOldestUpdate(t *testing.T) {
+	f := newFixture(t)
+	first := f.clock
+	for id := range int64(8) {
+		f.open(ServerMain, 8-id, "127.0.0.6")
+		f.Request(ServerMain, 8-id, subscribe(node(""), clusters))
+		f.Response(ServerMain, 8-id, sent(clusters, "1", "1"))
+		f.clock = f.clock.Add(time.Minute)
+	}
+	for range 50 {
+		require.Equal(t, first, f.replica("127.0.0.6").Resources[0].BehindSince)
+	}
 }
 
 func TestDisconnectAndReconnect(t *testing.T) {

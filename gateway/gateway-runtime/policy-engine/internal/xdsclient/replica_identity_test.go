@@ -44,6 +44,8 @@ func TestDiscoveryNode_NamesTheReplicaButKeepsTheSharedID(t *testing.T) {
 		return node.Metadata.Fields["replica_name"].GetStringValue()
 	}
 
+	t.Setenv(constants.ReplicaNameEnv, "") // restores the caller's value afterwards
+	require.NoError(t, os.Unsetenv(constants.ReplicaNameEnv))
 	assert.Equal(t, hostname, name(), "the hostname unless a name is given")
 	t.Setenv(constants.ReplicaNameEnv, "gateway-runtime-abc")
 	assert.Equal(t, "gateway-runtime-abc", name())

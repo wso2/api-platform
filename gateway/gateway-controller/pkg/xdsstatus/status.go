@@ -20,6 +20,7 @@ package xdsstatus
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"time"
 )
@@ -92,7 +93,11 @@ func (t *Tracker) Replicas() []ReplicaStatus {
 		name, address string
 	}
 	replicas := make(map[replicaKey]*ReplicaStatus)
-	for _, s := range t.streams {
+	// In a fixed order, so that equal states always give the same answer.
+	streams := slices.SortedFunc(maps.Values(t.streams), func(a, b *stream) int {
+		return cmp.Or(cmp.Compare(a.key.server, b.key.server), cmp.Compare(a.key.id, b.key.id))
+	})
+	for _, s := range streams {
 		if s.name == "" {
 			continue
 		}
@@ -143,10 +148,18 @@ func (rep *ReplicaStatus) add(s *stream, now time.Time, threshold time.Duration)
 		i := slices.IndexFunc(rep.Resources, func(o ResourceStatus) bool { return o.TypeURL == typeURL })
 		if i < 0 {
 			rep.Resources = append(rep.Resources, res)
-		} else if severity[res.State] > severity[rep.Resources[i].State] {
+		} else if res.worseThan(rep.Resources[i]) {
 			rep.Resources[i] = res
 		}
 	}
+}
+
+// worseThan orders by state, then by how long an update has been waiting.
+func (res ResourceStatus) worseThan(other ResourceStatus) bool {
+	if a, b := severity[res.State], severity[other.State]; a != b {
+		return a > b
+	}
+	return !res.BehindSince.IsZero() && (other.BehindSince.IsZero() || res.BehindSince.Before(other.BehindSince))
 }
 
 func (r *resource) status(typeURL string, closed bool, now time.Time, threshold time.Duration) ResourceStatus {
