@@ -103,6 +103,17 @@ CREATE TABLE IF NOT EXISTS graphql_apis (
     FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
 );
 
+-- soap_apis, like graphql_apis, is a core kind defined directly here as a
+-- one-column-identical clone of rest_apis. An existing database gets it from
+-- gateway/migrations/storage/next/.
+CREATE TABLE IF NOT EXISTS soap_apis (
+    uuid TEXT NOT NULL,
+    gateway_id TEXT NOT NULL,
+    configuration TEXT NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
 -- Models (added in schema version 7). A Model is served on the model endpoints it
 -- names and compiled into each one's config; the row holds the authored Model as
 -- JSON, like every other per-kind table.

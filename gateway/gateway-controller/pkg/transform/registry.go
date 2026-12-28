@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -43,6 +43,7 @@ var registryKinds = []string{
 	models.KindAgent,
 	models.KindGraphQLApi,
 	models.KindModelEndpoint,
+	models.KindSoapApi,
 }
 
 // envoyTranslatorExcludedKinds are the kinds that must NOT be wired into the
@@ -109,6 +110,11 @@ func (r *Registry) Transform(cfg *models.StoredConfig) (*models.RuntimeDeployCon
 		// models.IsContributingKind.
 		return nil, fmt.Errorf("%w: %s contributes to its model endpoints and has no runtime config of its own",
 			ErrUnsupportedKind, cfg.Kind)
+	case models.KindSoapApi:
+		if r.soapT == nil {
+			return nil, fmt.Errorf("%w: %s", ErrUnsupportedKind, cfg.Kind)
+		}
+		return r.soapT.Transform(cfg)
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedKind, cfg.Kind)
 	}
@@ -121,11 +127,18 @@ type Registry struct {
 	agentT         *AgentTransformer
 	graphqlT       *GraphQLAPITransformer
 	modelEndpointT *ModelEndpointTransformer
+	soapT          *SoapAPITransformer
 }
 
 // NewRegistry creates a new transformer Registry.
 func NewRegistry(restT *RestAPITransformer, llmT *LLMTransformer, agentT *AgentTransformer, graphqlT *GraphQLAPITransformer) *Registry {
 	return &Registry{restT: restT, llmT: llmT, agentT: agentT, graphqlT: graphqlT}
+}
+
+// SetSoapAPITransformer wires the SoapApi transformer. Unset, a SoapApi is an
+// unsupported kind.
+func (r *Registry) SetSoapAPITransformer(t *SoapAPITransformer) {
+	r.soapT = t
 }
 
 // SetModelEndpointTransformer wires the model endpoint compiler. Unset, a model

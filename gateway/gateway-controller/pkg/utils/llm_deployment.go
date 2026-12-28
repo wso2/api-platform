@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -457,7 +457,16 @@ func (s *LLMDeploymentService) DeployLLMProviderConfiguration(params LLMDeployme
 	if isUpdate {
 		action = "UPDATE"
 	}
+	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
+		s.deploymentService.secretResolver, storedCfg, params.Logger)
+	if errors.Is(err, ErrStaleRouteClaim) {
+		return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate, IsStale: true}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
+	releaseRoutes()
 	if err != nil {
 		params.Logger.Error("Failed to save or update LLM provider configuration",
 			slog.String("handle", storedCfg.Handle),
@@ -651,7 +660,16 @@ func (s *LLMDeploymentService) DeployLLMProxyConfiguration(params LLMDeploymentP
 	if isUpdate {
 		action = "UPDATE"
 	}
+	releaseRoutes, err := GuardRoutesForUpsert(s.deploymentService.db, s.deploymentService.routerConfig,
+		s.deploymentService.secretResolver, storedCfg, params.Logger)
+	if errors.Is(err, ErrStaleRouteClaim) {
+		return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate, IsStale: true}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	affected, err := s.deploymentService.saveOrUpdateConfig(storedCfg, params.Logger)
+	releaseRoutes()
 	if err != nil {
 		s.auditService.Record(action, apiID, storedCfg.Handle, "llm_proxy", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, fmt.Errorf("failed to save or update LLM proxy configuration: %w", err)

@@ -145,11 +145,11 @@ func TestSubscription_RefusesOtherKinds(t *testing.T) {
 	code, body := postSubscription(t, server, "application/json",
 		[]byte(`{"apiId":"0000-llm-provider-0000-000000000000","subscriptionToken":"llm-token"}`))
 	require.Equal(t, http.StatusBadRequest, code)
-	assert.Contains(t, errorMessage(t, body), "is not a REST API or MCP proxy")
+	assert.Contains(t, errorMessage(t, body), "is not a REST API, SOAP API or MCP proxy")
 
 	code, body = postSubscription(t, server, "application/json", []byte(`{"apiId":"no-such-proxy","subscriptionToken":"x-token"}`))
 	require.Equal(t, http.StatusNotFound, code)
-	assert.Contains(t, errorMessage(t, body), "REST API or MCP proxy with identifier 'no-such-proxy' not found")
+	assert.Contains(t, errorMessage(t, body), "REST API, SOAP API or MCP proxy with identifier 'no-such-proxy' not found")
 }
 
 // A handle shared by a REST API and an MCP proxy resolves to the REST API, as it did before MCP proxies

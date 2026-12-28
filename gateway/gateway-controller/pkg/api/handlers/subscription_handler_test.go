@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -920,4 +920,94 @@ func mustJSON(t *testing.T, v interface{}) []byte {
 	b, err := json.Marshal(v)
 	require.NoError(t, err)
 	return b
+}
+
+// seedSoapAPI stores a SoapApi with the given handle, optionally restricted to plans.
+func seedSoapAPI(t *testing.T, server *APIServer, id, handle string, plans []string) *models.StoredConfig {
+	t.Helper()
+	spec := api.SoapAPIData{DisplayName: handle, Version: "v1.0", Context: "/" + handle}
+	spec.Upstream.Main = api.Upstream{Url: api.Ptr("http://backend:8080/ws")}
+	if plans != nil {
+		spec.SubscriptionPlans = &plans
+	}
+	cfg := &models.StoredConfig{
+		UUID: id, Kind: models.KindSoapApi, Handle: handle, DisplayName: handle, Version: "v1.0",
+		DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
+		Configuration: api.SoapAPI{Kind: api.SoapAPIKindSoapApi, Metadata: api.Metadata{Name: handle}, Spec: spec},
+	}
+	cfg.SourceConfiguration = cfg.Configuration
+	require.NoError(t, server.db.SaveConfig(cfg))
+	return cfg
+}
+
+// A subscription to a SOAP API is accepted by the API's ID and by its handle, and its
+// subscriptionPlans restriction is enforced; a REST API still resolves (positive control).
+func TestCreateSubscription_SoapAPI(t *testing.T) {
+	server, restCfg := newSubscriptionTestServer(t)
+	soapCfg := seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d001", "soap-subs", nil)
+
+	code, _ := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: soapCfg.UUID, SubscriptionToken: "soap-token-1"})
+	assert.Equal(t, http.StatusCreated, code, "by ID")
+	code, _ = createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: soapCfg.Handle, SubscriptionToken: "soap-token-2"})
+	assert.Equal(t, http.StatusCreated, code, "by handle")
+	code, _ = createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: restCfg.UUID, SubscriptionToken: "rest-token-1"})
+	assert.Equal(t, http.StatusCreated, code, "REST API")
+
+	restricted := seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d002", "soap-gold", []string{"Gold"})
+	seedNamedSubscriptionPlan(t, server, "plan-gold", "Gold", models.SubscriptionPlanStatusActive)
+	seedNamedSubscriptionPlan(t, server, "plan-silver", "Silver", models.SubscriptionPlanStatusActive)
+	code, _ = createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{
+		ApiId: restricted.UUID, SubscriptionToken: "soap-token-3", SubscriptionPlanId: api.Ptr("plan-silver")})
+	assert.Equal(t, http.StatusBadRequest, code, "a plan the SOAP API does not enable")
+	code, _ = createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{
+		ApiId: restricted.UUID, SubscriptionToken: "soap-token-4", SubscriptionPlanId: api.Ptr("plan-gold")})
+	assert.Equal(t, http.StatusCreated, code, "a plan the SOAP API enables")
+}
+
+// A handle is unique within a kind only. One that names both a REST API and a SOAP API is
+// refused as ambiguous, and each API is still reached by its ID (positive control).
+func TestCreateSubscription_HandleSharedByRestAndSoapAPIIsAmbiguous(t *testing.T) {
+	server, restCfg := newSubscriptionTestServer(t)
+	soapCfg := seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d004", restCfg.Handle, nil)
+
+	code, body := postSubscription(t, server, "application/json",
+		[]byte(`{"apiId":"`+restCfg.Handle+`","subscriptionToken":"shared-token"}`))
+	require.Equal(t, http.StatusBadRequest, code)
+	assert.Contains(t, errorMessage(t, body), "names more than one API; use the API ID")
+
+	code, byRestID := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: restCfg.UUID, SubscriptionToken: "rest-id-token"})
+	require.Equal(t, http.StatusCreated, code)
+	assert.Equal(t, restCfg.UUID, *byRestID.ApiId)
+	code, bySoapID := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: soapCfg.UUID, SubscriptionToken: "soap-id-token"})
+	require.Equal(t, http.StatusCreated, code)
+	assert.Equal(t, soapCfg.UUID, *bySoapID.ApiId)
+}
+
+// An MCP proxy is resolved by handle only when no REST or SOAP API has it, so a handle shared
+// by a SOAP API and an MCP proxy names the SOAP API; the MCP proxy is still reached by its ID.
+func TestCreateSubscription_HandleSharedBySoapAPIAndMCPProxyPrefersSoapAPI(t *testing.T) {
+	server := newMCPSubscriptionTestServer(t, nil)
+	soapCfg := seedSoapAPI(t, server, "0199a1b2-0000-7000-8000-00000000d005", "docs-mcp", nil)
+
+	code, byHandle := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: "docs-mcp", SubscriptionToken: "soap-handle-token"})
+	require.Equal(t, http.StatusCreated, code)
+	assert.Equal(t, soapCfg.UUID, *byHandle.ApiId)
+
+	code, byID := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: mcpProxyUUID, SubscriptionToken: "mcp-id-token"})
+	require.Equal(t, http.StatusCreated, code)
+	assert.Equal(t, mcpProxyUUID, *byID.ApiId)
+}
+
+// A configuration of a kind that takes no subscriptions is refused by ID.
+func TestCreateSubscription_RefusesAKindWithoutSubscriptions(t *testing.T) {
+	server, _ := newSubscriptionTestServer(t)
+	cfg := &models.StoredConfig{
+		UUID: "0199a1b2-0000-7000-8000-00000000d003", Kind: models.KindGraphQLApi, Handle: "gql",
+		DisplayName: "gql", Version: "v1.0", DesiredState: models.StateDeployed, Origin: models.OriginGatewayAPI,
+		Configuration: api.GraphQLAPI{},
+	}
+	cfg.SourceConfiguration = cfg.Configuration
+	require.NoError(t, server.db.SaveConfig(cfg))
+	code, _ := createSubscriptionViaHandler(t, server, api.SubscriptionCreateRequest{ApiId: cfg.UUID, SubscriptionToken: "gql-token"})
+	assert.Equal(t, http.StatusBadRequest, code)
 }

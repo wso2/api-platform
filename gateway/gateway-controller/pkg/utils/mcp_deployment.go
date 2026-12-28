@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -290,7 +290,18 @@ func (s *MCPDeploymentService) DeployMCPConfiguration(params MCPDeploymentParams
 	if isUpdate {
 		action = "UPDATE"
 	}
+	// The route lock and check keep an MCP proxy off routes a deployed SoapApi publishes.
+	// MCP proxies take their vhosts from the spec, not the router defaults, so no router
+	// configuration is passed.
+	releaseRoutes, err := GuardRoutesForUpsert(s.db, nil, s.secretResolver, storedCfg, params.Logger)
+	if errors.Is(err, ErrStaleRouteClaim) {
+		return &APIDeploymentResult{StoredConfig: storedCfg, IsUpdate: isUpdate, IsStale: true}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	affected, err := s.saveOrUpdateConfig(storedCfg, params.Logger)
+	releaseRoutes()
 	if err != nil {
 		s.auditService.Record(action, apiID, storedCfg.Handle, "mcp_proxy", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, err
