@@ -898,13 +898,15 @@ func TestInitTracer_SecureConnectionWithoutCerts(t *testing.T) {
 	defer shutdown()
 }
 
-// With protocol "http" the engine exports OTLP/HTTP protobuf to POST /v1/traces.
+// With protocol "http" the engine exports OTLP/HTTP protobuf to POST /v1/traces,
+// with the headers from OTEL_EXPORTER_OTLP_TRACES_HEADERS.
 func TestNewExporter_HTTP(t *testing.T) {
-	type received struct{ method, path, contentType string }
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "Authorization=Bearer%20x")
+	type received struct{ method, path, contentType, authorization string }
 	got := make(chan received, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case got <- received{r.Method, r.URL.Path, r.Header.Get("Content-Type")}:
+		case got <- received{r.Method, r.URL.Path, r.Header.Get("Content-Type"), r.Header.Get("Authorization")}:
 		default:
 		}
 		w.WriteHeader(http.StatusOK)
@@ -927,6 +929,7 @@ func TestNewExporter_HTTP(t *testing.T) {
 		assert.Equal(t, http.MethodPost, r.method)
 		assert.Equal(t, "/v1/traces", r.path)
 		assert.Equal(t, "application/x-protobuf", r.contentType)
+		assert.Equal(t, "Bearer x", r.authorization)
 	case <-time.After(5 * time.Second):
 		t.Fatal("no OTLP/HTTP export reached the collector")
 	}

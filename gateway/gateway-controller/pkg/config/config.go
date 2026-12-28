@@ -356,7 +356,10 @@ type TracingConfig struct {
 	// POST /v1/traces). Collectors that accept only OTLP/HTTP need "http".
 	Protocol string `koanf:"protocol"`
 
-	// Insecure indicates whether to use an insecure connection (no TLS)
+	// Insecure turns TLS off for both exporters. When false the router trusts the
+	// gateway's upstream CA bundle and the policy engine the system roots. Export
+	// headers come from OTEL_EXPORTER_OTLP_TRACES_HEADERS, set on both
+	// gateway-controller and gateway-runtime.
 	Insecure bool `koanf:"insecure"`
 
 	// ServiceVersion is the service version reported to the tracing backend
@@ -380,6 +383,10 @@ type TracingConfig struct {
 	// block covers both components. Attributes discovered from the environment
 	// (OTEL_RESOURCE_ATTRIBUTES) are still honoured, but these take precedence.
 	ResourceAttributes map[string]string `koanf:"resource_attributes"`
+
+	// Headers are sent with every router span export, read from
+	// OTEL_EXPORTER_OTLP_TRACES_HEADERS or else OTEL_EXPORTER_OTLP_HEADERS.
+	Headers []TracingHeader `koanf:"-"`
 }
 
 // ServerConfig holds server-related configuration
@@ -1283,6 +1290,12 @@ func LoadConfig(configPaths ...string) (*Config, error) {
 		},
 	}); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
+	}
+
+	if cfg.TracingConfig.Enabled {
+		if cfg.TracingConfig.Headers, err = tracingHeadersFromEnv(); err != nil {
+			return nil, fmt.Errorf("invalid configuration: %w", err)
+		}
 	}
 
 	// Validate configuration

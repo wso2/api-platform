@@ -1798,6 +1798,10 @@ enabled = false
 # the endpoint's port to the protocol.
 protocol = "grpc"
 endpoint = "otel-collector:4317"
+# false exports over TLS from both the router and the policy engine, trusting the
+# gateway's upstream CA bundle (router) and the system roots (policy engine).
+# Export headers, such as Authorization=Bearer <token>, come from
+# OTEL_EXPORTER_OTLP_TRACES_HEADERS set on both gateway-controller and gateway-runtime.
 insecure = true
 service_version = "1.0.0"
 batch_timeout = "1s"
