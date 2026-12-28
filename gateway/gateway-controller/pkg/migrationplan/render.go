@@ -18,8 +18,8 @@
 package migrationplan
 
 import (
+	"cmp"
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -109,32 +109,33 @@ func (p *Plan) renderConfig() string {
 	b.WriteString("Your `config.toml` is yours - nothing here is applied for you, and an\n")
 	b.WriteString("upgrade never rewrites it. This is the list of edits to make.\n\n")
 
-	fmt.Fprintf(&b, "| | Count | Means |\n|---|---|---|\n")
-	fmt.Fprintf(&b, "| **Breaking** | %d | Upgrade without acting and the gateway behaves differently, or refuses to start |\n", len(p.Config.Breaking()))
-	fmt.Fprintf(&b, "| **Deprecated** | %d | Still read, still works, logs a warning. Breaks in a later release |\n", len(p.Config.Deprecated()))
-	fmt.Fprintf(&b, "| **Compatible** | %d | A gateway that does nothing behaves exactly as before |\n\n", len(p.Config.Compatible()))
+	b.WriteString("Ordered by what each change costs you. Once the breaking section is done,\n")
+	b.WriteString("nothing else here has to happen before you upgrade.\n\n")
+	b.WriteString("Every entry reads the same way: the keys it covers, what to do, and why it\n")
+	b.WriteString("matters where there is more to say. A `-` means the column does not apply or\n")
+	b.WriteString("the changelog records no value.\n\n")
 
-	if len(p.Config.Renames) > 0 {
-		b.WriteString("## Renamed keys, start to finish\n\n")
-		b.WriteString("The name your file holds today, and the name it needs. A key renamed\n")
-		b.WriteString("more than once across these releases appears once, with the intermediate\n")
-		b.WriteString("names left out - your file never held them.\n\n")
-		b.WriteString("| In your file now | Rename to |\n|---|---|\n")
-		for _, r := range p.Config.Renames {
-			fmt.Fprintf(&b, "| `%s` | `%s` |\n", r.From, r.To)
-		}
-		b.WriteString("\n")
+	b.WriteString("| | Count | Because of | Means |\n|---|---|---|---|\n")
+	for _, impact := range impactOrder {
+		fmt.Fprintf(&b, "| **%s** | %d | %s | %s |\n", impactHeading(impact),
+			len(p.Config.ByImpact(impact)), p.Config.causes(impact), impactMeaning(impact))
 	}
+	b.WriteString("\n")
 
-	// Grouped the way the changelogs are written: what happened to the key,
-	// then what it costs. Someone who has read migrations/config/<release>.yaml
-	// is not re-learning a structure, and within a kind of change the ones
-	// that cost a decision come first.
+	// What it costs, then what happened to the key.
 	for _, g := range p.Config.Groups {
-		fmt.Fprintf(&b, "## %s\n\n%s\n\n", changeHeading(g.Change), changeBlurb(g.Change))
-		for _, ig := range g.Impacts {
-			fmt.Fprintf(&b, "### %s — %s\n\n", impactHeading(ig.Impact), impactBlurb(ig.Impact))
-			for _, c := range ig.Entries {
+		if blurb := impactBlurb(g.Impact); blurb != "" {
+			fmt.Fprintf(&b, "## %s — %s\n\n", impactHeading(g.Impact), blurb)
+		} else {
+			fmt.Fprintf(&b, "## %s\n\n", impactHeading(g.Impact))
+		}
+		b.WriteString(renderRenameChains(p.Config.chained(g.Renames)))
+		for _, cg := range g.Changes {
+			fmt.Fprintf(&b, "### %s\n\n", changeHeading(cg.Change))
+			if blurb := changeBlurb(cg.Change); blurb != "" {
+				fmt.Fprintf(&b, "%s\n\n", blurb)
+			}
+			for _, c := range cg.Entries {
 				b.WriteString(renderChange(c))
 			}
 		}
@@ -154,8 +155,61 @@ func (p *Plan) renderConfig() string {
 	return b.String()
 }
 
-// changeHeading and changeBlurb name what happened to the key - the outer
-// level, exactly as the changelogs file it.
+// chained keeps the net renames no single entry states: a key renamed more than
+// once, whose entries each show one hop. A key renamed once is already shown in
+// full by its own entry, and listing it twice would be two formats for one fact.
+func (r ConfigReport) chained(renames []Rename) []Rename {
+	hops := map[Rename]bool{}
+	for _, g := range r.Groups {
+		for _, cg := range g.Changes {
+			for _, c := range cg.Entries {
+				for _, rn := range c.Renames {
+					hops[rn] = true
+				}
+			}
+		}
+	}
+	var out []Rename
+	for _, rn := range renames {
+		if !hops[rn] {
+			out = append(out, rn)
+		}
+	}
+	return out
+}
+
+func renderRenameChains(renames []Rename) string {
+	if len(renames) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("### Renamed more than once\n\n")
+	b.WriteString("Go straight from the name your file holds to the last one. The entries\n")
+	b.WriteString("below show each step; your file never held the names in between.\n\n")
+	b.WriteString(renderKeyTable(ConfigChange{Renames: renames}))
+	return b.String()
+}
+
+// causes summarises which kinds of change a cost comes from, for the table at
+// the top: "3 added, 2 removed".
+func (r ConfigReport) causes(impact string) string {
+	var parts []string
+	for _, g := range r.Groups {
+		if g.Impact != impact {
+			continue
+		}
+		for _, cg := range g.Changes {
+			parts = append(parts, fmt.Sprintf("%d %s", len(cg.Entries), strings.ToLower(changeHeading(cg.Change))))
+		}
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, ", ")
+}
+
+// changeHeading and changeBlurb name what happened to the key - the inner
+// level, in the changelogs' own vocabulary.
 func changeHeading(change string) string {
 	switch change {
 	case ChangeAdded:
@@ -192,8 +246,8 @@ func changeBlurb(change string) string {
 	}
 }
 
-// impactHeading and impactBlurb say what it costs - the inner level, and the
-// thing to look at first inside any section.
+// impactHeading, impactBlurb and impactMeaning say what it costs - the outer
+// level, because it is the question the report is opened with.
 func impactHeading(impact string) string {
 	switch impact {
 	case ImpactBreaking:
@@ -220,70 +274,76 @@ func impactBlurb(impact string) string {
 	}
 }
 
+func impactMeaning(impact string) string {
+	switch impact {
+	case ImpactBreaking:
+		return "Upgrade without acting and the gateway behaves differently, or refuses to start"
+	case ImpactDeprecated:
+		return "Still read, still works, logs a warning. Breaks in a later release"
+	case ImpactCompatible:
+		return "A gateway that does nothing behaves exactly as before"
+	default:
+		return ""
+	}
+}
+
+// renderChange is the one format every entry has, whatever kind of change it is:
+// heading, key table, what to do, why it matters. A new kind of change needs a
+// heading and a blurb above, and nothing here.
 func renderChange(c ConfigChange) string {
 	var b strings.Builder
 
-	switch {
-	case len(c.Renames) > 0:
-		names := make([]string, 0, len(c.Renames))
-		for _, r := range c.Renames {
-			names = append(names, fmt.Sprintf("`%s` → `%s`", r.From, r.To))
-		}
-		sort.Strings(names)
-		fmt.Fprintf(&b, "#### %s (in %s)\n\n", names[0], c.Release)
-		if len(names) > 1 {
-			b.WriteString("Also in the same move:\n\n")
-			for _, n := range names[1:] {
-				fmt.Fprintf(&b, "- %s\n", n)
-			}
-			b.WriteString("\n")
-		}
-	case len(c.Keys) > 0:
-		fmt.Fprintf(&b, "#### `%s` (in %s)\n\n", c.Keys[0].Key, c.Release)
-		// A table earns its place only when there are values to put in it. An
-		// entry whose keys carry no type or default - a bulk rename of log
-		// field names, say - would otherwise render as a column of dashes,
-		// and the prose below already names them.
-		if anyValues(c.Keys) {
-			// A retype carries was_type on the key itself, so the previous
-			// type gets a column of its own - without it a retyped key shows
-			// the shape it is now and never the one the operator wrote.
-			retyped := anyWasType(c.Keys)
-			if retyped {
-				b.WriteString("| Key | Was type | Type | Was | Now |\n|---|---|---|---|---|\n")
-			} else {
-				b.WriteString("| Key | Type | Was | Now |\n|---|---|---|---|\n")
-			}
-			for _, k := range c.Keys {
-				if retyped {
-					fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s |\n",
-						k.Key, orDash(k.WasType), orDash(k.Type), orDash(k.Was), orDash(k.Default))
-					continue
-				}
-				fmt.Fprintf(&b, "| `%s` | %s | %s | %s |\n",
-					k.Key, orDash(k.Type), orDash(k.Was), orDash(k.Default))
-			}
-			b.WriteString("\n")
-		} else if len(c.Keys) > 1 {
-			for _, k := range c.Keys {
-				fmt.Fprintf(&b, "- `%s`\n", k.Key)
-			}
-			b.WriteString("\n")
-		}
-	default:
-		fmt.Fprintf(&b, "#### %s (in %s)\n\n", c.Change, c.Release)
+	title := firstName(c)
+	if title == "" {
+		title = c.Change
 	}
+	fmt.Fprintf(&b, "#### `%s`", title)
+	if n := len(c.Keys) + len(c.Renames); n > 1 {
+		fmt.Fprintf(&b, " and %d more", n-1)
+	}
+	fmt.Fprintf(&b, " (in %s)\n\n", c.Release)
 
-	if c.WasType != "" {
-		fmt.Fprintf(&b, "Type changed: `%s` → `%s`.\n\n", c.WasType, c.Type)
-	}
+	b.WriteString(renderKeyTable(c))
 	if c.Action != "" {
-		b.WriteString("```\n" + c.Action + "\n```\n\n")
+		b.WriteString("**What to do.**\n\n```\n" + c.Action + "\n```\n\n")
 	}
 	if c.Detail != "" {
 		fmt.Fprintf(&b, "**Why it matters.** %s\n\n", collapseWhitespace(c.Detail))
 	}
 	return b.String()
+}
+
+// renderKeyTable lists every key an entry covers, one row each. The columns
+// never vary: the key as the operator knows it is always first, and what does
+// not apply is a dash rather than a missing column.
+func renderKeyTable(c ConfigChange) string {
+	if len(c.Keys)+len(c.Renames) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("| Key | New name | Type | Old default | New default |\n|---|---|---|---|---|\n")
+	row := func(key, newName, wasType, typ, was, now string) {
+		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n",
+			orDash(key), orDash(newName), typeCell(wasType, typ), orDash(was), orDash(now))
+	}
+	for _, r := range c.Renames {
+		row(r.From, r.To, c.WasType, c.Type, "", "")
+	}
+	for _, k := range c.Keys {
+		// A type is declared on the key, or once on the entry for all of them.
+		row(k.Key, "", cmp.Or(k.WasType, c.WasType), cmp.Or(k.Type, c.Type), k.Was, k.Default)
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+// typeCell shows a retype as a move, so the shape the operator wrote is there
+// beside the one it has to become.
+func typeCell(was, now string) string {
+	if was == "" {
+		return orDash(now)
+	}
+	return orDash(was) + " → " + orDash(now)
 }
 
 // stripLicence drops a step file's leading licence block so the combined
@@ -312,31 +372,12 @@ func isRule(line string) bool {
 	return strings.HasPrefix(line, "-- ---") && strings.Trim(line, "- ") == ""
 }
 
-// anyValues reports whether a group carries anything worth tabulating.
-func anyValues(keys []Key) bool {
-	for _, k := range keys {
-		if k.Type != "" || k.Was != "" || k.Default != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// anyWasType reports whether any key in the group records a previous type.
-func anyWasType(keys []Key) bool {
-	for _, k := range keys {
-		if k.WasType != "" {
-			return true
-		}
-	}
-	return false
-}
-
 func orDash(s string) string {
 	if strings.TrimSpace(s) == "" {
 		return "-"
 	}
-	return "`" + s + "`"
+	// A pipe ends a table cell even inside a code span.
+	return "`" + strings.ReplaceAll(s, "|", `\|`) + "`"
 }
 
 // collapseWhitespace folds a YAML block scalar's hard-wrapped lines back into

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -41,8 +42,8 @@ const (
 	ChangeRedefaulted = "redefaulted"
 )
 
-// The order both the changelogs and this report present things in. Declared
-// once so the two cannot drift apart.
+// The order the report presents things in: cost first, dearest leading, and
+// within a cost the kinds of change in the order the changelogs declare them.
 var changeOrder = []string{ChangeAdded, ChangeRemoved, ChangeRenamed, ChangeRetyped, ChangeRedefaulted}
 
 var impactOrder = []string{ImpactBreaking, ImpactDeprecated, ImpactCompatible}
@@ -97,27 +98,34 @@ type ConfigChange struct {
 	Detail  string
 }
 
-// ChangeGroup is one kind of change - added, removed, renamed, retyped,
-// redefaulted - and the entries under it, split by what each costs.
-type ChangeGroup struct {
-	Change  string
-	Impacts []ImpactGroup
+// ImpactGroup is everything in the span that costs the operator the same, and
+// under it the kinds of change that cost comes from.
+type ImpactGroup struct {
+	Impact string
+
+	// Renames is the net effect of the renames that cost this much. A chain
+	// whose hops cost differently is filed under its dearest one, so work an
+	// operator has to do is never listed under a heading that says it can wait.
+	Renames []Rename
+
+	Changes []ChangeGroup
 }
 
-// ImpactGroup is the entries of one change kind that cost the same.
-type ImpactGroup struct {
-	Impact  string
+// ChangeGroup is one kind of change - added, removed, renamed, retyped,
+// redefaulted - and the entries of that kind which cost the same.
+type ChangeGroup struct {
+	Change  string
 	Entries []ConfigChange
 }
 
-// ConfigReport is every change across the span, nested the way the changelogs
-// themselves are: what happened to the key, then what it costs. The report and
-// the registry it is built from therefore read the same way round, so someone
-// moving between them is not re-learning a structure.
+// ConfigReport is every change across the span, nested by what it costs and
+// then by what happened to the key. That is deliberately the reverse of the
+// changelogs it is built from: a changelog is written by someone who knows what
+// they changed, and this is read by someone asking what they have to do.
 type ConfigReport struct {
-	// Groups in the registry's own order: added, removed, renamed, retyped,
-	// redefaulted, and within each, breaking before compatible.
-	Groups []ChangeGroup
+	// Groups in order of cost: breaking, deprecated, compatible, and within
+	// each the registry's order: added, removed, renamed, retyped, redefaulted.
+	Groups []ImpactGroup
 
 	// Renames is the net effect of every rename in the span: the name the
 	// operator's file holds today, and the one it needs. A key renamed twice
@@ -133,16 +141,16 @@ type ConfigReport struct {
 // Empty reports whether the span changed any configuration at all.
 func (r ConfigReport) Empty() bool { return len(r.Groups) == 0 }
 
-// ByImpact flattens the report to the entries that cost the same, whatever
-// kind of change they are. The grouping above is how it is read; this is how
-// it is counted, and how a caller asks "what must they act on".
+// ByImpact flattens one cost to its entries, whatever kind of change they are:
+// how a caller asks "what must they act on" without walking the groups.
 func (r ConfigReport) ByImpact(impact string) []ConfigChange {
 	var out []ConfigChange
 	for _, g := range r.Groups {
-		for _, ig := range g.Impacts {
-			if ig.Impact == impact {
-				out = append(out, ig.Entries...)
-			}
+		if g.Impact != impact {
+			continue
+		}
+		for _, cg := range g.Changes {
+			out = append(out, cg.Entries...)
 		}
 	}
 	return out
@@ -220,7 +228,8 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 	}
 
 	// Thread renames: follow each chain to the name it ends on.
-	final := map[string]string{} // original name -> current name
+	final := map[string]string{}      // original name -> current name
+	renameCost := map[string]string{} // original name -> impact of its dearest hop
 	for _, c := range sortedByRelease(all, rank) {
 		for _, rn := range c.Renames {
 			origin := rn.From
@@ -231,6 +240,9 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 				}
 			}
 			final[origin] = rn.To
+			if cost, seen := renameCost[origin]; !seen || costRank(c.Impact) < costRank(cost) {
+				renameCost[origin] = c.Impact
+			}
 		}
 	}
 	// Resolve a name to the identity it belongs to, following the rename
@@ -315,7 +327,8 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 	}
 	sort.Strings(report.Vanished)
 
-	byChange := map[string]map[string][]ConfigChange{}
+	// impact -> change -> entries
+	byImpact := map[string]map[string][]ConfigChange{}
 	for _, c := range sortedByRelease(all, rank) {
 		if c.Keys != nil {
 			kept := c.Keys[:0:0]
@@ -329,87 +342,60 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 			}
 			c.Keys = kept
 		}
-		if byChange[c.Change] == nil {
-			byChange[c.Change] = map[string][]ConfigChange{}
+		if byImpact[c.Impact] == nil {
+			byImpact[c.Impact] = map[string][]ConfigChange{}
 		}
-		byChange[c.Change][c.Impact] = append(byChange[c.Change][c.Impact], c)
+		byImpact[c.Impact][c.Change] = append(byImpact[c.Impact][c.Change], c)
 	}
 
-	// Walk the declared orders rather than the maps, so the report is the
-	// same every run and reads in the order the changelogs are written in.
-	for _, change := range changeOrder {
-		impacts, ok := byChange[change]
-		if !ok {
-			continue
-		}
-		group := ChangeGroup{Change: change}
-		for _, impact := range impactOrder {
-			if entries := impacts[impact]; len(entries) > 0 {
-				group.Impacts = append(group.Impacts, ImpactGroup{Impact: impact, Entries: entries})
+	for _, impact := range inOrder(byImpact, impactOrder) {
+		group := ImpactGroup{Impact: impact}
+		for _, rn := range renames {
+			if renameCost[rn.From] == impact {
+				group.Renames = append(group.Renames, rn)
 			}
 		}
-		group.Impacts = append(group.Impacts, unknownImpactsOf(impacts)...)
-		report.Groups = append(report.Groups, group)
-	}
-	// Same for a change kind this build has not heard of. Sorted, so an
-	// unknown section does not move between runs.
-	var unknown []string
-	for change := range byChange {
-		if !knownChange(change) {
-			unknown = append(unknown, change)
+		for _, change := range inOrder(byImpact[impact], changeOrder) {
+			group.Changes = append(group.Changes, ChangeGroup{Change: change, Entries: byImpact[impact][change]})
 		}
-	}
-	sort.Strings(unknown)
-	for _, change := range unknown {
-		impacts := byChange[change]
-		group := ChangeGroup{Change: change}
-		for _, impact := range impactOrder {
-			if entries := impacts[impact]; len(entries) > 0 {
-				group.Impacts = append(group.Impacts, ImpactGroup{Impact: impact, Entries: entries})
-			}
-		}
-		// An unknown impact under an unknown change: dropping it would lose
-		// the entry and the action with it.
-		group.Impacts = append(group.Impacts, unknownImpactsOf(impacts)...)
 		report.Groups = append(report.Groups, group)
 	}
 	return report
 }
 
-// unknownImpactsOf returns the entries filed under an impact this build does
-// not know, in a stable order. The registry can grow one; a reader that drops
-// it silently is worse than one that shows a heading it cannot explain.
-func unknownImpactsOf(impacts map[string][]ConfigChange) []ImpactGroup {
-	var names []string
-	for impact, entries := range impacts {
-		if !knownImpact(impact) && len(entries) > 0 {
-			names = append(names, impact)
+// inOrder returns m's keys in the declared order, then any the order does not
+// name, sorted. Walking the maps directly would move sections between runs, and
+// walking only the declared order would silently drop an impact or change kind
+// the registry has grown and this build has not heard of - and the action an
+// operator needed with it.
+func inOrder[V any](m map[string]V, order []string) []string {
+	var known, unknown []string
+	for _, name := range order {
+		if _, ok := m[name]; ok {
+			known = append(known, name)
 		}
 	}
-	sort.Strings(names)
-	out := make([]ImpactGroup, 0, len(names))
-	for _, impact := range names {
-		out = append(out, ImpactGroup{Impact: impact, Entries: impacts[impact]})
+	for name := range m {
+		if !slices.Contains(order, name) {
+			unknown = append(unknown, name)
+		}
 	}
-	return out
+	sort.Strings(unknown)
+	return append(known, unknown...)
 }
 
-func knownChange(c string) bool {
-	for _, k := range changeOrder {
-		if k == c {
-			return true
-		}
+// costRank orders impacts dearest first. One this build does not know ranks
+// just below breaking: it cannot be assumed to be free.
+func costRank(impact string) int {
+	i := slices.Index(impactOrder, impact)
+	switch {
+	case i < 0:
+		return 1
+	case i == 0:
+		return 0
+	default:
+		return i + 1
 	}
-	return false
-}
-
-func knownImpact(i string) bool {
-	for _, k := range impactOrder {
-		if k == i {
-			return true
-		}
-	}
-	return false
 }
 
 // sortedByRelease puts entries in chain order, and within a release in a

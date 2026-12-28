@@ -233,50 +233,76 @@ func TestPlanIsLabelledWithTheChainName(t *testing.T) {
 	}
 }
 
-func TestReportIsNestedChangeThenImpactLikeTheRegistry(t *testing.T) {
+func TestReportIsNestedImpactThenChange(t *testing.T) {
 	all := []ConfigChange{
-		{Release: "1.2.0", Change: ChangeAdded, Impact: ImpactCompatible, Keys: []Key{{Key: "a.compat"}}},
-		{Release: "1.1.0", Change: ChangeAdded, Impact: ImpactBreaking, Keys: []Key{{Key: "a.break"}}},
 		{Release: "1.1.0", Change: ChangeRedefaulted, Impact: ImpactCompatible, Keys: []Key{{Key: "d.compat"}}},
-		{Release: "1.2.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "r.break"}}},
+		{Release: "1.2.0", Change: ChangeAdded, Impact: ImpactCompatible, Keys: []Key{{Key: "a.compat"}}},
+		{Release: "1.2.0", Change: ChangeRenamed, Impact: ImpactDeprecated, Renames: []Rename{{From: "n.old", To: "n.new"}}},
+		{Release: "1.1.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "r.break"}}},
+		{Release: "1.2.0", Change: ChangeAdded, Impact: ImpactBreaking, Keys: []Key{{Key: "a.break"}}},
 	}
 	got := collapse(all, []string{"1.1.0", "1.2.0"})
 
-	// Outer level is the kind of change, in the registry's declared order.
-	var changes []string
+	// Outer level is what it costs, dearest first; inner is the kind of
+	// change, in the registry's declared order rather than release order.
+	var shape []string
 	for _, g := range got.Groups {
-		changes = append(changes, g.Change)
+		for _, cg := range g.Changes {
+			shape = append(shape, g.Impact+"/"+cg.Change)
+		}
 	}
-	assert.DeepEqual(t, changes, []string{ChangeAdded, ChangeRemoved, ChangeRedefaulted})
-
-	// Inner level is what it costs, and the ones that cost a decision lead.
-	assert.Equal(t, got.Groups[0].Impacts[0].Impact, ImpactBreaking)
-	assert.Equal(t, got.Groups[0].Impacts[1].Impact, ImpactCompatible)
+	assert.DeepEqual(t, shape, []string{
+		"breaking/added", "breaking/removed",
+		"deprecated/renamed",
+		"compatible/added", "compatible/redefaulted",
+	})
 
 	// The flattened views still answer "what must they act on".
 	assert.Equal(t, len(got.Breaking()), 2)
+	assert.Equal(t, len(got.Deprecated()), 1)
 	assert.Equal(t, len(got.Compatible()), 2)
-	assert.Equal(t, len(got.Deprecated()), 0)
 }
 
-func TestRenderedReportShowsBothLevels(t *testing.T) {
+func TestARenameChainIsFiledUnderItsDearestHop(t *testing.T) {
+	// The second hop alone could wait. The chain cannot: the name the
+	// operator's file holds stopped being read at the first.
+	all := []ConfigChange{
+		{Release: "1.1.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.a", To: "x.b"}}},
+		{Release: "1.2.0", Change: ChangeRenamed, Impact: ImpactDeprecated, Renames: []Rename{{From: "x.b", To: "x.c"}, {From: "y.a", To: "y.b"}}},
+	}
+	got := collapse(all, []string{"1.1.0", "1.2.0"})
+
+	assert.Equal(t, len(got.Groups), 2)
+	assert.Equal(t, got.Groups[0].Impact, ImpactBreaking)
+	assert.DeepEqual(t, got.Groups[0].Renames, []Rename{{From: "x.a", To: "x.c"}})
+	assert.Equal(t, got.Groups[1].Impact, ImpactDeprecated)
+	assert.DeepEqual(t, got.Groups[1].Renames, []Rename{{From: "y.a", To: "y.b"}})
+}
+
+func TestRenderedReportLeadsWithCost(t *testing.T) {
 	plan, err := Build(root, "1.1.0", "stsrelease-2026.10.0")
 	assert.NilError(t, err)
+	md := plan.renderConfig()
 
-	var md string
-	for _, a := range plan.Artifacts() {
-		if strings.HasSuffix(a.Name, ".config.md") {
-			md = a.Content
-		}
-	}
-	// The kind of change is a section; what it costs is a section under it.
+	// Each heading is found after the one before it, so this checks the
+	// nesting and not just that the words appear.
+	at := 0
 	for _, want := range []string{
-		"## Added", "## Removed", "## Renamed", "## Default changed",
-		"### Breaking — act before you upgrade",
-		"### Compatible — nothing to do",
+		"\n## Breaking — act before you upgrade\n",
+		"\n### Added\n", "\n### Removed\n", "\n### Renamed\n", "\n### Default changed\n",
+		"\n## Compatible — nothing to do\n",
+		"\n### Added\n", "\n### Default changed\n",
 	} {
-		assert.Assert(t, strings.Contains(md, want), "report is missing %q", want)
+		i := strings.Index(md[at:], want)
+		assert.Assert(t, i >= 0, "report is missing %q, or has it out of order", want)
+		at += i + len(want) - 1 // the trailing newline may open the next heading
 	}
+
+	// The summary says what each cost comes from, and a cost with nothing
+	// under it is stated there rather than given an empty section.
+	assert.Assert(t, strings.Contains(md, "3 added, 2 removed, 1 renamed, 1 default changed"))
+	assert.Assert(t, strings.Contains(md, "| **Deprecated** | 0 | - |"))
+	assert.Assert(t, !strings.Contains(md, "\n## Deprecated"))
 }
 
 func TestTransientKeyIsTrackedThroughARename(t *testing.T) {
@@ -337,25 +363,54 @@ func TestAnUnknownImpactSurvivesUnderAnUnknownChange(t *testing.T) {
 	}
 	got := collapse(all, []string{"1.1.0"})
 	assert.Equal(t, len(got.Groups), 1)
-	assert.Equal(t, got.Groups[0].Change, "future-change")
-	assert.Equal(t, len(got.Groups[0].Impacts), 1)
-	assert.Equal(t, got.Groups[0].Impacts[0].Impact, "future-impact")
-	assert.Equal(t, len(got.Groups[0].Impacts[0].Entries), 1)
+	assert.Equal(t, got.Groups[0].Impact, "future-impact")
+	assert.Equal(t, len(got.Groups[0].Changes), 1)
+	assert.Equal(t, got.Groups[0].Changes[0].Change, "future-change")
+	assert.Equal(t, len(got.Groups[0].Changes[0].Entries), 1)
 }
 
-func TestARetypedKeyShowsThePreviousType(t *testing.T) {
-	plan := &Plan{From: "1.0.0", To: "1.1.0"}
-	plan.Config.Groups = []ChangeGroup{{
-		Change: ChangeRetyped,
-		Impacts: []ImpactGroup{{Impact: ImpactCompatible, Entries: []ConfigChange{{
-			Release: "1.1.0", Change: ChangeRetyped,
-			Keys:   []Key{{Key: "a.timeout", Type: "duration", WasType: "int", Default: `"10s"`}},
-			Action: "none - the strings you already write parse unchanged.",
-		}}},
-		}}}
+func TestEveryChangeKindRendersInOneFormat(t *testing.T) {
+	const header = "| Key | New name | Type | Old default | New default |\n|---|---|---|---|---|\n"
+	for _, tc := range []struct {
+		change string
+		entry  ConfigChange
+		row    string
+	}{
+		{ChangeAdded, ConfigChange{Keys: []Key{{Key: "a.k", Type: "int", Default: "1"}}},
+			"| `a.k` | - | `int` | - | `1` |"},
+		{ChangeRemoved, ConfigChange{Keys: []Key{{Key: "a.k", Type: "int", Was: "1"}}},
+			"| `a.k` | - | `int` | `1` | - |"},
+		{ChangeRenamed, ConfigChange{Renames: []Rename{{From: "a.k", To: "b.k"}}},
+			"| `a.k` | `b.k` | - | - | - |"},
+		// A rename that also retypes declares the types on the entry.
+		{ChangeRenamed, ConfigChange{Renames: []Rename{{From: "a.k", To: "b.k"}}, WasType: "int", Type: "duration"},
+			"| `a.k` | `b.k` | `int` → `duration` | - | - |"},
+		{ChangeRetyped, ConfigChange{Keys: []Key{{Key: "a.k", WasType: "int", Type: "duration", Default: `"10s"`}}},
+			"| `a.k` | - | `int` → `duration` | - | `\"10s\"` |"},
+		{ChangeRedefaulted, ConfigChange{Keys: []Key{{Key: "a.k", Type: "string", Was: "x|y", Default: "z"}}},
+			"| `a.k` | - | `string` | `x\\|y` | `z` |"},
+	} {
+		tc.entry.Release, tc.entry.Change = "1.1.0", tc.change
+		tc.entry.Action, tc.entry.Detail = "set - this", "because"
+		assert.Equal(t, renderChange(tc.entry),
+			"#### `a.k` (in 1.1.0)\n\n"+header+tc.row+"\n\n"+
+				"**What to do.**\n\n```\nset - this\n```\n\n"+
+				"**Why it matters.** because\n\n", tc.change)
+	}
+}
+
+func TestOnlyARenameChainGetsItsOwnTable(t *testing.T) {
+	// y.a moved once and its entry says so. x.a moved twice, and no entry
+	// names the move the operator has to make.
+	plan := &Plan{From: "1.0.0", To: "1.2.0"}
+	plan.Config = collapse([]ConfigChange{
+		{Release: "1.1.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.a", To: "x.b"}}},
+		{Release: "1.2.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.b", To: "x.c"}, {From: "y.a", To: "y.b"}}},
+	}, []string{"1.1.0", "1.2.0"})
 	md := plan.renderConfig()
-	assert.Assert(t, strings.Contains(md, "Was type"), "no previous-type column")
-	assert.Assert(t, strings.Contains(md, "`int`"), "the previous type is not shown")
+	assert.Assert(t, strings.Contains(md, "### Renamed more than once"))
+	assert.Equal(t, strings.Count(md, "| `x.a` | `x.c` |"), 1)
+	assert.Equal(t, strings.Count(md, "| `y.a` | `y.b` |"), 1)
 }
 
 func TestRenameSurvivesADestinationThatIsRemovedThenRestored(t *testing.T) {
