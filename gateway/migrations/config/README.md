@@ -196,7 +196,10 @@ run SQL Server" is `set`, not `none`: being told `none` about something you
 then have to do is the one failure that matters here, and the reverse costs a
 sentence of reading.
 
-After the verb, write it the way you would tell a colleague. Indent a TOML
+After the verb, write formally: `action` and `detail` are printed word for word
+in the upgrade report customers receive, so use full sentences, facts and
+instructions, with no idioms, asides or opinions. The `changing-gateway-config`
+skill has examples. Released files stay as they are. Indent a TOML
 block two spaces so it reads as a block, and name the Helm route on one line
 after it. A `delete` names what to remove rather than what to paste. Where the
 verb says everything, the verb is the whole field.

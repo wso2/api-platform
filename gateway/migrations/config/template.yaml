@@ -53,7 +53,7 @@ spec:
           # paste. It opens with one of none | set | delete | rename -
           # check-config-changelog.sh reads that first word. Indent a TOML
           # block two spaces, then name the Helm route on one line. Write it
-          # the way you would tell a colleague.
+          # formally: customers read this text word for word.
           action: |
             set - false keeps the previous behaviour. Left on, a request that
             used to be accepted is refused at the first restart.
@@ -274,13 +274,13 @@ spec:
             none - your config pins "json" and keeps emitting JSON. Follow it
             only if you want human-readable logs.
 
-        # Sometimes the right answer is "none, and do not follow this one".
+        # Sometimes no action is required and the new default is not advised.
         - keys:
             - key: controller.sample.insecure_skip_verify
               type: boolean
               was: false
               default: true
           action: >
-            none - and do not follow this one. Your file pins false and keeps
-            verifying the certificate; the new default exists only to make
-            self-signed setups work out of the box.
+            none - your configured value of false is retained and certificate
+            verification continues. Adopting the new default is not recommended;
+            it is intended only for environments with self-signed certificates.
