@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -92,11 +92,15 @@ func (t *Translator) CreateRoutePerTopic(apiId, apiName, apiVersion, context, me
 }
 
 // CreateCluster exposes createCluster for use by EventGatewayXDSHooks
-// implementations. A WebSub hub cluster never carries a tls block, so
-// createCluster cannot fail here, and it never presents a client
-// certificate.
+// implementations. It passes no TLS options, so the cluster never presents a
+// client certificate. It returns nil, after logging why, when the cluster
+// cannot be built.
 func (t *Translator) CreateCluster(name string, upstreamURL *url.URL, upstreamCerts map[string][]byte, connectTimeout *time.Duration) *cluster.Cluster {
-	c, _ := t.createCluster(name, upstreamURL, upstreamCerts, connectTimeout, nil, "")
+	c, err := t.createCluster(name, upstreamURL, upstreamCerts, connectTimeout, nil, "")
+	if err != nil {
+		t.logger.Error("Failed to create cluster", slog.String("cluster_name", name), slog.Any("error", err))
+		return nil
+	}
 	return c
 }
 

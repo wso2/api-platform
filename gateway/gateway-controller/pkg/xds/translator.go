@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -799,12 +799,19 @@ func (t *Translator) createWeightedCluster(
 		}
 	}
 
+	protocolOptions, err := t.upstreamHTTPProtocolOptions()
+	if err != nil {
+		return nil, fmt.Errorf("cluster %q: %w", name, err)
+	}
+
 	c := &cluster.Cluster{
-		Name:                 name,
-		ConnectTimeout:       durationpb.New(effectiveConnectTimeout),
-		ClusterDiscoveryType: &cluster.Cluster_Type{Type: cluster.Cluster_STRICT_DNS},
-		DnsLookupFamily:      cluster.Cluster_V4_PREFERRED,
-		LbPolicy:             cluster.Cluster_ROUND_ROBIN,
+		Name:                          name,
+		ConnectTimeout:                durationpb.New(effectiveConnectTimeout),
+		ClusterDiscoveryType:          &cluster.Cluster_Type{Type: cluster.Cluster_STRICT_DNS},
+		DnsLookupFamily:               cluster.Cluster_V4_PREFERRED,
+		LbPolicy:                      cluster.Cluster_ROUND_ROBIN,
+		UpstreamConnectionOptions:     t.upstreamConnectionOptions(),
+		TypedExtensionProtocolOptions: protocolOptions,
 		LoadAssignment: &endpoint.ClusterLoadAssignment{
 			ClusterName: name,
 			Endpoints: []*endpoint.LocalityLbEndpoints{{
@@ -2329,8 +2336,8 @@ func (t *Translator) createFailClosedCluster(name string) *cluster.Cluster {
 }
 
 // createCluster creates an Envoy cluster. tlsOpts/validationSecretName carry a definition's mTLS
-// wiring; pass nil/"" for a cluster that does not honour tls blocks, in which case the error is
-// always nil and no client certificate is presented.
+// wiring; pass nil/"" for a cluster that does not honour tls blocks, in which case no client
+// certificate is presented.
 func (t *Translator) createCluster(
 	name string,
 	upstreamURL *url.URL,
@@ -2354,12 +2361,19 @@ func (t *Translator) createCluster(
 		}
 	}
 
+	protocolOptions, err := t.upstreamHTTPProtocolOptions()
+	if err != nil {
+		return nil, fmt.Errorf("cluster %q: %w", name, err)
+	}
+
 	c := &cluster.Cluster{
 		Name:                 name,
 		ConnectTimeout:       durationpb.New(effectiveConnectTimeout),
 		ClusterDiscoveryType: &cluster.Cluster_Type{Type: cluster.Cluster_STRICT_DNS},
 		// Include AAAA so IPv6-only hostnames resolve (otherwise 503 UH).
-		DnsLookupFamily: cluster.Cluster_V4_PREFERRED,
+		DnsLookupFamily:               cluster.Cluster_V4_PREFERRED,
+		UpstreamConnectionOptions:     t.upstreamConnectionOptions(),
+		TypedExtensionProtocolOptions: protocolOptions,
 		LoadAssignment: &endpoint.ClusterLoadAssignment{
 			ClusterName: name,
 			Endpoints:   endpoints,

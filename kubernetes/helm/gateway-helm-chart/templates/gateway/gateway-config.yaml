@@ -315,6 +315,30 @@ data:
     route_timeout_ms = {{ $router.upstream.timeouts.route_timeout_ms }}
     route_idle_timeout_ms = {{ $router.upstream.timeouts.route_idle_timeout_ms }}
     connect_timeout_ms = {{ $router.upstream.timeouts.connect_timeout_ms }}
+    {{- /* A key the values do not have is left out, so that the controller's own default applies. */}}
+    {{- with $router.upstream.tcp_keepalive }}
+
+    [router.upstream.tcp_keepalive]
+    {{- if not (kindIs "invalid" .enabled) }}
+    enabled = {{ .enabled }}
+    {{- end }}
+    {{- if not (kindIs "invalid" .time) }}
+    time = {{ .time | quote }}
+    {{- end }}
+    {{- if not (kindIs "invalid" .interval) }}
+    interval = {{ .interval | quote }}
+    {{- end }}
+    {{- if not (kindIs "invalid" .probes) }}
+    probes = {{ .probes | int64 }}
+    {{- end }}
+    {{- end }}
+    {{- with $router.upstream.connection_pool }}
+
+    [router.upstream.connection_pool]
+    {{- if not (kindIs "invalid" .idle_timeout) }}
+    idle_timeout = {{ .idle_timeout | quote }}
+    {{- end }}
+    {{- end }}
 
     {{- if $router.lua }}
     [router.lua.request_transformation]
