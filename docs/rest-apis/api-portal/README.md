@@ -73,6 +73,22 @@ Base URLs:
 - [Associate an MCP server API key with an application](mcp-server-keys.md#associate-an-mcp-server-api-key-with-an-application)
 - [Remove an MCP server API key's application association](mcp-server-keys.md#remove-an-mcp-server-api-keys-application-association)
 
+### [Agents](agents.md)
+
+- [The flat JSON form](agents.md#the-flat-json-form)
+- [Create an agent](agents.md#create-an-agent)
+- [List agents](agents.md#list-agents)
+- [Get an agent](agents.md#get-an-agent)
+- [Update an agent](agents.md#update-an-agent)
+- [Delete an agent](agents.md#delete-an-agent)
+
+### [Agent Content](agent-content.md)
+
+- [Add agent content](agent-content.md#add-agent-content)
+- [Replace agent content](agent-content.md#replace-agent-content)
+- [Get an agent content file](agent-content.md#get-an-agent-content-file)
+- [Delete agent content files](agent-content.md#delete-agent-content-files)
+
 ### [Subscription Plans](subscription-plans.md)
 
 - [List subscription plans](subscription-plans.md#list-subscription-plans)
@@ -163,6 +179,15 @@ Base URLs:
 - [Delete a webhook subscriber](webhook-subscribers.md#delete-a-webhook-subscriber)
 - [List recent deliveries for a webhook subscriber](webhook-subscribers.md#list-recent-deliveries-for-a-webhook-subscriber)
 
+### [Access Keys](access-keys.md)
+
+- [Create an Access Key](access-keys.md#create-an-access-key)
+- [List Access Keys](access-keys.md#list-access-keys)
+- [Get an Access Key](access-keys.md#get-an-access-key)
+- [Delete an Access Key](access-keys.md#delete-an-access-key)
+- [Rotate an Access Key](access-keys.md#rotate-an-access-key)
+- [Remove a key from an Access Key](access-keys.md#remove-a-key-from-an-access-key)
+
 ### [Schemas](schemas.md)
 
 - [Pagination](schemas.md#pagination)
@@ -179,6 +204,8 @@ Base URLs:
 - [ApiOwnersResponse](schemas.md#apiownersresponse)
 - [ApiEndpointsResponse](schemas.md#apiendpointsresponse)
 - [ApiImageMetadataResponse](schemas.md#apiimagemetadataresponse)
+- [AgentResponse](schemas.md#agentresponse)
+- [AgentInfo](schemas.md#agentinfo)
 - [SubscriptionPlanResponse](schemas.md#subscriptionplanresponse)
 - [LabelResponse](schemas.md#labelresponse)
 - [ApplicationResponse](schemas.md#applicationresponse)
@@ -202,6 +229,10 @@ Base URLs:
 - [KeyManagerResponseSchema](schemas.md#keymanagerresponseschema)
 - [KeyManagerPublicResponseSchema](schemas.md#keymanagerpublicresponseschema)
 - [WebhookSubscriberRequest](schemas.md#webhooksubscriberrequest)
+- [AccessKeyRequest](schemas.md#accesskeyrequest)
+- [AccessKeyKeyResponse](schemas.md#accesskeykeyresponse)
+- [AccessKeyResponse](schemas.md#accesskeyresponse)
+- [AccessKeyCreatedResponse](schemas.md#accesskeycreatedresponse)
 - [WebhookSubscriberResponseSchema](schemas.md#webhooksubscriberresponseschema)
 - [WebhookSubscriberDeliverySummary](schemas.md#webhooksubscriberdeliverysummary)
 - [AppKeyMappingRequest](schemas.md#appkeymappingrequest)

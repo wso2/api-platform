@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package constants
@@ -356,17 +357,15 @@ const (
 	ThrottleLimitUnitMonth  = "MONTH"
 )
 
-// Subscription plan limit type constants (subscription_plan_limits.limit_type).
-// NOTE: only LimitTypeRequestCount is currently produced/consumed; BANDWIDTH and
-// token-based types exist in the schema but are not yet wired through the
-// platform-api, gateway events or gateway-controller.
+// Limit types of the old "limits" field and the API Portal's limits. Only REQUEST_COUNT is used:
+// it maps to the plan's request-count condition.
 const (
 	LimitTypeRequestCount = "REQUEST_COUNT"
 	LimitTypeBandwidth    = "BANDWIDTH"
 	LimitTypeTotalToken   = "TOTAL_TOKEN_COUNT"
 )
 
-// ValidThrottleLimitUnits holds accepted values for subscription_plan_limits.time_unit
+// ValidThrottleLimitUnits are the time units a plan's limit windows accept.
 var ValidThrottleLimitUnits = map[string]bool{
 	ThrottleLimitUnitMinute: true,
 	ThrottleLimitUnitHour:   true,

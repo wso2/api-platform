@@ -41,11 +41,16 @@ const VALID_EVENT_TYPES = new Set([
     'application.deleted',
     'subscription_plan.created',
     'subscription_plan.updated',
+    'subscription_plan.deprecated',
     'subscription_plan.deleted',
     'meter.created',
     'meter.updated',
     'meter.deleted'
 ]);
+
+// Event types the webhook settings page doesn't offer. Every type is offered now:
+// subscription_plan.deleted reports a plan deleted while nothing used it.
+const HIDDEN_EVENT_TYPES = new Set([]);
 
 /**
  * Publish a domain event inside an existing db.withTransaction() transaction handle.
@@ -156,4 +161,4 @@ function onPublished(listener) {
     bus.on('key_event_published', listener);
 }
 
-module.exports = { publish, onPublished, VALID_EVENT_TYPES };
+module.exports = { publish, onPublished, VALID_EVENT_TYPES, HIDDEN_EVENT_TYPES };

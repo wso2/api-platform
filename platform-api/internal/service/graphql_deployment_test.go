@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -70,7 +71,31 @@ func newGraphQLDeploymentTestService(repo *mockGraphQLAPIRepo, deploymentRepo *m
 		newTestIdentityService(),
 		&config.Server{Deployments: config.Deployments{MaxPerAPIGateway: 20}},
 		newTestLogger(),
+		nil,
 	)
+}
+
+// withRecordingAudit gives svc an enabled audit service that keeps its rows.
+func withRecordingAudit(t *testing.T, svc *GraphQLAPIDeploymentService) *recordingAuditTable {
+	t.Helper()
+	rows := &recordingAuditTable{}
+	auditService, err := NewAuditService(rows, nil, nil, config.Audit{Enabled: true}, newTestLogger())
+	if err != nil {
+		t.Fatalf("NewAuditService error = %v", err)
+	}
+	svc.auditService = auditService
+	return rows
+}
+
+func assertDeploymentAudited(t *testing.T, rows *recordingAuditTable, action, deploymentID, actor string) {
+	t.Helper()
+	if len(rows.rows) != 1 {
+		t.Fatalf("audit rows = %d, want 1", len(rows.rows))
+	}
+	got := rows.rows[0]
+	if got.action != action || got.resourceUUID != deploymentID || got.resourceType != "deployment" || got.orgUUID != "org-1" || got.performedBy != actor {
+		t.Fatalf("audit row = %+v, want %s of deployment %s in org-1 by %s", got, action, deploymentID, actor)
+	}
 }
 
 func graphQLDeploymentTestGateway() *model.Gateway {
@@ -105,6 +130,7 @@ func TestGraphQLDeployAPI_Current_Success(t *testing.T) {
 	deploymentRepo := &mockDeploymentRepo{setCurrentUpdatedAt: time.Now()}
 
 	svc := newGraphQLDeploymentTestService(repo, deploymentRepo, gatewayRepo)
+	auditRows := withRecordingAudit(t, svc)
 
 	req := &api.DeployRequest{Name: "prod-deployment", Base: "current", GatewayId: "prod-gateway"}
 	resp, err := svc.DeployGraphQLAPI("countries-graphql-api", req, "org-1", "creator-uuid")
@@ -130,6 +156,7 @@ func TestGraphQLDeployAPI_Current_Success(t *testing.T) {
 	if resp.BuildId == nil || created == nil || created.BuildID == nil || *resp.BuildId != *created.BuildID {
 		t.Errorf("expected the response to name the build the deployment runs, got %v", resp.BuildId)
 	}
+	assertDeploymentAudited(t, auditRows, "DEPLOY", created.DeploymentID, "creator-uuid")
 }
 
 // TestGraphQLDeployAPI_LTSGateway_Refused verifies that a deploy to an LTS
@@ -500,8 +527,9 @@ func TestGraphQLUndeployDeployment_Success(t *testing.T) {
 	}
 
 	svc := newGraphQLDeploymentTestService(repo, deploymentRepo, gatewayRepo)
+	auditRows := withRecordingAudit(t, svc)
 
-	resp, err := svc.UndeployGraphQLAPIDeployment("countries-graphql-api", "dep-1", "prod-gateway", "org-1")
+	resp, err := svc.UndeployGraphQLAPIDeployment("countries-graphql-api", "dep-1", "prod-gateway", "org-1", "user-1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -514,6 +542,7 @@ func TestGraphQLUndeployDeployment_Success(t *testing.T) {
 	if resp.BuildId == nil || *resp.BuildId != buildID {
 		t.Errorf("expected buildId %q, got %v", buildID, resp.BuildId)
 	}
+	assertDeploymentAudited(t, auditRows, "UNDEPLOY", "dep-1", "user-1")
 }
 
 // TestGraphQLUndeployDeployment_GatewayMismatch_Rejected verifies a gatewayId
@@ -539,7 +568,7 @@ func TestGraphQLUndeployDeployment_GatewayMismatch_Rejected(t *testing.T) {
 
 	svc := newGraphQLDeploymentTestService(repo, deploymentRepo, gatewayRepo)
 
-	_, err := svc.UndeployGraphQLAPIDeployment("countries-graphql-api", "dep-1", "staging-gateway", "org-1")
+	_, err := svc.UndeployGraphQLAPIDeployment("countries-graphql-api", "dep-1", "staging-gateway", "org-1", "")
 	if err == nil {
 		t.Fatal("expected an error for a gateway mismatch")
 	}
@@ -576,8 +605,9 @@ func TestGraphQLRestoreDeployment_Success(t *testing.T) {
 	}
 
 	svc := newGraphQLDeploymentTestService(repo, deploymentRepo, gatewayRepo)
+	auditRows := withRecordingAudit(t, svc)
 
-	resp, err := svc.RestoreGraphQLAPIDeployment("countries-graphql-api", "dep-1", "prod-gateway", "org-1")
+	resp, err := svc.RestoreGraphQLAPIDeployment("countries-graphql-api", "dep-1", "prod-gateway", "org-1", "user-1")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -587,6 +617,7 @@ func TestGraphQLRestoreDeployment_Success(t *testing.T) {
 	if resp.BuildId == nil || *resp.BuildId != buildID {
 		t.Errorf("expected buildId %q, got %v", buildID, resp.BuildId)
 	}
+	assertDeploymentAudited(t, auditRows, "RESTORE", "dep-1", "user-1")
 }
 
 // TestGraphQLRestoreDeployment_LTSGateway_Refused verifies a restore is gated on
@@ -615,7 +646,7 @@ func TestGraphQLRestoreDeployment_LTSGateway_Refused(t *testing.T) {
 
 	svc := newGraphQLDeploymentTestService(repo, deploymentRepo, gatewayRepo)
 
-	_, err := svc.RestoreGraphQLAPIDeployment("countries-graphql-api", "dep-1", "prod-gateway", "org-1")
+	_, err := svc.RestoreGraphQLAPIDeployment("countries-graphql-api", "dep-1", "prod-gateway", "org-1", "")
 	if err == nil {
 		t.Fatal("expected restoring onto an LTS gateway to be refused")
 	}
@@ -649,11 +680,49 @@ func TestGraphQLRestoreDeployment_AlreadyDeployed_Conflict(t *testing.T) {
 
 	svc := newGraphQLDeploymentTestService(repo, deploymentRepo, gatewayRepo)
 
-	_, err := svc.RestoreGraphQLAPIDeployment("countries-graphql-api", "dep-1", "prod-gateway", "org-1")
+	_, err := svc.RestoreGraphQLAPIDeployment("countries-graphql-api", "dep-1", "prod-gateway", "org-1", "")
 	if err == nil {
 		t.Fatal("expected an error restoring an already-deployed deployment")
 	}
 	if code := graphQLCatalogCode(t, err); code != apperror.CodeDeploymentRestoreConflict {
 		t.Errorf("expected %s, got %s", apperror.CodeDeploymentRestoreConflict, code)
+	}
+}
+
+func TestGraphQLDeleteDeployment_RecordsAudit(t *testing.T) {
+	stored := &model.GraphQLAPI{ID: "gql-uuid-1", Handle: "countries-graphql-api", OrganizationID: "org-1"}
+	repo := &mockGraphQLAPIRepo{
+		getByHandleFunc: func(handle, orgUUID string) (*model.GraphQLAPI, error) { return stored, nil },
+	}
+	undeployed := model.DeploymentStatusUndeployed
+	deploymentRepo := &mockDeploymentRepo{
+		deploymentWithState: &model.Deployment{DeploymentID: "dep-1", ArtifactID: stored.ID, Status: &undeployed},
+	}
+	svc := newGraphQLDeploymentTestService(repo, deploymentRepo, &mockGatewayRepository{})
+	auditRows := withRecordingAudit(t, svc)
+
+	if err := svc.DeleteGraphQLAPIDeployment("countries-graphql-api", "dep-1", "org-1", "user-1"); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	assertDeploymentAudited(t, auditRows, "DELETE", "dep-1", "user-1")
+}
+
+func TestGraphQLDeleteDeployment_Active_RecordsNoAudit(t *testing.T) {
+	stored := &model.GraphQLAPI{ID: "gql-uuid-1", Handle: "countries-graphql-api", OrganizationID: "org-1"}
+	repo := &mockGraphQLAPIRepo{
+		getByHandleFunc: func(handle, orgUUID string) (*model.GraphQLAPI, error) { return stored, nil },
+	}
+	deployed := model.DeploymentStatusDeployed
+	deploymentRepo := &mockDeploymentRepo{
+		deploymentWithState: &model.Deployment{DeploymentID: "dep-1", ArtifactID: stored.ID, Status: &deployed},
+	}
+	svc := newGraphQLDeploymentTestService(repo, deploymentRepo, &mockGatewayRepository{})
+	auditRows := withRecordingAudit(t, svc)
+
+	if err := svc.DeleteGraphQLAPIDeployment("countries-graphql-api", "dep-1", "org-1", "user-1"); err == nil {
+		t.Fatal("deleting an active deployment must fail")
+	}
+	if len(auditRows.rows) != 0 {
+		t.Fatalf("audit rows = %+v, want none", auditRows.rows)
 	}
 }

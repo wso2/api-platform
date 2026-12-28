@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -39,6 +40,7 @@ type LLMProxyAPIKeyService struct {
 	apiRepo              repository.APIRepository
 	apiKeyRepo           repository.APIKeyRepository
 	gatewayEventsService *GatewayEventsService
+	auditRepo            repository.AuditRepository
 	identity             *IdentityService
 	slogger              *slog.Logger
 }
@@ -49,6 +51,7 @@ func NewLLMProxyAPIKeyService(
 	apiRepo repository.APIRepository,
 	apiKeyRepo repository.APIKeyRepository,
 	gatewayEventsService *GatewayEventsService,
+	auditRepo repository.AuditRepository,
 	identity *IdentityService,
 	slogger *slog.Logger,
 ) *LLMProxyAPIKeyService {
@@ -57,6 +60,7 @@ func NewLLMProxyAPIKeyService(
 		apiRepo:              apiRepo,
 		apiKeyRepo:           apiKeyRepo,
 		gatewayEventsService: gatewayEventsService,
+		auditRepo:            auditRepo,
 		identity:             identity,
 		slogger:              slogger,
 	}
@@ -138,6 +142,9 @@ func (s *LLMProxyAPIKeyService) DeleteLLMProxyAPIKey(
 	if err := s.apiKeyRepo.Delete(proxy.UUID, keyName); err != nil {
 		s.slogger.Error("Failed to delete LLM proxy API key from database", "proxyId", proxyID, "keyName", keyName, "error", err)
 		return fmt.Errorf("failed to delete API key: %w", err)
+	}
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("DELETE", existingKey.UUID, "api_key", orgID, userID)
 	}
 
 	s.slogger.Info("Successfully deleted LLM proxy API key", "proxyId", proxyID, "keyName", keyName)
@@ -275,6 +282,9 @@ func (s *LLMProxyAPIKeyService) CreateLLMProxyAPIKey(
 		}
 		s.slogger.Error("Failed to persist LLM proxy API key to database", "proxyId", proxyID, "keyName", name, "error", err)
 		return nil, fmt.Errorf("failed to persist API key: %w", err)
+	}
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record("CREATE", apiKeyUUID, "api_key", orgID, userID)
 	}
 
 	var expiresAt *string

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -50,6 +50,7 @@ import {
 import { getGatewayCustomPolicies } from '../../../../apis/gatewayPolicyApis';
 import type { GatewayCustomPolicy } from '../../../../apis/gatewayPolicyApis';
 import type { PolicyHubPolicy } from '../../../../utils/types';
+import { toMajorVersionLabel } from '../../../../utils/policyCompatibility';
 import PolicyParameterEditor from '../../PolicyParameterEditor/PolicyParameterEditor';
 import type {
   ParameterSchema,
@@ -63,6 +64,7 @@ import {
   DisabledActionTooltip,
   GATEWAY_MANAGED_ARTIFACT_TOOLTIP,
 } from '../../../../utils/readOnlyArtifacts';
+import SecretReferenceNote from '../../../../Components/common/SecretReferenceNote';
 
 export type SelectedPolicy = {
   instanceId: string;
@@ -474,7 +476,7 @@ export default function AgentPolicyMapper({
               <DraggableGuardrailPill
                 key={item.instanceId}
                 id={item.instanceId}
-                label={`${item.displayName} (${item.version})`}
+                label={`${item.displayName} (${toMajorVersionLabel(item.version)})`}
                 reorderable={!readOnly}
                 isDragging={draggedInstanceId === item.instanceId}
                 isDragOver={
@@ -540,6 +542,8 @@ export default function AgentPolicyMapper({
               <X size={18} />
             </IconButton>
           </Box>
+
+          <SecretReferenceNote sx={{ mt: 1.5 }} />
 
           <Divider sx={{ my: 2 }} />
 
@@ -658,7 +662,7 @@ export default function AgentPolicyMapper({
                                         />
                                       )}
                                       <Chip
-                                        label={policy.version || 'v0'}
+                                        label={toMajorVersionLabel(policy.version)}
                                         size="small"
                                         variant="outlined"
                                         color="default"

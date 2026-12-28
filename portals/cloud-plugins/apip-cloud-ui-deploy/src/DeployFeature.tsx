@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -92,6 +92,7 @@ const DeployFeature: FC<DeployFeatureProps> = ({ port, kind = 'RestApi', artifac
     gatewayControlPlaneHost,
     trackFeature,
     resources,
+    moesifAnalytics,
   } = port;
   const artifactKind = featureArtifactKind(kind);
   const permissions = permissionsOf(port);
@@ -475,6 +476,7 @@ const DeployFeature: FC<DeployFeatureProps> = ({ port, kind = 'RestApi', artifac
       onGenerateToken={() => selfHostedClient.generateToken(selfHosted.id)}
       onReconfigureToken={() => selfHostedClient.reconfigureToken(selfHosted.id)}
       trackFeature={trackFeature}
+      moesifAnalytics={moesifAnalytics}
       onError={(message) => notify(message, 'error')}
       onClose={() => setSelfHosted(null)}
     />

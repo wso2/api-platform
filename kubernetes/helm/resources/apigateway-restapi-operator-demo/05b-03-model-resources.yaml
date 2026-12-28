@@ -1,0 +1,60 @@
+# Models flow: a ModelEndpoint, a Model served by `demo-llm-provider` (05b) and
+# a Model API key.
+# - The endpoint keeps the default api-key-auth on `Authorization: Bearer <key>`.
+# - `demo-llm-provider` is on template `openai-test`, which already speaks the
+#   endpoint's OpenAI format, so its transformer entry is `none`.
+# - The Model sends `gpt-4` to the provider, whatever name the client used.
+# Requires 05a (the key's Secret) and 05b. The operator retries a Model whose
+# endpoint or provider has not reached the gateway yet, so this file can be
+# applied together with 05b.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: ModelEndpoint
+metadata:
+  name: demo-model-endpoint
+  namespace: apigateway-demo
+  labels:
+    gateway.api-platform.wso2.com/restapi-target: wso2-crd
+spec:
+  displayName: Demo Model Endpoint
+  version: v1.0
+  context: /demo-models/v1
+  transformers:
+    - provider: demo-llm-provider
+      type: none
+---
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: Model
+metadata:
+  name: demo-model
+  namespace: apigateway-demo
+  labels:
+    gateway.api-platform.wso2.com/restapi-target: wso2-crd
+spec:
+  displayName: Demo Model
+  version: v1.0
+  modelName: demo-model
+  endpoints:
+    - demo-model-endpoint
+  targets:
+    - name: gpt-4
+      provider: demo-llm-provider
+---
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: ApiKey
+metadata:
+  name: demo-model-apikey
+  namespace: apigateway-demo
+  labels:
+    gateway.api-platform.wso2.com/restapi-target: wso2-crd
+spec:
+  parentRef:
+    kind: Model
+    name: demo-model
+  displayName: demo key for model parent
+  apiKey:
+    valueFrom:
+      name: demo-management-secrets
+      key: apikey-model-value
+  expiresIn:
+    duration: 30
+    unit: days

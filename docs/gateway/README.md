@@ -12,6 +12,7 @@ Run the AI Gateway when AI traffic needs the controls you already apply to your 
 - Give an A2A agent one governed address, serve its Agent Card from the gateway, and apply policies to individual A2A operations. See [Agent governance](agent-governance/index.md).
 - Authenticate callers by the client certificates they present, and present the gateway's own certificate to backends that require mutual TLS. See [Mutual TLS](mutual-tls/index.md).
 - Collect logs, traces, and analytics for the traffic the gateway handles.
+- Cap and count what LLM traffic costs. See [AI cost management](ai-cost-management.md).
 - Run the gateway on its own, or register it with AI Workspace to govern the gateways across your organization.
 
 Two roles share the gateway. A platform administrator configures LLM providers, the credentials they use, and the policies that apply organization-wide. An AI developer creates LLM proxies on top of those providers, and adds the policies a single application needs.
@@ -57,6 +58,17 @@ An LLM Proxy lets developers create their own endpoint that consumes an LLM Prov
 - Multiple AI applications to share a single LLM Provider
 - Per-application policies such as prompt management and guardrails
 - Separation between platform administration and application development
+
+### Model
+
+A Model is an AI model the gateway serves on its model endpoints. A model endpoint is one OpenAI, Anthropic or Gemini compatible API, such as the default `openai` at `/openai/v1`, that answers for every Model naming it. Clients name a Model in their request, and the gateway routes the request to one of the Model's targets, a model on one of your LLM providers, transforming it for providers that do not speak the endpoint's format. With Models, you can:
+
+- Give every application one endpoint and one key, whatever provider a model runs on
+- Issue keys for a whole endpoint, or for a single Model
+- Move a model between providers, split its traffic or add a fallback without changing any client
+- Apply rate limits and guardrails per model, the same whichever provider serves it
+
+See [Models](models.md).
 
 ### MCP Proxy
 

@@ -32,14 +32,61 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/counters"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/kernel"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/resolver"
 )
+
+// The counter stream goes to the xDS server with the xDS timeouts and reconnect delays;
+// its reconnect delay is capped, so a resent report arrives while it is still remembered.
+func TestNewCounterSyncer_UsesXDSTimeouts(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.PolicyEngine.XDS = config.XDSConfig{
+		ConnectTimeout: 3 * time.Second, RequestTimeout: 4 * time.Second,
+		InitialReconnectDelay: 500 * time.Millisecond, MaxReconnectDelay: 20 * time.Second,
+	}
+
+	s := newCounterSyncer(cfg, counters.NewService("engine", 0), "controller:18001")
+
+	assert.Equal(t, "controller:18001", s.ServerAddress)
+	assert.Equal(t, counters.DefaultSyncInterval, s.Interval)
+	assert.Equal(t, 3*time.Second, s.ConnectTimeout)
+	assert.Equal(t, 4*time.Second, s.Timeout)
+	assert.Equal(t, 500*time.Millisecond, s.InitialBackoff)
+	assert.Equal(t, 20*time.Second, s.MaxBackoff)
+
+	cfg.PolicyEngine.XDS.MaxReconnectDelay = time.Hour
+	s = newCounterSyncer(cfg, counters.NewService("engine", 0), "controller:18001")
+	assert.Equal(t, config.MaxCountersSyncReconnectDelay, s.MaxBackoff)
+
+	// The first wait is capped too.
+	cfg.PolicyEngine.XDS.InitialReconnectDelay = 30 * time.Minute
+	s = newCounterSyncer(cfg, counters.NewService("engine", 0), "controller:18001")
+	assert.Equal(t, config.MaxCountersSyncReconnectDelay, s.InitialBackoff)
+}
+
+// With [redis] enabled the counters are synced with Redis.
+func TestNewCounterSyncer_UsesRedisWhenEnabled(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Redis = counterstore.DefaultConfig()
+	s := newCounterSyncer(cfg, counters.NewService("engine", 0), "controller:18001")
+	assert.Nil(t, s.Redis, "not enabled: through the controller only")
+
+	cfg.Redis.Enabled = true
+	cfg.Redis.Address = "127.0.0.1:1" // nothing listens there
+	s = newCounterSyncer(cfg, counters.NewService("engine", 0), "controller:18001")
+	require.NotNil(t, s.Redis)
+	assert.Equal(t, counterstore.DefaultRetry, s.RedisRetry)
+	_, err := s.Redis(context.Background())
+	assert.ErrorContains(t, err, "127.0.0.1:1")
+}
 
 // =============================================================================
 // applyFlagOverrides Tests
@@ -420,6 +467,35 @@ func TestSetupLogger_JSONFormatCarriesComponentField(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(out)), &rec), "JSON log line must parse, got: %q", out)
 	assert.Equal(t, "pol", rec["component"])
 	assert.Equal(t, "hello", rec["msg"])
+}
+
+// TestSetupLogger_ErrorRecordsCarryTraceIDs checks that both log formats are built
+// through the trace log handler, so an error logged with a span carries its IDs.
+func TestSetupLogger_ErrorRecordsCarryTraceIDs(t *testing.T) {
+	traceID, _ := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+	ctx := trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    traceID,
+		SpanID:     spanID,
+		TraceFlags: trace.FlagsSampled,
+	}))
+
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			cfg := &config.Config{
+				PolicyEngine: config.PolicyEngine{
+					Logging: config.LoggingConfig{Level: "info", Format: format},
+				},
+			}
+
+			out := captureStdout(t, func() {
+				setupLogger(cfg).ErrorContext(ctx, "boom")
+			})
+
+			assert.Contains(t, out, traceID.String())
+			assert.Contains(t, out, spanID.String())
+		})
+	}
 }
 
 type countingWriter struct {

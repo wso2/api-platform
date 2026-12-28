@@ -18,6 +18,7 @@
 package repository
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -82,5 +83,60 @@ func TestGatewayRepo_UpdateGateway_NormalizesUpdatedAtToUTC(t *testing.T) {
 	}
 	if updated.UpdatedAt.Year() == 2020 {
 		t.Fatalf("expected the persisted UpdatedAt to be the normalized value, not the caller-supplied 2020 date: %v", updated.UpdatedAt)
+	}
+}
+
+// MarkActive flips only listed gateways that are inactive, leaves an already
+// active row untouched (no updated_at churn) and an unlisted one inactive, and
+// handles more IDs than fit one statement.
+func TestGatewayRepo_MarkActive(t *testing.T) {
+	db, cleanup := setupTestDB(t)
+	t.Cleanup(cleanup)
+
+	orgUUID := "org-gw-mark-active"
+	createTestOrganizationAndProject(t, db, orgUUID, "project-gw-mark-active")
+	repo := NewGatewayRepo(db)
+	for _, id := range []string{"gw-inactive", "gw-active", "gw-unlisted", "gw-last"} {
+		if err := repo.Create(&model.Gateway{ID: id, OrganizationID: orgUUID, Handle: id, Name: id}); err != nil {
+			t.Fatalf("Create %s: %v", id, err)
+		}
+	}
+	if err := repo.UpdateActiveStatus("gw-active", true); err != nil {
+		t.Fatalf("UpdateActiveStatus: %v", err)
+	}
+	past := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := db.Exec(db.Rebind(`UPDATE gateways SET updated_at = ? WHERE uuid = ?`), past, "gw-active"); err != nil {
+		t.Fatalf("set updated_at: %v", err)
+	}
+
+	// gw-last sits past the first batch, behind IDs that match no row.
+	ids := []string{"gw-inactive", "gw-active"}
+	for i := 0; i < markActiveBatchSize; i++ {
+		ids = append(ids, fmt.Sprintf("gw-missing-%d", i))
+	}
+	ids = append(ids, "gw-last")
+
+	changed, err := repo.MarkActive(ids)
+	if err != nil {
+		t.Fatalf("MarkActive: %v", err)
+	}
+	if changed != 2 {
+		t.Fatalf("changed = %d, want 2 (gw-inactive, gw-last)", changed)
+	}
+	for id, want := range map[string]bool{"gw-inactive": true, "gw-active": true, "gw-last": true, "gw-unlisted": false} {
+		gw, err := repo.GetByUUID(id)
+		if err != nil || gw == nil {
+			t.Fatalf("GetByUUID %s: %v", id, err)
+		}
+		if gw.IsActive != want {
+			t.Errorf("%s is_active = %v, want %v", id, gw.IsActive, want)
+		}
+		if id == "gw-active" && !gw.UpdatedAt.Equal(past) {
+			t.Errorf("already active gateway was rewritten: updated_at = %v, want %v", gw.UpdatedAt, past)
+		}
+	}
+
+	if changed, err := repo.MarkActive(ids); err != nil || changed != 0 {
+		t.Fatalf("second MarkActive = (%d, %v), want (0, nil)", changed, err)
 	}
 }

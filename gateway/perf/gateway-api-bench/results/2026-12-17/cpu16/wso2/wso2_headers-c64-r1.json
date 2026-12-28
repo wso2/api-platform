@@ -1,0 +1,318 @@
+{
+  "RunType": "HTTP",
+  "Labels": "wso2-gw-gateway-gateway-runtime.wso2.svc.cluster.local/headers , fortio-69f9c66bdc-k5mjs",
+  "StartTime": "2026-12-17T05:41:31.858821596Z",
+  "RequestedQPS": "max",
+  "RequestedDuration": "20s",
+  "ActualQPS": 24421.165540009762,
+  "ActualDuration": 20002198470,
+  "NumThreads": 64,
+  "GoMaxProcs": 24,
+  "NumCPU": 24,
+  "WarmupCalls": 64,
+  "Version": "1.77.0",
+  "DurationHistogram": {
+    "Count": 488477,
+    "Min": 0.000582312,
+    "Max": 0.0155249,
+    "Sum": 1279.8525672549997,
+    "Avg": 0.002620087675069655,
+    "StdDev": 0.0008449601129018443,
+    "Data": [
+      {
+        "Start": 0.000582312,
+        "End": 0.001,
+        "Percent": 0.2843532039379541,
+        "Count": 1389
+      },
+      {
+        "Start": 0.001,
+        "End": 0.002,
+        "Percent": 24.208509305453482,
+        "Count": 116864
+      },
+      {
+        "Start": 0.002,
+        "End": 0.003,
+        "Percent": 71.61442606304902,
+        "Count": 231567
+      },
+      {
+        "Start": 0.003,
+        "End": 0.004,
+        "Percent": 93.39846093060676,
+        "Count": 106410
+      },
+      {
+        "Start": 0.004,
+        "End": 0.005,
+        "Percent": 98.79523498547526,
+        "Count": 26362
+      },
+      {
+        "Start": 0.005,
+        "End": 0.006,
+        "Percent": 99.7897546865052,
+        "Count": 4858
+      },
+      {
+        "Start": 0.006,
+        "End": 0.007,
+        "Percent": 99.9592611320492,
+        "Count": 828
+      },
+      {
+        "Start": 0.007,
+        "End": 0.008,
+        "Percent": 99.98075651463631,
+        "Count": 105
+      },
+      {
+        "Start": 0.008,
+        "End": 0.009000000000000001,
+        "Percent": 99.98607918080073,
+        "Count": 26
+      },
+      {
+        "Start": 0.009000000000000001,
+        "End": 0.01,
+        "Percent": 99.99242543661217,
+        "Count": 31
+      },
+      {
+        "Start": 0.01,
+        "End": 0.011,
+        "Percent": 99.99713394898839,
+        "Count": 23
+      },
+      {
+        "Start": 0.011,
+        "End": 0.012,
+        "Percent": 99.99836225656479,
+        "Count": 6
+      },
+      {
+        "Start": 0.012,
+        "End": 0.014,
+        "Percent": 99.9993858462118,
+        "Count": 5
+      },
+      {
+        "Start": 0.014,
+        "End": 0.0155249,
+        "Percent": 100,
+        "Count": 3
+      }
+    ],
+    "Percentiles": [
+      {
+        "Percentile": 50,
+        "Value": 0.0025440563638169517
+      },
+      {
+        "Percentile": 90,
+        "Value": 0.0038439930457663755
+      },
+      {
+        "Percentile": 99,
+        "Value": 0.005205893371757925
+      },
+      {
+        "Percentile": 99.9,
+        "Value": 0.006650390096618376
+      }
+    ]
+  },
+  "ErrorsDurationHistogram": {
+    "Count": 0,
+    "Min": 0,
+    "Max": 0,
+    "Sum": 0,
+    "Avg": 0,
+    "StdDev": 0,
+    "Data": null
+  },
+  "Exactly": 0,
+  "Jitter": false,
+  "Uniform": false,
+  "NoCatchUp": false,
+  "RunID": 0,
+  "AccessLoggerInfo": "",
+  "ID": "2026-12-17-054131_wso2_gw_gateway_gateway_runtime_wso2_svc_cluster_local_headers_fortio_69f9c66b",
+  "RetCodes": {
+    "200": 488477
+  },
+  "IPCountMap": {
+    "10.43.205.121:80": 64
+  },
+  "Insecure": false,
+  "MTLS": false,
+  "CACert": "",
+  "Cert": "",
+  "Key": "",
+  "UnixDomainSocket": "",
+  "URL": "http://wso2-gw-gateway-gateway-runtime.wso2.svc.cluster.local/headers",
+  "NumConnections": 1,
+  "Compression": false,
+  "DisableFastClient": false,
+  "HTTP10": false,
+  "H2": false,
+  "DisableKeepAlive": false,
+  "AllowHalfClose": false,
+  "FollowRedirects": false,
+  "Resolve": "",
+  "HTTPReqTimeOut": 3000000000,
+  "UserCredentials": "",
+  "ContentType": "",
+  "Payload": "",
+  "MethodOverride": "",
+  "LogErrors": true,
+  "SequentialWarmup": false,
+  "ConnReuseRange": [
+    0,
+    0
+  ],
+  "NoResolveEachConn": false,
+  "Offset": 0,
+  "Resolution": 0.001,
+  "Sizes": {
+    "Count": 488477,
+    "Min": 188,
+    "Max": 188,
+    "Sum": 91833676,
+    "Avg": 188,
+    "StdDev": 0,
+    "Data": [
+      {
+        "Start": 188,
+        "End": 188,
+        "Percent": 100,
+        "Count": 488477
+      }
+    ]
+  },
+  "HeaderSizes": {
+    "Count": 488477,
+    "Min": 188,
+    "Max": 188,
+    "Sum": 91833676,
+    "Avg": 188,
+    "StdDev": 0,
+    "Data": [
+      {
+        "Start": 188,
+        "End": 188,
+        "Percent": 100,
+        "Count": 488477
+      }
+    ]
+  },
+  "Sockets": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "SocketCount": 64,
+  "ConnectionStats": {
+    "Count": 64,
+    "Min": 0.000037514,
+    "Max": 0.010751264,
+    "Sum": 0.07153984600000003,
+    "Avg": 0.0011178100937500005,
+    "StdDev": 0.0030493837881790595,
+    "Data": [
+      {
+        "Start": 0.000037514,
+        "End": 0.001,
+        "Percent": 90.625,
+        "Count": 58
+      },
+      {
+        "Start": 0.01,
+        "End": 0.010751264,
+        "Percent": 100,
+        "Count": 6
+      }
+    ],
+    "Percentiles": [
+      {
+        "Percentile": 50,
+        "Value": 0.000560971298245614
+      },
+      {
+        "Percentile": 90,
+        "Value": 0.0009932457122807019
+      },
+      {
+        "Percentile": 99,
+        "Value": 0.010671129173333333
+      },
+      {
+        "Percentile": 99.9,
+        "Value": 0.010743250517333333
+      }
+    ]
+  },
+  "AbortOn": 0
+}

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -64,6 +64,7 @@ import {
   reorderItemsWithinIndexes,
 } from '../../../../Components/GuardrailPill';
 import { ResourceRow } from '../../../../Components/ResourceView';
+import SecretReferenceNote from '../../../../Components/common/SecretReferenceNote';
 import PolicyParameterEditor from '../../PolicyParameterEditor/PolicyParameterEditor';
 import type {
   ParameterSchema,
@@ -71,6 +72,7 @@ import type {
   ParameterValues,
 } from '../../PolicyParameterEditor/types';
 import type { AccessControl, PolicyHubPolicy } from '../../../../utils/types';
+import { toMajorVersionLabel } from '../../../../utils/policyCompatibility';
 import { parsePolicyYaml } from '../../PolicyParameterEditor/yamlParser';
 import { FormattedMessage } from 'react-intl';
 import ErrorAlert from '../../../../Components/common/ErrorAlert';
@@ -1493,6 +1495,8 @@ export default function ServiceProviderGuardrailsTab() {
             </IconButton>
           </Box>
 
+          <SecretReferenceNote sx={{ mt: 1.5 }} />
+
           <Divider sx={{ my: 2 }} />
 
           <Stack spacing={3}>
@@ -1611,7 +1615,7 @@ export default function ServiceProviderGuardrailsTab() {
                                         />
                                       )}
                                       <Chip
-                                        label={guardrail.version || 'v0'}
+                                        label={toMajorVersionLabel(guardrail.version)}
                                         size="small"
                                         variant="outlined"
                                         color="default"
@@ -1638,7 +1642,8 @@ export default function ServiceProviderGuardrailsTab() {
                           )}
                         </Box>
                         <Typography variant="caption" color="text.secondary">
-                          {selectedGuardrailPolicy?.version}
+                          {selectedGuardrailPolicy?.version &&
+                            toMajorVersionLabel(selectedGuardrailPolicy.version)}
                         </Typography>
                       </Box>
                       <Card>

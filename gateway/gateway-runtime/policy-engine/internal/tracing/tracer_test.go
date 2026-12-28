@@ -19,8 +19,14 @@
 package tracing
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,9 +36,11 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 )
 
 // =============================================================================
@@ -354,6 +362,47 @@ func TestInitTracerConfig_SamplingRates(t *testing.T) {
 			shutdown, err := InitTracer(cfg)
 			require.NoError(t, err)
 			shutdown()
+		})
+	}
+}
+
+func TestTraceLogHandler(t *testing.T) {
+	traceID, _ := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+	withSpan := func(flags trace.TraceFlags) context.Context {
+		return trace.ContextWithSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID:    traceID,
+			SpanID:     spanID,
+			TraceFlags: flags,
+		}))
+	}
+
+	for _, tc := range []struct {
+		name    string
+		log     func(*slog.Logger)
+		stamped bool
+	}{
+		{"error with a sampled span", func(l *slog.Logger) { l.ErrorContext(withSpan(trace.FlagsSampled), "boom") }, true},
+		{"error with an unsampled span", func(l *slog.Logger) { l.ErrorContext(withSpan(0), "boom") }, true},
+		{"error through a derived logger", func(l *slog.Logger) {
+			l.With("component", "test").ErrorContext(withSpan(trace.FlagsSampled), "boom")
+		}, true},
+		{"error without a span", func(l *slog.Logger) { l.Error("boom") }, false},
+		{"warn with a span", func(l *slog.Logger) { l.WarnContext(withSpan(trace.FlagsSampled), "boom") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			tc.log(slog.New(NewTraceLogHandler(slog.NewJSONHandler(&buf, nil))))
+
+			var record map[string]any
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &record))
+			if !tc.stamped {
+				assert.NotContains(t, record, "trace_id")
+				assert.NotContains(t, record, "span_id")
+				return
+			}
+			assert.Equal(t, traceID.String(), record["trace_id"])
+			assert.Equal(t, spanID.String(), record["span_id"])
 		})
 	}
 }
@@ -847,4 +896,164 @@ func TestInitTracer_SecureConnectionWithoutCerts(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, shutdown)
 	defer shutdown()
+}
+
+// With protocol "http" the engine exports OTLP/HTTP protobuf to POST /v1/traces.
+func TestNewExporter_HTTP(t *testing.T) {
+	type received struct{ method, path, contentType string }
+	got := make(chan received, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case got <- received{r.Method, r.URL.Path, r.Header.Get("Content-Type")}:
+		default:
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	exporter, err := newExporter(context.Background(), config.TracingConfig{
+		Endpoint: strings.TrimPrefix(srv.URL, "http://"),
+		Protocol: config.TracingProtocolHTTP,
+		Insecure: true,
+	})
+	require.NoError(t, err)
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	_, span := tp.Tracer("test").Start(context.Background(), "op")
+	span.End()
+	require.NoError(t, tp.Shutdown(context.Background()))
+
+	select {
+	case r := <-got:
+		assert.Equal(t, http.MethodPost, r.method)
+		assert.Equal(t, "/v1/traces", r.path)
+		assert.Equal(t, "application/x-protobuf", r.contentType)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no OTLP/HTTP export reached the collector")
+	}
+}
+
+func TestExtractTraceContextFromMetadata(t *testing.T) {
+	setupPropagator()
+	const tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+	t.Run("no metadata", func(t *testing.T) {
+		ctx := ExtractTraceContextFromMetadata(context.Background())
+		assert.False(t, trace.SpanContextFromContext(ctx).IsValid())
+	})
+	t.Run("valid traceparent", func(t *testing.T) {
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("traceparent", tp))
+		sc := trace.SpanContextFromContext(ExtractTraceContextFromMetadata(ctx))
+		assert.True(t, sc.IsValid())
+		assert.True(t, sc.IsRemote())
+		assert.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", sc.TraceID().String())
+		assert.Equal(t, "00f067aa0ba902b7", sc.SpanID().String())
+	})
+	t.Run("tracestate carried", func(t *testing.T) {
+		ctx := metadata.NewIncomingContext(context.Background(),
+			metadata.Pairs("traceparent", tp, "tracestate", "a=1", "tracestate", "b=2"))
+		sc := trace.SpanContextFromContext(ExtractTraceContextFromMetadata(ctx))
+		require.True(t, sc.IsValid())
+		assert.Equal(t, "a=1,b=2", sc.TraceState().String())
+	})
+	t.Run("empty tracestate values skipped", func(t *testing.T) {
+		ctx := metadata.NewIncomingContext(context.Background(),
+			metadata.Pairs("traceparent", tp, "tracestate", "a=1", "tracestate", "", "tracestate", "b=2"))
+		sc := trace.SpanContextFromContext(ExtractTraceContextFromMetadata(ctx))
+		require.True(t, sc.IsValid())
+		assert.Equal(t, "a=1,b=2", sc.TraceState().String())
+	})
+	t.Run("invalid traceparent", func(t *testing.T) {
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("traceparent", "garbage"))
+		assert.False(t, trace.SpanContextFromContext(ExtractTraceContextFromMetadata(ctx)).IsValid())
+	})
+	t.Run("unrelated keys only", func(t *testing.T) {
+		ctx := metadata.NewIncomingContext(context.Background(), metadata.Pairs("x-foo", "bar"))
+		assert.False(t, trace.SpanContextFromContext(ExtractTraceContextFromMetadata(ctx)).IsValid())
+	})
+}
+
+// NewSampler must follow the parent's sampled flag so policy-engine spans are
+// kept or dropped together with the router's (Envoy's) spans, at any rate.
+func TestNewSampler_ParentBased(t *testing.T) {
+	traceID, _ := trace.TraceIDFromHex("4bf92f3577b34da6ffffffffffffffff") // high low-64 bits: ratio sampler rejects it
+	spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+	parent := func(sampled bool) context.Context {
+		flags := trace.TraceFlags(0)
+		if sampled {
+			flags = trace.FlagsSampled
+		}
+		return trace.ContextWithRemoteSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID: traceID, SpanID: spanID, TraceFlags: flags, Remote: true,
+		}))
+	}
+	decide := func(s sdktrace.Sampler, ctx context.Context) sdktrace.SamplingDecision {
+		return s.ShouldSample(sdktrace.SamplingParameters{ParentContext: ctx, TraceID: traceID, Name: "test"}).Decision
+	}
+
+	for _, rate := range []float64{1.0, 0.5, 0.0001} {
+		s := NewSampler(rate)
+		assert.Equal(t, sdktrace.RecordAndSample, decide(s, parent(true)), "rate %v: sampled parent must be sampled", rate)
+		assert.Equal(t, sdktrace.Drop, decide(s, parent(false)), "rate %v: unsampled parent must be dropped", rate)
+	}
+
+	// With no parent the rate applies.
+	assert.Equal(t, sdktrace.RecordAndSample, decide(NewSampler(1.0), context.Background()))
+	assert.Equal(t, sdktrace.Drop, decide(NewSampler(0.0001), context.Background()))
+}
+
+// InitTracer must install the parent-based sampler on the global tracer
+// provider: an unsampled remote parent is dropped even at sampling_rate 1.0.
+func TestInitTracer_UsesParentBasedSampler(t *testing.T) {
+	testServer := startTestOTLPServer(t)
+	defer testServer.stop()
+	prevTP := otel.GetTracerProvider()
+	prevProp := otel.GetTextMapPropagator()
+	t.Cleanup(func() {
+		otel.SetTracerProvider(prevTP)
+		otel.SetTextMapPropagator(prevProp)
+	})
+
+	shutdown, err := InitTracer(&config.Config{
+		TracingConfig: config.TracingConfig{
+			Enabled:            true,
+			Endpoint:           testServer.addr,
+			Insecure:           true,
+			BatchTimeout:       time.Second,
+			MaxExportBatchSize: 512,
+			SamplingRate:       1.0,
+		},
+	})
+	require.NoError(t, err)
+	defer shutdown()
+
+	traceID, _ := trace.TraceIDFromHex("4bf92f3577b34da6a3ce929d0e0e4736")
+	spanID, _ := trace.SpanIDFromHex("00f067aa0ba902b7")
+	start := func(flags trace.TraceFlags) trace.Span {
+		ctx := trace.ContextWithRemoteSpanContext(context.Background(), trace.NewSpanContext(trace.SpanContextConfig{
+			TraceID: traceID, SpanID: spanID, TraceFlags: flags, Remote: true,
+		}))
+		_, span := otel.Tracer("test").Start(ctx, "root")
+		defer span.End()
+		return span
+	}
+	assert.True(t, start(trace.FlagsSampled).SpanContext().IsSampled(), "sampled parent must be sampled")
+	assert.False(t, start(0).SpanContext().IsSampled(), "unsampled parent must be dropped at sampling_rate 1.0")
+}
+
+// The engine reads the collector endpoint the way the router does: a missing or
+// non-numeric port takes the protocol's standard one, so both export to the same port.
+func TestCollectorEndpoint(t *testing.T) {
+	for _, tc := range []struct{ endpoint, defaultPort, want string }{
+		{"collector:9999", "4318", "collector:9999"},
+		{"collector", "4318", "collector:4318"},
+		{"collector", "4317", "collector:4317"},
+		{"collector:abc", "4318", "collector:4318"},
+		{"10.0.0.5:4318", "4318", "10.0.0.5:4318"},
+		{"[::1]:4318", "4318", "[::1]:4318"},
+		{"[fd00::5]", "4318", "[fd00::5]:4318"},
+		{"::1", "4317", "[::1]:4317"},
+		{"", "4317", "otel-collector:4317"},
+	} {
+		assert.Equal(t, tc.want, collectorEndpoint(tc.endpoint, tc.defaultPort), "endpoint %q", tc.endpoint)
+	}
 }

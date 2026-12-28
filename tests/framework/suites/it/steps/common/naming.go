@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -134,4 +134,17 @@ func generateAndStore(ctx context.Context, key string, generate func() (string, 
 // StoredValue returns a generated or otherwise runner-scoped string value.
 func StoredValue(ctx context.Context, key string) (string, error) {
 	return tcontext.ResolveString(ctx, key)
+}
+
+// StoredJSONMarkerKey is the context key that marks the value stored under key as JSON-encoded,
+// so a string never equals a JSON value with the same text. The key is read as a context lookup
+// reads it, so "<name>" and "name" share one marker.
+func StoredJSONMarkerKey(key string) string {
+	return "storedJSONField:" + strings.TrimSuffix(strings.TrimPrefix(key, "<"), ">")
+}
+
+// ForgetStoredJSON clears the JSON mark of key. A step that stores text under a key calls it, so
+// the text is not taken for an earlier JSON value.
+func ForgetStoredJSON(ctx context.Context, key string) {
+	tcontext.Remove(ctx, StoredJSONMarkerKey(key))
 }

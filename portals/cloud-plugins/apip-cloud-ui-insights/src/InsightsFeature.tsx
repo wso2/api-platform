@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -23,7 +23,7 @@ import { resolveProjectScope } from './api/analyticsApi';
 import ComingSoon from './components/ComingSoon';
 import { ErrorState, LoadingState } from './components/StateViews';
 import { ENABLE_ACP_PROJECT_FILTER } from './config/acpProjectFilter';
-import { SHOW_INSIGHTS_COMING_SOON } from './config/comingSoon';
+import { showInsightsComingSoon } from './config/comingSoon';
 import { INSIGHTS_OPEN } from './featureUsage';
 import type { InsightsHostPort } from './hostPort';
 import InsightsEmbed from './InsightsEmbed';
@@ -57,6 +57,8 @@ export type InsightsFeatureProps = {
    * URL at org and project (no project_id filtering).
    */
   embedProfile?: InsightsEmbedProfile;
+  /** Whether this organization sees the Moesif embed. Defaults to the deployment's `insightsEnabled`. */
+  enabled?: boolean;
 };
 
 /**
@@ -69,6 +71,7 @@ const InsightsFeature: FC<InsightsFeatureProps> = ({
   port,
   forcedScopeLevel,
   embedProfile = 'api-control-plane',
+  enabled,
 }) => {
   const routeParams = parseInsightsRouteParams(window.location.pathname);
   const orgHandle = port.orgHandle || routeParams.orgHandle || '';
@@ -171,12 +174,13 @@ const InsightsFeature: FC<InsightsFeatureProps> = ({
   // while the page only says Insights is coming soon: there is nothing to use.
   const { trackFeature } = port;
   const reportedScope = useRef<string | null>(null);
+  const comingSoon = enabled === undefined ? showInsightsComingSoon() : !enabled;
   useEffect(() => {
-    if (!orgHandle || SHOW_INSIGHTS_COMING_SOON) return;
+    if (!orgHandle || comingSoon) return;
     if (reportedScope.current === scopeKey) return;
     reportedScope.current = scopeKey;
     trackFeature?.(INSIGHTS_OPEN, { scope: requestedScopeLevel });
-  }, [orgHandle, requestedScopeLevel, scopeKey, trackFeature]);
+  }, [comingSoon, orgHandle, requestedScopeLevel, scopeKey, trackFeature]);
 
   if (!orgHandle) {
     return withHostPageChrome(
@@ -195,7 +199,7 @@ const InsightsFeature: FC<InsightsFeatureProps> = ({
     );
   }
 
-  if (SHOW_INSIGHTS_COMING_SOON) {
+  if (comingSoon) {
     return withHostPageChrome(embedProfile, <ComingSoon />);
   }
 

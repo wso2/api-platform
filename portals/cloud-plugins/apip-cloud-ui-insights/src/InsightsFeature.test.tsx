@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -42,9 +42,7 @@ vi.mock('./config/acpProjectFilter', () => ({
 }));
 
 vi.mock('./config/comingSoon', () => ({
-  get SHOW_INSIGHTS_COMING_SOON() {
-    return comingSoon.enabled;
-  },
+  showInsightsComingSoon: () => comingSoon.enabled,
 }));
 
 vi.mock('./components/ComingSoon', () => ({
@@ -97,7 +95,7 @@ describe('InsightsFeature', () => {
     comingSoon.enabled = false;
   });
 
-  describe('when SHOW_INSIGHTS_COMING_SOON is true', () => {
+  describe('when Insights is not enabled', () => {
     beforeEach(() => {
       comingSoon.enabled = true;
     });
@@ -153,6 +151,37 @@ describe('InsightsFeature', () => {
 
       expect(screen.getByTestId('error-state')).toBeInTheDocument();
       expect(screen.queryByTestId('coming-soon')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('when the host passes enabled', () => {
+    it('shows the embed for an enabled organization while the deployment switch is off', async () => {
+      comingSoon.enabled = true;
+      render(
+        <InsightsFeature
+          port={basePort}
+          forcedScopeLevel="organization"
+          embedProfile="api-control-plane"
+          enabled
+        />
+      );
+
+      expect(await screen.findByTestId('insights-embed')).toBeInTheDocument();
+      expect(screen.queryByTestId('coming-soon')).not.toBeInTheDocument();
+    });
+
+    it('shows Coming Soon for an organization that is not enabled while the deployment switch is on', async () => {
+      render(
+        <InsightsFeature
+          port={basePort}
+          forcedScopeLevel="organization"
+          embedProfile="api-control-plane"
+          enabled={false}
+        />
+      );
+
+      expect(await screen.findByTestId('coming-soon')).toBeInTheDocument();
+      expect(screen.queryByTestId('insights-embed')).not.toBeInTheDocument();
     });
   });
 

@@ -6,12 +6,12 @@ This Helm chart deploys the API Platform Gateway Operator, a Kubernetes operator
 
 The Gateway Operator is responsible for:
 - Managing `APIGateway` custom resources (gateway instances)
-- Managing `RestApi` and the other API-management custom resources (Agent, ApiKey, APIPolicy, Certificate, LlmProvider, LlmProviderTemplate, LlmProxy, ManagedSecret, Mcp, Subscription, SubscriptionPlan)
+- Managing `RestApi` and the other API-management custom resources (Agent, ApiKey, APIPolicy, Budget, Certificate, LlmProvider, LlmProviderTemplate, LlmProxy, ManagedSecret, Mcp, Model, ModelEndpoint, Subscription, SubscriptionPlan)
 - Automatically deploying and configuring gateway instances (via the gateway Helm chart)
 - Reconciling gateway state with desired configuration
 - Optionally reconciling Kubernetes Gateway API resources (Gateway, HTTPRoute) for managed gateway classes
 
-All operator CRDs live in the API group **`gateway.api-platform.wso2.com`**, served at `v1alpha1` and `v1` (v1 is the storage version; the two schemas are identical and bridged with conversion `strategy: None`). `APIGateway` is also served at `v2alpha1`, which adds `spec.adminCredentials`; the operator converts between `APIGateway` versions with a conversion webhook (see [APIGateway versions and the conversion webhook](#apigateway-versions-and-the-conversion-webhook)).
+The operator CRDs live in the API group **`gateway.api-platform.wso2.com`**, served at `v1alpha1` and `v1` (v1 is the storage version; the two schemas are identical and bridged with conversion `strategy: None`), except `Agent`, `Model` and `ModelEndpoint`, which are served at `v1` only. `Budget` is in the group **`gateway.choreolabs.com`**, served at `v1`. `APIGateway` is also served at `v2alpha1`, which adds `spec.adminCredentials`; the operator converts between `APIGateway` versions with a conversion webhook (see [APIGateway versions and the conversion webhook](#apigateway-versions-and-the-conversion-webhook)).
 
 ## Prerequisites
 
@@ -54,6 +54,10 @@ helm install apip-operator oci://ghcr.io/wso2/api-platform/helm-charts/gateway-o
 | `conversionWebhook.port` | Container port of the APIGateway conversion webhook (the `<fullname>-webhook` Service exposes it on 443) | `9443` |
 | `conversionWebhook.maxRequestBytes` | Largest conversion request body accepted, in bytes (a list through `v1alpha1`/`v2alpha1` converts every object in one request) | `67108864` |
 | `conversionWebhook.pqcKeyExchange` | Prefer the hybrid post-quantum `X25519MLKEM768` TLS key exchange on the webhook; classical groups stay as fallback | `true` |
+| `hostNetwork` | Run the operator in the node's network namespace, for clusters where the API server cannot reach pod IPs (for example EKS with an overlay CNI) and so cannot call the conversion webhook. `conversionWebhook.port` and `healthProbe.port` are then bound on the node, and rollouts stop an old pod before starting its replacement (see `strategy`), so with `replicaCount: 1` the operator and its conversion webhook are briefly unavailable on each rollout | `false` |
+| `dnsPolicy` | Pod DNS policy. Empty: `ClusterFirstWithHostNet` when `hostNetwork` is `true`, otherwise the cluster default | `""` |
+| `strategy` | Deployment strategy. Empty: `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1` when `hostNetwork` is `true` (a replacement pod cannot start on a node whose operator pod still holds the host ports), otherwise the Kubernetes default | `{}` |
+| `healthProbe.port` | Port of the operator's `/healthz` and `/readyz` probes | `8081` |
 | `watchNamespaces` | Namespaces to watch (cluster-wide if empty) | `[]` |
 | `image.repository` | Operator image repository | `ghcr.io/wso2/api-platform/gateway-operator` |
 | `image.tag` | Operator image tag | `0.13.0` |
@@ -146,7 +150,7 @@ The chart does not create Routes for API traffic. The hostnames a gateway serves
 
 ## Custom Resource Definitions (CRDs)
 
-The chart ships all operator CRDs (group `gateway.api-platform.wso2.com`, served at `v1alpha1` and `v1`, with `v1` as the storage version; `APIGateway` is also served at `v2alpha1`) in the Helm-native `crds/` directory. Helm installs everything under `crds/` automatically on `helm install`.
+The chart ships all operator CRDs in the Helm-native `crds/` directory: those of the group `gateway.api-platform.wso2.com` (served at `v1alpha1` and `v1`, with `v1` as the storage version; `APIGateway` is also served at `v2alpha1`) and `Budget`, of the group `gateway.choreolabs.com` (served at `v1`). Helm installs everything under `crds/` automatically on `helm install`.
 
 > **Important — CRDs are install-only.** Helm applies `crds/` only when a CRD does not already exist, and **never updates or deletes** CRDs on `helm upgrade`, `helm uninstall`, or a re-`helm install` on a cluster where they already exist. This operator **requires the `v1` version to be served**, so:
 > - **Fresh clusters** (no pre-existing `gateway.api-platform.wso2.com` CRDs) get the correct v1+v1alpha1 CRDs and work out of the box.
@@ -533,7 +537,7 @@ helm uninstall apip-operator --namespace gateway-operator-system
 **Note:** This does not delete the CRDs (Helm never removes CRDs installed from `crds/`). The `APIGateway` CRD then still points at the removed conversion webhook: requests through `v1` keep working (including the chart's finalizer cleanup job), while `v1alpha1` and `v2alpha1` requests fail until the operator is reinstalled or the CRDs are deleted. To delete them manually:
 
 ```bash
-kubectl get crd -o name | grep gateway.api-platform.wso2.com | xargs -r kubectl delete
+kubectl get crd -o name | grep -E 'gateway\.api-platform\.wso2\.com|gateway\.choreolabs\.com' | xargs -r kubectl delete
 ```
 
 ## Troubleshooting
@@ -558,7 +562,7 @@ kubectl describe apigateway <name>
 
 CRDs are installed from the chart's `crds/` directory on `helm install`. Verify:
 ```bash
-kubectl get crd | grep gateway.api-platform.wso2.com
+kubectl get crd | grep -E 'gateway\.api-platform\.wso2\.com|gateway\.choreolabs\.com'
 ```
 If they are missing on a fresh install, ensure you did not pass `--skip-crds`. If they are present but **stale** (e.g. only `v1alpha1`), Helm will not update them on upgrade or reinstall — delete and reinstall, or run `kubectl apply -f crds/` (the operator requires the `v1` version to be served).
 

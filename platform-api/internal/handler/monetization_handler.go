@@ -1,19 +1,21 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
+
 package handler
 
 import (
@@ -42,16 +44,17 @@ const maxMonetizationBodyBytes = 64 << 10
 // here and reach an API Portal with the plans published there (see service.MonetizationAdminService).
 // Pricing is set when a plan is created (SubscriptionPlanHandler) and does not change.
 type MonetizationHandler struct {
-	service *service.MonetizationAdminService
-	slogger *slog.Logger
+	service  *service.MonetizationAdminService
+	identity *service.IdentityService
+	slogger  *slog.Logger
 }
 
 // NewMonetizationHandler creates the handler.
-func NewMonetizationHandler(svc *service.MonetizationAdminService, slogger *slog.Logger) *MonetizationHandler {
+func NewMonetizationHandler(svc *service.MonetizationAdminService, identity *service.IdentityService, slogger *slog.Logger) *MonetizationHandler {
 	if slogger == nil {
 		slogger = slog.Default()
 	}
-	return &MonetizationHandler{service: svc, slogger: slogger}
+	return &MonetizationHandler{service: svc, identity: identity, slogger: slogger}
 }
 
 // RegisterRoutes registers the meter routes and the plan pricing read.
@@ -168,7 +171,11 @@ func (h *MonetizationHandler) CreateMeter(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
-	meter, err := h.service.CreateMeter(orgID, body)
+	actor, err := resolveActorErr(r, h.identity, "create meter")
+	if err != nil {
+		return err
+	}
+	meter, err := h.service.CreateMeter(orgID, actor, body)
 	if err != nil {
 		return err
 	}
@@ -187,7 +194,11 @@ func (h *MonetizationHandler) UpdateMeter(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
-	meter, err := h.service.UpdateMeter(orgID, r.PathValue("meterId"), body)
+	actor, err := resolveActorErr(r, h.identity, "update meter")
+	if err != nil {
+		return err
+	}
+	meter, err := h.service.UpdateMeter(orgID, r.PathValue("meterId"), actor, body)
 	if err != nil {
 		return err
 	}
@@ -202,7 +213,11 @@ func (h *MonetizationHandler) DeleteMeter(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
-	if err := h.service.DeleteMeter(orgID, r.PathValue("meterId")); err != nil {
+	actor, err := resolveActorErr(r, h.identity, "delete meter")
+	if err != nil {
+		return err
+	}
+	if err := h.service.DeleteMeter(orgID, r.PathValue("meterId"), actor); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

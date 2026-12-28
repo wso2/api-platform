@@ -36,7 +36,7 @@ func TestRunGenerateCommand_SendsPayload(t *testing.T) {
 		if req.Method != http.MethodPost {
 			t.Fatalf("expected POST request, got %s", req.Method)
 		}
-		if req.URL.Path != "/api/v0.9/api-keys/generate" {
+		if req.URL.Path != "/api/v0.9/apis/api-1/api-keys/generate" {
 			t.Fatalf("unexpected request path %s", req.URL.Path)
 		}
 		body, err := io.ReadAll(req.Body)
@@ -62,7 +62,7 @@ func TestRunGenerateCommand_SendsPayload(t *testing.T) {
 	if err := runGenerateCommand(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if gotBody != `{"apiId":"api-1","name":"weather_prod_key","expiresAt":"2026-12-31T23:59:59Z"}` {
+	if gotBody != `{"id":"weather_prod_key","expiresAt":"2026-12-31T23:59:59Z"}` {
 		t.Fatalf("unexpected request body %q", gotBody)
 	}
 }
@@ -74,14 +74,11 @@ func TestRunGetCommand_ListsAPIKeys(t *testing.T) {
 		if req.Method != http.MethodGet {
 			t.Fatalf("expected GET request, got %s", req.Method)
 		}
-		if req.URL.Path != "/api/v0.9/api-keys" {
-			t.Fatalf("unexpected request path %s", req.URL.Path)
-		}
-		if got := req.URL.Query().Get("apiId"); got != "api-1" {
-			t.Fatalf("expected apiId query, got %q", got)
+		if req.URL.Path != "/api/v0.9/apis/api-1/api-keys" || req.URL.RawQuery != "" {
+			t.Fatalf("unexpected request %s?%s", req.URL.Path, req.URL.RawQuery)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[{"keyId":"key-1"}]`))
+		_, _ = w.Write([]byte(`{"count":1,"list":[{"id":"key-1"}],"pagination":{"limit":20,"offset":0,"total":1}}`))
 	})
 
 	writeAPIKeyConfig(t, server.URL)
@@ -103,15 +100,17 @@ func TestRunRegenerateCommand_PostsToRegenerate(t *testing.T) {
 		if req.Method != http.MethodPost {
 			t.Fatalf("expected POST request, got %s", req.Method)
 		}
-		if req.URL.Path != "/api/v0.9/api-keys/key-1/regenerate" {
+		if req.URL.Path != "/api/v0.9/apis/api-1/api-keys/regenerate" {
 			t.Fatalf("unexpected request path %s", req.URL.Path)
 		}
+		assertKeyIDBody(t, req, "key-1")
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"keyId":"key-1","secret":"plaintext"}`))
 	})
 
 	writeAPIKeyConfig(t, server.URL)
 
+	regenerateAPIID = "api-1"
 	regenerateAPIKeyID = "key-1"
 	regenerateDisplayName = ""
 	regeneratePlatform = ""
@@ -129,14 +128,16 @@ func TestRunRevokeCommand_PostsToRevoke(t *testing.T) {
 		if req.Method != http.MethodPost {
 			t.Fatalf("expected POST request, got %s", req.Method)
 		}
-		if req.URL.Path != "/api/v0.9/api-keys/key-1/revoke" {
+		if req.URL.Path != "/api/v0.9/apis/api-1/api-keys/revoke" {
 			t.Fatalf("unexpected request path %s", req.URL.Path)
 		}
+		assertKeyIDBody(t, req, "key-1")
 		w.WriteHeader(http.StatusNoContent)
 	})
 
 	writeAPIKeyConfig(t, server.URL)
 
+	revokeAPIID = "api-1"
 	revokeAPIKeyID = "key-1"
 	revokeDisplayName = ""
 	revokePlatform = ""
@@ -147,26 +148,58 @@ func TestRunRevokeCommand_PostsToRevoke(t *testing.T) {
 	}
 }
 
-func TestBuildAPIKeyPayload_MissingAPIID(t *testing.T) {
-	_, err := buildAPIKeyPayload("", "weather_prod_key", "")
-	if err == nil || err.Error() != "api ID is required" {
+func TestRunGenerateCommand_RequiresAPIID(t *testing.T) {
+	generateAPIID, generateName, generateNoInteractive = "", "weather_prod_key", true
+	if err := runGenerateCommand(); err == nil || err.Error() != "api ID is required" {
 		t.Fatalf("expected api ID validation error, got %v", err)
 	}
 }
 
+func TestRegenerateAndRevoke_RequireAPIID(t *testing.T) {
+	regenerateAPIID, regenerateAPIKeyID = "", "key-1"
+	if err := runRegenerateCommand(); err == nil || err.Error() != "api ID is required" {
+		t.Fatalf("regenerate: expected api ID validation error, got %v", err)
+	}
+	revokeAPIID, revokeAPIKeyID = "", "key-1"
+	if err := runRevokeCommand(); err == nil || err.Error() != "api ID is required" {
+		t.Fatalf("revoke: expected api ID validation error, got %v", err)
+	}
+}
+
+func TestBuildAPIKeyPayload_SendsEpochExpiryAsNumber(t *testing.T) {
+	data, err := buildAPIKeyPayload("weather_prod_key", "1798761599")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if string(data) != `{"id":"weather_prod_key","expiresAt":1798761599}` {
+		t.Fatalf("unexpected payload %q", string(data))
+	}
+}
+
+func assertKeyIDBody(t *testing.T, req *http.Request, want string) {
+	t.Helper()
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		t.Fatalf("failed to read request body: %v", err)
+	}
+	if string(body) != `{"keyId":"`+want+`"}` {
+		t.Fatalf("unexpected request body %q", body)
+	}
+}
+
 func TestBuildAPIKeyPayload_InvalidName(t *testing.T) {
-	_, err := buildAPIKeyPayload("api-1", "Invalid Name", "")
+	_, err := buildAPIKeyPayload("Invalid Name", "")
 	if err == nil {
 		t.Fatalf("expected name validation error, got nil")
 	}
 }
 
 func TestBuildAPIKeyPayload_OmitsEmptyExpiry(t *testing.T) {
-	data, err := buildAPIKeyPayload("api-1", "weather_prod_key", "")
+	data, err := buildAPIKeyPayload("weather_prod_key", "")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if string(data) != `{"apiId":"api-1","name":"weather_prod_key"}` {
+	if string(data) != `{"id":"weather_prod_key"}` {
 		t.Fatalf("unexpected payload %q", string(data))
 	}
 }

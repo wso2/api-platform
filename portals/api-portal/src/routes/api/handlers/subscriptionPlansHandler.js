@@ -30,4 +30,5 @@ module.exports = {
     putSubscriptionPlans: compose(requireCsrfForMutatingApi, apiMetadataService.putSubscriptionPlans),
     getSubscriptionPlan: apiMetadataService.getSubscriptionPlan,
     deleteSubscriptionPlan: compose(requireCsrfForMutatingApi, apiMetadataService.deleteSubscriptionPlan),
+    deprecateSubscriptionPlan: compose(requireCsrfForMutatingApi, apiMetadataService.deprecateSubscriptionPlan),
 };

@@ -1,0 +1,43 @@
+---
+# Model — a model clients call by name on one or more model endpoints, served
+# by one or more LLM providers.
+#
+# The operator flattens this CR into an `apiVersion/kind/metadata/spec` envelope
+# and POSTs (or PUTs on update) it to /api/management/v1/models. The endpoints
+# and the LlmProviders it names must exist on the gateway; while they are still
+# being created, the operator retries.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: Model
+metadata:
+  name: claude-haiku
+spec:
+  displayName: Claude Haiku
+  version: v1.0
+  # The name clients send in the request's `model` field.
+  modelName: claude-haiku
+  endpoints:
+    - openai
+    - partners
+  targets:
+    - name: claude-haiku-5-5
+      provider: acme-anthropic
+      alias: anthropic
+    - name: claude-haiku-5-5
+      provider: acme-bedrock
+      alias: bedrock
+      # A provider reached through its own route that authenticates with
+      # api-key-auth takes the credential here, inline or from a Secret in this
+      # namespace. The operator sends only the resolved value to the gateway.
+      # auth:
+      #   type: api-key
+      #   header: Authorization
+      #   value:
+      #     valueFrom:
+      #       name: acme-bedrock-route-key
+      #       key: value
+  # Required with more than one target; the first target serves a request the
+  # policy does not place.
+  routing:
+    policy:
+      name: model-round-robin
+      version: v1

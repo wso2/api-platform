@@ -1,4 +1,20 @@
 #!/bin/bash -e
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
 # Jenkins build script: api-gateway EKS performance test.
 #
 # === Required Jenkins build parameters (env vars) ===
@@ -139,10 +155,10 @@ STATE_FILE="${CURRENT_DIR}/jmeter-ec2-state-${TEST_ID}.env"
 
 # SSH helper used for all JMeter EC2 connections.
 SSH_KEY="${JMETER_KEY}"
-ssh_cmd() { ssh -o StrictHostKeyChecking=no -o ConnectTimeout=20 -i "${SSH_KEY}" "$@"; }
-scp_cmd() { scp -o StrictHostKeyChecking=no -o ConnectTimeout=20 -i "${SSH_KEY}" "$@"; }
+ssh_cmd() { ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -i "${SSH_KEY}" "$@"; }
+scp_cmd() { scp -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -i "${SSH_KEY}" "$@"; }
 rsync_cmd() {
-    rsync -az -e "ssh -o StrictHostKeyChecking=no -o ConnectTimeout=20 -i ${SSH_KEY}" "$@"
+    rsync -az -e "ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=20 -i ${SSH_KEY}" "$@"
 }
 
 export EKS_CLUSTER_NAME AWS_REGION STATE_FILE EKS_DIR
@@ -478,13 +494,13 @@ Host jmeter1
     HostName ${SERVER1_PRIVATE_IP}
     User ${JMETER_USER}
     IdentityFile ~/.ssh/jmeter-servers.pem
-    StrictHostKeyChecking no
+    StrictHostKeyChecking accept-new
 
 Host jmeter2
     HostName ${SERVER2_PRIVATE_IP}
     User ${JMETER_USER}
     IdentityFile ~/.ssh/jmeter-servers.pem
-    StrictHostKeyChecking no
+    StrictHostKeyChecking accept-new
 CFGENTRY
 chmod 600 ~/.ssh/config
 SSHCONFIG

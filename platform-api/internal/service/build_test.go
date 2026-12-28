@@ -1,24 +1,26 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
 
 import (
 	"log/slog"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -106,6 +108,9 @@ func (m *buildTestDeploymentRepo) CreateBuildWithLimitEnforcement(build *model.B
 	}
 	if build.BuildID == "" {
 		build.BuildID = buildTestBuildID
+	}
+	if build.UUID == "" {
+		build.UUID = "build-uuid-created"
 	}
 	m.createdBuild = build
 	m.createdWithCap = hardLimit
@@ -196,6 +201,7 @@ func newBuildTestService(apiRepo *buildTestAPIRepo, depRepo *buildTestDeployment
 			depRepo,
 			NewArtifactDefinitions(NewRestAPIDefinition(apiRepo, apiUtil)),
 			newTestIdentityService(),
+			nil,
 			&testConfig,
 			slog.Default(),
 		),
@@ -428,24 +434,67 @@ func TestDeployAPI_AtTheBuildLimitIsTheSameConflict(t *testing.T) {
 // Deleting a build is how the caller makes room once the limit refuses another, so
 // the id they name is the one that goes.
 func TestDeleteBuild_DeletesTheNamedBuild(t *testing.T) {
-	depRepo := &buildTestDeploymentRepo{}
+	depRepo := &buildTestDeploymentRepo{build: &model.Build{UUID: "build-uuid-2", BuildID: "2026-01-31-2"}}
 	service := newBuildTestService(&buildTestAPIRepo{apiModel: buildTestAPI()}, depRepo)
+	audit := &mockAPIPortalAuditRepository{}
+	service.builds.auditRepo = audit
 
-	if err := service.DeleteBuild(buildTestAPIUUID, "2026-01-31-2", buildTestOrgUUID); err != nil {
+	if err := service.DeleteBuild(buildTestAPIUUID, "2026-01-31-2", buildTestOrgUUID, "deleter"); err != nil {
 		t.Fatalf("DeleteBuild: %v", err)
 	}
 	if depRepo.deletedBuildID != "2026-01-31-2" {
 		t.Errorf("deleted %q, want the build that was named", depRepo.deletedBuildID)
+	}
+	want := []auditRecord{{"DELETE", "build-uuid-2", "build", buildTestOrgUUID, "deleter"}}
+	if !reflect.DeepEqual(audit.records, want) {
+		t.Errorf("audit records = %+v, want %+v", audit.records, want)
+	}
+}
+
+// A build is recorded once it is stored, under its UUID and the user who prepared it.
+func TestCreateBuild_RecordsAudit(t *testing.T) {
+	depRepo := &buildTestDeploymentRepo{}
+	service := newBuildTestService(&buildTestAPIRepo{apiModel: buildTestAPI()}, depRepo)
+	audit := &mockAPIPortalAuditRepository{}
+	service.builds.auditRepo = audit
+
+	if _, err := service.CreateBuild(buildTestAPIUUID, buildTestOrgUUID, "preparer", "", nil); err != nil {
+		t.Fatalf("CreateBuild: %v", err)
+	}
+	want := []auditRecord{{"CREATE", "build-uuid-created", "build", buildTestOrgUUID, "preparer"}}
+	if !reflect.DeepEqual(audit.records, want) {
+		t.Errorf("audit records = %+v, want %+v", audit.records, want)
+	}
+}
+
+// A refused delete records nothing.
+func TestDeleteBuild_RefusedRecordsNoAudit(t *testing.T) {
+	depRepo := &buildTestDeploymentRepo{
+		build:     &model.Build{UUID: "build-uuid-2", BuildID: "2026-01-31-2"},
+		deleteErr: repository.ErrBuildInUse,
+	}
+	service := newBuildTestService(&buildTestAPIRepo{apiModel: buildTestAPI()}, depRepo)
+	audit := &mockAPIPortalAuditRepository{}
+	service.builds.auditRepo = audit
+
+	if err := service.DeleteBuild(buildTestAPIUUID, "2026-01-31-2", buildTestOrgUUID, "deleter"); err == nil {
+		t.Fatal("expected BuildInUse")
+	}
+	if len(audit.records) != 0 {
+		t.Errorf("audit records = %+v, want none", audit.records)
 	}
 }
 
 // A build a deployment still holds is refused, and the caller is told which step
 // comes first — undeploying is their decision to make, not the platform's.
 func TestDeleteBuild_HeldByADeploymentIsAConflict(t *testing.T) {
-	depRepo := &buildTestDeploymentRepo{deleteErr: repository.ErrBuildInUse}
+	depRepo := &buildTestDeploymentRepo{
+		build:     &model.Build{UUID: "build-uuid-2", BuildID: "2026-01-31-2"},
+		deleteErr: repository.ErrBuildInUse,
+	}
 	service := newBuildTestService(&buildTestAPIRepo{apiModel: buildTestAPI()}, depRepo)
 
-	err := service.DeleteBuild(buildTestAPIUUID, "2026-01-31-2", buildTestOrgUUID)
+	err := service.DeleteBuild(buildTestAPIUUID, "2026-01-31-2", buildTestOrgUUID, "")
 	if !apperror.BuildInUse.Is(err) {
 		t.Fatalf("error = %v, want BuildInUse", err)
 	}
@@ -455,7 +504,7 @@ func TestDeleteBuild_UnknownBuildIsNotFound(t *testing.T) {
 	depRepo := &buildTestDeploymentRepo{deleteErr: repository.ErrBuildNotFound}
 	service := newBuildTestService(&buildTestAPIRepo{apiModel: buildTestAPI()}, depRepo)
 
-	err := service.DeleteBuild(buildTestAPIUUID, "2026-01-31-99", buildTestOrgUUID)
+	err := service.DeleteBuild(buildTestAPIUUID, "2026-01-31-99", buildTestOrgUUID, "")
 	if !apperror.BuildNotFound.Is(err) {
 		t.Fatalf("error = %v, want BuildNotFound", err)
 	}
@@ -464,7 +513,7 @@ func TestDeleteBuild_UnknownBuildIsNotFound(t *testing.T) {
 func TestDeleteBuild_APINotFound(t *testing.T) {
 	service := newBuildTestService(&buildTestAPIRepo{apiModel: nil}, &buildTestDeploymentRepo{})
 
-	if err := service.DeleteBuild(buildTestAPIUUID, "2026-01-31-1", buildTestOrgUUID); err == nil {
+	if err := service.DeleteBuild(buildTestAPIUUID, "2026-01-31-1", buildTestOrgUUID, ""); err == nil {
 		t.Fatal("expected an error for an API that does not exist")
 	}
 }

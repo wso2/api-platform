@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -35,6 +35,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,7 +46,12 @@ import (
 	commonconstants "github.com/wso2/api-platform/common/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
+	"gopkg.in/yaml.v3"
 )
+
+// ErrDeploymentSyncNotSupported is returned by FetchControlPlaneDeployments when the
+// control plane answers GET /deployments with 404.
+var ErrDeploymentSyncNotSupported = errors.New("control plane does not support deployment sync")
 
 // defaultMaxResponseBytes is the fallback ceiling applied to response bodies
 // read from the platform-API when PlatformAPIConfig.MaxResponseBytes is unset.
@@ -326,7 +332,7 @@ type controlPlaneAPIKey struct {
 
 // FetchAPIKeysByKind fetches all API keys for the given artifact kind from the control plane.
 // Supported kinds: KindLlmProvider, KindLlmProxy, KindRestApi, KindWebSubApi, KindWebBrokerApi,
-// KindAgent. KindAgent selects the gateway-internal /agents/api-keys route, which the control
+// KindAgent, KindGraphQLApi, KindModel. KindAgent selects the gateway-internal /agents/api-keys route, which the control
 // plane serves for its AgentProxy kind — the gateway's Agent vocabulary crosses the boundary here.
 // When issuer is non-empty it is appended as a query parameter so the server returns
 // only keys matching that issuer; an empty issuer fetches all keys for the kind.
@@ -349,6 +355,10 @@ func (s *APIUtilsService) FetchAPIKeysByKind(artifactKind, issuer string) ([]mod
 		path = "/agents/api-keys"
 	case models.KindGraphQLApi:
 		path = "/graphql-apis/api-keys"
+	case models.KindModel:
+		path = "/models/api-keys"
+	case models.KindModelEndpoint:
+		path = "/model-endpoints/api-keys"
 	default:
 		return nil, fmt.Errorf("unsupported artifact kind for API key fetch: %s", artifactKind)
 	}
@@ -473,6 +483,48 @@ func (s *APIUtilsService) FetchSubscriptionPlans() ([]models.SubscriptionPlan, e
 	s.logger.Info("Successfully fetched subscription plans", slog.Int("count", len(plans)))
 
 	return plans, nil
+}
+
+// ControlPlaneBudget is a budget created in the control plane, as budget.created and
+// budget.updated events and GET /budgets carry it: the Budget kind, with the control
+// plane's ID for it and when it last changed.
+type ControlPlaneBudget struct {
+	BudgetID  string          `json:"budgetId"`
+	UpdatedAt time.Time       `json:"updatedAt"`
+	Budget    json.RawMessage `json:"budget"`
+}
+
+// FetchBudgets fetches the control-plane budgets this gateway enforces, for the sync on
+// connect.
+func (s *APIUtilsService) FetchBudgets() ([]ControlPlaneBudget, error) {
+	budgetsURL := s.getBaseURL() + "/budgets"
+	ctx, cancel := context.WithTimeout(context.Background(), s.config.Timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", budgetsURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create budgets request: %w", err)
+	}
+	req.Header.Add("api-key", s.config.Token)
+	req.Header.Add("Accept", "application/json")
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch budgets: %w", SendFailure(req, err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		// A control plane without budgets (AI Workspace) does not serve the list.
+		return nil, ErrBudgetsNotSupported
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("budgets request failed with status %d", resp.StatusCode)
+	}
+	var budgets []ControlPlaneBudget
+	if err := json.NewDecoder(io.LimitReader(resp.Body, s.config.MaxResponseBytes)).Decode(&budgets); err != nil {
+		return nil, fmt.Errorf("failed to decode budgets response: %w", DecodeFailure(err))
+	}
+	s.logger.Info("Fetched control-plane budgets", slog.Int("count", len(budgets)))
+	return budgets, nil
 }
 
 // maxZipEntries caps how many entries an inbound API definition archive may
@@ -625,6 +677,73 @@ func (s *APIUtilsService) CreateLLMProxyFromYAML(yamlData []byte, proxyID string
 	return result, nil
 }
 
+// FetchModelDefinition downloads a Model's definition from the control plane:
+// GET {base}/models/{modelID}, answered with a zip holding one gateway Model
+// YAML. modelID is the control plane's Model UUID, the id model.* events carry.
+func (s *APIUtilsService) FetchModelDefinition(modelID string) ([]byte, error) {
+	return s.FetchResourceZip("/models/"+url.PathEscape(modelID), "Model definition")
+}
+
+// FetchModelEndpointDefinition downloads a model endpoint's definition from the
+// control plane: GET {base}/model-endpoints/{endpointID}, answered with a zip
+// holding one gateway ModelEndpoint YAML. endpointID is the control plane's
+// endpoint UUID, the id modelendpoint.* events carry.
+func (s *APIUtilsService) FetchModelEndpointDefinition(endpointID string) ([]byte, error) {
+	return s.FetchResourceZip("/model-endpoints/"+url.PathEscape(endpointID), "model endpoint definition")
+}
+
+// CreateModelFromYAML deploys a Model fetched from the control plane, stored with
+// origin control_plane under modelID, the control plane's Model UUID, in
+// desiredState (empty is deployed).
+func (s *APIUtilsService) CreateModelFromYAML(yamlData []byte, modelID string, deploymentID string,
+	deployedAt *time.Time, desiredState models.DesiredState, correlationID string,
+	llmDeploymentService *LLMDeploymentService) (*APIDeploymentResult, error) {
+	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
+		return nil, fmt.Errorf("control-plane deployments require non-empty deploymentID and deployedAt")
+	}
+	result, err := llmDeploymentService.DeployModelConfiguration(LLMDeploymentParams{
+		Data:          yamlData,
+		ContentType:   "application/yaml",
+		ID:            modelID,
+		DeploymentID:  deploymentID,
+		Origin:        models.OriginControlPlane,
+		DeployedAt:    deployedAt,
+		DesiredState:  desiredState,
+		CorrelationID: correlationID,
+		Logger:        s.logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to deploy Model configuration from YAML: %w", err)
+	}
+	return result, nil
+}
+
+// CreateModelEndpointFromYAML deploys a model endpoint fetched from the control
+// plane, stored with origin control_plane under endpointID, the control plane's
+// endpoint UUID, in desiredState (empty is deployed).
+func (s *APIUtilsService) CreateModelEndpointFromYAML(yamlData []byte, endpointID string, deploymentID string,
+	deployedAt *time.Time, desiredState models.DesiredState, correlationID string,
+	llmDeploymentService *LLMDeploymentService) (*APIDeploymentResult, error) {
+	if deploymentID == "" || deployedAt == nil || deployedAt.IsZero() {
+		return nil, fmt.Errorf("control-plane deployments require non-empty deploymentID and deployedAt")
+	}
+	result, err := llmDeploymentService.DeployModelEndpointConfiguration(LLMDeploymentParams{
+		Data:          yamlData,
+		ContentType:   "application/yaml",
+		ID:            endpointID,
+		DeploymentID:  deploymentID,
+		Origin:        models.OriginControlPlane,
+		DeployedAt:    deployedAt,
+		DesiredState:  desiredState,
+		CorrelationID: correlationID,
+		Logger:        s.logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to deploy model endpoint configuration from YAML: %w", err)
+	}
+	return result, nil
+}
+
 // FetchMCPProxyDefinition downloads the MCP proxy definition as a zip file from the control plane
 func (s *APIUtilsService) FetchMCPProxyDefinition(proxyID string) ([]byte, error) {
 	// Construct the MCP proxy URL by appending the resource path
@@ -725,7 +844,10 @@ func (s *APIUtilsService) fetchZip(resourcePath, resourceLabel string) ([]byte, 
 
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, s.config.MaxResponseBytes))
-		return nil, "", fmt.Errorf("%s request failed with status %d: %s", resourceLabel, resp.StatusCode, string(bodyBytes))
+		return nil, "", &controlPlaneStatusError{
+			msg:    fmt.Sprintf("%s request failed with status %d: %s", resourceLabel, resp.StatusCode, string(bodyBytes)),
+			status: resp.StatusCode,
+		}
 	}
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(resp.Body, s.config.MaxResponseBytes+1))
@@ -741,6 +863,75 @@ func (s *APIUtilsService) fetchZip(resourcePath, resourceLabel string) ([]byte, 
 	)
 
 	return bodyBytes, resp.Header.Get("Content-Type"), nil
+}
+
+var ErrControlPlaneNotFound = errors.New("control plane resource not found")
+
+// controlPlaneStatusError is a non-200 answer from the control plane. Its
+// message is the one fetchZip has always returned; it additionally matches
+// ErrControlPlaneNotFound when the status was 404.
+type controlPlaneStatusError struct {
+	msg    string
+	status int
+}
+
+func (e *controlPlaneStatusError) Error() string { return e.msg }
+
+func (e *controlPlaneStatusError) Is(target error) bool {
+	return target == ErrControlPlaneNotFound && e.status == http.StatusNotFound
+}
+
+// ErrInvalidLLMProviderTemplateArtifact is returned by
+// FetchLLMProviderTemplateDefinition for a handle that cannot be a template
+// handle, or when the control plane answered 200 with something other than the
+// requested template.
+var ErrInvalidLLMProviderTemplateArtifact = errors.New("invalid LLM provider template artifact")
+
+// llmProviderTemplateHandlePattern is the set of handles the control plane can
+// hold: letters, digits, hyphens and underscores. Restricting it keeps the
+// handle a single, unescaped path segment.
+var llmProviderTemplateHandlePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,255}$`)
+
+// FetchLLMProviderTemplateDefinition downloads an LLM provider template from
+// the control plane's gateway-internal API, GET {base}/llm-provider-templates/{handle},
+// and returns the template's YAML. The control plane answers with a ZIP holding
+// one entry, llm-provider-template-{handle}.yaml, or 404 when it has no such
+// template (errors.Is(err, ErrControlPlaneNotFound)). The YAML must be an
+// LlmProviderTemplate whose metadata.name is handle; anything else is
+// ErrInvalidLLMProviderTemplateArtifact.
+func (s *APIUtilsService) FetchLLMProviderTemplateDefinition(handle string) ([]byte, error) {
+	if !llmProviderTemplateHandlePattern.MatchString(handle) {
+		return nil, fmt.Errorf("%w: handle is not a valid template handle", ErrInvalidLLMProviderTemplateArtifact)
+	}
+
+	zipData, err := s.FetchResourceZip("/llm-provider-templates/"+handle, "LLM provider template definition")
+	if err != nil {
+		return nil, err
+	}
+
+	yamlData, err := s.ExtractYAMLFromZip(zipData)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidLLMProviderTemplateArtifact, err)
+	}
+
+	var envelope struct {
+		Kind     string `yaml:"kind"`
+		Metadata struct {
+			Name string `yaml:"name"`
+		} `yaml:"metadata"`
+	}
+	if err := yaml.Unmarshal(yamlData, &envelope); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidLLMProviderTemplateArtifact, err)
+	}
+	if envelope.Kind != string(models.KindLlmProviderTemplate) {
+		return nil, fmt.Errorf("%w: expected kind %s, got %q", ErrInvalidLLMProviderTemplateArtifact,
+			models.KindLlmProviderTemplate, envelope.Kind)
+	}
+	if envelope.Metadata.Name != handle {
+		return nil, fmt.Errorf("%w: requested template %q, got %q", ErrInvalidLLMProviderTemplateArtifact,
+			handle, envelope.Metadata.Name)
+	}
+	return yamlData, nil
 }
 
 // ErrInvalidAgentArtifact is returned by FetchAgentDefinition when the control
@@ -902,6 +1093,9 @@ func (s *APIUtilsService) FetchControlPlaneDeployments(since *time.Time) ([]mode
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%w: GET %s returned 404", ErrDeploymentSyncNotSupported, deploymentsURL)
+	}
 	if resp.StatusCode != http.StatusOK {
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("control plane deployments request failed with status %d: %s", resp.StatusCode, string(bodyBytes))
@@ -1115,17 +1309,20 @@ type ImportArtifactResponse struct {
 
 // artifactPushOrder is the dependency order in which artifacts are pushed to (and created in)
 // the control plane: a kind must come after the kinds it references — LLM providers reference
-// templates, and LLM proxies reference providers. Mirrors the control plane's create ordering.
+// templates, model endpoints reference providers in their transformers, Models reference providers
+// and endpoints, and LLM proxies reference providers. Mirrors the control plane's create ordering.
 // Unknown kinds sort last (stable), which is safe as they have no cross-kind dependencies.
 var artifactPushOrder = map[string]int{
 	models.KindLlmProviderTemplate: 0,
 	models.KindLlmProvider:         1,
-	models.KindLlmProxy:            2,
-	models.KindMcp:                 3,
-	models.KindRestApi:             4,
-	models.KindWebSubApi:           5,
-	models.KindWebBrokerApi:        6,
-	models.KindAgent:               7,
+	models.KindModelEndpoint:       2,
+	models.KindModel:               3,
+	models.KindLlmProxy:            4,
+	models.KindMcp:                 5,
+	models.KindRestApi:             6,
+	models.KindWebSubApi:           7,
+	models.KindWebBrokerApi:        8,
+	models.KindAgent:               9,
 }
 
 // artifactPushRank returns the push-order rank for a kind; unknown kinds sort last.
@@ -1139,7 +1336,17 @@ func artifactPushRank(kind string) int {
 // isOrgLevelKind reports whether the artifact kind is organization-level and thus
 // does not belong to a project (the control plane ignores the project for these).
 func isOrgLevelKind(kind string) bool {
-	return kind == models.KindLlmProvider || kind == models.KindLlmProviderTemplate
+	switch kind {
+	case models.KindLlmProvider, models.KindLlmProviderTemplate, models.KindModel, models.KindModelEndpoint:
+		return true
+	}
+	return false
+}
+
+// projectIsOptional reports whether an artifact of the kind may be pushed without a project.
+// An MCP proxy without one is organization-level.
+func projectIsOptional(kind string) bool {
+	return isOrgLevelKind(kind) || kind == models.KindMcp
 }
 
 // structToMap converts the typed artifact configuration into a generic map by
@@ -1333,7 +1540,7 @@ func (s *APIUtilsService) buildImportArtifactRequest(artifact *models.StoredConf
 	if err != nil {
 		return ImportArtifactRequest{}, fmt.Errorf("failed to encode artifact configuration: %w", err)
 	}
-	if !isOrgLevelKind(artifact.Kind) && !hasProjectMetadata(configuration) {
+	if !projectIsOptional(artifact.Kind) && !hasProjectMetadata(configuration) {
 		return ImportArtifactRequest{}, fmt.Errorf("cannot push artifact %s (kind %s) to the control plane: a project is required as the %q metadata annotation",
 			artifact.UUID, artifact.Kind, commonconstants.AnnotationProjectID)
 	}

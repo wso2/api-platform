@@ -30,6 +30,11 @@ jobs:
             const DESTINATION_STATUS = 'Development';
             const REVERT_STATUS = 'Design';
             const REQUIRED_LABELS = ['Design Done', 'Mail Sent'];
+            // Spec-driven development: issues whose checklist has the
+            // Specification step (new-feature.yml since it was added) also need
+            // the spec done. Older issues, without that step, are not held back.
+            const SPEC_LABEL = 'Spec Done';
+            const SPEC_STEP = /^\s*[-*]\s+\[[ xX]\]\s+\*{0,2}Specification\*{0,2}/m;
             const GATE_TRIGGER_TYPE = 'feature';
 
             const projectFragment = `
@@ -112,6 +117,7 @@ jobs:
                               number
                               state
                               title
+                              body
                               issueType {
                                 name
                               }
@@ -191,7 +197,10 @@ jobs:
                 continue;
               }
 
-              const missingLabels = REQUIRED_LABELS.filter(label => !labels.includes(label));
+              const requiredLabels = SPEC_STEP.test(issue.body || '')
+                ? [SPEC_LABEL, ...REQUIRED_LABELS]
+                : REQUIRED_LABELS;
+              const missingLabels = requiredLabels.filter(label => !labels.includes(label));
               if (missingLabels.length === 0) {
                 console.log(`#${issue.number} passed the design gate.`);
                 continue;

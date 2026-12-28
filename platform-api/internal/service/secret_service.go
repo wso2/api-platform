@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -44,13 +45,14 @@ func (e *SecretInUseError) Error() string {
 }
 
 type SecretService struct {
-	repo     repository.SecretRepository
-	vault    vault.SecretVault
-	identity *IdentityService
+	repo         repository.SecretRepository
+	vault        vault.SecretVault
+	identity     *IdentityService
+	auditService repository.AuditRepository
 }
 
-func NewSecretService(repo repository.SecretRepository, v vault.SecretVault, identity *IdentityService) *SecretService {
-	return &SecretService{repo: repo, vault: v, identity: identity}
+func NewSecretService(repo repository.SecretRepository, v vault.SecretVault, identity *IdentityService, auditService repository.AuditRepository) *SecretService {
+	return &SecretService{repo: repo, vault: v, identity: identity, auditService: auditService}
 }
 
 // toSecretResponse converts secret via secretToResponse and resolves its
@@ -130,6 +132,10 @@ func (s *SecretService) Create(orgID, createdBy string, req *dto.CreateSecretReq
 		return nil, fmt.Errorf("failed to persist secret: %w", err)
 	}
 
+	if s.auditService != nil {
+		_ = s.auditService.Record("CREATE", secret.UUID, "secret", orgID, createdBy)
+	}
+
 	return s.toSecretResponse(secret)
 }
 
@@ -199,16 +205,28 @@ func (s *SecretService) Update(orgID, handle, updatedBy string, req *dto.UpdateS
 		return nil, fmt.Errorf("failed to update secret: %w", err)
 	}
 
+	if s.auditService != nil {
+		_ = s.auditService.Record("UPDATE", existing.UUID, "secret", orgID, updatedBy)
+	}
+
 	return s.toSecretResponse(existing)
 }
 
 func (s *SecretService) Delete(orgID, handle, updatedBy string) error {
+	// The audit record is keyed by the secret's UUID, which the delete does not return.
+	existing, err := s.repo.GetByHandle(orgID, handle)
+	if err != nil {
+		return fmt.Errorf("failed to delete secret: %w", err)
+	}
 	refs, err := s.repo.FindRefsAndSoftDelete(orgID, handle, updatedBy)
 	if err != nil {
 		return fmt.Errorf("failed to delete secret: %w", err)
 	}
 	if len(refs) > 0 {
 		return &SecretInUseError{References: refs}
+	}
+	if s.auditService != nil {
+		_ = s.auditService.Record("DELETE", existing.UUID, "secret", orgID, updatedBy)
 	}
 	return nil
 }

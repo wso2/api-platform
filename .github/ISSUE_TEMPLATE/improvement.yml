@@ -1,8 +1,18 @@
 name: "🚀 Improvement Request"
-description: Suggest an improvement to the product.
+description: Make something that already exists work better (behaviour, performance, usability, error messages), without adding a new capability. If you are adding something new, use New Feature Request.
 title: "[Improvement]: "
 labels: ["Type/Improvement"]
 body:
+  - type: dropdown
+    id: classification
+    attributes:
+      label: Does this add anything users can see or use that did not exist before?
+      description: For example a new API or endpoint, CLI command, policy, config option, UI page or integration. If yes, use "New Feature Request" instead; an issue answered "Yes" here is converted to a feature automatically.
+      options:
+        - "No: internal work, or a change to existing behaviour only"
+        - "Yes: new user-facing capability"
+    validations:
+      required: true
   - type: dropdown
     id: area
     attributes:

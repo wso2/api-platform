@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -132,6 +133,7 @@ func (m *mockLLMProviderTemplateCRUDRepo) CreateNewVersion(t *model.LLMProviderT
 	if m.createNewVersionErr != nil {
 		return m.createNewVersionErr
 	}
+	t.UUID = "created-version-uuid"
 	m.createdVersion = t
 	return nil
 }
@@ -654,7 +656,7 @@ func TestLLMProviderTemplateServiceSetVersionEnabled_Success(t *testing.T) {
 	}
 	svc := NewLLMProviderTemplateService(repo, &noopAuditRepo{}, newTestIdentityService())
 
-	resp, err := svc.SetVersionEnabled("org-1", "openai", "v1.0", false)
+	resp, err := svc.SetVersionEnabled("org-1", "openai", "v1.0", "", false)
 	if err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
@@ -670,7 +672,7 @@ func TestLLMProviderTemplateServiceSetVersionEnabled_NotFound(t *testing.T) {
 	repo := &mockLLMProviderTemplateCRUDRepo{setEnabledErr: sql.ErrNoRows}
 	svc := NewLLMProviderTemplateService(repo, &noopAuditRepo{}, newTestIdentityService())
 
-	_, err := svc.SetVersionEnabled("org-1", "does-not-exist", "v1.0", true)
+	_, err := svc.SetVersionEnabled("org-1", "does-not-exist", "v1.0", "", true)
 	if !apperror.LLMProviderTemplateNotFound.Is(err) {
 		t.Fatalf("expected ErrLLMProviderTemplateNotFound, got: %v", err)
 	}
@@ -685,7 +687,7 @@ func TestLLMProviderTemplateServiceSetVersionEnabled_DisableBlocksWhenInUse(t *t
 	}
 	svc := NewLLMProviderTemplateService(repo, &noopAuditRepo{}, newTestIdentityService())
 
-	_, err := svc.SetVersionEnabled("org-1", "openai", "v1.0", false)
+	_, err := svc.SetVersionEnabled("org-1", "openai", "v1.0", "", false)
 	if !apperror.LLMProviderTemplateInUse.Is(err) {
 		t.Fatalf("expected ErrLLMProviderTemplateInUse, got: %v", err)
 	}
@@ -706,7 +708,7 @@ func TestLLMProviderTemplateServiceSetVersionEnabled_EnableIgnoresUsage(t *testi
 	}
 	svc := NewLLMProviderTemplateService(repo, &noopAuditRepo{}, newTestIdentityService())
 
-	resp, err := svc.SetVersionEnabled("org-1", "openai", "v1.0", true)
+	resp, err := svc.SetVersionEnabled("org-1", "openai", "v1.0", "", true)
 	if err != nil {
 		t.Fatalf("expected no error on enable regardless of usage, got: %v", err)
 	}
@@ -726,7 +728,7 @@ func TestLLMProviderTemplateServiceSetVersionEnabled_AllowsCustomTemplate(t *tes
 	}
 	svc := NewLLMProviderTemplateService(repo, &noopAuditRepo{}, newTestIdentityService())
 
-	resp, err := svc.SetVersionEnabled("org-1", "openai", "v2.0", false)
+	resp, err := svc.SetVersionEnabled("org-1", "openai", "v2.0", "", false)
 	if err != nil {
 		t.Fatalf("expected custom template to be toggleable, got: %v", err)
 	}
@@ -747,7 +749,7 @@ func TestLLMProviderTemplateServiceSetVersionEnabled_CustomTemplateDisableBlocks
 	}
 	svc := NewLLMProviderTemplateService(repo, &noopAuditRepo{}, newTestIdentityService())
 
-	_, err := svc.SetVersionEnabled("org-1", "openai", "v2.0", false)
+	_, err := svc.SetVersionEnabled("org-1", "openai", "v2.0", "", false)
 	if !apperror.LLMProviderTemplateInUse.Is(err) {
 		t.Fatalf("expected ErrLLMProviderTemplateInUse for in-use custom template, got: %v", err)
 	}
@@ -766,7 +768,7 @@ func TestLLMProviderTemplateServiceDeleteVersion_NotFoundWhenVersionMissing(t *t
 	}
 	svc := NewLLMProviderTemplateService(repo, &noopAuditRepo{}, newTestIdentityService())
 
-	err := svc.DeleteVersion("org-1", "mistralai", "v9.0")
+	err := svc.DeleteVersion("org-1", "mistralai", "v9.0", "")
 	if !apperror.LLMProviderTemplateNotFound.Is(err) {
 		t.Fatalf("expected ErrLLMProviderTemplateNotFound, got: %v", err)
 	}
@@ -780,7 +782,7 @@ func TestLLMProviderTemplateServiceDeleteVersion_BlocksReadOnlyBuiltin(t *testin
 	}
 	svc := NewLLMProviderTemplateService(repo, &noopAuditRepo{}, newTestIdentityService())
 
-	err := svc.DeleteVersion("org-1", "openai", "v1.0")
+	err := svc.DeleteVersion("org-1", "openai", "v1.0", "")
 	if !apperror.LLMProviderTemplateReadOnly.Is(err) {
 		t.Fatalf("expected ErrLLMProviderTemplateReadOnly, got: %v", err)
 	}
@@ -798,7 +800,7 @@ func TestLLMProviderTemplateServiceDeleteVersion_BlocksWhenInUse(t *testing.T) {
 	}
 	svc := NewLLMProviderTemplateService(repo, &noopAuditRepo{}, newTestIdentityService())
 
-	err := svc.DeleteVersion("org-1", "mistralai-v2-0", "v2.0")
+	err := svc.DeleteVersion("org-1", "mistralai-v2-0", "v2.0", "")
 	if !apperror.LLMProviderTemplateInUse.Is(err) {
 		t.Fatalf("expected ErrLLMProviderTemplateInUse, got: %v", err)
 	}
@@ -819,7 +821,7 @@ func TestLLMProviderTemplateServiceDeleteVersion_Success(t *testing.T) {
 	}
 	svc := NewLLMProviderTemplateService(repo, &noopAuditRepo{}, newTestIdentityService())
 
-	if err := svc.DeleteVersion("org-1", "mistralai-v2-0", "v2.0"); err != nil {
+	if err := svc.DeleteVersion("org-1", "mistralai-v2-0", "v2.0", ""); err != nil {
 		t.Fatalf("expected no error, got: %v", err)
 	}
 	if !repo.deleteVersionCalled {

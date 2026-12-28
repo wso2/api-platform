@@ -41,6 +41,7 @@ import (
 	"github.com/wso2/api-platform/common/collector"
 	"github.com/wso2/api-platform/common/configcompat"
 	"github.com/wso2/api-platform/common/configinterpolate"
+	"github.com/wso2/api-platform/gateway/common/counterstore"
 )
 
 const (
@@ -111,6 +112,11 @@ type Config struct {
 	TrafficLogging       TrafficLoggingConfig   `koanf:"traffic_logging"`
 	TracingConfig        TracingConfig          `koanf:"tracing"`
 	Signing              SigningConfig          `koanf:"signing"`
+	// Redis is [redis]: the Redis (or Valkey) the engine and the gateway-controller share, with
+	// the same settings as the controller's. The shared counters any policy can use
+	// (sdk/core/counters) are synced with it when it is enabled, and otherwise through the
+	// gateway-controller.
+	Redis counterstore.Config `koanf:"redis"`
 }
 
 // CollectorConfig holds the data-collection ("collector") configuration. The
@@ -124,6 +130,11 @@ type CollectorConfig struct {
 	// onto the collected event.
 	RequestBody  bool `koanf:"request_body"`
 	ResponseBody bool `koanf:"response_body"`
+	// RequestHeaders / ResponseHeaders are read only to warn about traffic log
+	// template fields that read headers the collector does not capture. The
+	// gateway-controller reads the same keys to switch header capture on.
+	RequestHeaders  bool `koanf:"request_headers"`
+	ResponseHeaders bool `koanf:"response_headers"`
 	// Server tunes the policy-engine ALS receiver (the gRPC server that ingests
 	// collected access logs). It is part of the collector transport and is
 	// configured under the shared [collector.server] section (the controller
@@ -411,6 +422,7 @@ type TrafficLoggingConfig struct {
 	// arbitrary depth into nested JSON objects (e.g. "requestHeaders.authorization",
 	// or "properties.claims.internal_debug" to reach into a nested object produced
 	// by a Properties $ctx: expression that evaluates to a CEL map wholesale).
+	// With a template, the paths name fields of the template line.
 	ExcludeFields []string `koanf:"exclude_fields"`
 	// Properties adds extra key->value pairs to the emitted line's top-level
 	// "properties" object. A value prefixed "$ctx:" is evaluated as a CEL
@@ -420,6 +432,8 @@ type TrafficLoggingConfig struct {
 	// generically for any authenticated request; other values are emitted as
 	// literal strings.
 	Properties map[string]string `koanf:"properties"`
+	// Template is the template (JSON text). Non-empty selects template lines.
+	Template string `koanf:"template"`
 }
 
 // TrafficLogFileConfig configures the "file" traffic-log sink
@@ -608,6 +622,8 @@ type PolicyEngine struct {
 	Health         HealthConfig         `koanf:"health"`
 	PythonExecutor PythonExecutorConfig `koanf:"python_executor"`
 	FaultPolicies  FaultPoliciesConfig  `koanf:"fault_policies"`
+	// LLMErrors is [policy_engine.llm_errors].
+	LLMErrors LLMErrorsConfig `koanf:"llm_errors"`
 	// HTTPClient configures the single shared outbound *http.Client built once at
 	// startup (see cmd/policy-engine/main.go) and injected into every policy
 	// instance via PolicyMetadata.SharedHTTPClient — see HTTPClientConfig's doc
@@ -682,6 +698,15 @@ type FaultPoliciesConfig struct {
 	//
 	// A failure is recognised by its status alone (>= 400).
 	HandleUpstreamFaults bool `koanf:"handle_upstream_faults"`
+}
+
+// LLMErrorsConfig is [policy_engine.llm_errors]: how gateway-produced errors on LlmProvider and
+// LlmProxy routes reach the client. Separate from fault_policies, which decides what reaches the
+// fault policies rather than what the client receives.
+type LLMErrorsConfig struct {
+	// EnableOpenAIFormat renders gateway-produced errors on LLM APIs in the OpenAI envelope.
+	// True by default (see defaultConfig); false sends errors as produced.
+	EnableOpenAIFormat bool `koanf:"enable_openai_format"`
 }
 
 // BodyConfig holds body-processing limits for one direction
@@ -822,13 +847,24 @@ type MetricsConfig struct {
 	Port int `koanf:"port"`
 }
 
+// OTLP transports for TracingConfig.Protocol.
+const (
+	TracingProtocolGRPC = "grpc"
+	TracingProtocolHTTP = "http"
+)
+
 // TracingConfig holds OpenTelemetry tracing configuration
 type TracingConfig struct {
 	// Enabled toggles tracing on/off
 	Enabled bool `koanf:"enabled"`
 
-	// Endpoint is the OTLP gRPC endpoint (host:port)
+	// Endpoint is the OTLP collector endpoint (host:port): the gRPC port (4317) for
+	// protocol "grpc", the HTTP port (4318) for protocol "http".
 	Endpoint string `koanf:"endpoint"`
+
+	// Protocol is the OTLP transport: "grpc" (default) or "http" (OTLP/HTTP protobuf,
+	// POST /v1/traces). Collectors that accept only OTLP/HTTP need "http".
+	Protocol string `koanf:"protocol"`
 
 	// Insecure indicates whether to use an insecure connection (no TLS)
 	Insecure bool `koanf:"insecure"`
@@ -854,6 +890,27 @@ type TracingConfig struct {
 	// the environment (OTEL_RESOURCE_ATTRIBUTES) are still honoured, but these
 	// take precedence.
 	ResourceAttributes map[string]string `koanf:"resource_attributes"`
+
+	// GenAI configures the GenAI, MCP and A2A client spans ([tracing.genai]).
+	GenAI GenAITracingConfig `koanf:"genai"`
+}
+
+// GenAITracingConfig configures the spans the policy engine records for calls to
+// LLM providers, MCP servers and A2A agents, following the OpenTelemetry GenAI and
+// MCP semantic conventions. It applies only when tracing is enabled.
+type GenAITracingConfig struct {
+	// Enabled records a client span per LLM, MCP or A2A call. To read token usage
+	// and the response metadata, the engine reads the request and response bodies
+	// of LLM provider and MCP routes even when no policy needs them.
+	Enabled bool `koanf:"enabled"`
+
+	// CaptureContent records prompts, completions and tool arguments and results
+	// on the spans. Off by default: they can hold personal or confidential data.
+	CaptureContent bool `koanf:"capture_content"`
+
+	// MaxContentBytes caps each captured content attribute; longer content is
+	// truncated.
+	MaxContentBytes int `koanf:"max_content_bytes"`
 }
 
 // ServerConfig holds ext_proc server configuration
@@ -1352,6 +1409,7 @@ func defaultCorrelationStoreConfig() CorrelationStoreConfig {
 func defaultConfig() *Config {
 	return &Config{
 		PolicyEngine: PolicyEngine{
+			LLMErrors: LLMErrorsConfig{EnableOpenAIFormat: true},
 			Server: ServerConfig{
 				Mode:        "",
 				ExtProcPort: 9001,
@@ -1461,6 +1519,8 @@ func defaultConfig() *Config {
 		Collector: CollectorConfig{
 			RequestBody:      false,
 			ResponseBody:     false,
+			RequestHeaders:   false,
+			ResponseHeaders:  false,
 			Server:           defaultAccessLogsServiceConfig(),
 			CorrelationStore: defaultCorrelationStoreConfig(),
 		},
@@ -1480,7 +1540,9 @@ func defaultConfig() *Config {
 			ResponseBody:    false,
 			ExcludeFields:   []string{},
 			Properties:      map[string]string{},
+			Template:        "",
 		},
+		Redis: counterstore.DefaultConfig(),
 		Analytics: AnalyticsConfig{
 			Enabled:           false,
 			EnabledPublishers: []string{"moesif"},
@@ -1528,11 +1590,17 @@ func defaultConfig() *Config {
 		TracingConfig: TracingConfig{
 			Enabled:            false,
 			Endpoint:           "otel-collector:4317",
+			Protocol:           TracingProtocolGRPC,
 			Insecure:           true,
 			ServiceVersion:     "1.0.0",
 			BatchTimeout:       1 * time.Second,
 			MaxExportBatchSize: 512,
 			SamplingRate:       1.0,
+			GenAI: GenAITracingConfig{
+				Enabled:         true,
+				CaptureContent:  false,
+				MaxContentBytes: 16384,
+			},
 		},
 	}
 }
@@ -1757,6 +1825,9 @@ func (c *Config) Validate() error {
 		if c.TracingConfig.Endpoint == "" {
 			return fmt.Errorf("tracing.endpoint is required when tracing is enabled")
 		}
+		if p := c.TracingConfig.Protocol; p != "" && p != TracingProtocolGRPC && p != TracingProtocolHTTP {
+			return fmt.Errorf("tracing.protocol must be %q or %q, got %q", TracingProtocolGRPC, TracingProtocolHTTP, p)
+		}
 		if c.TracingConfig.BatchTimeout <= 0 {
 			return fmt.Errorf("tracing.batch_timeout must be positive")
 		}
@@ -1766,10 +1837,19 @@ func (c *Config) Validate() error {
 		if c.TracingConfig.SamplingRate <= 0.0 || c.TracingConfig.SamplingRate > 1.0 {
 			return fmt.Errorf("tracing.sampling_rate must be > 0.0 and <= 1.0, got %f", c.TracingConfig.SamplingRate)
 		}
+		if c.TracingConfig.GenAI.Enabled && c.TracingConfig.GenAI.MaxContentBytes <= 0 {
+			return fmt.Errorf("tracing.genai.max_content_bytes must be positive, got %d", c.TracingConfig.GenAI.MaxContentBytes)
+		}
 	}
 
 	return nil
 }
+
+// MaxCountersSyncReconnectDelay bounds the counter stream's reconnect delay, whatever
+// policy_engine.xds.max_reconnect_delay is: the gateway-controller remembers an applied
+// report for 10 minutes so a resent one is not counted twice, and a resend must arrive well
+// within that.
+const MaxCountersSyncReconnectDelay = 5 * time.Minute
 
 // MinXDSKeepaliveTime is gateway-controller's xDS keepalive
 // EnforcementPolicy.MinTime. A client pinging more often than this is sent
@@ -1800,6 +1880,10 @@ func (c *Config) validateXDSConfig() error {
 
 	if c.PolicyEngine.XDS.KeepaliveTimeout <= 0 {
 		return fmt.Errorf("xds.keepalive_timeout must be positive")
+	}
+
+	if err := counterstore.ValidateSettings(c.Redis); err != nil {
+		return err
 	}
 
 	if c.PolicyEngine.XDS.TLS.Enabled {
@@ -2279,6 +2363,9 @@ func (c *Config) validateTrafficLoggingConfig() error {
 	if !tl.Enabled {
 		if len(tl.Properties) > 0 {
 			slog.Warn("traffic_logging.properties is set but traffic_logging.enabled is false; it has no effect")
+		}
+		if tl.Template != "" {
+			slog.Warn("traffic_logging.template is set but traffic_logging.enabled is false; the template has no effect")
 		}
 		return nil
 	}

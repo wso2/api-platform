@@ -1,23 +1,26 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
- * Version 2.0 (the "License"); you may not use this file except in compliance
- * with the License. You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
  * http://www.apache.org/licenses/LICENSE-2.0
  *
- * Unless required by applicable law or agreed to in writing, software
- * distributed under the License is distributed on an "AS IS" BASIS,
- * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- * See the License for the specific language governing permissions and
- * limitations under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package cloudconsole
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -47,6 +50,7 @@ const (
 	keyGatewayID        = "cloudGatewayID"
 	keyGatewayEndpoint  = "cloudGatewayEndpoint"
 	keyGatewayEnv       = "cloudGatewayEnvironment"
+	keyGatewayHost      = "cloudGatewayHost"
 	keyAPIID            = "cloudAPIID"
 	keyDeploymentID     = "cloudDeploymentID"
 	keyEnvironmentName  = "cloudEnvironmentName"
@@ -56,6 +60,13 @@ const (
 	// keyRevokedTokenIDs holds the comma-joined ids of the registration tokens a reconfigure
 	// revoked. Only token ids are ever stored; a token's secret value never enters the context.
 	keyRevokedTokenIDs = "cloudRevokedRegistrationTokenIDs"
+	// keyIssuedTokenIDs holds the comma-joined ids of the registration tokens issued for the
+	// scenario's self-hosted gateway, in the order they were issued.
+	keyIssuedTokenIDs = "cloudIssuedRegistrationTokenIDs"
+	// keySelfHostedGatewayEndpoints and keySelfHostedGatewayProperties hold, as JSON, the endpoints
+	// and properties a self-hosted gateway was created with.
+	keySelfHostedGatewayEndpoints  = "cloudSelfHostedGatewayEndpoints"
+	keySelfHostedGatewayProperties = "cloudSelfHostedGatewayProperties"
 
 	keyAPIDefinition        = "cloudAPIDefinition"
 	keyAPIKey               = "cloudAPIKey"
@@ -97,6 +108,10 @@ const (
 
 	cloudGatewayPinEnv = "CLOUD_GATEWAY_ID"
 
+	// cloudAPIPortalPinEnv names the managed API Portal the suite may use, for an organisation that
+	// has more than one, such as a portal kept for monitors beside the tests' own.
+	cloudAPIPortalPinEnv = "CLOUD_API_PORTAL_ID"
+
 	resourceActor = "apip-console"
 )
 
@@ -120,6 +135,8 @@ type Steps struct {
 	funnel               *httpx.Funnel
 	client               *httpx.Client
 	dataPlaneURLResolver func(context.Context, string) (string, error)
+	// policyListing paces the waits for a settled custom policy listing; zero selects the defaults.
+	policyListing retry.Options
 }
 
 // stepDefinition pairs a Gherkin step pattern with its handler.
@@ -147,6 +164,10 @@ func (r *stepRecorder) Step(expr, stepFunc any) {
 func Register(sc *godog.ScenarioContext, topo *frameworkruntime.Topology, funnel *httpx.Funnel) {
 	s := &Steps{topo: topo, funnel: funnel, client: funnel.Client()}
 	sc.Before(func(ctx context.Context, scenario *godog.Scenario) (context.Context, error) {
+		forgetScenarioPlans(ctx)
+		if err := markFreshSignIn(ctx, scenario); err != nil {
+			return ctx, err
+		}
 		return ctx, tcontext.Set(ctx, keyScenarioProject, projectOfFeature(scenario.Uri))
 	})
 	s.registerSteps(sc)
@@ -163,12 +184,15 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	sc.Step(`^I obtain an APIP cloud console token$`, s.obtainToken)
 	sc.Step(`^I find the APIP test project$`, s.findTestProject)
 	sc.Step(`^I find an active APIP gateway$`, s.findActiveGateway)
+	sc.Step(`^I find an active APIP gateway that lists a public host$`, s.findActiveGatewayWithHost)
 	sc.Step(`^I create a synthetic REST API in the APIP test project$`, s.createDefaultAPI)
 	sc.Step(`^I create a synthetic REST API in the APIP test project with:$`, s.createAPIWithValues)
 	sc.Step(`^I create a new version "([^"]*)" of the synthetic REST API with:$`, s.createNewAPIVersion)
 	sc.Step(`^I submit a synthetic REST API creation request with:$`, s.submitAPICreation)
 	sc.Step(`^the cloud API response status code should be (\d+)$`, s.assertCloudResponseStatus)
 	sc.Step(`^I update the synthetic REST API with:$`, s.updateAPI)
+	sc.Step(`^I try to update the synthetic REST API with:$`, s.tryUpdateAPI)
+	sc.Step(`^the synthetic REST API's main upstream should be the (testbench backend|echo backend)$`, s.assertUpstreamIsTheBackend)
 	sc.Step(`^I deploy the (synthetic REST API|new API version|synthetic GraphQL API) to the active gateway$`, s.deployAPI)
 	sc.Step(`^I redeploy the synthetic REST API to the active gateway$`, s.redeployAPI)
 	sc.Step(`^I undeploy the (synthetic REST API|synthetic GraphQL API)$`, s.undeployAPI)
@@ -185,9 +209,12 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 
 	s.registerIdentitySteps(sc)
 	s.registerAPIDefinitionSteps(sc)
+	s.registerRestrictedCallerSteps(sc)
 	s.registerDeploymentSteps(sc)
 	s.registerBuildSteps(sc)
 	s.registerGraphQLSteps(sc)
+	s.registerServiceAccountSteps(sc)
+	s.registerPlanSteps(sc)
 	s.registerGatewaySteps(sc)
 	s.registerGatewayConfigSteps(sc)
 	s.registerPromotionSteps(sc)
@@ -196,8 +223,27 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 	s.registerPortalSteps(sc)
 	s.registerPortalSignInSteps(sc)
 	s.registerPortalConsumerSteps(sc)
+	s.registerPortalAdminSteps(sc)
+	s.registerPortalWebhookSteps(sc)
+	s.registerPortalKeyManagerSteps(sc)
+	s.registerPortalContentSteps(sc)
+	s.registerPortalThemeSteps(sc)
+	s.registerPortalAPISteps(sc)
+	s.registerPortalApplicationSteps(sc)
+	s.registerPortalOrganizationSteps(sc)
+	s.registerPortalArtifactSteps(sc)
+	s.registerTwoGatewaySteps(sc)
 	s.registerSelfHostedGatewaySteps(sc)
+	s.registerRuntimeSteps(sc)
+	s.registerTokenIssuerSteps(sc)
 	sc.Step(`^the cloud API response should report:$`, s.assertResponseReports)
+	sc.Step(`^the cloud API response's "([^"]*)" (should|should not) hold an item with "([^"]*)" "([^"]*)"$`, s.assertListHoldsItem)
+	sc.Step(`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should report:$`, s.assertListItemReports)
+	sc.Step(`^the cloud API response's "([^"]*)" item with "([^"]*)" "([^"]*)" should not report "([^"]*)"$`, s.assertListItemOmits)
+	sc.Step(`^the cloud API response's "([^"]*)" should hold (\d+) items?$`, s.assertListLength)
+	sc.Step(`^the cloud API response (field|number) "([^"]*)" should match "([^"]*)"$`, s.assertFieldMatches)
+	sc.Step(`^I note the "([^"]*)" of every item of the cloud API response's "([^"]*)" under "([^"]*)"$`, s.noteListField)
+	sc.Step(`^the values noted under "([^"]*)" should be "([^"]*)", each once$`, s.assertNotedValues)
 
 	sc.Step(`^I create a synthetic APIP project$`, s.createProject)
 	sc.Step(`^the synthetic APIP project should be retrievable by handle$`, s.getProject)
@@ -211,7 +257,14 @@ func (s *Steps) registerSteps(sc stepRegistrar) {
 func (s *Steps) registerIdentitySteps(sc stepRegistrar) {
 	sc.Step(`^the APIP cloud console token should be a JWT that has not expired$`, s.assertTokenIsLiveJWT)
 	sc.Step(`^the APIP cloud console token should carry an organisation claim$`, s.assertTokenCarriesOrganisation)
-	sc.Step(`^I send an authenticated "([^"]*)" request to the APIP cloud path "([^"]*)"$`, s.sendAuthenticatedRequest)
+	sc.Step(`^I send an authenticated "([^"]*)" request to the APIP cloud path "([^"]*)"$`,
+		func(ctx context.Context, method, path string) error {
+			path, err := expandCloudValue(ctx, path)
+			if err != nil {
+				return err
+			}
+			return s.sendAuthenticatedRequest(ctx, method, path)
+		})
 	sc.Step(`^a "([^"]*)" request to the APIP cloud path "([^"]*)" should give the same result when the "([^"]*)" header names another organisation$`,
 		s.assertForeignOrganisationHeaderIgnored)
 	sc.Step(`^I send a "([^"]*)" request to the APIP cloud path "([^"]*)" without an Authorization header$`, s.sendWithoutAuthorization)
@@ -223,6 +276,8 @@ func (s *Steps) registerIdentitySteps(sc stepRegistrar) {
 	sc.Step(`^the cloud API response status code should be a client error$`, s.assertCloudResponseClientError)
 	sc.Step(`^the cloud API response body should (contain|not contain) "([^"]*)"$`, s.assertCloudResponseContains)
 	sc.Step(`^the cloud API error code should be "([^"]*)"$`, s.assertCloudErrorCode)
+	sc.Step(`^the cloud API error should name the field "([^"]*)"$`, s.assertCloudErrorField)
+	sc.Step(`^the cloud API error message should be "([^"]*)"$`, s.assertCloudErrorMessage)
 }
 
 // registerDeploymentSteps binds the build and deployment steps.
@@ -240,6 +295,10 @@ func (s *Steps) registerDeploymentSteps(sc stepRegistrar) {
 	sc.Step(`^the synthetic REST API deployment should report a status reason code$`, s.assertDeploymentStatusReason)
 	sc.Step(`^an echo backend is available for deployment overrides$`, s.useEchoBackend)
 	sc.Step(`^the deployment response should report the echo backend as the production endpoint$`, s.assertDeploymentReportsEchoEndpoint)
+	sc.Step(`^the deployment response should report the active gateway's public host as the main host, and no sandbox host$`,
+		s.assertDeploymentOnGatewayHost)
+	sc.Step(`^the deployment response should report the main host "([^"]*)" and the sandbox host "([^"]*)"$`,
+		s.assertDeploymentHosts)
 	sc.Step(`^the echo backend should have received a request for "([^"]*)"$`, s.assertEchoBackendReceived)
 }
 
@@ -304,6 +363,9 @@ func (s *Steps) registerSecretSteps(sc stepRegistrar) {
 	for _, step := range s.publicationStepDefinitions() {
 		sc.Step(step.pattern, step.handler)
 	}
+	for _, step := range s.planStepDefinitions() {
+		sc.Step(step.pattern, step.handler)
+	}
 }
 
 // RegisterDeleters installs cloud-target cleanup handlers for a block containing cloud-console.
@@ -324,7 +386,13 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(cleanup.KindProject, projectDeleter(topo, client)); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindWebhookPartition, webhookPartitionDeleter(client)); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindSecret, cloudDeleter(topo, client, secretsCollection)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindServiceAccount, serviceAccountDeleter(topo, client)); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(kindDefaultRestore, restoreDefaultDeleter(topo, client)); err != nil {
@@ -336,7 +404,7 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := reg.RegisterDeleter(kindGraphQLAPIKey, cloudRequestDeleter(topo, client, revokeGraphQLKeyRequest)); err != nil {
 		return err
 	}
-	if err := reg.RegisterDeleter(cleanup.KindSubscriptionPlan, cloudDeleter(topo, client, "/subscription-plans")); err != nil {
+	if err := reg.RegisterDeleter(cleanup.KindSubscriptionPlan, planDeleter(topo, client)); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(cloudPublicationKind, cloudRequestDeleter(topo, client, unpublishRequest)); err != nil {
@@ -355,13 +423,58 @@ func RegisterDeleters(reg *cleanup.Registry, topo *frameworkruntime.Topology) er
 	if err := registerConsumerDeleters(reg, signIn); err != nil {
 		return err
 	}
+	if err := reg.RegisterDeleter(kindPortalAdminNamed, portalAdminNamedDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindPortalOrganization, portalOrganizationDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
+	if err := reg.RegisterDeleter(kindPortalAdminResource, portalAdminResourceDeleter((&Steps{client: client}).portalAdminSignIn)); err != nil {
+		return err
+	}
 	if err := reg.RegisterDeleter(kindLocalGateway, localGatewayDeleter); err != nil {
 		return err
 	}
 	if err := reg.RegisterDeleter(kindSelfHostedGateway, cloudDeleter(topo, client, selfHostedGatewaysPath)); err != nil {
 		return err
 	}
-	return reg.RegisterDeleter(cleanup.KindGateway, cloudDeleter(topo, client, managedGatewaysCollection))
+	if err := reg.RegisterDeleter(kindCustomPolicy, customPolicyDeleter(topo, client)); err != nil {
+		return err
+	}
+	return reg.RegisterDeleter(cleanup.KindGateway, managedGatewayDeleter(topo, client))
+}
+
+// gatewayDeleteWait bounds how long a scenario's cleanup waits for the platform to accept a
+// managed gateway's delete, and gatewayDeleteInterval is how often it asks.
+var gatewayDeleteWait, gatewayDeleteInterval = 3 * time.Minute, 10 * time.Second
+
+// managedGatewayDeleter deletes a managed gateway, waiting while the platform refuses with 409: it
+// does so while the gateway is still being built, which a scenario's own gateway often is when the
+// scenario ends. Any other refusal fails at once.
+func managedGatewayDeleter(topo *frameworkruntime.Topology, client *httpx.Client) cleanup.Deleter {
+	return waitOutConflicts(cloudDeleter(topo, client, managedGatewaysCollection))
+}
+
+// waitOutConflicts repeats deleteOnce while it is refused with 409, within gatewayDeleteWait.
+func waitOutConflicts(deleteOnce cleanup.Deleter) cleanup.Deleter {
+	return func(ctx context.Context, resource cleanup.Resource) error {
+		deadline := time.Now().Add(gatewayDeleteWait)
+		for {
+			err := deleteOnce(ctx, resource)
+			var refused *statusError
+			if !errors.As(err, &refused) || refused.status != http.StatusConflict {
+				return err
+			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("managed gateway %s still refused its delete after %s: %w", resource.ID, gatewayDeleteWait, err)
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("deleting managed gateway %s: %w", resource.ID, ctx.Err())
+			case <-time.After(gatewayDeleteInterval):
+			}
+		}
+	}
 }
 
 // cloudRequestDeleter sends the request toRequest builds from a resource id, and accepts the
@@ -412,6 +525,58 @@ func cloudDeleter(topo *frameworkruntime.Topology, client *httpx.Client, collect
 	}
 }
 
+// planDeleter deletes a synthetic plan. The platform deletes only a plan nothing uses: one still in use
+// (409 SUBSCRIPTION_PLAN_IN_USE, for example a subscription the portal hasn't released yet) is
+// deprecated instead, which is as far as the platform lets cleanup go.
+func planDeleter(topo *frameworkruntime.Topology, client *httpx.Client) cleanup.Deleter {
+	return func(ctx context.Context, resource cleanup.Resource) error {
+		base, err := topo.URL(corecatalog.Name, corecatalog.EndpointAPIPPlatformAPI)
+		if err != nil {
+			return err
+		}
+		bearer, err := bearerToken(ctx)
+		if err != nil {
+			return err
+		}
+		return deleteOrDeprecatePlan(ctx, client, base, bearer, resource.ID)
+	}
+}
+
+func deleteOrDeprecatePlan(ctx context.Context, client *httpx.Client, base, bearer, id string) error {
+	headers := map[string]string{"Authorization": "Bearer " + liveConsoleToken(bearer)}
+	resp, err := client.Do(ctx, httpx.Request{
+		Method: http.MethodDelete, URL: cloudResourceURL(base, "/subscription-plans", id), Headers: headers,
+	}, 0, 0)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.Succeeded() {
+		return nil
+	}
+	var refusal struct {
+		Code string `json:"code"`
+	}
+	if resp.StatusCode != http.StatusConflict || json.Unmarshal(resp.Body, &refusal) != nil ||
+		refusal.Code != "SUBSCRIPTION_PLAN_IN_USE" {
+		return responseError(resp)
+	}
+	body, err := json.Marshal(map[string]string{"id": id})
+	if err != nil {
+		return err
+	}
+	resp, err = client.Do(ctx, httpx.Request{
+		Method: http.MethodPost, URL: cloudAPIURL(base, "/subscription-plans/deprecate"), Headers: headers,
+		Body: body, ContentType: "application/json",
+	}, 0, 0)
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.Succeeded() {
+		return nil
+	}
+	return responseError(resp)
+}
+
 // deleteCloudResource deletes one resource from a collection and treats an absent one as deleted.
 func deleteCloudResource(ctx context.Context, client *httpx.Client, base, bearer, collection, id string) error {
 	resp, err := client.Do(ctx, httpx.Request{
@@ -434,6 +599,10 @@ func deleteCloudResource(ctx context.Context, client *httpx.Client, base, bearer
 // because the file is replaced as its token nears expiry; a token from the environment is read
 // once and kept in the context.
 func bearerToken(ctx context.Context) (string, error) {
+	// A step that sends a restricted caller's request holds that caller's token for its own length.
+	if token := optionalValue(ctx, keyCallerToken); token != "" {
+		return token, nil
+	}
 	if strings.TrimSpace(os.Getenv(cloudConsoleAccessTokenFileEnv)) != "" {
 		return consoleToken()
 	}

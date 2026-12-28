@@ -6,12 +6,15 @@ resources:
 - bases/gateway.api-platform.wso2.com_apigateways.yaml
 - bases/gateway.api-platform.wso2.com_apikeys.yaml
 - bases/gateway.api-platform.wso2.com_apipolicies.yaml
+- bases/gateway.choreolabs.com_budgets.yaml
 - bases/gateway.api-platform.wso2.com_certificates.yaml
 - bases/gateway.api-platform.wso2.com_llmproviders.yaml
 - bases/gateway.api-platform.wso2.com_llmprovidertemplates.yaml
 - bases/gateway.api-platform.wso2.com_llmproxies.yaml
 - bases/gateway.api-platform.wso2.com_managedsecrets.yaml
 - bases/gateway.api-platform.wso2.com_mcps.yaml
+- bases/gateway.api-platform.wso2.com_models.yaml
+- bases/gateway.api-platform.wso2.com_modelendpoints.yaml
 - bases/gateway.api-platform.wso2.com_restapis.yaml
 - bases/gateway.api-platform.wso2.com_subscriptionplans.yaml
 - bases/gateway.api-platform.wso2.com_subscriptions.yaml

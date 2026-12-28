@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package handler
@@ -132,7 +133,11 @@ func (h *AgentProxyDeploymentHandler) UndeployDeployment(w http.ResponseWriter, 
 		return apperror.ValidationFailed.New("gatewayId is required")
 	}
 
-	deployment, err := h.deploymentService.UndeployByHandle(handle, deploymentID, gatewayID, orgID)
+	actor, err := resolveActorErr(r, h.identity, "undeploy Agent proxy")
+	if err != nil {
+		return err
+	}
+	deployment, err := h.deploymentService.UndeployByHandle(handle, deploymentID, gatewayID, orgID, actor)
 	if err != nil {
 		return serviceError(err, fmt.Sprintf("failed to undeploy Agent proxy %s deployment %s on gateway %s", handle, deploymentID, gatewayID))
 	}
@@ -156,7 +161,11 @@ func (h *AgentProxyDeploymentHandler) RestoreDeployment(w http.ResponseWriter, r
 		return apperror.ValidationFailed.New("gatewayId is required")
 	}
 
-	deployment, err := h.deploymentService.RestoreByHandle(handle, deploymentID, gatewayID, orgID)
+	actor, err := resolveActorErr(r, h.identity, "restore Agent proxy deployment")
+	if err != nil {
+		return err
+	}
+	deployment, err := h.deploymentService.RestoreByHandle(handle, deploymentID, gatewayID, orgID, actor)
 	if err != nil {
 		return serviceError(err, fmt.Sprintf("failed to restore Agent proxy %s deployment %s on gateway %s", handle, deploymentID, gatewayID))
 	}
@@ -176,7 +185,11 @@ func (h *AgentProxyDeploymentHandler) DeleteDeployment(w http.ResponseWriter, r 
 	handle := r.PathValue("agentProxyId")
 	deploymentID := r.PathValue("deploymentId")
 
-	if err := h.deploymentService.DeleteByHandle(handle, deploymentID, orgID); err != nil {
+	actor, err := resolveActorErr(r, h.identity, "delete Agent proxy deployment")
+	if err != nil {
+		return err
+	}
+	if err := h.deploymentService.DeleteByHandle(handle, deploymentID, orgID, actor); err != nil {
 		return serviceError(err, fmt.Sprintf("failed to delete Agent proxy %s deployment %s", handle, deploymentID))
 	}
 

@@ -61,6 +61,9 @@ kubectl apply -f 05b0-mock-openapi-https.yaml
 # LLM flow
 kubectl apply -f 05b-llm-resources.yaml
 
+# Models flow (ModelEndpoint, Model and a Model key on the 05b provider)
+kubectl apply -f 05b-03-model-resources.yaml
+
 # MCP backend service (required by MCP flow; IT parity URL http://mcp-server-backend:3001)
 kubectl apply -f 05c0-mcp-server-backend.yaml
 
@@ -188,6 +191,24 @@ curl -sS -k \
     "messages": [{"role":"user","content":"Hello from proxy apikey test"}]
   }'
 ```
+
+### Sample Model invocations (from `05b-03-model-resources.yaml`)
+
+The client names the Model (`demo-model`) on its endpoint's context and authenticates with the Model's key; the gateway sends the request to `demo-llm-provider` as `gpt-4`.
+
+```bash
+curl -sS -k \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer demo-model-apikey-value-1234567890-abcdef' \
+  --request POST \
+  --url 'https://localhost:8443/demo-models/v1/chat/completions' \
+  --data '{
+    "model": "demo-model",
+    "messages": [{"role":"user","content":"Hello from model test"}]
+  }'
+```
+
+Expected result: HTTP `200` and a JSON body containing `"object":"chat.completion"`. A wrong key gets `401`.
 
 ### Sample MCP client invocations (from integration-test flows)
 

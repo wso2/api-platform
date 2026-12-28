@@ -1,0 +1,7 @@
+# Gateway chart values: turn off Envoy access logs. Passed to install/wso2.sh as
+# WSO2_GW_VALUES, which nests it under the operator's gateway.values.
+gateway:
+  config:
+    router:
+      access_logs:
+        enabled: false

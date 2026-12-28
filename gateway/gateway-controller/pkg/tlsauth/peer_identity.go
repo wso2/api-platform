@@ -62,17 +62,40 @@ func AllowedSet(identities []string) map[string]bool {
 // clears the mTLS handshake but isn't in allowed is rejected here, not
 // merely logged.
 func VerifyStreamPeer(ctx context.Context, allowed map[string]bool) error {
-	p, ok := peer.FromContext(ctx)
-	if !ok {
+	if _, ok := peer.FromContext(ctx); !ok {
 		return status.Error(codes.Unauthenticated, "no peer information")
 	}
-	tlsInfo, isTLS := p.AuthInfo.(credentials.TLSInfo)
-	if !isTLS || len(tlsInfo.State.PeerCertificates) == 0 {
+	identity, ok := PeerIdentityFromContext(ctx)
+	if !ok {
 		return status.Error(codes.Unauthenticated, "no client certificate presented")
 	}
-	identity := PeerIdentity(tlsInfo.State.PeerCertificates[0])
 	if !allowed[identity] {
 		return status.Error(codes.PermissionDenied, "peer identity not authorized for this xDS snapshot")
 	}
 	return nil
+}
+
+// PeerIdentityFromContext returns the identity (see PeerIdentity) of the
+// client certificate on a gRPC request's context, and false when the request
+// has no peer information or no client certificate. Use it to name the client
+// in logs, for example when VerifyStreamPeer rejects it.
+func PeerIdentityFromContext(ctx context.Context) (string, bool) {
+	p, ok := peer.FromContext(ctx)
+	if !ok {
+		return "", false
+	}
+	tlsInfo, isTLS := p.AuthInfo.(credentials.TLSInfo)
+	if !isTLS || len(tlsInfo.State.PeerCertificates) == 0 {
+		return "", false
+	}
+	return PeerIdentity(tlsInfo.State.PeerCertificates[0]), true
+}
+
+// PeerIdentityForLog names the client of a gRPC request in a log line: its
+// certificate identity, or "none" when it presented no client certificate.
+func PeerIdentityForLog(ctx context.Context) string {
+	if id, ok := PeerIdentityFromContext(ctx); ok {
+		return id
+	}
+	return "none"
 }

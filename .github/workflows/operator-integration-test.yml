@@ -1417,6 +1417,8 @@ jobs:
           sleep 2
           sed 's#url: http://mock-openapi:4010#url: http://mock-openapi.apigateway-demo.svc.cluster.local:4010#g' "${DEMO}/05b-02-llm-resources-apikey.yaml" | kubectl apply -f -
           sleep 2
+          kubectl apply -f "${DEMO}/05b-03-model-resources.yaml"
+          sleep 2
           sed 's#url: http://mcp-server-backend:3001#url: http://mcp-server-backend.apigateway-demo.svc.cluster.local:3001#g' "${DEMO}/05c-mcp-resources.yaml" | kubectl apply -f -
           sleep 2
 
@@ -1450,6 +1452,8 @@ jobs:
           kubectl wait --for=condition=Programmed llmprovidertemplate/openai-test-apikey -n apigateway-demo --timeout=1000s
           kubectl wait --for=condition=Programmed llmprovider/demo-llm-provider-apikey -n apigateway-demo --timeout=1000s
           kubectl wait --for=condition=Programmed llmproxy/demo-llm-proxy-apikey -n apigateway-demo --timeout=1000s
+          kubectl wait --for=condition=Programmed modelendpoints.gateway.api-platform.wso2.com/demo-model-endpoint -n apigateway-demo --timeout=1000s
+          kubectl wait --for=condition=Programmed models.gateway.api-platform.wso2.com/demo-model -n apigateway-demo --timeout=1000s
           kubectl wait --for=condition=Programmed mcp/everything-mcp-v1.0 -n apigateway-demo --timeout=1000s
           kubectl wait --for=condition=Programmed restapi/hello-sub-api -n apigateway-demo --timeout=1000s
           kubectl wait --for=condition=Programmed restapi/hello-apikey-api -n apigateway-demo --timeout=1000s
@@ -1535,6 +1539,8 @@ jobs:
           sleep 2
           kubectl wait --for=condition=Programmed apikey/demo-llmproxy-apikey -n apigateway-demo --timeout=1000s
           sleep 2
+          kubectl wait --for=condition=Programmed apikey/demo-model-apikey -n apigateway-demo --timeout=1000s
+          sleep 2
 
       - name: Test LLM MCP ApiKey Subscription invocations via gateway-runtime
         run: |
@@ -1607,6 +1613,30 @@ jobs:
             --data "${REQ_APIKEY}")
           echo "POST /proxy-invoke-test-apikey/chat/completions (valid key): ${LLMPX_OK}"
           if [ "${LLMPX_OK}" != "200" ]; then exit 1; fi
+
+          # Model flow: the client names the Model on its endpoint with the Model's key,
+          # and demo-llm-provider serves it.
+          REQ_MODEL='{"model":"demo-model","messages":[{"role":"user","content":"Hello from model test"}]}'
+          MODEL_BAD=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H 'Content-Type: application/json' \
+            -H 'Authorization: Bearer wrong-api-key-not-valid' \
+            --request POST \
+            --url "http://localhost:${PORT}/demo-models/v1/chat/completions" \
+            --data "${REQ_MODEL}")
+          echo "POST /demo-models/v1/chat/completions (wrong key): ${MODEL_BAD}"
+          if [ "${MODEL_BAD}" != "401" ]; then exit 1; fi
+
+          RESP=$(curl -sS -w "\n%{http_code}" \
+            -H 'Content-Type: application/json' \
+            -H 'Authorization: Bearer demo-model-apikey-value-1234567890-abcdef' \
+            --request POST \
+            --url "http://localhost:${PORT}/demo-models/v1/chat/completions" \
+            --data "${REQ_MODEL}")
+          CODE=$(echo "${RESP}" | tail -n1)
+          BODY=$(echo "${RESP}" | sed '$d')
+          echo "POST /demo-models/v1/chat/completions (model key): HTTP ${CODE}"
+          if [ "${CODE}" != "200" ]; then echo "${BODY}"; exit 1; fi
+          if ! printf '%s' "${BODY}" | grep -q 'chat.completion'; then echo "${BODY}"; exit 1; fi
 
           curl -sS -D /tmp/mcp-init-headers.txt -o /tmp/mcp-init-body.txt \
             -H 'Content-Type: application/json' \
@@ -2163,7 +2193,15 @@ jobs:
             fi
           }
 
-          # Non-blocking deletes first.
+          # Non-blocking deletes first. The model endpoint goes before the Model that names
+          # it: the gateway refuses to delete it until the Model is gone, and its finalizer
+          # retries until then. Both go before demo-llm-provider, which the Model targets.
+          kubectl delete apikey/demo-model-apikey -n apigateway-demo --ignore-not-found --wait=false
+          sleep 3
+          kubectl delete modelendpoints.gateway.api-platform.wso2.com/demo-model-endpoint -n apigateway-demo --ignore-not-found --wait=false
+          sleep 3
+          kubectl delete models.gateway.api-platform.wso2.com/demo-model -n apigateway-demo --ignore-not-found --wait=false
+          sleep 3
           kubectl delete apikey/demo-restapi-apikey -n apigateway-demo --ignore-not-found --wait=false
           sleep 3
           kubectl delete subscription/demo-subscription -n apigateway-demo --ignore-not-found --wait=false
@@ -2186,6 +2224,9 @@ jobs:
           sleep 3
 
           # Explicit waits with diagnostics.
+          wait_for_delete apikey/demo-model-apikey 180s
+          wait_for_delete models.gateway.api-platform.wso2.com/demo-model 240s
+          wait_for_delete modelendpoints.gateway.api-platform.wso2.com/demo-model-endpoint 300s
           wait_for_delete apikey/demo-restapi-apikey 180s
           wait_for_delete subscription/demo-subscription 240s
           wait_for_delete subscriptionplan/demo-plan 240s

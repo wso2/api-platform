@@ -35,6 +35,10 @@ var listSortColumns = map[string]string{
 // layer; SortBy/SortOrder/Search are raw client tokens that MUST be resolved
 // through resolveSort / handleSearchClause before touching SQL — they are never
 // interpolated into a query verbatim.
+// SortStable orders a full listing by creation time and id, an order no update moves a row in, for a
+// caller that pages through every row (ListOptions.SortBy).
+const SortStable = "_stable"
+
 type ListOptions struct {
 	Limit     int
 	Offset    int

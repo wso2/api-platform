@@ -180,10 +180,16 @@ func TestHealthRouteReflectsDatabase(t *testing.T) {
 
 func TestDatabaseCheckDoesNotStackPingsOnHungDatabase(t *testing.T) {
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseDriver := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseDriver)
+	entered := make(chan struct{}, 1)
 	var pings atomic.Int32
 	// A driver that ignores its context: the ping blocks until released.
 	check := newDatabaseCheck(pingFunc(func(context.Context) error {
-		pings.Add(1)
+		if pings.Add(1) == 1 {
+			entered <- struct{}{}
+		}
 		<-release
 		return nil
 	}), nil, testDatabaseSettings(), time.Now)
@@ -193,17 +199,25 @@ func TestDatabaseCheckDoesNotStackPingsOnHungDatabase(t *testing.T) {
 		return check(ctx)
 	}
 
-	if err := call(); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("first call: err = %v, want a timeout", err)
+	// The second call must come while the first ping is blocked in the driver.
+	first := make(chan error, 1)
+	go func() { first <- call() }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first ping never reached the driver")
 	}
 	if err := call(); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("second call: err = %v, want a timeout", err)
+	}
+	if err := <-first; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("first call: err = %v, want a timeout", err)
 	}
 	if n := pings.Load(); n != 1 {
 		t.Fatalf("pings = %d while the first is still running, want 1", n)
 	}
 
-	close(release)
+	releaseDriver()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
 		err := call()
@@ -783,5 +797,55 @@ func TestDatabaseWaitRefreshSeesRecoveryAtTheNextRetry(t *testing.T) {
 	}
 	if got := c.Evaluate().Checks["database"].Status; got != health.StatusUp {
 		t.Fatalf("health after the wait = %s, want the fresh decision (up)", got)
+	}
+}
+
+// A ping still in flight when forget runs must not restore the decision forget dropped:
+// otherwise the next look, inside the idle period, would repeat a stale failure without
+// pinging a database that has since recovered.
+func TestDatabaseCheckForgetIsNotUndoneByAPingInFlight(t *testing.T) {
+	clk := newFakeClock()
+	settings := testDatabaseSettings()
+	settings.CheckTimeout = 2 * time.Second
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var pings atomic.Int32
+	var down atomic.Bool
+	down.Store(true)
+	chk := buildDatabaseCheck(pingFunc(func(context.Context) error {
+		if pings.Add(1) == 1 {
+			entered <- struct{}{}
+			<-release
+		}
+		if down.Load() {
+			return errors.New("connection refused")
+		}
+		return nil
+	}), observe.NewWindow(settings.FailureWindow, clk.Now), settings, clk.Now)
+
+	done := make(chan error, 1)
+	go func() { done <- chk.check(context.Background()) }()
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first ping never started")
+	}
+	chk.forget()
+	close(release)
+	select {
+	case err := <-done:
+		if !errors.Is(err, errDatabaseUnreachable) {
+			t.Fatalf("in-flight ping: err = %v, want unreachable", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the in-flight ping never returned")
+	}
+
+	down.Store(false)
+	if err := chk.check(context.Background()); err != nil {
+		t.Fatalf("look after forget: err = %v, want the database up", err)
+	}
+	if n := pings.Load(); n != 2 {
+		t.Fatalf("pings = %d, want a fresh ping after forget", n)
 	}
 }

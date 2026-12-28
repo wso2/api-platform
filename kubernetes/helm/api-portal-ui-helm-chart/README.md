@@ -210,7 +210,8 @@ every key below with `api-portal-ui.`.
   normalized. `host`/`port`/`database`/`user`, `sslmode` (`disable` | `verify-full`), and
   pool tuning also live here.
 - `config.health.*` — the `/health` and `/ready` endpoints (also under `/api-portal`).
-  `cacheTtl` sets how long an evaluated result is reused. `allowedClients` lists the IPs
+  The checks run in the background every `cacheTtl`, and probes are answered from the
+  latest result without waiting on the database. `allowedClients` lists the IPs
   or CIDRs allowed to call them; when the list is set, others get 403.
   Only the connection's peer address counts, never `X-Forwarded-For`. The default is
   `["*"]`, which allows every client, so kubelet probes pass even with an older config that
@@ -238,7 +239,7 @@ every key below with `api-portal-ui.`.
   auto-created subscription plans, and `portalId` (the identifier this portal instance is
   pinned to; required, default `portal_id`).
 - `config.artifacts.enabledTypes` — allowlist of served types (`apis`, `mcp-servers`,
-  `api-workflows`).
+  `api-workflows`, `agents`; all by default).
 - `config.webhooksDelivery.*`, `config.uploads.*`, `config.tryout.*` — webhook delivery
   tuning, upload/archive limits, and the "Try It" console, whose destinations are restricted. Private endpoints
   are denied by default.

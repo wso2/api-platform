@@ -143,6 +143,32 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - list
   - watch
 - apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/status
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
   - gateway.api-platform.wso2.com
   resources:
   - restapis
@@ -151,6 +177,8 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - llmproxies
   - mcps
   - agents
+  - models
+  - modelendpoints
   - managedsecrets
   - certificates
   - apikeys
@@ -173,6 +201,8 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - llmproxies/finalizers
   - mcps/finalizers
   - agents/finalizers
+  - models/finalizers
+  - modelendpoints/finalizers
   - managedsecrets/finalizers
   - certificates/finalizers
   - apikeys/finalizers
@@ -189,6 +219,8 @@ Common RBAC rules shared between ClusterRole (global) and Role (scoped)
   - llmproxies/status
   - mcps/status
   - agents/status
+  - models/status
+  - modelendpoints/status
   - managedsecrets/status
   - certificates/status
   - apikeys/status
@@ -391,4 +423,41 @@ Operator flags for the APIGateway conversion webhook.
 - --conversion-webhook-cert-secret={{ include "gateway-operator.conversionWebhookSecretName" . }}
 - --conversion-webhook-max-request-bytes={{ int64 ($cw.maxRequestBytes | default 67108864) }}
 - --conversion-webhook-pqc-key-exchange={{ ternary $cw.pqcKeyExchange true (hasKey $cw "pqcKeyExchange") }}
+{{- end -}}
+
+{{/*
+Health probe port, defaulting to 8081 for an upgrade with --reuse-values whose
+previous values predate healthProbe.
+*/}}
+{{- define "gateway-operator.healthProbePort" -}}
+{{- $hp := .Values.healthProbe | default dict -}}
+{{- $hp.port | default 8081 -}}
+{{- end -}}
+
+{{/*
+Deployment strategy: the explicit strategy, else on hostNetwork a rolling update that
+stops an old pod before starting its replacement (a surge pod cannot schedule on a node
+whose operator pod still holds the webhook and health host ports), else unset.
+*/}}
+{{- define "gateway-operator.strategy" -}}
+{{- if .Values.strategy -}}
+{{- toYaml .Values.strategy -}}
+{{- else if .Values.hostNetwork -}}
+type: RollingUpdate
+rollingUpdate:
+  maxSurge: 0
+  maxUnavailable: 1
+{{- end -}}
+{{- end -}}
+
+{{/*
+Pod DNS policy: the explicit dnsPolicy, else ClusterFirstWithHostNet on hostNetwork
+(ClusterFirst would fall back to the node's resolver there), else unset.
+*/}}
+{{- define "gateway-operator.dnsPolicy" -}}
+{{- if .Values.dnsPolicy -}}
+{{- .Values.dnsPolicy -}}
+{{- else if .Values.hostNetwork -}}
+ClusterFirstWithHostNet
+{{- end -}}
 {{- end -}}

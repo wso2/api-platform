@@ -20,8 +20,6 @@ package apikey
 
 import (
 	"fmt"
-	"net/http"
-	"net/url"
 	"os"
 	"strings"
 
@@ -34,13 +32,14 @@ import (
 const (
 	RevokeCmdLiteral = "revoke"
 	RevokeCmdExample = `# Revoke an API key
-ap devportal api-key revoke --api-key-id key_1
+ap devportal api-key revoke --api-id api_1 --api-key-id key_1
 
 # Revoke using a specific devportal
-ap devportal api-key revoke --api-key-id key_1 --display-name my-portal --platform eu`
+ap devportal api-key revoke --api-id api_1 --api-key-id key_1 --display-name my-portal --platform eu`
 )
 
 var (
+	revokeAPIID       string
 	revokeAPIKeyID    string
 	revokeDisplayName string
 	revokePlatform    string
@@ -62,17 +61,27 @@ var revokeCmd = &cobra.Command{
 }
 
 func init() {
+	utils.AddStringFlag(revokeCmd, utils.FlagAPIID, &revokeAPIID, "", "Developer Portal API ID")
 	utils.AddStringFlag(revokeCmd, utils.FlagAPIKeyID, &revokeAPIKeyID, "", "API key ID")
 	utils.AddStringFlag(revokeCmd, utils.FlagName, &revokeDisplayName, "", "DevPortal display name")
 	utils.AddStringFlag(revokeCmd, utils.FlagPlatform, &revokePlatform, "", "Platform name")
 	utils.AddBoolFlag(revokeCmd, utils.FlagInsecure, &revokeInsecure, false, "Skip TLS certificate verification")
+	_ = revokeCmd.MarkFlagRequired(utils.FlagAPIID)
 	_ = revokeCmd.MarkFlagRequired(utils.FlagAPIKeyID)
 }
 
 func runRevokeCommand() error {
+	apiID := strings.TrimSpace(revokeAPIID)
+	if apiID == "" {
+		return fmt.Errorf("api ID is required")
+	}
 	apiKeyID := strings.TrimSpace(revokeAPIKeyID)
 	if apiKeyID == "" {
 		return fmt.Errorf("api key ID is required")
+	}
+	payload, err := keyIDPayload(apiKeyID)
+	if err != nil {
+		return err
 	}
 
 	cfg, err := config.LoadConfig()
@@ -86,14 +95,7 @@ func runRevokeCommand() error {
 	}
 
 	client := internaldevportal.NewClientWithOptions(devPortal, revokeInsecure)
-	baseURL := strings.TrimSuffix(devPortal.URL, "/")
-	path := internaldevportal.ResourcePath("api-keys/" + url.PathEscape(apiKeyID) + "/revoke")
-	req, err := http.NewRequest(http.MethodPost, baseURL+path, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	resp, err := client.Do(req)
+	resp, err := client.PostJSON(apiKeysPath(apiID, "revoke"), payload)
 	if err != nil {
 		return internaldevportal.WrapRequestError("revoke API key", err, revokeInsecure)
 	}

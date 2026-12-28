@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -423,6 +424,9 @@ func (s *ApplicationService) AddMappedAPIKeys(appIDOrHandle string, req *api.Add
 	if err := s.appRepo.AddApplicationAPIKeys(app.UUID, apiKeyIDs); err != nil {
 		return nil, err
 	}
+	for _, keyID := range apiKeyIDs {
+		s.recordAudit("LINK", keyID, "api_key", orgID, userID)
+	}
 
 	keys, err := s.buildMappedAPIKeyList(app.UUID)
 	if err != nil {
@@ -497,6 +501,10 @@ func (s *ApplicationService) SetAPIKeyApplication(keyName, artifactRef, kind, ap
 	if err := s.appRepo.RemoveAPIKeyFromAllApplications(key.ID); err != nil {
 		return err
 	}
+	// A failed lookup cannot rule out removed mappings, so it is recorded too.
+	if lookupErr != nil || len(priorApps) > 0 {
+		s.recordAudit("UNLINK", key.ID, "api_key", orgID, userID)
+	}
 
 	if strings.TrimSpace(appIDOrHandle) == "" {
 		// Dissociated: the key no longer belongs to any application. Broadcast an updated mapping for
@@ -530,6 +538,7 @@ func (s *ApplicationService) SetAPIKeyApplication(keyName, artifactRef, kind, ap
 	if err := s.appRepo.AddApplicationAPIKeys(app.UUID, []string{key.ID}); err != nil {
 		return err
 	}
+	s.recordAudit("LINK", key.ID, "api_key", orgID, userID)
 	broadcastKeys, err := s.listMappedAPIKeysForBroadcast(app.UUID)
 	if err == nil {
 		if berr := s.broadcastApplicationMappingUpdateWithArtifactHints(app, userID, broadcastKeys, []string{key.ArtifactID}); berr != nil && s.slogger != nil {
@@ -540,7 +549,7 @@ func (s *ApplicationService) SetAPIKeyApplication(keyName, artifactRef, kind, ap
 	return nil
 }
 
-func (s *ApplicationService) AddApplicationAssociations(appIDOrHandle string, req *AddApplicationAssociationsRequest, orgID string) (*ApplicationAssociationListResponse, error) {
+func (s *ApplicationService) AddApplicationAssociations(appIDOrHandle string, req *AddApplicationAssociationsRequest, orgID, userID string) (*ApplicationAssociationListResponse, error) {
 	app, err := s.getApplication(appIDOrHandle, orgID)
 	if err != nil {
 		return nil, err
@@ -554,6 +563,7 @@ func (s *ApplicationService) AddApplicationAssociations(appIDOrHandle string, re
 	if err := s.appRepo.AddApplicationAssociations(app.UUID, targetUUIDs); err != nil {
 		return nil, err
 	}
+	s.recordAudit("LINK", app.UUID, "application", orgID, userID)
 
 	return s.buildApplicationAssociationListPaginated(app.UUID, -1, 0)
 }
@@ -577,6 +587,7 @@ func (s *ApplicationService) RemoveMappedAPIKey(appIDOrHandle, keyID, entityID, 
 	if err := s.appRepo.RemoveApplicationAPIKey(app.UUID, key.ID); err != nil {
 		return err
 	}
+	s.recordAudit("UNLINK", key.ID, "api_key", orgID, userID)
 
 	broadcastKeys, err := s.listMappedAPIKeysForBroadcast(app.UUID)
 	if err != nil {
@@ -590,7 +601,7 @@ func (s *ApplicationService) RemoveMappedAPIKey(appIDOrHandle, keyID, entityID, 
 	return nil
 }
 
-func (s *ApplicationService) RemoveApplicationAssociation(appIDOrHandle, associationIDOrHandle, orgID string) error {
+func (s *ApplicationService) RemoveApplicationAssociation(appIDOrHandle, associationIDOrHandle, orgID, userID string) error {
 	app, err := s.getApplication(appIDOrHandle, orgID)
 	if err != nil {
 		return err
@@ -608,7 +619,17 @@ func (s *ApplicationService) RemoveApplicationAssociation(appIDOrHandle, associa
 		return err
 	}
 
-	return s.appRepo.RemoveApplicationAssociation(app.UUID, target.UUID)
+	if err := s.appRepo.RemoveApplicationAssociation(app.UUID, target.UUID); err != nil {
+		return err
+	}
+	s.recordAudit("UNLINK", app.UUID, "application", orgID, userID)
+	return nil
+}
+
+func (s *ApplicationService) recordAudit(action, resourceUUID, resourceType, orgID, actor string) {
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record(action, resourceUUID, resourceType, orgID, actor)
+	}
 }
 
 func (s *ApplicationService) HandleExistsCheck(orgID string) func(string) bool {

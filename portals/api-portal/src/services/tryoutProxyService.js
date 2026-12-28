@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -48,6 +48,7 @@ const { config } = require('../config/configLoader');
 const logger = require('../config/logger');
 const orgDao = require('../dao/organizationDao');
 const apiDao = require('../dao/apiDao');
+const constants = require('../utils/constants');
 const apiMetadataService = require('./apiMetadataService');
 const {
     createGuardedLookup,
@@ -87,6 +88,8 @@ const STRIPPED_RESPONSE_HEADERS = new Set([
     'te', 'trailer', 'transfer-encoding', 'upgrade',
     'content-encoding', 'content-length', 'set-cookie',
     'x-powered-by', 'server', 'via',
+    // The portal sets these for its own origin; a relayed value would replace them.
+    'strict-transport-security', 'referrer-policy', 'x-frame-options',
 ]);
 
 const LEAKY_RESPONSE_HEADER_PREFIXES = ['x-amz-', 'x-amzn-', 'x-vercel-', 'cf-', 'x-azure-', 'x-goog-'];
@@ -140,11 +143,18 @@ function getClient() {
  * replaceEndpointParams() publishes as the spec's `servers` entries, so the
  * allowlist cannot drift from what the try-it panel is able to call.
  *
+ * Resolved within the view like the spec page itself: an API the view does not
+ * include, or one that is not published, has no endpoints to try.
+ *
  * @returns {Promise<string[]>}
  */
-async function resolveAllowedEndpoints(orgName, apiHandle) {
+async function resolveAllowedEndpoints(orgName, apiHandle, viewName) {
     const orgId = await orgDao.getId(orgName);
-    const apiId = await apiDao.getId(orgId, apiHandle);
+    // Agents have no try-it console, so their endpoints are never proxied.
+    const apiId = await apiDao.getIdInView(orgId, apiHandle, viewName, { excludeType: constants.API_TYPE.AGENT });
+    if (!apiId) {
+        return [];
+    }
     const metaData = await apiMetadataService.getMetadataFromDB(orgId, apiId);
     if (!metaData) {
         return [];
@@ -248,6 +258,7 @@ function relayableResponseHeaders(headers) {
  *
  * @param {object} params
  * @param {string} params.orgName
+ * @param {string} params.viewName
  * @param {string} params.apiHandle
  * @param {string} params.rawTarget   absolute target URL
  * @param {string} params.method
@@ -255,8 +266,8 @@ function relayableResponseHeaders(headers) {
  * @param {Buffer} [params.body]
  * @returns {Promise<{status:number, headers:object, body:Buffer}>}
  */
-async function proxyTryout({ orgName, apiHandle, rawTarget, method, headers, body }) {
-    const allowedEndpoints = await resolveAllowedEndpoints(orgName, apiHandle);
+async function proxyTryout({ orgName, viewName, apiHandle, rawTarget, method, headers, body }) {
+    const allowedEndpoints = await resolveAllowedEndpoints(orgName, apiHandle, viewName);
     if (allowedEndpoints.length === 0) {
         throw Object.assign(new Error('API has no registered endpoints'), { statusCode: 422 });
     }
@@ -294,4 +305,5 @@ module.exports = {
     resolveAllowedEndpoints,
     selectAllowedTarget,
     getClient,
+    relayableResponseHeaders,
 };

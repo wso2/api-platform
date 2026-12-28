@@ -1,19 +1,21 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
+
 package service
 
 import (
@@ -44,7 +46,21 @@ type MonetizationAdminService struct {
 	meterRepo   repository.MeterRepository
 	pricingRepo repository.SubscriptionPlanPricingRepository
 	planRepo    repository.SubscriptionPlanRepository
+	auditRepo   repository.AuditRepository
 	slogger     *slog.Logger
+}
+
+const auditResourceMeter = "meter"
+
+// SetAuditRepository records meter changes in the audit trail.
+func (s *MonetizationAdminService) SetAuditRepository(repo repository.AuditRepository) {
+	s.auditRepo = repo
+}
+
+func (s *MonetizationAdminService) recordAudit(action, meterUUID, orgUUID, actor string) {
+	if s.auditRepo != nil {
+		_ = s.auditRepo.Record(action, meterUUID, auditResourceMeter, orgUUID, actor)
+	}
 }
 
 // NewMonetizationAdminService creates the service.
@@ -105,7 +121,7 @@ func (s *MonetizationAdminService) GetPlanPricing(orgUUID, planHandle string) (*
 
 // CreateMeter saves a new meter, checked with the API Portal's rules (model.ParseMeterRequest): the
 // handle is the request's id, or is derived from the display name.
-func (s *MonetizationAdminService) CreateMeter(orgUUID string, body []byte) (*model.Meter, error) {
+func (s *MonetizationAdminService) CreateMeter(orgUUID, actor string, body []byte) (*model.Meter, error) {
 	meter, err := model.ParseMeterRequest(body, true)
 	if err != nil {
 		return nil, apperror.ValidationFailed.New(err.Error())
@@ -118,12 +134,13 @@ func (s *MonetizationAdminService) CreateMeter(orgUUID string, body []byte) (*mo
 		}
 		return nil, apperror.Internal.Wrap(err).WithLogMessage(fmt.Sprintf("failed to create meter %s for org %s", meter.Handle, orgUUID))
 	}
+	s.recordAudit("CREATE", meter.UUID, orgUUID, actor)
 	return meter, nil
 }
 
 // UpdateMeter replaces the meter's settings with the request's. A meter that a plan's pricing here
 // uses cannot change at all, its event keys included.
-func (s *MonetizationAdminService) UpdateMeter(orgUUID, handle string, body []byte) (*model.Meter, error) {
+func (s *MonetizationAdminService) UpdateMeter(orgUUID, handle, actor string, body []byte) (*model.Meter, error) {
 	existing, err := s.GetMeter(orgUUID, handle)
 	if err != nil {
 		return nil, err
@@ -147,12 +164,14 @@ func (s *MonetizationAdminService) UpdateMeter(orgUUID, handle string, body []by
 	if err := s.meterRepo.Upsert(meter); err != nil {
 		return nil, apperror.Internal.Wrap(err).WithLogMessage(fmt.Sprintf("failed to update meter %s for org %s", handle, orgUUID))
 	}
+	s.recordAudit("UPDATE", meter.UUID, orgUUID, actor)
 	return meter, nil
 }
 
 // DeleteMeter deletes the meter. A meter that a plan's pricing here uses cannot be deleted.
-func (s *MonetizationAdminService) DeleteMeter(orgUUID, handle string) error {
-	if _, err := s.GetMeter(orgUUID, handle); err != nil {
+func (s *MonetizationAdminService) DeleteMeter(orgUUID, handle, actor string) error {
+	existing, err := s.GetMeter(orgUUID, handle)
+	if err != nil {
 		return err
 	}
 	plans, err := s.meterUsage(orgUUID, handle)
@@ -165,6 +184,7 @@ func (s *MonetizationAdminService) DeleteMeter(orgUUID, handle string) error {
 	if err := s.meterRepo.Delete(orgUUID, handle); err != nil {
 		return apperror.Internal.Wrap(err).WithLogMessage(fmt.Sprintf("failed to delete meter %s for org %s", handle, orgUUID))
 	}
+	s.recordAudit("DELETE", existing.UUID, orgUUID, actor)
 	return nil
 }
 

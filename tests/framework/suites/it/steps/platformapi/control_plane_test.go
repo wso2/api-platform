@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -1952,6 +1952,89 @@ func TestSignedInControlPlaneRequests(t *testing.T) {
 		require.Equal(t, apiBase+"/service-accounts", got[0].path)
 		require.Empty(t, got[0].header.Get("Authorization"))
 	})
+}
+
+func TestAuditExpectationsReadTheTable(t *testing.T) {
+	ctx := tcontext.WithLocal(context.Background(), tcontext.NewLocal("runner"))
+	require.NoError(t, tcontext.Set(ctx, "token", "token-1"))
+
+	want, err := auditExpectations(ctx, valuesTable(
+		[]string{"action", " resourceId ", "actorId"},
+		[]string{"CREATE", "${CTX:token}", "admin"},
+	))
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"action", "resourceId", "actorId"}, want.columns)
+	require.Equal(t, [][]string{{"CREATE", "token-1", "admin"}}, want.rows)
+	none, err := auditExpectations(ctx, valuesTable([]string{"action"}))
+	require.NoError(t, err)
+	require.Empty(t, none.rows)
+}
+
+func TestAuditExpectationsRejectABadTable(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		table   *godog.Table
+		wantErr string
+	}{
+		"no table":           {nil, "needs a table"},
+		"unknown field":      {valuesTable([]string{"action", "resourceName"}), `unknown audit record field "resourceName"`},
+		"repeated field":     {valuesTable([]string{"action", "action"}), `"action" appears twice`},
+		"gateway-only field": {valuesTable([]string{"action", "outcome"}), `unknown audit record field "outcome"`},
+		"row length":         {valuesTable([]string{"action", "resourceType"}, []string{"CREATE"}), "has 1 cells, want 2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := auditExpectations(ctx, tc.table)
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestAuditExpectationMatchComparesTheListedFieldsInAnyOrder(t *testing.T) {
+	want := auditExpectation{
+		columns: []string{"action", "actorId"},
+		rows:    [][]string{{"CREATE", "admin"}, {"REVOKE", "admin"}},
+	}
+	created := map[string]string{"action": "CREATE", "actorId": "admin", "resourceId": "token-1"}
+	revoked := map[string]string{"action": "REVOKE", "actorId": "admin", "resourceId": "token-1"}
+
+	require.NoError(t, want.match([]map[string]string{revoked, created}))
+	require.ErrorContains(t, want.match([]map[string]string{created}), "want [CREATE | admin; REVOKE | admin]")
+	require.Error(t, want.match([]map[string]string{created, revoked, revoked}))
+	require.Error(t, want.match([]map[string]string{created, {"action": "REVOKE", "actorId": "****"}}))
+	require.NoError(t, auditExpectation{columns: []string{"action"}}.match(nil))
+}
+
+func TestAuditLogRecordsKeepOnlyAuditLines(t *testing.T) {
+	logs := "───── platform-api ─────\n" +
+		`{"time":"t","level":"INFO","msg":"Platform API started"}` + "\n" +
+		`platform-api-1  | {"time":"t","msg":"AUDIT","logger":"audit","eventId":"e-1","action":"CREATE","status":"success","resourceType":"gateway_token","resourceId":"token-1","actorId":"admin","orgId":"idp-org-1"}` + "\n" +
+		`{"time":"t","msg":"AUDIT","logger":"other","action":"CREATE","resourceId":"token-1"}` + "\n" +
+		`{"msg":"AUDIT","logger":"audit","action":` + "\n"
+
+	records := auditLogRecords(logs)
+
+	require.Len(t, records, 1)
+	require.Equal(t, map[string]string{
+		"action": "CREATE", "status": "success", "resourceType": "gateway_token", "resourceId": "token-1",
+		"orgId": "idp-org-1", "actorId": "admin",
+	}, records[0])
+}
+
+func TestAuditTableExpectationsRejectAnOutputOnlyField(t *testing.T) {
+	require.NoError(t, auditExpectation{columns: []string{"action", "resourceType", "organizationId"}}.checkTableColumns())
+	require.ErrorContains(t, auditExpectation{columns: []string{"actorId"}}.checkTableColumns(),
+		`"actorId" is only in the output lines`)
+	require.ErrorContains(t, auditExpectation{columns: []string{"action", "status"}}.checkTableColumns(),
+		`"status" is only in the output lines`)
+	require.ErrorContains(t, auditExpectation{columns: []string{"orgId"}}.checkTableColumns(),
+		`"orgId" is only in the output lines`)
+}
+
+func TestAuditPlaceholderFollowsTheEngine(t *testing.T) {
+	require.Equal(t, "?", auditPlaceholder(components.SQLite))
+	require.Equal(t, "$1", auditPlaceholder(components.Postgres))
+	require.Equal(t, "@p1", auditPlaceholder(components.SQLServer))
 }
 
 // loginToken signs claims as the control plane's file-mode login would.

@@ -364,6 +364,9 @@ const calls = () => moesifCalls.splice(0).map((c) => c[0]).sort();
     await createPlan('bronze', 'Bronze', { pricingType: 'FLAT_RATE', currency: 'USD', billingPeriod: 'MONTH', flatAmount: '5.00' });
     out.unknownPlan = await offer('free', 'gold', 'platinum', 'ai', 'bronze', 'no-such-plan');
     out.unknownPlanCalls = moesifCalls.splice(0).map((c) => c[0]);
+    // The same for a new API: the plans it lists are checked before any paid plan is created with the provider.
+    out.unknownPlanCreate = await publishNew('free', 'gold', 'platinum', 'ai', 'bronze', 'no-such-plan');
+    out.unknownPlanCreateCalls = moesifCalls.splice(0).map((c) => c[0]);
     // A request whose own save fails after its paid plans were created removes them.
     const updateApiMapping = subscriptionPlanDao.updateApiMapping;
     subscriptionPlanDao.updateApiMapping = async () => { throw new Error('save failed'); };
@@ -461,12 +464,15 @@ const calls = () => moesifCalls.splice(0).map((c) => c[0]).sort();
     out.retireRefusedCalls = calls();
     out.retireRefusedPlans = await shopPlans();
     out.retireRefusedEntry = Boolean(await billingApiPlanDao.getApiPlan(ORG, shopUuid, silver.uuid));
-    // A checkout paid as it is ended makes a subscription: the update is refused before anything is
-    // taken off sale.
+    // A checkout paid as it is ended makes a subscription: the plan still leaves the API, but it stays
+    // on sale, with its API plan, for the subscription's billing.
+    const mixed = await subscriptionPlanDao.getByName(ORG, 'mixed');
     Object.values(sessions).find((session) => session.client_reference_id === out.typedCheckout.body.id).paysOnExpire = 'sub_mixed';
+    moesifCalls.splice(0);
     out.paidWhileEnding = await updateShop();
     out.paidWhileEndingCalls = calls();
     out.paidWhileEndingPlans = await shopPlans();
+    out.paidWhileEndingEntry = Boolean(await billingApiPlanDao.getApiPlan(ORG, shopUuid, mixed.uuid));
 
     // At most [api_portal.billing.moesif] max_parallel_prices prices (2 here) are created at a time:
     // a plan of four prices is built two by two.
@@ -483,6 +489,16 @@ const calls = () => moesifCalls.splice(0).map((c) => c[0]).sort();
     out.quadDeleted = await call(apis.deleteAPIMetadata, as({ params: { apiId: 'quad-api' } }));
     out.quadDeleteCalls = calls();
 
+    // A paid plan listed twice is created once with the provider, on create and on update.
+    out.dupCreate = await call(apis.createAPIMetadata, as({ body: { metadata: JSON.stringify({
+        id: 'dup-maps', name: 'Dup Maps API', version: 'v1.0', type: 'RestApi', status: 'PUBLISHED', labels: [],
+        endPoints: { productionURL: 'https://maps.example.com' },
+        subscriptionPlans: ['bronze', 'bronze'].map((id) => ({ id })),
+    }) }, files: { definition: [{ originalname: 'openapi.json',
+        buffer: Buffer.from(JSON.stringify({ openapi: '3.0.3', info: { title: 'Dup Maps API', version: 'v1.0' }, paths: {} })) }] } }));
+    out.dupCreateCalls = moesifCalls.splice(0).map((c) => c[0]);
+    out.dupUpdate = await offer('free', 'bronze', 'bronze');
+    out.dupUpdateCalls = moesifCalls.splice(0).map((c) => c[0]);
     process.stdout.write('\\nPROBE_JSON:' + JSON.stringify(out) + '\\n');
     process.exit(0);
 })();
@@ -639,8 +655,29 @@ test('a usage based plan with token prices is created price by price, side by si
 });
 
 test('an update that lists an unknown plan is refused before anything is created', () => {
-    assert.equal(results().unknownPlan.status, 404, JSON.stringify(results().unknownPlan.body));
+    const r = results().unknownPlan;
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'COMMON_VALIDATION_ERROR');
+    // The answer names the unknown plan.
+    assert.equal(r.body.errors[0].message, 'Subscription plans not found: no-such-plan.');
     assert.deepEqual(results().unknownPlanCalls, []);
+});
+
+test('a new API that lists an unknown plan is refused before any paid plan is created', () => {
+    const r = results().unknownPlanCreate;
+    assert.equal(r.status, 400, JSON.stringify(r.body));
+    assert.equal(r.body.code, 'COMMON_VALIDATION_ERROR');
+    assert.match(r.body.errors[0].message, /Subscription plans not found: no-such-plan\./);
+    // Nothing reached the billing provider (not even the create-then-undo of the paid plan it also lists).
+    assert.deepEqual(results().unknownPlanCreateCalls, []);
+});
+
+test('a paid plan listed twice in one request is created with the provider once', () => {
+    const r = results();
+    assert.equal(r.dupCreate.status, 201, JSON.stringify(r.dupCreate.body));
+    assert.equal(r.dupCreateCalls.filter((c) => c === 'plan').length, 1, JSON.stringify(r.dupCreateCalls));
+    assert.equal(r.dupUpdate.status, 200, JSON.stringify(r.dupUpdate.body));
+    assert.equal(r.dupUpdateCalls.filter((c) => c === 'plan').length, 1, JSON.stringify(r.dupUpdateCalls));
 });
 
 test('a request whose own save fails after its paid plans were created removes them', () => {
@@ -706,13 +743,12 @@ test('a deleted API\'s paid plans are taken off sale with Moesif', () => {
         ...Array(4).fill('delete-meter')]);
 });
 
-test('a checkout paid as the plan is taken off an API refuses the update, and nothing is taken off sale', () => {
+test('a plan with a subscription (a checkout paid as it is ended) leaves the API but stays on sale', () => {
     const r = results().paidWhileEnding;
-    assert.equal(r.status, 409, JSON.stringify(r.body));
-    assert.equal(r.body.errors[0].message,
-        'The plan Mixed has subscriptions to this API, so it can\'t be removed from the API until they have ended.');
+    assert.equal(r.status, 200, JSON.stringify(r.body));
     assert.deepEqual(results().paidWhileEndingCalls, []);
-    assert.deepEqual(results().paidWhileEndingPlans, ['mixed']);
+    assert.deepEqual(results().paidWhileEndingPlans, []);
+    assert.equal(results().paidWhileEndingEntry, true);
 });
 
 test('plan cards on an API\'s page show every price of each plan', () => {

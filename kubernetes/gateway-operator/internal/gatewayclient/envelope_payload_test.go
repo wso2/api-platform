@@ -17,7 +17,7 @@ func TestBuildEnvelopeYAML_LlmProvider(t *testing.T) {
 		DisplayName: "OpenAI",
 		Version:     "v1.0",
 		Template:    "openai-template",
-		AccessControl: apiv1.LLMAccessControl{
+		AccessControl: &apiv1.LLMAccessControl{
 			Mode: "allow_all",
 		},
 		Upstream: apiv1.LLMProviderUpstream{

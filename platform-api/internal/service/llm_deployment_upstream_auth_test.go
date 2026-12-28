@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -170,7 +171,7 @@ func TestUpstreamAuthOverride_RefusesAValueThatIsNotAString(t *testing.T) {
 // The reference has to name a secret this organization actually has, so a typo is
 // refused at deploy time rather than reaching the gateway as an unresolvable placeholder.
 func TestUpstreamAuthOverride_RefusesAReferenceToASecretTheOrganizationDoesNotHave(t *testing.T) {
-	svc := &LLMProviderDeploymentService{secretService: NewSecretService(newMockRepo(), nil, nil)}
+	svc := &LLMProviderDeploymentService{secretService: NewSecretService(newMockRepo(), nil, nil, nil)}
 	rendered := providerWithUpstreamAuth("api-key", "")
 
 	err := svc.applyUpstreamOverrides(rendered, map[string]interface{}{
@@ -198,7 +199,7 @@ func TestUpstreamAuthOverride_AcceptsAReferenceToASecretTheOrganizationHas(t *te
 	}); err != nil {
 		t.Fatalf("seeding the secret: %v", err)
 	}
-	svc := &LLMProviderDeploymentService{secretService: NewSecretService(repo, nil, nil)}
+	svc := &LLMProviderDeploymentService{secretService: NewSecretService(repo, nil, nil, nil)}
 	rendered := providerWithUpstreamAuth("api-key", "")
 
 	err := svc.applyUpstreamOverrides(rendered, map[string]interface{}{
@@ -270,13 +271,14 @@ func TestDeploymentMetadata_LeavesMetadataWithoutACredentialAlone(t *testing.T) 
 // behind that nothing points at.
 func TestRotatedCredential_ReleasesTheSecretTheGatewayMovedOffOf(t *testing.T) {
 	repo := newMockRepo()
+	repo.secrets["old-key"] = &model.Secret{UUID: "uuid-old-key", Handle: "old-key"}
 	released := ""
 	repo.findRefsAndSoftDeleteFn = func(_, handle, _ string) ([]model.SecretReference, error) {
 		released = handle
 		return nil, nil
 	}
 	svc := &LLMProviderDeploymentService{
-		secretService: NewSecretService(repo, nil, nil),
+		secretService: NewSecretService(repo, nil, nil, nil),
 		slogger:       slog.Default(),
 	}
 
@@ -293,13 +295,14 @@ func TestRotatedCredential_ReleasesTheSecretTheGatewayMovedOffOf(t *testing.T) {
 // it, and a redeploy is not a rotation.
 func TestRotatedCredential_ReleasesNothingWhenTheCredentialIsUnchanged(t *testing.T) {
 	repo := newMockRepo()
+	repo.secrets["same-key"] = &model.Secret{UUID: "uuid-same-key", Handle: "same-key"}
 	released := ""
 	repo.findRefsAndSoftDeleteFn = func(_, handle, _ string) ([]model.SecretReference, error) {
 		released = handle
 		return nil, nil
 	}
 	svc := &LLMProviderDeploymentService{
-		secretService: NewSecretService(repo, nil, nil),
+		secretService: NewSecretService(repo, nil, nil, nil),
 		slogger:       slog.Default(),
 	}
 
@@ -318,13 +321,14 @@ func TestRotatedCredential_ReleasesNothingWhenTheCredentialIsUnchanged(t *testin
 // rotation would destroy a secret nobody asked to remove and nobody could resend.
 func TestRotatedCredential_ReleasesNothingWhenTheDeploymentCarriesNoCredential(t *testing.T) {
 	repo := newMockRepo()
+	repo.secrets["in-use-key"] = &model.Secret{UUID: "uuid-in-use-key", Handle: "in-use-key"}
 	released := ""
 	repo.findRefsAndSoftDeleteFn = func(_, handle, _ string) ([]model.SecretReference, error) {
 		released = handle
 		return nil, nil
 	}
 	svc := &LLMProviderDeploymentService{
-		secretService: NewSecretService(repo, nil, nil),
+		secretService: NewSecretService(repo, nil, nil, nil),
 		slogger:       slog.Default(),
 	}
 
@@ -344,13 +348,14 @@ func TestRotatedCredential_ReleasesNothingWhenTheDeploymentCarriesNoCredential(t
 // A first deployment has nothing to rotate away from.
 func TestRotatedCredential_ReleasesNothingOnAFirstDeployment(t *testing.T) {
 	repo := newMockRepo()
+	repo.secrets["new-key"] = &model.Secret{UUID: "uuid-new-key", Handle: "new-key"}
 	released := ""
 	repo.findRefsAndSoftDeleteFn = func(_, handle, _ string) ([]model.SecretReference, error) {
 		released = handle
 		return nil, nil
 	}
 	svc := &LLMProviderDeploymentService{
-		secretService: NewSecretService(repo, nil, nil),
+		secretService: NewSecretService(repo, nil, nil, nil),
 		slogger:       slog.Default(),
 	}
 

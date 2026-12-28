@@ -42,7 +42,9 @@ spec:
             description: LLMProviderConfigData mirrors the management-API LLMProviderConfigData.
             properties:
               accessControl:
-                description: AccessControl configures path-level access control.
+                description: |-
+                  AccessControl configures path-level access control. Required unless
+                  exposure is none.
                 properties:
                   exceptions:
                     description: Exceptions are paths that override the default mode.
@@ -97,6 +99,16 @@ spec:
                 type: string
               displayName:
                 description: DisplayName is a human-readable LLM provider name.
+                type: string
+              exposure:
+                description: |-
+                  Exposure is route (the default), which serves the provider at its own
+                  context, or none, which publishes no route: the provider is reachable only
+                  through the Models that target it, and takes no context, vhost,
+                  accessControl or policies.
+                enum:
+                - route
+                - none
                 type: string
               policies:
                 description: Policies is the list of policies applied to this LLM
@@ -174,6 +186,16 @@ spec:
               upstream:
                 description: Upstream configures the LLM upstream.
                 properties:
+                  apiVersion:
+                    description: |-
+                      ApiVersion is the provider API version the gateway speaks when it
+                      translates a Model request for this provider: the Azure OpenAI
+                      api-version (required for an Azure OpenAI provider that Models target),
+                      the Gemini API version or the Anthropic version header. Not used by the
+                      provider's own route.
+                    maxLength: 64
+                    minLength: 1
+                    type: string
                   auth:
                     description: Auth configures upstream credentials.
                     properties:
@@ -316,12 +338,16 @@ spec:
                 description: Vhost is the virtual host for routing.
                 type: string
             required:
-            - accessControl
             - displayName
             - template
             - upstream
             - version
             type: object
+            x-kubernetes-validations:
+            - message: accessControl is required, except when exposure is none, which
+                does not allow it
+              rule: has(self.accessControl) != (has(self.exposure) && self.exposure
+                == 'none')
           status:
             description: |-
               ResourceStatus carries the controller-managed lifecycle fields shared by
@@ -434,7 +460,9 @@ spec:
             description: LLMProviderConfigData mirrors the management-API LLMProviderConfigData.
             properties:
               accessControl:
-                description: AccessControl configures path-level access control.
+                description: |-
+                  AccessControl configures path-level access control. Required unless
+                  exposure is none.
                 properties:
                   exceptions:
                     description: Exceptions are paths that override the default mode.
@@ -489,6 +517,16 @@ spec:
                 type: string
               displayName:
                 description: DisplayName is a human-readable LLM provider name.
+                type: string
+              exposure:
+                description: |-
+                  Exposure is route (the default), which serves the provider at its own
+                  context, or none, which publishes no route: the provider is reachable only
+                  through the Models that target it, and takes no context, vhost,
+                  accessControl or policies.
+                enum:
+                - route
+                - none
                 type: string
               policies:
                 description: Policies is the list of policies applied to this LLM
@@ -566,6 +604,16 @@ spec:
               upstream:
                 description: Upstream configures the LLM upstream.
                 properties:
+                  apiVersion:
+                    description: |-
+                      ApiVersion is the provider API version the gateway speaks when it
+                      translates a Model request for this provider: the Azure OpenAI
+                      api-version (required for an Azure OpenAI provider that Models target),
+                      the Gemini API version or the Anthropic version header. Not used by the
+                      provider's own route.
+                    maxLength: 64
+                    minLength: 1
+                    type: string
                   auth:
                     description: Auth configures upstream credentials.
                     properties:
@@ -708,12 +756,16 @@ spec:
                 description: Vhost is the virtual host for routing.
                 type: string
             required:
-            - accessControl
             - displayName
             - template
             - upstream
             - version
             type: object
+            x-kubernetes-validations:
+            - message: accessControl is required, except when exposure is none, which
+                does not allow it
+              rule: has(self.accessControl) != (has(self.exposure) && self.exposure
+                == 'none')
           status:
             description: |-
               ResourceStatus carries the controller-managed lifecycle fields shared by

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -18,7 +18,10 @@
 
 package redact
 
-import "strings"
+import (
+	"encoding/json"
+	"strings"
+)
 
 const RedactedPlaceholder = "***REDACTED***"
 
@@ -33,4 +36,27 @@ func Redact(serialized string, sensitiveValues []string) string {
 		serialized = strings.ReplaceAll(serialized, secret, RedactedPlaceholder)
 	}
 	return serialized
+}
+
+// RedactJSON is Redact for output produced by encoding/json. json.Marshal
+// escapes `"`, `\`, control characters and (HTML-escaping) `&`, `<`, `>`
+// inside string literals, so a secret containing any of them never appears
+// verbatim in the output and a raw match would miss it. For each secret this
+// also masks the form json.Marshal emits inside a string literal, before the
+// raw form.
+func RedactJSON(serialized string, sensitiveValues []string) string {
+	expanded := make([]string, 0, len(sensitiveValues)*2)
+	for _, secret := range sensitiveValues {
+		if secret == "" {
+			continue
+		}
+		if escapedBytes, err := json.Marshal(secret); err == nil && len(escapedBytes) >= 2 {
+			// escapedBytes is `"<content>"`; strip the surrounding quotes.
+			if escaped := string(escapedBytes[1 : len(escapedBytes)-1]); escaped != secret {
+				expanded = append(expanded, escaped)
+			}
+		}
+		expanded = append(expanded, secret)
+	}
+	return Redact(serialized, expanded)
 }

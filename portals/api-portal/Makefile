@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -44,6 +44,9 @@ help: ## Show this help message
 	@echo 'Build Targets:'
 	@echo '  make build                      - Build API Portal Docker image (buildx)'
 	@echo '  make build-and-push-multiarch   - Build and push multi-arch image to GHCR'
+	@echo '  make binary                     - Build the API Portal binary zip (target/api-portal-<VERSION>.zip)'
+	@echo '  make product-binary PLATFORM_API_BINARY_ZIP=<zip>'
+	@echo '                                  - Build the product binary zip (target/api-portal-binary-<VERSION>.zip)'
 	@echo ''
 	@echo 'Distribution Targets:'
 	@echo '  make dist                        - Build standalone distribution zip (target/wso2apip-api-portal-<VERSION>.zip)'
@@ -66,29 +69,96 @@ help: ## Show this help message
 # Build Targets
 
 .PHONY: build
-# ENABLE_COVERAGE=true instruments the browser scripts and creates /coverage in
-# the image, which is what the integration suite's coverage run needs. Off by
-# default: an instrumented image is for measuring, never for shipping.
+# ENABLE_COVERAGE=true builds the integration suite's coverage image instead: the
+# release image plus instrumented browser scripts and /coverage (Dockerfile.coverage,
+# via docker-bake.coverage.hcl), under the same tag. Off by default: an instrumented
+# image is for measuring, never for shipping.
 ENABLE_COVERAGE ?= false
 
 build: ## Build API Portal Docker image (ENABLE_COVERAGE=true to instrument it)
 	@echo "Building API Portal Docker image ($(VERSION), coverage=$(ENABLE_COVERAGE))..."
-	docker buildx build \
-		--build-context coverage-scripts=../../tests/framework/tools \
-		--build-arg ENABLE_COVERAGE=$(ENABLE_COVERAGE) \
+ifeq ($(ENABLE_COVERAGE),true)
+	docker buildx bake -f docker-bake.coverage.hcl \
+		--allow=fs.read=.. \
+		--allow=fs.read=../../tests/framework/tools \
+		--set coverage.tags=$(API_PORTAL_IMAGE):$(VERSION) \
+		--load \
+		coverage
+else
+	$(MAKE) --no-print-directory binary
+	@rm -rf target/.binary-ctx && mkdir -p target/.binary-ctx
+	@unzip -q target/$(BINARY_NAME).zip -d target/.binary-ctx
+	docker buildx build -f Dockerfile \
 		--tag $(API_PORTAL_IMAGE):$(VERSION) \
 		--load \
-		.
+		target/.binary-ctx
+	@rm -rf target/.binary-ctx
+endif
 
 .PHONY: build-and-push-multiarch
-build-and-push-multiarch: ## Build and push multi-arch API Portal image to GHCR
+build-and-push-multiarch: binary ## Build and push multi-arch API Portal image to GHCR
 	@echo "Building and pushing multi-arch API Portal Docker image ($(VERSION))..."
-	docker buildx build \
+	@rm -rf target/.binary-ctx && mkdir -p target/.binary-ctx
+	@unzip -q target/$(BINARY_NAME).zip -d target/.binary-ctx
+	docker buildx build -f Dockerfile \
 		--platform linux/amd64,linux/arm64 \
-		--build-context coverage-scripts=../../tests/framework/tools \
 		--tag $(API_PORTAL_IMAGE):$(VERSION) \
 		--push \
-		.
+		target/.binary-ctx
+	@rm -rf target/.binary-ctx
+
+# Binary zip: the API Portal files the image is built from (source, database scripts,
+# resources and package files) and the LICENSE, for customers building their own image, for example
+# on a different base image. It holds no Dockerfile; the Dockerfile is handed over
+# separately. The images above are built from this zip itself, with this directory's
+# Dockerfile: Docker can't build from a .zip, so it's unzipped into target/.binary-ctx
+# (giving target/.binary-ctx/api-portal/, the layout the Dockerfile reads) for the
+# build and removed afterwards. A published image and the zip of the same
+# version therefore always hold the same files.
+#
+# Copies the files the Dockerfile's COPY lines read: tracked files plus untracked
+# ones .gitignore doesn't exclude (so a new, not-yet-added file is built too, while
+# local *.db files, node_modules, keys and certificates stay out). The copy is the
+# working-tree content, so a version bump made before the build is included. Tests
+# (*.test.js) are left out; the image never runs them. pipefail makes a failed git
+# or tar step (e.g. a tracked file deleted on disk) fail the build instead of
+# producing a partial folder. Binary zips of other versions left in target/ by
+# earlier builds are removed first, so target/ only ever holds the current one.
+.PHONY: binary
+binary: ## Build target/$(BINARY_NAME).zip
+	@rm -rf target/.binary-stage
+	@rm -f target/api-portal-[0-9]*.zip
+	@mkdir -p target/.binary-stage/api-portal
+	@set -o pipefail; git ls-files -z --cached --others --exclude-standard -- $(SOURCE_FILES) ':(exclude)*.test.js' \
+		| tar --null -T - -cf - | tar -xf - -C target/.binary-stage/api-portal
+	@cp ../../LICENSE target/.binary-stage/api-portal/LICENSE
+	@cd target/.binary-stage && zip -rq ../$(BINARY_NAME).zip api-portal
+	@rm -rf target/.binary-stage
+	@echo "✓ Built target/$(BINARY_NAME).zip"
+
+# Product binary zip: the API Portal product's files in one zip, api-portal/ next to
+# platform-api/ (the Platform API binary zip given by PLATFORM_API_BINARY_ZIP, the
+# version this release ships with). The API Portal release attaches it. Customers
+# build both images from it with the Dockerfiles in docker/api-portal/.
+.PHONY: product-binary
+product-binary: binary ## Build target/$(PRODUCT_BINARY_NAME).zip (API Portal + PLATFORM_API_BINARY_ZIP)
+	@if [ -z "$(PLATFORM_API_BINARY_ZIP)" ] || [ ! -f "$(PLATFORM_API_BINARY_ZIP)" ]; then \
+		echo "Error: set PLATFORM_API_BINARY_ZIP to the Platform API binary zip to include." >&2; \
+		exit 1; \
+	fi
+	@rm -rf target/.product-stage target/$(PRODUCT_BINARY_NAME).zip
+	@mkdir -p target/.product-stage
+	@unzip -q target/$(BINARY_NAME).zip -d target/.product-stage
+	@unzip -qo "$(PLATFORM_API_BINARY_ZIP)" -d target/.product-stage
+	@if [ "$$(ls -A target/.product-stage | tr '\n' ' ')" != "api-portal platform-api " ]; then \
+		echo "Error: expected only api-portal/ and platform-api/ in the two zips, got: $$(ls -A target/.product-stage | tr '\n' ' ')" >&2; \
+		echo "Check that PLATFORM_API_BINARY_ZIP is a Platform API binary zip." >&2; \
+		rm -rf target/.product-stage; \
+		exit 1; \
+	fi
+	@cd target/.product-stage && zip -rq ../$(PRODUCT_BINARY_NAME).zip api-portal platform-api
+	@rm -rf target/.product-stage
+	@echo "✓ Built target/$(PRODUCT_BINARY_NAME).zip"
 
 # Version Management Targets
 
@@ -134,33 +204,13 @@ version-get-release: ## Get release version (strips SNAPSHOT suffix)
 DIST_VERSION := $(shell echo "$(VERSION)" | sed 's/-SNAPSHOT//')
 DIST_NAME    := wso2apip-api-portal-$(DIST_VERSION)
 DIST_DIR     := target/$(DIST_NAME)
+# Everything the Docker image build reads from its context (see the COPY lines in
+# Dockerfile), staged by `make binary`.
+SOURCE_FILES := .npmrc package.json package-lock.json src database resources
+BINARY_NAME  := api-portal-$(VERSION)
+# The product binary zip carries the product version, like the distribution zip.
+PRODUCT_BINARY_NAME := api-portal-binary-$(DIST_VERSION)
 DIST_ZIP     := target/$(DIST_NAME).zip
-
-# Version/image used to pin the optional ai-workspace image (the profile-gated
-# service in docker-compose.yaml). Its config is not merged into the active
-# config.toml — the profile is opt-in and self-served (see README) — so only the
-# image tag is pinned here for a reproducible release.
-#
-# Supplied explicitly when releasing (`make dist AIW_VERSION=1.0.0`, driven by the
-# release workflow's ai_workspace_version input) so the zip pins a *released*
-# ai-workspace image rather than whatever the working tree happens to carry. For
-# local builds it falls back to the sibling VERSION file. There is deliberately no
-# hardcoded version fallback — `dist` fails below if this resolves to empty, so a
-# release can never silently ship a placeholder tag.
-AIW_IMAGE   := $(DOCKER_REGISTRY)/ai-workspace
-AIW_VERSION ?= $(shell sed 's/-SNAPSHOT//' ../ai-workspace/VERSION 2>/dev/null | tr -d '[:space:]')
-AIW_TAG     := portals/ai-workspace/v$(AIW_VERSION)
-
-# As with PLATFORM_API_VERSION below: an explicitly supplied version means "bundle
-# that release", so the [ai_workspace] template appended to config-template.toml is
-# read from the tag rather than the working tree — otherwise the zip would document
-# settings from unreleased branch state against a released image.
-ifeq ($(origin AIW_VERSION),command line)
-AIW_FROM_TAG := true
-endif
-ifeq ($(origin AIW_VERSION),environment)
-AIW_FROM_TAG := true
-endif
 
 # Platform API is a first-class service of this distribution (not profile-gated),
 # so both its image tag AND its config sections are pinned to a released version.
@@ -185,36 +235,11 @@ ifeq ($(origin PLATFORM_API_VERSION),environment)
 PLATFORM_API_FROM_TAG := true
 endif
 
-# Stage an OPTIONAL component's config template:
-# $(call stage_optional_template,<tag>,<repo-relative path>,<working-tree fallback>,<out>).
-#
-# The optional product does not have to be released when this distribution is cut —
-# its version may name a release that is only tagged/published later. So the tag is
-# preferred (its template then matches a published image) but a missing tag is a
-# warning, not an error: fall back to the working-tree template rather than failing
-# the release. CI checks out with actions/checkout's default shallow, tag-less clone,
-# so tags are fetched once before deciding.
-define stage_optional_template
-	@tag="$(1)"; \
-	if ! git -C ../.. rev-parse -q --verify "refs/tags/$$tag" >/dev/null 2>&1; then \
-		git -C ../.. fetch --tags --quiet || true; \
-	fi; \
-	if git -C ../.. cat-file -e "$$tag:$(2)" 2>/dev/null; then \
-		echo "  using config template from tag $$tag"; \
-		git -C ../.. show "$$tag:$(2)" > $(4); \
-	else \
-		echo "  NOTE: tag $$tag not found (not released yet?) — using the working-tree config template."; \
-		echo "        Documented settings may differ from the pinned image if that release diverges."; \
-		cp $(3) $(4); \
-	fi
-endef
-
 # Merge an API Portal config and a Platform API config into one unified
 # multi-component config file: $(call merge_config,<dp-toml>,<cp-toml>,<out>).
-# The components share no top-level keys ([api_portal.*] vs [platform_api.*],
-# and [ai_workspace.*] when append_section adds it below), so the merge is a
-# banner-separated concatenation — each service reads only its own root table and
-# ignores the other sections and their tokens.
+# The components share no top-level keys ([api_portal.*] vs [platform_api.*]),
+# so the merge is a banner-separated concatenation — each service reads only its
+# own root table and ignores the other section and its tokens.
 define merge_config
 	@printf '%s\n' \
 		'# =============================================================================' \
@@ -238,33 +263,14 @@ define merge_config
 	@cat $(2) >> $(3)
 endef
 
-# Append one more component section (banner + body) to a config file already
-# written by merge_config: $(call append_section,<title>,<toml>,<out>). Used for
-# the config-template only — it documents an optional component's settings at the
-# bottom of the reference file without adding that section to the active config.toml.
-define append_section
-	@printf '%s\n' \
-		'' '' \
-		'# #############################################################################' \
-		'# #  $(1)' \
-		'# #############################################################################' \
-		'' >> $(3)
-	@cat $(2) >> $(3)
-endef
-
 .PHONY: dist
 dist: clean-dist ## Build standalone API Portal distribution zip
-	@if [ -z "$(strip $(AIW_VERSION))" ]; then \
-		echo "Error: AIW_VERSION is empty — the optional ai-workspace image tag cannot be resolved." >&2; \
-		echo "Pass it explicitly (make dist AIW_VERSION=1.0.0) or ensure ../ai-workspace/VERSION exists." >&2; \
-		exit 1; \
-	fi
 	@echo "Building distribution $(DIST_NAME)..."
 	@echo "  platform-api image pinned to $(PLATFORM_API_IMAGE):$(PLATFORM_API_VERSION)"
-	@echo "  optional ai-workspace image pinned to $(AIW_IMAGE):$(AIW_VERSION)"
 	@mkdir -p $(DIST_DIR)/configs
 	@mkdir -p $(DIST_DIR)/resources/api-portal/db-scripts
 	@cp -R database/* $(DIST_DIR)/resources/api-portal/db-scripts
+	@cp -R migrations $(DIST_DIR)/resources/api-portal/db-scripts/migrations
 # Both components ship a role-to-scope-mapping.yaml, so each goes under its own
 # resources/<component>/ dir (matching db-scripts) rather than colliding on one
 # resources/role-to-scope-mapping.yaml. The in-container mount paths are unchanged.
@@ -273,8 +279,9 @@ dist: clean-dist ## Build standalone API Portal distribution zip
 	@mkdir -p $(DIST_DIR)/resources/samples
 	@cp -R samples/apis $(DIST_DIR)/resources/samples/
 	@cp -R samples/mcps $(DIST_DIR)/resources/samples/
+	@cp -R samples/agents $(DIST_DIR)/resources/samples/
 # subscription-plans.yaml and applications.yaml complete the design-mode sample
-# set (seed-samples.sh only needs apis/ + mcps/, but design mode reads these too).
+# set (seed-samples.sh only needs apis/, mcps/ + agents/, but design mode reads these too).
 	@cp samples/subscription-plans.yaml $(DIST_DIR)/resources/samples/
 	@cp samples/applications.yaml $(DIST_DIR)/resources/samples/
 # Stage platform-api configs + db-scripts (from tag or working tree) for the merge below.
@@ -312,14 +319,7 @@ endif
 # Merge both components into one config.toml — each service reads only its own root table.
 	$(call merge_config,configs/config.toml,$(DIST_DIR)/configs/.pa-config.toml,$(DIST_DIR)/configs/config.toml)
 	$(call merge_config,configs/config-template.toml,$(DIST_DIR)/configs/.pa-config-template.toml,$(DIST_DIR)/configs/config-template.toml)
-# AI Workspace is opt-in: append its template to config-template.toml only, not the active config.
-ifeq ($(AIW_FROM_TAG),true)
-	$(call stage_optional_template,$(AIW_TAG),portals/ai-workspace/configs/config-template.toml,../ai-workspace/configs/config-template.toml,$(DIST_DIR)/configs/.aiw-config-template.toml)
-else
-	@cp ../ai-workspace/configs/config-template.toml $(DIST_DIR)/configs/.aiw-config-template.toml
-endif
-	$(call append_section,AI WORKSPACE (optional),$(DIST_DIR)/configs/.aiw-config-template.toml,$(DIST_DIR)/configs/config-template.toml)
-	@rm -f $(DIST_DIR)/configs/.pa-config.toml $(DIST_DIR)/configs/.pa-config-template.toml $(DIST_DIR)/configs/.aiw-config-template.toml
+	@rm -f $(DIST_DIR)/configs/.pa-config.toml $(DIST_DIR)/configs/.pa-config-template.toml
 # Point the platform-api mount at the merged config so both containers share one file.
 	@sed -e 's#\.\./\.\./platform-api/config/config\.toml:#./configs/config.toml:#' \
 	     -e 's#\.\./\.\./platform-api/resources/role-to-scope-mapping\.yaml:#./resources/platform-api/role-to-scope-mapping.yaml:#' \
@@ -357,7 +357,6 @@ endif
 	@sed -i.bak \
 	    -e 's|image: .*/api-portal:[^[:space:]]*|image: $(API_PORTAL_IMAGE):$(DIST_VERSION)|g' \
 	    -e 's|image: .*/platform-api:[^[:space:]]*|image: $(PLATFORM_API_IMAGE):$(PLATFORM_API_VERSION)|g' \
-	    -e 's|image: .*/ai-workspace:[^[:space:]]*|image: $(AIW_IMAGE):$(AIW_VERSION)|g' \
 	    $(DIST_DIR)/docker-compose.yaml
 	@rm -f $(DIST_DIR)/docker-compose.yaml.bak
 	@cd target && zip -rq $(DIST_NAME).zip $(DIST_NAME)
@@ -366,12 +365,16 @@ endif
 
 .PHONY: clean-dist
 clean-dist: ## Remove distribution staging dir and zip
-	@rm -rf target/wso2apip-api-portal-*
+	@find -H target -maxdepth 1 -name 'wso2apip-api-portal-*' -exec rm -rf {} + 2>/dev/null || true
 
 # Clean Targets
+# `clean` also removes the binary and product binary zips and the folders their
+# targets work in, including any a failed build left behind.
 
 .PHONY: clean
 clean: clean-dist ## Clean all build artifacts
+	@rm -rf target/.binary-stage target/.binary-ctx target/.product-stage
+	@rm -f target/api-portal-[0-9]*.zip target/api-portal-binary-*.zip
 	@echo "Cleaned API Portal build artifacts"
 
 # Docs Targets

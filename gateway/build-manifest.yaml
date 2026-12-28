@@ -13,7 +13,7 @@ policies:
       version: v0.11.0
       gomodule: github.com/wso2/gateway-controllers/policies/aws-authentication@v0
     - name: aws-bedrock-guardrail
-      version: v1.5.1
+      version: v1.6.0
       gomodule: github.com/wso2/gateway-controllers/policies/aws-bedrock-guardrail@v1
     - name: azure-content-safety-content-moderation
       version: v1.1.1
@@ -31,7 +31,7 @@ policies:
       version: v1.1.0
       gomodule: github.com/wso2/gateway-controllers/policies/basic-auth@v1
     - name: basic-ratelimit
-      version: v1.2.0
+      version: v1.3.0
       gomodule: github.com/wso2/gateway-controllers/policies/basic-ratelimit@v1
     - name: content-length-guardrail
       version: v1.1.0
@@ -85,7 +85,7 @@ policies:
       version: v1.4.0
       gomodule: github.com/wso2/gateway-controllers/policies/mcp-authz@v1
     - name: mcp-ratelimit
-      version: v1.3.0
+      version: v1.4.0
       gomodule: github.com/wso2/gateway-controllers/policies/mcp-ratelimit@v1
     - name: mcp-rewrite
       version: v1.2.0
@@ -93,6 +93,9 @@ policies:
     - name: mcp-spec-validation
       version: v0.10.0
       gomodule: github.com/wso2/gateway-controllers/policies/mcp-spec-validation@v0
+    - name: model-access-control
+      version: v0.8.0
+      gomodule: github.com/wso2/gateway-controllers/policies/model-access-control@v0
     - name: model-round-robin
       version: v1.2.0
       gomodule: github.com/wso2/gateway-controllers/policies/model-round-robin@v1
@@ -172,7 +175,7 @@ policies:
       version: v1.2.0
       gomodule: github.com/wso2/gateway-controllers/policies/set-headers@v1
     - name: subscription-validation
-      version: v1.1.0
+      version: v1.1.1
       gomodule: github.com/wso2/gateway-controllers/policies/subscription-validation@v1
     - name: token-based-ratelimit
       version: v1.3.1

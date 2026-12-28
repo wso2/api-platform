@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2024, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2024-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -330,6 +330,26 @@ const deleteOrgDependents = async (orgUuid, t) => {
     await exec.execute('DELETE FROM labels WHERE org_uuid = ?', [orgUuid]);
     await exec.execute('DELETE FROM tags WHERE org_uuid = ?', [orgUuid]);
     await exec.execute('DELETE FROM webhook_subscribers WHERE org_uuid = ?', [orgUuid]);
+    await deleteAccessKeys(exec, orgUuid);
+};
+
+// Removed whether or not Access Keys are switched on, so no key outlives its organization.
+const deleteAccessKeys = async (exec, orgUuid) => {
+    // By group, and with portal_id, so both deletes use the tables' indexes.
+    const portalId = getPortalId();
+    // Locks in the order the key code takes them: the organization's row (as creating a key
+    // does, accessKeyDao.lockOrg), then its groups (as deleteGroup / addKey / deleteKey
+    // do), so an organization delete can't deadlock with a create or a rotation on SQL Server.
+    await exec.execute('UPDATE organizations SET handle = handle WHERE uuid = ? AND portal_id = ?', [orgUuid, portalId]);
+    await exec.execute(
+        'UPDATE access_key_groups SET display_name = display_name WHERE portal_id = ? AND org_uuid = ?',
+        [portalId, orgUuid]);
+    await exec.execute(
+        `DELETE FROM access_keys WHERE portal_id = ? AND group_uuid IN
+            (SELECT uuid FROM access_key_groups WHERE portal_id = ? AND org_uuid = ?)`,
+        [portalId, portalId, orgUuid]);
+    await exec.execute(
+        'DELETE FROM access_key_groups WHERE portal_id = ? AND org_uuid = ?', [portalId, orgUuid]);
 };
 
 // NOTE: Removes current portal and all its dependents. In a multi-portal scenario

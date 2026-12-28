@@ -35,6 +35,8 @@ stringData:
   apikey-restapi-value: demo-restapi-apikey-value-1234567890-abcdef
   apikey-llmprovider-value: demo-llmprovider-apikey-value-1234567890-abcdef
   apikey-llmproxy-value: demo-llmproxy-apikey-value-1234567890-abcdef
+  # Used by 05b-03-model-resources.yaml for the Model key.
+  apikey-model-value: demo-model-apikey-value-1234567890-abcdef
 ---
 apiVersion: gateway.api-platform.wso2.com/v1alpha1
 kind: ManagedSecret

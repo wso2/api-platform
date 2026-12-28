@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package repository
@@ -117,6 +118,45 @@ func TestAPIRepo_CreateAndRead(t *testing.T) {
 	}
 	if created.Configuration.Name != api.Configuration.Name || created.Configuration.Version != api.Configuration.Version {
 		t.Fatalf("GetAPIByUUID returned unexpected configuration: %+v", created.Configuration)
+	}
+}
+
+// An API's attached plans are saved with their details and read back unchanged; a configuration
+// that lists plain handle strings, as stored before, still reads.
+func TestAPIRepo_AttachedPlansRoundTrip(t *testing.T) {
+	db, cleanup := setupTestDB(t)
+	t.Cleanup(cleanup)
+	repo := NewAPIRepo(db)
+	orgUUID, projectUUID := "org-plans-001", "project-plans-001"
+	createTestOrganizationAndProject(t, db, orgUUID, projectUUID)
+
+	at := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
+	plans := model.AttachedPlans{{Handle: "gold", DisplayName: "Gold", AttachedAt: &at}, {Handle: "silver"}}
+	api := &model.API{
+		Handle: "plans-api", Name: "Plans API", Version: "1.0.0", ProjectID: projectUUID, OrganizationID: orgUUID,
+		LifeCycleStatus: "CREATED",
+		Configuration:   model.RestAPIConfig{Name: "Plans API", Version: "1.0.0", SubscriptionPlans: plans},
+	}
+	if err := repo.CreateAPI(api); err != nil {
+		t.Fatalf("CreateAPI: %v", err)
+	}
+	got, err := repo.GetAPIByUUID(api.ID, orgUUID)
+	if err != nil || got == nil {
+		t.Fatalf("GetAPIByUUID: %v", err)
+	}
+	read := got.Configuration.SubscriptionPlans
+	if len(read) != 2 || read[0].DisplayName != "Gold" || read[0].AttachedAt == nil || !read[0].AttachedAt.Equal(at) || read[1].Handle != "silver" {
+		t.Fatalf("read back %+v", read)
+	}
+
+	// A row written before the details were kept lists handle strings.
+	if _, err := db.Exec(db.Rebind(`UPDATE rest_apis SET configuration = ? WHERE uuid = ?`),
+		[]byte(`{"name":"Plans API","version":"1.0.0","subscriptionPlans":["gold","silver"]}`), api.ID); err != nil {
+		t.Fatalf("seed legacy configuration: %v", err)
+	}
+	got, err = repo.GetAPIByUUID(api.ID, orgUUID)
+	if err != nil || got == nil || !reflect.DeepEqual(got.Configuration.SubscriptionPlans.Handles(), []string{"gold", "silver"}) {
+		t.Fatalf("legacy read = %+v, %v", got, err)
 	}
 }
 

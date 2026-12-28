@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package webhook
@@ -36,15 +37,15 @@ type billingSubsFake struct {
 	keys    []string
 }
 
-func (f *billingSubsFake) CreateSubscriptionWithBilling(apiID, kind, orgUUID, subscriberID string, _, _ *string, _, _, _ string, billing *model.SubscriptionBilling) (*model.Subscription, error) {
+func (f *billingSubsFake) CreateSyncedSubscription(subscriptionID, apiHandle, _, orgUUID, subscriberID string, _, _ *string, _, _ string, billing *model.SubscriptionBilling) (*model.Subscription, error) {
 	f.created = append(f.created, billing)
-	f.keys = append(f.keys, orgUUID+"/"+apiID+"/"+subscriberID)
-	return &model.Subscription{UUID: "sub-1"}, nil
+	f.keys = append(f.keys, orgUUID+"/"+subscriptionID+"/"+apiHandle+"/"+subscriberID)
+	return &model.Subscription{UUID: subscriptionID}, nil
 }
 
-func (f *billingSubsFake) ApplyBillingFromWebhook(orgUUID, apiHandle, _, subscriberID string, billing *model.SubscriptionBilling) error {
+func (f *billingSubsFake) ApplyBillingFromWebhook(orgUUID, subscriptionID, apiHandle, _, subscriberID string, _ *string, billing *model.SubscriptionBilling) error {
 	f.applied = append(f.applied, billing)
-	f.keys = append(f.keys, orgUUID+"/"+apiHandle+"/"+subscriberID)
+	f.keys = append(f.keys, orgUUID+"/"+subscriptionID+"/"+apiHandle+"/"+subscriberID)
 	return nil
 }
 
@@ -60,7 +61,7 @@ func newBillingTestReceiver(t *testing.T) (*Receiver, *billingSubsFake, config.W
 	return r, subs, cfg
 }
 
-const billingSubData = `"subscriber_id":"alice","subscription_plan":{"ref_id":"gold"},"api":{"ref_id":"weather","type":"RestApi"}`
+const billingSubData = `"subscription_id":"portal-sub-1","subscriber_id":"alice","subscription_plan":{"ref_id":"gold"},"api":{"ref_id":"weather","type":"RestApi"}`
 
 func TestSubscriptionCreated_PaidSubscriptionCarriesItsBillingState(t *testing.T) {
 	r, subs, cfg := newBillingTestReceiver(t)
@@ -95,7 +96,7 @@ func TestSubscriptionBillingUpdated_AppliesTheNewStatus(t *testing.T) {
 		`{`+billingSubData+`,"billing":{"status":"UNPAID","customer_id":"cus_1","subscription_id":"sub_1"}}`); err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	if len(subs.applied) != 1 || subs.applied[0].Status != model.BillingStatusUnpaid || subs.keys[0] != planTestOrgUUID+"/weather/alice" {
+	if len(subs.applied) != 1 || subs.applied[0].Status != model.BillingStatusUnpaid || subs.keys[0] != planTestOrgUUID+"/portal-sub-1/weather/alice" {
 		t.Fatalf("applied = %+v, keys = %v", subs.applied, subs.keys)
 	}
 }

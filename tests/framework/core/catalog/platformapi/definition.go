@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -151,23 +151,31 @@ func adminEnvironment() map[string]string {
 	adminHash := passwordHash("APIP_CP_ADMIN_PASSWORD_HASH", admin.Password, "admin")
 	developer := actor.Developer()
 	developerHash := passwordHash("APIP_CP_DEVELOPER_PASSWORD_HASH", developer.Password, "developer")
+	secondDeveloper := actor.SecondDeveloper()
+	secondDeveloperHash := passwordHash("APIP_CP_DEVELOPER2_PASSWORD_HASH", secondDeveloper.Password, "second developer")
 	publisher := actor.Publisher()
 	publisherHash := passwordHash("APIP_CP_PUBLISHER_PASSWORD_HASH", publisher.Password, "publisher")
 	narrow := actor.Narrow()
 	narrowHash := passwordHash("APIP_CP_NARROW_PASSWORD_HASH", narrow.Password, "narrow")
 	viewer := actor.Viewer()
 	viewerHash := passwordHash("APIP_CP_VIEWER_PASSWORD_HASH", viewer.Password, "viewer")
+	apiWriter := actor.APIWriter()
+	apiWriterHash := passwordHash("APIP_CP_API_WRITER_PASSWORD_HASH", apiWriter.Password, "API writer")
 	return map[string]string{
-		"APIP_CP_ADMIN_USERNAME":          admin.Username,
-		"APIP_CP_ADMIN_PASSWORD_HASH":     adminHash,
-		"APIP_CP_DEVELOPER_USERNAME":      developer.Username,
-		"APIP_CP_DEVELOPER_PASSWORD_HASH": developerHash,
-		"APIP_CP_PUBLISHER_USERNAME":      publisher.Username,
-		"APIP_CP_PUBLISHER_PASSWORD_HASH": publisherHash,
-		"APIP_CP_NARROW_USERNAME":         narrow.Username,
-		"APIP_CP_NARROW_PASSWORD_HASH":    narrowHash,
-		"APIP_CP_VIEWER_USERNAME":         viewer.Username,
-		"APIP_CP_VIEWER_PASSWORD_HASH":    viewerHash,
+		"APIP_CP_ADMIN_USERNAME":           admin.Username,
+		"APIP_CP_ADMIN_PASSWORD_HASH":      adminHash,
+		"APIP_CP_DEVELOPER_USERNAME":       developer.Username,
+		"APIP_CP_DEVELOPER_PASSWORD_HASH":  developerHash,
+		"APIP_CP_DEVELOPER2_USERNAME":      secondDeveloper.Username,
+		"APIP_CP_DEVELOPER2_PASSWORD_HASH": secondDeveloperHash,
+		"APIP_CP_PUBLISHER_USERNAME":       publisher.Username,
+		"APIP_CP_PUBLISHER_PASSWORD_HASH":  publisherHash,
+		"APIP_CP_NARROW_USERNAME":          narrow.Username,
+		"APIP_CP_NARROW_PASSWORD_HASH":     narrowHash,
+		"APIP_CP_VIEWER_USERNAME":          viewer.Username,
+		"APIP_CP_VIEWER_PASSWORD_HASH":     viewerHash,
+		"APIP_CP_API_WRITER_USERNAME":      apiWriter.Username,
+		"APIP_CP_API_WRITER_PASSWORD_HASH": apiWriterHash,
 	}
 }
 

@@ -33,19 +33,24 @@ import (
 
 // GatewayRuntimeGenerator generates the gateway runtime Dockerfile and artifacts
 type GatewayRuntimeGenerator struct {
-	outputDir       string
-	policyEngineBin string
-	baseImage       string
-	builderVersion  string
+	outputDir         string
+	policyEngineBin   string
+	baseImage         string
+	builderVersion    string
+	hasPythonPolicies bool
 }
 
-// NewGatewayRuntimeGenerator creates a new gateway runtime generator
-func NewGatewayRuntimeGenerator(outputDir, policyEngineBin, baseImage, builderVersion string) *GatewayRuntimeGenerator {
+// NewGatewayRuntimeGenerator creates a new gateway runtime generator.
+// hasPythonPolicies controls whether the generated Dockerfile installs the
+// custom policies' Python dependencies — see types.HasPythonPolicies.
+func NewGatewayRuntimeGenerator(outputDir, policyEngineBin, baseImage, builderVersion string,
+	hasPythonPolicies bool) *GatewayRuntimeGenerator {
 	return &GatewayRuntimeGenerator{
-		outputDir:       outputDir,
-		policyEngineBin: policyEngineBin,
-		baseImage:       baseImage,
-		builderVersion:  builderVersion,
+		outputDir:         outputDir,
+		policyEngineBin:   policyEngineBin,
+		baseImage:         baseImage,
+		builderVersion:    builderVersion,
+		hasPythonPolicies: hasPythonPolicies,
 	}
 }
 
@@ -95,15 +100,17 @@ func (g *GatewayRuntimeGenerator) generateDockerfile(path string) error {
 
 	// Prepare template data
 	data := struct {
-		BuildTimestamp string
-		BuilderVersion string
-		BaseImage      string
-		Labels         map[string]string
+		BuildTimestamp    string
+		BuilderVersion    string
+		BaseImage         string
+		HasPythonPolicies bool
+		Labels            map[string]string
 	}{
-		BuildTimestamp: time.Now().UTC().Format(time.RFC3339),
-		BuilderVersion: g.builderVersion,
-		BaseImage:      g.baseImage,
-		Labels: map[string]string{},
+		BuildTimestamp:    time.Now().UTC().Format(time.RFC3339),
+		BuilderVersion:    g.builderVersion,
+		BaseImage:         g.baseImage,
+		HasPythonPolicies: g.hasPythonPolicies,
+		Labels:            map[string]string{},
 	}
 
 	// Execute template

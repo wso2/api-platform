@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package apperror
@@ -319,7 +320,14 @@ const (
 	// CodeSubscriptionPlanPricingLocked: a request that would change a plan's pricing, which is set
 	// once.
 	CodeSubscriptionPlanPricingLocked = "SUBSCRIPTION_PLAN_PRICING_LOCKED"
-	// CodeSubscriptionPlanInUse: a plan to delete, or whose name or limit would change, is still
+	// CodeSubscriptionPlanInUse: a plan to delete, or whose name or conditions would change, is still
 	// offered or used here.
 	CodeSubscriptionPlanInUse = "SUBSCRIPTION_PLAN_IN_USE"
+	// CodeSubscriptionPlanDeprecated: a deprecated plan can't be changed, newly attached, offered or
+	// subscribed to.
+	CodeSubscriptionPlanDeprecated = "SUBSCRIPTION_PLAN_DEPRECATED"
+	// CodeSubscriptionPlanNameExists: another plan of the organization, deprecated ones included, has the name.
+	CodeSubscriptionPlanNameExists = "SUBSCRIPTION_PLAN_NAME_EXISTS"
+	// CodeSubscriptionPlanConditionsUnsupported: the database isn't upgraded for plan conditions yet.
+	CodeSubscriptionPlanConditionsUnsupported = "SUBSCRIPTION_PLAN_CONDITIONS_UNSUPPORTED"
 )

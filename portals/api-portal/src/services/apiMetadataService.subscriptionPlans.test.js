@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -11,7 +11,7 @@
  * Unless required by applicable law or agreed to in writing,
  * software distributed under the License is distributed on an
  * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- * KIND, either express or implied. See the License for the
+ * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
  */
@@ -69,6 +69,8 @@ function call(handler, body, files) {
 }
 
 const inTransaction = (t) => t.mock.method(db, 'withTransaction', (fn) => fn({}));
+// An update first checks that the plan is not deprecated: here no plan is.
+const noDeprecatedPlan = (t) => t.mock.method(subscriptionPlanDao, 'getByName', async () => null);
 
 test('bulk create refuses an empty list with 400', async () => {
     const res = await call(addSubscriptionPlans, []);
@@ -91,6 +93,7 @@ test('bulk update refuses an empty list with 400', async () => {
 
 test('bulk update answers 500 when a plan was not saved', async (t) => {
     inTransaction(t);
+    noDeprecatedPlan(t);
     t.mock.method(subscriptionPlanDao, 'put', async () => ({}));
 
     const res = await call(putSubscriptionPlans, [{ id: 'gold', displayName: 'Gold' }]);
@@ -125,6 +128,7 @@ test('a plan in a YAML list takes its metadata.name as its id', async (t) => {
 
 test('a plan updated from YAML is found by its metadata.name', async (t) => {
     inTransaction(t);
+    noDeprecatedPlan(t);
     const handles = handlesSaved(t, 'put');
     await call(putSubscriptionPlans, {}, yamlFile('kind: SubscriptionPlan\nmetadata:\n  name: gold\nspec:\n  displayName: Gold plus\n'));
     assert.deepStrictEqual(handles, ['gold']);
@@ -137,3 +141,54 @@ test('a plan from YAML without metadata.name gets a generated id', async (t) => 
     assert.strictEqual(handles.length, 1);
     assert.match(handles[0], /^[0-9a-f-]{36}$/);
 });
+
+// A plan with no displayName cannot be saved, so the request is a 400 before the DAO is reached.
+const daoNotCalled = (t) => {
+    t.mock.method(subscriptionPlanDao, 'create', async () => assert.fail('create called'));
+    t.mock.method(subscriptionPlanDao, 'put', async () => assert.fail('put called'));
+};
+
+for (const [name, handler] of [['create', addSubscriptionPlans], ['upsert', putSubscriptionPlans]]) {
+    test(`${name} refuses a plan without a displayName with 400`, async (t) => {
+        daoNotCalled(t);
+        for (const body of [{}, { id: 'gold' }, { displayName: '  ' }, null]) {
+            const res = await call(handler, body);
+            assert.strictEqual(res.status, 400, JSON.stringify(body));
+            assert.match(res.body.errors[0].message, /displayName is required/);
+        }
+    });
+
+    test(`${name} names each listed plan without a displayName`, async (t) => {
+        daoNotCalled(t);
+        const res = await call(handler, [{ displayName: 'Gold' }, { id: 'silver' }]);
+        assert.strictEqual(res.status, 400);
+        assert.deepStrictEqual(res.body.errors.map((e) => e.message), ['[1]: displayName is required']);
+    });
+
+    test(`${name} refuses a YAML plan without spec.displayName with 400`, async (t) => {
+        daoNotCalled(t);
+        const res = await call(handler, {}, yamlFile('kind: SubscriptionPlan\nmetadata:\n  name: gold\n'));
+        assert.strictEqual(res.status, 400);
+        assert.match(res.body.errors[0].message, /spec\.displayName is required/);
+    });
+
+    test(`${name} refuses a multipart request without the subscriptionPlan part with 400`, async (t) => {
+        daoNotCalled(t);
+        const res = await new Promise((resolve) => {
+            const req = {
+                orgId: 'org-1', user: { sub: 'admin-1' }, query: {}, params: {}, body: {},
+                headers: { 'content-type': 'multipart/form-data; boundary=x' },
+                files: { subscriptionPolicy: [{ buffer: Buffer.from('kind: SubscriptionPlan\n') }] },
+            };
+            const res = {
+                statusCode: 200,
+                status(code) { this.statusCode = code; return this; },
+                json(payload) { resolve({ status: this.statusCode, body: payload }); return this; },
+                send(payload) { resolve({ status: this.statusCode, body: payload }); return this; },
+            };
+            handler(req, res);
+        });
+        assert.strictEqual(res.status, 400);
+        assert.match(res.body.errors[0].message, /'subscriptionPlan' field/);
+    });
+}

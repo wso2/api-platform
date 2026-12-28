@@ -76,7 +76,7 @@ docker compose down -v
 make clean
 ```
 
-`docker compose down` only tears down services matching the profiles currently active for the project (from `COMPOSE_PROFILES` in `.env`, or an explicit `--profile` flag) — it does not remember what was running earlier. If you started the optional `ai-workspace` profile and have since dropped it from `COMPOSE_PROFILES`, a bare `docker compose down` leaves it running. Either tear that down explicitly first (`docker compose --profile ai-workspace down`, or `docker compose stop ai-workspace` to stop without removing), or name every profile on the `down` command to remove them all at once: `docker compose --profile api-portal --profile ai-workspace --profile platform-api down -v`.
+`docker compose down` only tears down services matching the profiles currently active for the project (from `COMPOSE_PROFILES` in `.env`, or an explicit `--profile` flag) — it does not remember what was running earlier. To remove everything regardless, name every profile on the `down` command: `docker compose --profile api-portal --profile platform-api down -v`.
 
 ---
 
@@ -295,7 +295,7 @@ variable no key references does nothing, silently.
 
 Following `platform-api/config/config.toml`, tokens are used sparingly: a key gets one
 only where something actually drives it — the Compose database overrides,
-`npm run start:local`, `docker-entrypoint.sh`, or a secret. Everything else is a plain
+`npm run start:local`, the Docker image, or a secret. Everything else is a plain
 literal, so the file states its own effective configuration.
 
 These are the variables the shipped `configs/config.toml` honours:
@@ -318,6 +318,9 @@ These are the variables the shipped `configs/config.toml` honours:
 | `APIP_AP_ORGANIZATION_HANDLE` | `config.organization.handle` |
 | `APIP_AP_ORGANIZATION_DISPLAY_NAME` | `config.organization.displayName` |
 | `APIP_AP_MONETIZATION_DISABLED` | `config.monetization.disabled` |
+| `APIP_AP_ACCESS_KEYS_ENABLED` | `config.accessKeys.enabled` |
+| `APIP_AP_ACCESS_KEYS_MAX_KEYS_PER_GROUP` | `config.accessKeys.maxKeysPerGroup` |
+| `APIP_AP_SETTINGS_HIDDEN_SECTIONS` | `config.settings.hiddenSections` (comma-separated) |
 
 The five `APIP_AP_DATABASE_HOST`/`PORT`/`NAME`/`USER`/`PASSWORD` variables need a key
 to reference them first: the shipped `config.toml` is SQLite-only (driver + path), so

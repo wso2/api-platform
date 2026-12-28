@@ -1,0 +1,4 @@
+start 1797486091204 wso2-gw-gateway-controller-6b599f444-8hxvj 338474
+start 1797486091204 wso2-gw-gateway-gateway-runtime-6bc4569fb4-9bbj4 3439680458
+end 1797486112079 wso2-gw-gateway-controller-6b599f444-8hxvj 351375
+end 1797486112079 wso2-gw-gateway-gateway-runtime-6bc4569fb4-9bbj4 3703968286

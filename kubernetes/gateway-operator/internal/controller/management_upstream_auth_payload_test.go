@@ -12,7 +12,7 @@ func TestFlattenUpstreamAuthCredentialValue_nestedValueBecomesPlainString(t *tes
 		DisplayName: "p",
 		Version:     "v1.0",
 		Template:    "openai",
-		AccessControl: apiv1.LLMAccessControl{
+		AccessControl: &apiv1.LLMAccessControl{
 			Mode: "allow_all",
 		},
 		Upstream: apiv1.LLMProviderUpstream{

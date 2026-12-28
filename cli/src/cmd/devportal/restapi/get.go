@@ -20,6 +20,7 @@ package restapi
 
 import (
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -88,6 +89,9 @@ func runGetCommand() error {
 	resp, err := client.Get(path)
 	if err != nil {
 		return internaldevportal.WrapRequestError("get api artifact", err, getInsecure)
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return utils.FormatHTTPError("get api artifact", resp, "DevPortal")
 	}
 
 	return internaldevportal.PrintJSONResponse(resp)

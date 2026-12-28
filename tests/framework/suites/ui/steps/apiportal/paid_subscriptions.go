@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -257,9 +257,39 @@ func (u *Steps) openPaidPage(ctx context.Context, query string) (playwright.Page
 	return u.page(ctx)
 }
 
-// paidSubscribeButton is the Subscribe button of the paid plan's card.
-func paidSubscribeButton(page playwright.Page, planID string) playwright.Locator {
-	return page.Locator(`.paid-subscribe-btn[data-plan-id="` + planID + `"]`)
+// headerPlanPicker is the page header's Subscribe button, which opens the plan picker. Once
+// subscribed it is hidden: Switch plan is in the View subscription popup (see openSwitchPlan). Plan
+// cards show only the plan's name and description; their buttons are hidden.
+func headerPlanPicker(page playwright.Page) playwright.Locator {
+	return page.Locator(".aov-hero-actions [data-plan-picker]")
+}
+
+// viewSubscriptionButton is the page header's View subscription button for the plan.
+func viewSubscriptionButton(page playwright.Page, planID string) playwright.Locator {
+	return page.Locator(`.aov-hero-actions [data-view-subscription="` + planID + `"]`)
+}
+
+// openSwitchPlan opens the View subscription popup of the subscribed plan and its Switch plan
+// button, which opens the plan picker.
+func openSwitchPlan(page playwright.Page, currentPlanID string) error {
+	if err := viewSubscriptionButton(page, currentPlanID).Click(); err != nil {
+		return err
+	}
+	return page.Locator("#apiManageSwitchBtn").Click()
+}
+
+// choosePlan opens the header's plan picker, picks the plan and confirms. The confirmation clicks
+// the plan card's hidden button: a free plan subscribes (or asks to switch), a paid plan opens the
+// checkout dialog.
+func choosePlan(page playwright.Page, planID string) error {
+	if err := headerPlanPicker(page).Click(); err != nil {
+		return err
+	}
+	picker := page.Locator(".plan-picker")
+	if err := picker.Locator(`.plan-picker-option:has(input[value="` + planID + `"])`).Click(); err != nil {
+		return err
+	}
+	return picker.Locator(".plan-picker-confirm").Click()
 }
 
 // serveStripeJS answers the page's requests for Stripe.js with the stand-in, or fails them when
@@ -284,7 +314,7 @@ func (u *Steps) startCheckout(ctx context.Context, page playwright.Page) (string
 	if err != nil {
 		return "", err
 	}
-	if err := paidSubscribeButton(page, planID).Click(); err != nil {
+	if err := choosePlan(page, planID); err != nil {
 		return "", fmt.Errorf("choosing the paid plan: %w", err)
 	}
 	response, err := page.ExpectResponse(regexp.MustCompile(`/checkout-sessions$`), func() error {
@@ -364,9 +394,8 @@ func (u *Steps) startPayingFlatRatePlan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	subscribe := paidSubscribeButton(page, planID)
 	dialog := page.Locator("#paidSubscribeModal")
-	if err := subscribe.Click(); err != nil {
+	if err := choosePlan(page, planID); err != nil {
 		return fmt.Errorf("choosing the paid plan: %w", err)
 	}
 	if err := u.expect.Locator(page.Locator("#paidSubscribeTitle")).ToHaveText("Subscribe to " + planName + " plan"); err != nil {
@@ -389,7 +418,7 @@ func (u *Steps) startPayingFlatRatePlan(ctx context.Context) error {
 	if err := u.failProviderCall(ctx, "stripe", map[string]any{"method": "POST", "path": "/v1/checkout/sessions", "status": 500}); err != nil {
 		return err
 	}
-	if err := subscribe.Click(); err != nil {
+	if err := choosePlan(page, planID); err != nil {
 		return err
 	}
 	if err := continueButton.Click(); err != nil {
@@ -401,7 +430,7 @@ func (u *Steps) startPayingFlatRatePlan(ctx context.Context) error {
 	if err := serveStripeJS(page, false); err != nil {
 		return err
 	}
-	if err := subscribe.Click(); err != nil {
+	if err := choosePlan(page, planID); err != nil {
 		return err
 	}
 	if err := continueButton.Click(); err != nil {
@@ -483,7 +512,7 @@ func (u *Steps) startPayingUsagePlan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := paidSubscribeButton(page, planID).Click(); err != nil {
+	if err := choosePlan(page, planID); err != nil {
 		return fmt.Errorf("choosing the paid plan: %w", err)
 	}
 	if err := u.expect.Locator(page.Locator("#paidSubscribePricing tr")).ToHaveCount(4); err != nil {
@@ -557,9 +586,8 @@ func (u *Steps) payForPlan(ctx context.Context) error {
 	if err := page.Locator("#" + prefix + "TokenModalDone").Click(); err != nil {
 		return err
 	}
-	view := page.Locator(`.` + prefix + `-view-sub-btn[data-policy-name="` + planID + `"]`)
-	if err := u.expect.Locator(view).ToBeVisible(); err != nil {
-		return fmt.Errorf("the paid plan's card should offer the subscription: %w", err)
+	if err := u.expect.Locator(viewSubscriptionButton(page, planID)).ToBeVisible(); err != nil {
+		return fmt.Errorf("the page header should offer the subscription: %w", err)
 	}
 	if prefix == "mcp" {
 		return nil
@@ -787,7 +815,7 @@ func (u *Steps) unsubscribeAndEndNow(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := u.openPaidSubscriptionDialog(page, page.Locator(`.api-view-sub-btn[data-policy-name="`+planID+`"]`)); err != nil {
+	if err := u.openPaidSubscriptionDialog(page, viewSubscriptionButton(page, planID)); err != nil {
 		return err
 	}
 	if err := u.expect.Locator(page.Locator("#apiManageSuspendBtn")).ToBeHidden(); err != nil {
@@ -977,7 +1005,7 @@ func (u *Steps) unsubscribeFromUsagePlan(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := u.openPaidSubscriptionDialog(page, page.Locator(`.mcp-view-sub-btn[data-policy-name="`+planID+`"]`)); err != nil {
+	if err := u.openPaidSubscriptionDialog(page, viewSubscriptionButton(page, planID)); err != nil {
 		return err
 	}
 	if err := u.expect.Locator(page.Locator("#mcpManageSuspendBtn")).ToBeHidden(); err != nil {
@@ -999,7 +1027,15 @@ func (u *Steps) unsubscribeFromUsagePlan(ctx context.Context) error {
 	if err := page.Locator("#mcpUnsubConfirmBtn").Click(); err != nil {
 		return err
 	}
-	if err := u.expect.Locator(paidSubscribeButton(page, planID)).ToBeVisible(); err != nil {
+	if err := u.expect.Locator(headerPlanPicker(page)).ToContainText("Subscribe"); err != nil {
+		return fmt.Errorf("the plans should be offered again: %w", err)
+	}
+	// The header picker is hidden while subscribed (Switch plan is in the popup): once unsubscribed it
+	// must be shown again, as the one visible way to subscribe.
+	if err := u.expect.Locator(headerPlanPicker(page)).ToBeVisible(); err != nil {
+		return fmt.Errorf("Subscribe should be shown again: %w", err)
+	}
+	if err := u.expect.Locator(page.Locator(`.paid-subscribe-btn[data-plan-id="` + planID + `"]`)).ToBeAttached(); err != nil {
 		return fmt.Errorf("the plan should be offered again: %w", err)
 	}
 	return deregisterPaidSubscription(ctx, subscription)

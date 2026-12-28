@@ -22,8 +22,8 @@ package v1
 // spoke types can be converted to and from these canonical types by the
 // conversion webhook.
 //
-// Agent is served as v1 only — it has no v1alpha1 spoke, so it needs no Hub
-// marker.
+// Agent, Model and ModelEndpoint are served as v1 only — they have no v1alpha1
+// spoke, so they need no Hub marker.
 
 func (*RestApi) Hub()             {}
 func (*APIGateway) Hub()          {}

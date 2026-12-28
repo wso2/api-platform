@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package handler
@@ -117,7 +118,11 @@ func (h *LLMProviderDeploymentHandler) UndeployLLMProviderDeployment(w http.Resp
 	if providerId == "" {
 		return apperror.ValidationFailed.New("LLM provider ID is required")
 	}
-	deployment, err := h.deploymentService.UndeployLLMProviderDeployment(providerId, deploymentId, gatewayId, orgId)
+	actor, err := resolveActorErr(r, h.identity, "undeploy LLM provider")
+	if err != nil {
+		return err
+	}
+	deployment, err := h.deploymentService.UndeployLLMProviderDeployment(providerId, deploymentId, gatewayId, orgId, actor)
 	if err != nil {
 		// DP-originated artifacts are read-only: undeployment cannot be initiated from the CP.
 		return serviceError(err, fmt.Sprintf("failed to undeploy LLM provider %s deployment %s on gateway %q", providerId, deploymentId, gatewayId))
@@ -142,7 +147,11 @@ func (h *LLMProviderDeploymentHandler) RestoreLLMProviderDeployment(w http.Respo
 	if providerId == "" {
 		return apperror.ValidationFailed.New("LLM provider ID is required")
 	}
-	deployment, err := h.deploymentService.RestoreLLMProviderDeployment(providerId, deploymentId, gatewayId, orgId)
+	actor, err := resolveActorErr(r, h.identity, "restore LLM provider deployment")
+	if err != nil {
+		return err
+	}
+	deployment, err := h.deploymentService.RestoreLLMProviderDeployment(providerId, deploymentId, gatewayId, orgId, actor)
 	if err != nil {
 		// DP-originated artifacts are read-only: restore cannot be initiated from the CP.
 		return serviceError(err, fmt.Sprintf("failed to restore LLM provider %s deployment %s on gateway %q", providerId, deploymentId, gatewayId))
@@ -170,7 +179,11 @@ func (h *LLMProviderDeploymentHandler) DeleteLLMProviderDeployment(w http.Respon
 		return apperror.ValidationFailed.New("Deployment ID is required")
 	}
 
-	err := h.deploymentService.DeleteLLMProviderDeployment(providerId, deploymentId, orgId)
+	actor, err := resolveActorErr(r, h.identity, "delete LLM provider deployment")
+	if err != nil {
+		return err
+	}
+	err = h.deploymentService.DeleteLLMProviderDeployment(providerId, deploymentId, orgId, actor)
 	if err != nil {
 		return serviceError(err, fmt.Sprintf("failed to delete LLM provider %s deployment %s", providerId, deploymentId))
 	}
@@ -320,7 +333,11 @@ func (h *LLMProxyDeploymentHandler) UndeployLLMProxyDeployment(w http.ResponseWr
 	if proxyId == "" {
 		return apperror.ValidationFailed.New("LLM proxy ID is required")
 	}
-	deployment, err := h.deploymentService.UndeployLLMProxyDeployment(proxyId, deploymentId, gatewayId, orgId)
+	actor, err := resolveActorErr(r, h.identity, "undeploy LLM proxy")
+	if err != nil {
+		return err
+	}
+	deployment, err := h.deploymentService.UndeployLLMProxyDeployment(proxyId, deploymentId, gatewayId, orgId, actor)
 	if err != nil {
 		// DP-originated artifacts are read-only: undeployment cannot be initiated from the CP.
 		return serviceError(err, fmt.Sprintf("failed to undeploy LLM proxy %s deployment %s on gateway %q", proxyId, deploymentId, gatewayId))
@@ -345,7 +362,11 @@ func (h *LLMProxyDeploymentHandler) RestoreLLMProxyDeployment(w http.ResponseWri
 	if proxyId == "" {
 		return apperror.ValidationFailed.New("LLM proxy ID is required")
 	}
-	deployment, err := h.deploymentService.RestoreLLMProxyDeployment(proxyId, deploymentId, gatewayId, orgId)
+	actor, err := resolveActorErr(r, h.identity, "restore LLM proxy deployment")
+	if err != nil {
+		return err
+	}
+	deployment, err := h.deploymentService.RestoreLLMProxyDeployment(proxyId, deploymentId, gatewayId, orgId, actor)
 	if err != nil {
 		// DP-originated artifacts are read-only: restore cannot be initiated from the CP.
 		return serviceError(err, fmt.Sprintf("failed to restore LLM proxy %s deployment %s on gateway %q", proxyId, deploymentId, gatewayId))
@@ -373,7 +394,11 @@ func (h *LLMProxyDeploymentHandler) DeleteLLMProxyDeployment(w http.ResponseWrit
 		return apperror.ValidationFailed.New("Deployment ID is required")
 	}
 
-	err := h.deploymentService.DeleteLLMProxyDeployment(proxyId, deploymentId, orgId)
+	actor, err := resolveActorErr(r, h.identity, "delete LLM proxy deployment")
+	if err != nil {
+		return err
+	}
+	err = h.deploymentService.DeleteLLMProxyDeployment(proxyId, deploymentId, orgId, actor)
 	if err != nil {
 		return serviceError(err, fmt.Sprintf("failed to delete LLM proxy %s deployment %s", proxyId, deploymentId))
 	}

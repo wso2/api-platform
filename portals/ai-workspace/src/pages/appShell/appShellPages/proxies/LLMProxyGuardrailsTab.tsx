@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -69,6 +69,7 @@ import type {
   ParameterValues,
 } from '../../PolicyParameterEditor/types';
 import type { PolicyHubPolicy } from '../../../../utils/types';
+import { toMajorVersionLabel } from '../../../../utils/policyCompatibility';
 import { parsePolicyYaml } from '../../PolicyParameterEditor/yamlParser';
 import { FormattedMessage } from 'react-intl';
 import ErrorAlert from '../../../../Components/common/ErrorAlert';
@@ -77,6 +78,7 @@ import { DisabledActionTooltip } from '../../../../utils/readOnlyArtifacts';
 import { useAppAuth } from '../../../../contexts/AppAuthContext';
 import { NO_PERMISSION_TOOLTIP, SCOPES } from '../../../../auth/permissions';
 import { useOrgReadOnly } from '../../../../Components/common/ReadOnlyTooltip';
+import SecretReferenceNote from '../../../../Components/common/SecretReferenceNote';
 
 // ─── Shared helpers ──────────────────────────────────────────────────────────
 
@@ -1407,6 +1409,8 @@ export default function LLMProxyGuardrailsTab() {
             </IconButton>
           </Box>
 
+          <SecretReferenceNote sx={{ mt: 1.5 }} />
+
           <Divider sx={{ my: 2 }} />
 
           <Stack spacing={3}>
@@ -1528,7 +1532,7 @@ export default function LLMProxyGuardrailsTab() {
                                           />
                                         )}
                                         <Chip
-                                          label={guardrail.version || 'v0'}
+                                          label={toMajorVersionLabel(guardrail.version)}
                                           size="small"
                                           variant="outlined"
                                           color="default"
@@ -1556,7 +1560,8 @@ export default function LLMProxyGuardrailsTab() {
                           )}
                         </Box>
                         <Typography variant="caption" color="text.secondary">
-                          {selectedGuardrailPolicy?.version}
+                          {selectedGuardrailPolicy?.version &&
+                            toMajorVersionLabel(selectedGuardrailPolicy.version)}
                         </Typography>
                       </Box>
                       <Card>

@@ -19,6 +19,7 @@
 package types
 
 import (
+	"slices"
 	"time"
 
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
@@ -124,4 +125,15 @@ type PackagingMetadata struct {
 	Labels         map[string]string
 	BuildTimestamp time.Time
 	Policies       []PolicyInfo
+}
+
+// HasPythonPolicies reports whether any discovered policy runs on the Python
+// executor. The gateway runtime Dockerfile installs Python dependencies only
+// for such a build: with Go-only policies the merged requirements are already
+// satisfied by /app/python-libs in the base image, so the step would require
+// APT and PyPI access for nothing. See wso2/api-platform#4349.
+func HasPythonPolicies(policies []*DiscoveredPolicy) bool {
+	return slices.ContainsFunc(policies, func(p *DiscoveredPolicy) bool {
+		return p != nil && p.Runtime == "python"
+	})
 }

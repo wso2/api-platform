@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wso2/api-platform/tests/framework/core/cleanup"
+	"github.com/wso2/api-platform/tests/framework/core/runtime"
 	"github.com/wso2/api-platform/tests/framework/core/util/tcontext"
 )
 
@@ -475,6 +476,35 @@ func TestDeployFromTemplatePublishesARejectedCreateWithoutRegisteringIt(t *testi
 		require.NotEqual(t, cleanup.KindSubscription, pending.Kind)
 	}
 	require.Empty(t, s.deployed)
+}
+
+// A Budget is saved before it is published, so a failed apply may have stored it: it is registered
+// for the sweep, and the scenario's own delete deregisters it.
+func TestDeployFromTemplateRegistersABudgetWhoseApplyFailed(t *testing.T) {
+	ctx, reg := testContext(t)
+	t.Setenv(EnvBinary, fakeCLI(t))
+	t.Setenv("FAKE_AP_EXIT", "1")
+	s := &Steps{topo: &runtime.Topology{}, featureRoot: t.TempDir(), deployed: map[string]cleanup.Kind{}}
+
+	require.NoError(t, s.deployFromTemplate(ctx, "apply", "Budget", "resources/templates/budget.yaml",
+		valueTable(t, "apiVersion", "gateway.choreolabs.com/v1", "name", "orders-budget",
+			"amount", `"10"`, "period", "day", "action", "block")),
+		"a failed apply is a result to assert on, not a step failure")
+	require.NoError(t, s.commandOutcome(ctx, "fail"))
+
+	var registered []string
+	for _, pending := range reg.Pending() {
+		if pending.Kind == cleanup.KindBudget {
+			registered = append(registered, pending.ID)
+		}
+	}
+	require.Equal(t, []string{"orders-budget"}, registered)
+	require.Equal(t, cleanup.KindBudget, s.deployed["budget/orders-budget"])
+
+	s.forgetDeleted(ctx, []string{"gateway", "budget", "delete", "--id", "orders-budget"})
+	for _, pending := range reg.Pending() {
+		require.NotEqual(t, cleanup.KindBudget, pending.Kind, "the scenario's own delete removes the entry")
+	}
 }
 
 func TestCreatedID(t *testing.T) {

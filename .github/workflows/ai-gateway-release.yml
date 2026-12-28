@@ -1,0 +1,356 @@
+name: AI Gateway Release
+
+# Publishes the gateway images and the gateway Helm chart as ai-gateway:
+#
+#   ghcr.io/wso2/api-platform/ai-gateway-controller:<version>, ai-gateway-runtime, ai-gateway-builder
+#   oci://ghcr.io/wso2/api-platform/helm-charts/ai-gateway:<chart_version>
+#
+# It is gateway-release.yml (images) and gateway-helm-release.yml (chart) in one run. The name is applied only
+# inside this run's checkout, after `make version-set`; the repository files keep their names, so building from
+# source is unchanged. Like gateway-release.yml, only tags are pushed: nothing is committed to a branch, so there
+# is nothing to revert in git history. The tags point at the commit this run built from, which carries the name.
+# The tags are release/ai-gateway/v<version> and helm-ai-gateway-<chart_version>. The image tag is not
+# ai-gateway/v<version> because gateway-release.yml already pushes that; the two workflows must not share a tag name.
+# Objects the chart renders keep their current names (see "Keep in-cluster names").
+#
+# Start with dry_run (the default): it builds one architecture locally, packages the chart and pushes nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Image version and tag, without a leading v (e.g. 2026.12.18). It is also the chart appVersion.'
+        required: true
+        type: string
+      chart_version:
+        description: 'Chart version, semver (e.g. 2026.12.18-r1). Leave empty to use the image version.'
+        required: false
+        default: ''
+        type: string
+      run_tests:
+        description: 'Run the gateway unit tests before publishing. A dry run builds with the component build targets, which run the tests themselves.'
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: 'Dry run: build one architecture locally and package the chart. Push nothing, create no tag or release.'
+        required: false
+        default: true
+        type: boolean
+
+env:
+  DOCKER_REGISTRY: ghcr.io/wso2/api-platform
+  CHART_DIR: kubernetes/helm/gateway-helm-chart
+  HELM_REGISTRY: ghcr.io
+  HELM_REGISTRY_USERNAME: api-platform-bot
+  HELM_ORGANIZATION: wso2
+  HELM_REGISTRY_PATH: api-platform/helm-charts
+  INPUT_VERSION: ${{ inputs.version }}
+  INPUT_CHART_VERSION: ${{ inputs.chart_version }}
+
+# Two dispatches would race on the same tags and packages.
+concurrency:
+  group: ai-gateway-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate inputs and check the tags are free
+        run: |
+          set -euo pipefail
+          NAME="ai-gateway"
+          VERSION="$(echo "${INPUT_VERSION}" | tr -d '[:space:]')"
+          VERSION="${VERSION#v}"
+          CHART_VERSION="$(echo "${INPUT_CHART_VERSION}" | tr -d '[:space:]')"
+          CHART_VERSION="${CHART_VERSION#v}"
+          CHART_VERSION="${CHART_VERSION:-${VERSION}}"
+
+          if [[ "${VERSION}" == *-SNAPSHOT ]] || ! [[ "${VERSION}" =~ ^[0-9A-Za-z]([0-9A-Za-z._-]{0,61}[0-9A-Za-z])?$ ]]; then
+            echo "::error::version '${VERSION}' must be 1 to 63 characters (it is also the chart's app version label): letters, digits, '.', '_', '-', starting and ending with a letter or digit, and not -SNAPSHOT."
+            exit 1
+          fi
+          if ! [[ "${CHART_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9._-]+)?$ ]]; then
+            echo "::error::chart version '${CHART_VERSION}' must be semver (e.g. 1.0.0 or 1.0.0-r1). Set chart_version."
+            exit 1
+          fi
+
+          # Not "ai-gateway/v<version>": the Gateway Release workflow already pushes that after it
+          # publishes its images, so a tag in that namespace made here would make a later normal release fail
+          # half-way (images pushed, no tag, no version bump).
+          IMAGE_TAG="release/${NAME}/v${VERSION}"
+          CHART_TAG="helm-${NAME}-${CHART_VERSION}"
+          for TAG in "${IMAGE_TAG}" "${CHART_TAG}"; do
+            # A version Git rejects in a tag name (1..0, a trailing dot, .lock) would fail after the images are pushed.
+            if ! git check-ref-format "refs/tags/${TAG}"; then
+              echo "::error::Tag '${TAG}' is not a valid Git ref. Use a version without '..', a trailing '.' or '.lock'."
+              exit 1
+            fi
+            EXISTING="$(git ls-remote --tags origin "refs/tags/${TAG}")"
+            if [ -n "${EXISTING}" ]; then
+              echo "::error::Tag '${TAG}' already exists. Use another version or delete the tag first."
+              exit 1
+            fi
+          done
+
+          {
+            echo "RELEASE_NAME=${NAME}"
+            echo "RELEASE_VERSION=${VERSION}"
+            echo "RELEASE_CHART_VERSION=${CHART_VERSION}"
+            echo "RELEASE_IMAGE_TAG=${IMAGE_TAG}"
+            echo "RELEASE_CHART_TAG=${CHART_TAG}"
+          } >> "${GITHUB_ENV}"
+          echo "Releasing '${NAME}' images ${VERSION} and chart ${CHART_VERSION} (tags ${IMAGE_TAG}, ${CHART_TAG})"
+
+      - name: Set version
+        run: make -C gateway version-set VERSION="${RELEASE_VERSION}"
+
+      # Runs after version-set on purpose: the scripts behind version-set match today's image names.
+      - name: Apply the name
+        run: |
+          set -euo pipefail
+          export RELEASE_NAME
+          # A check that fails says which one, so a file that changed upstream is easy to find.
+          expect() { grep -qE -- "$2" "$1" || { echo "::error::$1 does not contain '$2' after renaming; this step needs updating"; exit 1; }; }
+          same()   { [ "$1" = "$2" ] || { echo "::error::$3: expected '$2', found '$1'"; exit 1; }; }
+
+          # Registry-qualified image references: compose files, chart defaults, the builder's default base images.
+          for f in gateway/docker-compose.yaml gateway/docker-compose.debug.yaml gateway/distribution/docker-compose.yaml \
+                   "${CHART_DIR}/values.yaml" \
+                   "${CHART_DIR}/templates/gateway/controller/deployment.yaml" \
+                   "${CHART_DIR}/templates/gateway/gateway-runtime/deployment.yaml" \
+                   gateway/gateway-builder/cmd/builder/main.go; do
+            grep -qE 'api-platform/gateway-(controller|runtime|builder)' "$f" \
+              || { echo "::error::no gateway image reference found in $f; the file changed and this step needs updating"; exit 1; }
+            perl -pi -e 's#api-platform/gateway-(controller|runtime|builder)#api-platform/$ENV{RELEASE_NAME}-$1#g' "$f"
+          done
+
+          # Image names in the Makefiles (what gets built and pushed).
+          perl -pi -e 's#^(IMAGE_NAME := \$\(DOCKER_REGISTRY\)/)gateway-controller\b#$1$ENV{RELEASE_NAME}-controller#' gateway/gateway-controller/Makefile
+          perl -pi -e 's#^(IMAGE_NAME := \$\(DOCKER_REGISTRY\)/)gateway-runtime\b#$1$ENV{RELEASE_NAME}-runtime#'       gateway/gateway-runtime/Makefile
+          perl -pi -e 's#^(IMAGE_NAME := \$\(DOCKER_REGISTRY\)/)gateway-builder\b#$1$ENV{RELEASE_NAME}-builder#'       gateway/gateway-builder/Makefile
+          perl -pi -e 's#^(CONTROLLER_IMAGE := \$\(DOCKER_REGISTRY\)/)gateway-controller\b#$1$ENV{RELEASE_NAME}-controller#;
+                       s#^(GATEWAY_BUILDER_IMAGE := \$\(DOCKER_REGISTRY\)/)gateway-builder\b#$1$ENV{RELEASE_NAME}-builder#;
+                       s#^(GATEWAY_RUNTIME_IMAGE := \$\(DOCKER_REGISTRY\)/)gateway-runtime\b#$1$ENV{RELEASE_NAME}-runtime#' gateway/Makefile
+          expect gateway/gateway-controller/Makefile '^IMAGE_NAME := \$\(DOCKER_REGISTRY\)/'"${RELEASE_NAME}"'-controller$'
+          expect gateway/gateway-runtime/Makefile    '^IMAGE_NAME := \$\(DOCKER_REGISTRY\)/'"${RELEASE_NAME}"'-runtime$'
+          expect gateway/gateway-builder/Makefile    '^IMAGE_NAME := \$\(DOCKER_REGISTRY\)/'"${RELEASE_NAME}"'-builder$'
+          expect gateway/Makefile '^CONTROLLER_IMAGE := \$\(DOCKER_REGISTRY\)/'"${RELEASE_NAME}"'-controller$'
+          expect gateway/Makefile '^GATEWAY_BUILDER_IMAGE := \$\(DOCKER_REGISTRY\)/'"${RELEASE_NAME}"'-builder$'
+          expect gateway/Makefile '^GATEWAY_RUNTIME_IMAGE := \$\(DOCKER_REGISTRY\)/'"${RELEASE_NAME}"'-runtime$'
+
+          # The chart: its name, and its version (appVersion and the image tags were set by version-set).
+          sed -i "s/^name:.*/name: ${RELEASE_NAME}/" "${CHART_DIR}/Chart.yaml"
+          sed -i "s/^version:.*/version: ${RELEASE_CHART_VERSION}/" "${CHART_DIR}/Chart.yaml"
+          same "$(yq '.name' "${CHART_DIR}/Chart.yaml")" "${RELEASE_NAME}" "Chart.yaml name"
+          same "$(yq '.version' "${CHART_DIR}/Chart.yaml")" "${RELEASE_CHART_VERSION}" "Chart.yaml version"
+          same "$(yq '.appVersion' "${CHART_DIR}/Chart.yaml")" "${RELEASE_VERSION}" "Chart.yaml appVersion"
+
+          # Keep in-cluster names: the chart names its objects after the chart by default.
+          # Fixing the base name keeps every object name, label and Service address as it is today.
+          perl -pi -e 's/default \.Chart\.Name \.Values\.nameOverride/default "gateway" .Values.nameOverride/g' "${CHART_DIR}/templates/_helpers.tpl"
+          same "$(grep -c 'default "gateway" .Values.nameOverride' "${CHART_DIR}/templates/_helpers.tpl")" 2 "fixed base name in _helpers.tpl (occurrences)"
+
+          # Nothing may still point at today's image names in the files edited above.
+          if grep -rnE 'api-platform/gateway-(controller|runtime|builder)' \
+               gateway/docker-compose.yaml gateway/docker-compose.debug.yaml gateway/distribution/docker-compose.yaml \
+               "${CHART_DIR}" gateway/gateway-builder/cmd/builder/main.go; then
+            echo "::error::images are still referenced under today's names"; exit 1
+          fi
+          echo "Changes made for '${RELEASE_NAME}':"
+          git diff --stat
+
+      - name: Keep in-cluster names (compare with the unrenamed chart)
+        run: |
+          set -euo pipefail
+          BASE="${RUNNER_TEMP}/unrenamed"
+          mkdir -p "${BASE}"
+          git archive HEAD "${CHART_DIR}" | tar -x -C "${BASE}"
+          BASE_CHART="${BASE}/${CHART_DIR}"
+          # kind and name of every rendered object
+          names() { helm template "$1" "$2" -f "$2/values-local.yaml" \
+            | awk '/^kind:/{k=$2} /^metadata:/{m=1; next} m && /^  name:/{print k, $2; m=0}' | sort; }
+          labels() { helm template "$1" "$2" -f "$2/values-local.yaml" | grep -E 'app.kubernetes.io/(name|component):' | sed 's/^ *//' | sort -u; }
+          for REL in verify my-gateway; do
+            diff <(names "${REL}" "${BASE_CHART}") <(names "${REL}" "${CHART_DIR}") \
+              || { echo "::error::object names of release '${REL}' differ from the unrenamed chart"; exit 1; }
+            diff <(labels "${REL}" "${BASE_CHART}") <(labels "${REL}" "${CHART_DIR}") \
+              || { echo "::error::labels of release '${REL}' differ from the unrenamed chart"; exit 1; }
+          done
+          # values-local.yaml pins the tags to latest, so give the tags the chart will ship with.
+          RENDERED="$(helm template verify "${CHART_DIR}" -f "${CHART_DIR}/values-local.yaml" \
+            --set-string gateway.controller.image.tag="${RELEASE_VERSION}" --set-string gateway.gatewayRuntime.image.tag="${RELEASE_VERSION}")"
+          grep -qE "image: \"?[^ \"]*api-platform/${RELEASE_NAME}-controller:${RELEASE_VERSION}\"?\$" <<<"${RENDERED}" \
+            || { echo "::error::the chart does not render the ${RELEASE_NAME}-controller image at ${RELEASE_VERSION}"; exit 1; }
+          grep -qE "image: \"?[^ \"]*api-platform/${RELEASE_NAME}-runtime:${RELEASE_VERSION}\"?\$" <<<"${RENDERED}" \
+            || { echo "::error::the chart does not render the ${RELEASE_NAME}-runtime image at ${RELEASE_VERSION}"; exit 1; }
+          echo "Object names and labels are identical to the unrenamed chart; images are ${RELEASE_NAME}-controller and ${RELEASE_NAME}-runtime at ${RELEASE_VERSION}."
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+
+      - name: Set up QEMU
+        if: ${{ !inputs.dry_run }}
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: linux/amd64,linux/arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+        with:
+          install: true
+          driver: docker-container
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'latest'
+
+      - name: Run tests
+        if: ${{ inputs.run_tests }}
+        run: make test-gateway
+
+      - name: Package Helm chart
+        working-directory: ${{ env.CHART_DIR }}
+        run: |
+          set -euo pipefail
+          # The image tags in values.yaml must be the release version (same check as the chart release workflow).
+          for KEY in .gateway.controller.image.tag .gateway.gatewayRuntime.image.tag; do
+            TAG="$(yq "${KEY}" values.yaml)"
+            if [ "${TAG}" != "${RELEASE_VERSION}" ]; then
+              echo "::error::${KEY} is '${TAG}' in values.yaml, expected '${RELEASE_VERSION}'"; exit 1
+            fi
+          done
+          helm lint . -f values-local.yaml
+          helm package .
+          test -f "${RELEASE_NAME}-${RELEASE_CHART_VERSION}.tgz" || { echo "::error::expected ${RELEASE_NAME}-${RELEASE_CHART_VERSION}.tgz"; ls -la; exit 1; }
+          ls -la ./*.tgz
+
+      - name: Login to GitHub Container Registry
+        if: ${{ !inputs.dry_run }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.API_PLATFORM_BOT_TOKEN }}
+
+      - name: Login to the Helm registry
+        if: ${{ !inputs.dry_run }}
+        run: echo "${{ secrets.API_PLATFORM_BOT_TOKEN }}" | helm registry login "${HELM_REGISTRY}" --username "${HELM_REGISTRY_USERNAME}" --password-stdin
+
+      # Pushing over an existing version would replace it, so stop if any of the four already exists.
+      # In a dry run this reads the registry without logging in, so a private package is not visible to it.
+      - name: Check nothing is published under these names and versions yet
+        run: |
+          set -uo pipefail
+          STATUS=0
+          for IMAGE in controller runtime builder; do
+            REF="${DOCKER_REGISTRY}/${RELEASE_NAME}-${IMAGE}:${RELEASE_VERSION}"
+            if docker buildx imagetools inspect "${REF}" >/dev/null 2>&1; then
+              echo "::error::${REF} already exists"; STATUS=1
+            else
+              echo "free: ${REF}"
+            fi
+          done
+          CHART_REF="oci://${HELM_REGISTRY}/${HELM_ORGANIZATION}/${HELM_REGISTRY_PATH}/${RELEASE_NAME}"
+          if helm show chart "${CHART_REF}" --version "${RELEASE_CHART_VERSION}" >/dev/null 2>&1; then
+            echo "::error::${CHART_REF}:${RELEASE_CHART_VERSION} already exists"; STATUS=1
+          else
+            echo "free: ${CHART_REF}:${RELEASE_CHART_VERSION}"
+          fi
+          exit "${STATUS}"
+
+      - name: Dry run - build one architecture locally
+        if: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          make -C gateway build
+          for IMAGE in controller runtime builder; do
+            docker image inspect "${DOCKER_REGISTRY}/${RELEASE_NAME}-${IMAGE}:${RELEASE_VERSION}" --format '{{.RepoTags}} {{.Architecture}}'
+          done
+
+      - name: Build and push multi arch Docker images
+        if: ${{ !inputs.dry_run }}
+        run: |
+          make build-and-push-gateway-multiarch
+          {
+            echo "- Images pushed: \`${DOCKER_REGISTRY}/${RELEASE_NAME}-{controller,runtime,builder}:${RELEASE_VERSION}\` (and \`:latest\`)"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Push Helm chart
+        if: ${{ !inputs.dry_run }}
+        working-directory: ${{ env.CHART_DIR }}
+        run: |
+          helm push "${RELEASE_NAME}-${RELEASE_CHART_VERSION}.tgz" "oci://${HELM_REGISTRY}/${HELM_ORGANIZATION}/${HELM_REGISTRY_PATH}"
+          echo "- Chart pushed: \`oci://${HELM_REGISTRY}/${HELM_ORGANIZATION}/${HELM_REGISTRY_PATH}/${RELEASE_NAME}:${RELEASE_CHART_VERSION}\`" >> "${GITHUB_STEP_SUMMARY}"
+
+      # Like gateway-release.yml: the commit holds the version and the name and is reachable only through the tags.
+      # No branch is pushed.
+      - name: Create and push tags
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            git commit -qam "Release ${RELEASE_NAME} ${RELEASE_VERSION}"
+          fi
+          git tag -a "${RELEASE_IMAGE_TAG}" -m "${RELEASE_NAME} ${RELEASE_VERSION}"
+          git tag -a "${RELEASE_CHART_TAG}" -m "${RELEASE_NAME} chart ${RELEASE_CHART_VERSION}"
+          git push origin "refs/tags/${RELEASE_IMAGE_TAG}" "refs/tags/${RELEASE_CHART_TAG}"
+          echo "- Tags pushed: \`${RELEASE_IMAGE_TAG}\`, \`${RELEASE_CHART_TAG}\`" >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Create GitHub Release
+        if: ${{ !inputs.dry_run }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_CHART_TAG }}
+          name: ${{ env.RELEASE_NAME }} Helm Chart ${{ env.RELEASE_CHART_VERSION }}
+          body: |
+            ## ${{ env.RELEASE_NAME }} Helm Chart ${{ env.RELEASE_CHART_VERSION }}
+
+            **App Version:** `${{ env.RELEASE_VERSION }}`
+
+            ### Installation
+            ```bash
+            helm install my-gateway oci://${{ env.HELM_REGISTRY }}/${{ env.HELM_ORGANIZATION }}/${{ env.HELM_REGISTRY_PATH }}/${{ env.RELEASE_NAME }} --version ${{ env.RELEASE_CHART_VERSION }}
+            ```
+          draft: true
+          prerelease: ${{ contains(env.RELEASE_CHART_VERSION, '-') }}
+          token: ${{ secrets.API_PLATFORM_BOT_TOKEN }}
+
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          {
+            echo "### Gateway release as \`${RELEASE_NAME:-?}\` (dry run: ${{ inputs.dry_run }})"
+            echo ""
+            echo "- Source: \`${GITHUB_REF_NAME}\` at \`${GITHUB_SHA}\`"
+            echo "- Images: \`${DOCKER_REGISTRY}/${RELEASE_NAME:-?}-{controller,runtime,builder}:${RELEASE_VERSION:-?}\`"
+            echo "- Chart: \`oci://${HELM_REGISTRY}/${HELM_ORGANIZATION}/${HELM_REGISTRY_PATH}/${RELEASE_NAME:-?}:${RELEASE_CHART_VERSION:-?}\`"
+            echo "- Intended tags (pushed only by a real run; see \"Tags pushed\" above): \`${RELEASE_IMAGE_TAG:-?}\`, \`${RELEASE_CHART_TAG:-?}\`"
+          } >> "${GITHUB_STEP_SUMMARY}"
+          if [ "${{ inputs.dry_run }}" != "true" ]; then
+            cat >> "${GITHUB_STEP_SUMMARY}" <<'EOF'
+
+          #### If this release has to be taken back
+          Nothing was committed to a branch. Remove what a run published (whatever the lines above list):
+          - Tags and the draft release: `git push origin :refs/tags/<tag>` for each tag, and `gh release delete <chart tag> --repo wso2/api-platform`.
+          - Image and chart versions in GHCR: delete the package versions in the package settings, or with
+            `gh api -X DELETE "orgs/wso2/packages/container/<package, '/' written as %2F>/versions/<id>"`.
+            Ids come from `gh api "orgs/wso2/packages/container/<package>/versions"`; a multi-arch image is several versions
+            (the tag plus untagged per-platform ones), so delete them all. Needs a token with read:packages and delete:packages
+            and admin on the package. A deleted version can be restored within 30 days.
+          - Packages published for the first time start private; making one public is a manual step in the package settings.
+          EOF
+          fi

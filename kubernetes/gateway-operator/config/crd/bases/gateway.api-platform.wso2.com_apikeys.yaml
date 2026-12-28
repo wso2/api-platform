@@ -145,6 +145,8 @@ spec:
                     - RestApi
                     - LlmProvider
                     - LlmProxy
+                    - Model
+                    - ModelEndpoint
                     type: string
                   name:
                     description: Name is the parent resource handle (metadata.name).
@@ -374,6 +376,8 @@ spec:
                     - RestApi
                     - LlmProvider
                     - LlmProxy
+                    - Model
+                    - ModelEndpoint
                     type: string
                   name:
                     description: Name is the parent resource handle (metadata.name).

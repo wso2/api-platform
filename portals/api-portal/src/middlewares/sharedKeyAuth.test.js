@@ -48,7 +48,7 @@ const KNOWN_HASH = crypto.createHash('sha256').update(KNOWN_RAW, 'utf8').digest(
 
 // A config carrying only what the unrelated startup checks demand, plus role-mode
 // authorization backed by the shipped mapping so the platform-api-system role
-// resolves to its six dp:*:manage scopes.
+// resolves to its nine dp:*:manage scopes.
 const BASE_CONFIG = `
 [api_portal.security]
 encryption_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -234,6 +234,8 @@ test('synthesiseSharedKeyPrincipal returns a fixed shape carrying the platform-a
     // role-to-scope-mapping.yaml. Ordering is not stable across map iterations, so
     // compare as sets.
     assert.deepEqual([...principal.scopes].sort(), [
+        'dp:agent:manage',
+        'dp:agent_content:manage',
         'dp:api:manage',
         'dp:api_content:manage',
         'dp:mcp_server:manage',
@@ -294,6 +296,8 @@ test('tryAuthenticate verifies against the configured hash and returns the full 
     assert.equal(result.auth.preauthorized, false);
     assert.equal(result.auth.rawSub, 'platform-api-system');
     assert.deepEqual([...result.auth.scopes].sort(), [
+        'dp:agent:manage',
+        'dp:agent_content:manage',
         'dp:api:manage',
         'dp:api_content:manage',
         'dp:mcp_server:manage',

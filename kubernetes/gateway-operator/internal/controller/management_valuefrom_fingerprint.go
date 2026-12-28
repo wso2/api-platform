@@ -25,14 +25,17 @@ import (
 
 	apiv1 "github.com/wso2/api-platform/kubernetes/gateway-operator/api/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 const (
-	annLlmProviderPolicyValueFromFingerprint = "gateway.api-platform.wso2.com/last-applied-llmprovider-policy-valuefrom-fingerprint"
-	annLlmProxyPolicyValueFromFingerprint    = "gateway.api-platform.wso2.com/last-applied-llmproxy-policy-valuefrom-fingerprint"
-	annMcpPolicyValueFromFingerprint         = "gateway.api-platform.wso2.com/last-applied-mcp-policy-valuefrom-fingerprint"
-	annAgentPolicyValueFromFingerprint       = "gateway.api-platform.wso2.com/last-applied-agent-policy-valuefrom-fingerprint"
+	annLlmProviderPolicyValueFromFingerprint   = "gateway.api-platform.wso2.com/last-applied-llmprovider-policy-valuefrom-fingerprint"
+	annLlmProxyPolicyValueFromFingerprint      = "gateway.api-platform.wso2.com/last-applied-llmproxy-policy-valuefrom-fingerprint"
+	annMcpPolicyValueFromFingerprint           = "gateway.api-platform.wso2.com/last-applied-mcp-policy-valuefrom-fingerprint"
+	annAgentPolicyValueFromFingerprint         = "gateway.api-platform.wso2.com/last-applied-agent-policy-valuefrom-fingerprint"
+	annModelPolicyValueFromFingerprint         = "gateway.api-platform.wso2.com/last-applied-model-policy-valuefrom-fingerprint"
+	annModelEndpointPolicyValueFromFingerprint = "gateway.api-platform.wso2.com/last-applied-modelendpoint-policy-valuefrom-fingerprint"
 )
 
 func computeBackingFingerprint(ctx context.Context, c client.Client, backing map[string]valueFromBackingID) (string, error) {
@@ -117,6 +120,60 @@ func agentExternalDepsFingerprint(ctx context.Context, c client.Client, cr *apiv
 		}
 	}
 	return computeBackingFingerprint(ctx, c, backing)
+}
+
+// modelExternalDepsFingerprint covers every Secret and ConfigMap a Model's
+// deploy reads: its targets' auth credentials and every params object.
+func modelExternalDepsFingerprint(ctx context.Context, c client.Client, cr *apiv1.Model) (string, error) {
+	backing := map[string]valueFromBackingID{}
+	for i := range cr.Spec.Targets {
+		if cr.Spec.Targets[i].Auth != nil {
+			accumulateBackingFromSecretValueSource(cr.Spec.Targets[i].Auth.Value, cr.Namespace, backing)
+		}
+	}
+	for _, ref := range modelParamsRefs(&cr.Spec) {
+		accumulateBackingFromRawParams(ref.Params.Raw, cr.Namespace, backing)
+	}
+	return computeBackingFingerprint(ctx, c, backing)
+}
+
+// modelEndpointExternalDepsFingerprint covers every Secret and ConfigMap a
+// ModelEndpoint's params objects read.
+func modelEndpointExternalDepsFingerprint(ctx context.Context, c client.Client, cr *apiv1.ModelEndpoint) (string, error) {
+	backing := map[string]valueFromBackingID{}
+	for _, ref := range modelEndpointParamsRefs(&cr.Spec) {
+		accumulateBackingFromRawParams(ref.Params.Raw, cr.Namespace, backing)
+	}
+	return computeBackingFingerprint(ctx, c, backing)
+}
+
+// externalDepsFingerprintChanged reports whether fp differs from the
+// fingerprint recorded on obj under key. An empty fp (no external
+// dependencies) never asks for a redeploy.
+func externalDepsFingerprintChanged(obj client.Object, key, fp string) bool {
+	if strings.TrimSpace(fp) == "" {
+		return false
+	}
+	return strings.TrimSpace(obj.GetAnnotations()[key]) != fp
+}
+
+// patchExternalDepsFingerprint records fingerprint under key on the live copy
+// of obj, read into latest (an empty object of obj's type).
+func patchExternalDepsFingerprint(ctx context.Context, c client.Client, obj, latest client.Object, key, fingerprint string) error {
+	if strings.TrimSpace(fingerprint) == "" {
+		return nil
+	}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: obj.GetNamespace(), Name: obj.GetName()}, latest); err != nil {
+		return err
+	}
+	base := latest.DeepCopyObject().(client.Object)
+	ann := make(map[string]string, len(latest.GetAnnotations())+1)
+	for k, v := range latest.GetAnnotations() {
+		ann[k] = v
+	}
+	ann[key] = fingerprint
+	latest.SetAnnotations(ann)
+	return c.Patch(ctx, latest, client.MergeFrom(base))
 }
 
 func llmProxyExternalDepsFingerprint(ctx context.Context, c client.Client, cr *apiv1.LlmProxy) (string, error) {

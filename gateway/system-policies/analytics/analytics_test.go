@@ -1476,3 +1476,98 @@ func TestOnResponseBody_GraphQL_ExtractsErrorProperties(t *testing.T) {
 		}
 	})
 }
+
+// A chunked GraphQL response takes the streaming path. It must report the same response
+// properties as the buffered path, once the stream ends, and pass every chunk through
+// unchanged.
+func TestOnResponseBodyChunk_GraphQL_ExtractsErrorPropertiesAtEndOfStream(t *testing.T) {
+	stream := func(chunks ...string) []policy.StreamingResponseAction {
+		ctx := &policy.ResponseStreamContext{
+			SharedContext: &policy.SharedContext{APIKind: policy.APIKindGraphQL},
+			ResponseHeaders: policy.NewHeaders(map[string][]string{
+				"content-type": {"application/json"}, "transfer-encoding": {"chunked"},
+			}),
+		}
+		pol := &AnalyticsPolicy{}
+		actions := make([]policy.StreamingResponseAction, 0, len(chunks))
+		for i, chunk := range chunks {
+			actions = append(actions, pol.OnResponseBodyChunk(context.Background(), ctx,
+				&policy.StreamBody{Chunk: []byte(chunk), EndOfStream: i == len(chunks)-1}, nil))
+		}
+		for i, action := range actions {
+			forward, ok := action.(policy.ForwardResponseChunk)
+			if !ok {
+				t.Fatalf("chunk %d: expected ForwardResponseChunk, got %T", i, action)
+			}
+			if forward.Body != nil {
+				t.Errorf("chunk %d: Body = %q, want nil (the chunk passes through unchanged)", i, forward.Body)
+			}
+		}
+		return actions
+	}
+	finalMetadata := func(actions []policy.StreamingResponseAction) map[string]any {
+		return actions[len(actions)-1].(policy.ForwardResponseChunk).AnalyticsMetadata
+	}
+	buffered := func(body string) any {
+		action := (&AnalyticsPolicy{}).OnResponseBody(context.Background(), &policy.ResponseContext{
+			SharedContext: &policy.SharedContext{APIKind: policy.APIKindGraphQL},
+			ResponseBody:  &policy.Body{Content: []byte(body), Present: true},
+		}, nil)
+		return action.(policy.DownstreamResponseModifications).AnalyticsMetadata["graphql_response_properties"]
+	}
+
+	t.Run("errors split across chunks match the buffered path", func(t *testing.T) {
+		body := `{"data":null,"errors":[{"message":"boom","extensions":{"code":"INTERNAL_SERVER_ERROR"}}]}`
+		actions := stream(body[:20], body[20:50], body[50:])
+		for i, action := range actions[:len(actions)-1] {
+			if _, exists := action.(policy.ForwardResponseChunk).AnalyticsMetadata["graphql_response_properties"]; exists {
+				t.Errorf("chunk %d: graphql_response_properties set before the end of the stream", i)
+			}
+		}
+		got, ok := finalMetadata(actions)["graphql_response_properties"].(string)
+		if !ok {
+			t.Fatalf("expected graphql_response_properties at the end of the stream, got metadata: %v", finalMetadata(actions))
+		}
+		if want := buffered(body); got != want {
+			t.Errorf("streamed graphql_response_properties = %s, want the buffered value %v", got, want)
+		}
+		var props GraphQLResponseAnalyticsProperties
+		if err := json.Unmarshal([]byte(got), &props); err != nil {
+			t.Fatalf("unmarshal graphql_response_properties: %v", err)
+		}
+		if props.IsError == nil || !*props.IsError || props.ErrorCode != "INTERNAL_SERVER_ERROR" {
+			t.Errorf("props = %+v, want IsError true and ErrorCode INTERNAL_SERVER_ERROR", props)
+		}
+	})
+
+	t.Run("data with errors is a partial success", func(t *testing.T) {
+		body := `{"data":{"a":1},"errors":[{"message":"boom"}]}`
+		got, ok := finalMetadata(stream(body[:10], body[10:]))["graphql_response_properties"].(string)
+		if !ok {
+			t.Fatal("expected graphql_response_properties at the end of the stream")
+		}
+		var props GraphQLResponseAnalyticsProperties
+		if err := json.Unmarshal([]byte(got), &props); err != nil {
+			t.Fatalf("unmarshal graphql_response_properties: %v", err)
+		}
+		if props.IsPartialSuccess == nil || !*props.IsPartialSuccess {
+			t.Errorf("IsPartialSuccess = %v, want true", props.IsPartialSuccess)
+		}
+		if want := buffered(body); got != want {
+			t.Errorf("streamed graphql_response_properties = %s, want the buffered value %v", got, want)
+		}
+	})
+
+	for name, chunks := range map[string][]string{
+		"clean response":             {`{"data":{"countries":`, `[{"code":"US"}]}}`},
+		"body that is not an object": {`[{"errors":`, `[{"message":"boom"}]}]`},
+		"malformed JSON":             {`{"errors":[{"message":`, `"boom"`},
+		"empty stream":               {""},
+	} {
+		t.Run(name+" has no response properties", func(t *testing.T) {
+			if _, exists := finalMetadata(stream(chunks...))["graphql_response_properties"]; exists {
+				t.Errorf("expected no graphql_response_properties, got: %v", finalMetadata(stream(chunks...)))
+			}
+		})
+	}
+}

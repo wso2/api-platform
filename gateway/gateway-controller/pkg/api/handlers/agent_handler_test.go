@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -344,4 +344,39 @@ func TestAgentHandler_ConfigDumpRedactsSecrets(t *testing.T) {
 	assert.Contains(t, string(adminBody), "weather-agent-v1-0")
 	assert.NotContains(t, string(adminBody), "super-secret-upstream-key",
 		"the admin config dump leaked a tracked secret value")
+}
+
+// TestAgentHandler_ConfigDumpRedactsJSONEscapedSecrets: json.Marshal escapes
+// `"`, `\`, `&`, `<` and `>` inside string literals, so a secret containing
+// them never appears verbatim in the dump and must be redacted in its escaped
+// form too.
+func TestAgentHandler_ConfigDumpRedactsJSONEscapedSecrets(t *testing.T) {
+	const secret = `sk-"q"\b&c<d>`
+	server := createTestAPIServer()
+	body := strings.Replace(agentArtifactYAML,
+		"value: super-secret-upstream-key", `value: 'sk-"q"\b&c<d>'`, 1)
+	require.Equal(t, http.StatusCreated, postAgent(t, server, body).Code)
+
+	stored, err := server.db.GetConfigByKindAndHandle(models.KindAgent, "weather-agent-v1-0")
+	require.NoError(t, err)
+	stored.SensitiveValues = []string{secret}
+	require.NoError(t, server.store.Add(stored))
+
+	escaped, err := json.Marshal(secret)
+	require.NoError(t, err)
+	escapedInner := string(escaped[1 : len(escaped)-1])
+
+	req := httptest.NewRequest(http.MethodGet, "/config_dump", nil)
+	rec := httptest.NewRecorder()
+	server.GetConfigDump(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "weather-agent-v1-0")
+	assert.NotContains(t, rec.Body.String(), escapedInner,
+		"the management API config dump shows a JSON-escaped secret value")
+
+	adminBody, err := server.ConfigDumpJSON(server.logger)
+	require.NoError(t, err)
+	assert.NotContains(t, string(adminBody), escapedInner,
+		"the admin config dump shows a JSON-escaped secret value")
+	assert.True(t, json.Valid(adminBody), "redacted config dump must remain valid JSON")
 }

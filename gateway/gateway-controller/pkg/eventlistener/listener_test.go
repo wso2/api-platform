@@ -240,6 +240,16 @@ func stringPtr(v string) *string {
 	return &v
 }
 
+type fakeBudgetPublisher struct {
+	calls []string
+	err   error
+}
+
+func (f *fakeBudgetPublisher) Publish(correlationID string) error {
+	f.calls = append(f.calls, "publish:"+correlationID)
+	return f.err
+}
+
 func TestNewEventListener_RequiresSystemConfig(t *testing.T) {
 	require.PanicsWithValue(t, "event listener requires non-nil system config", func() {
 		NewEventListener(
@@ -251,6 +261,7 @@ func TestNewEventListener_RequiresSystemConfig(t *testing.T) {
 			nil,
 			nil,
 			&fakeClientAuthorityPublisher{},
+			&fakeBudgetPublisher{},
 			nil,
 			nil,
 			newTestLogger(),
@@ -273,6 +284,7 @@ func TestNewEventListener_RequiresGatewayID(t *testing.T) {
 			nil,
 			nil,
 			&fakeClientAuthorityPublisher{},
+			&fakeBudgetPublisher{},
 			nil,
 			nil,
 			newTestLogger(),
@@ -295,6 +307,7 @@ func TestStart_SubscribesWithTrimmedGatewayID(t *testing.T) {
 		nil,
 		nil,
 		&fakeClientAuthorityPublisher{},
+		&fakeBudgetPublisher{},
 		nil,
 		nil,
 		newTestLogger(),

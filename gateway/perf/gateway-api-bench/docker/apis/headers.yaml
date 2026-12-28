@@ -1,0 +1,26 @@
+# The route with one policy: GET /headers sets the request header x-bench: 1 with the
+# set-headers policy, so every request makes a round trip to the policy engine. It matches
+# the `/headers` HTTPRoute of the Kubernetes approach, whose RequestHeaderModifier the
+# gateway runs as the same policy.
+apiVersion: gateway.api-platform.wso2.com/v1
+kind: RestApi
+metadata:
+  name: gwbench-headers
+spec:
+  displayName: gwbench headers
+  version: v1
+  context: /headers
+  upstream:
+    main:
+      url: http://backend:8080
+  operations:
+    - method: GET
+      path: /
+      policies:
+        - name: set-headers
+          version: v1
+          params:
+            request:
+              headers:
+                - name: x-bench
+                  value: "1"

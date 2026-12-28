@@ -1,0 +1,41 @@
+# Gateway configuration for the Docker approach, mounted into gateway-controller and
+# gateway-runtime by docker/up.sh (which copies it to docker/.state/config.toml and sets
+# the access-log line from WSO2_ACCESS_LOGS).
+#
+# Kept minimal so the gateway does only what the test measures. Unlike the shipped
+# gateway/configs/config.toml, analytics is off: analytics adds a system policy to every
+# route, so no route could skip the policy engine. The admin credential comes from
+# docker/.state/api-platform.env, which docker/up.sh generates.
+
+[analytics]
+enabled = false
+
+[router]
+gateway_host = "*"
+
+[router.access_logs]
+enabled = false # set by docker/up.sh from WSO2_ACCESS_LOGS
+
+[controller.server]
+gateway_id = "gwbench"
+
+[controller.storage]
+type = "sqlite"
+
+[controller.storage.sqlite]
+path = "./data/gateway.db"
+
+[controller.logging]
+level = "info"
+
+[policy_engine.logging]
+level = "info"
+
+[controller.auth.basic]
+enabled = true
+
+[[controller.auth.basic.users]]
+username        = '{{ env "APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_USERNAME" "" }}'
+password        = '{{ env "APIP_GW_CONTROLLER_AUTH_BASIC_ADMIN_PASSWORD_HASH" "" }}'
+password_hashed = true
+roles           = ["admin"]

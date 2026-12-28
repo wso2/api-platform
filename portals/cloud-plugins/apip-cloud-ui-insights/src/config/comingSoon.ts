@@ -16,9 +16,11 @@
  * under the License.
  */
 
+import { insightsRuntimeConfig } from './runtimeConfig';
+
 /**
- * UI-only switch: while true, Insights shows the Coming Soon page in place of
- * the Moesif embed. Scope and project resolution still run either way, so
- * setting this to false brings the embed back unchanged.
+ * While true, Insights shows the Coming Soon page in place of the Moesif embed.
+ * Scope and project resolution still run either way.
  */
-export const SHOW_INSIGHTS_COMING_SOON = true;
+export const showInsightsComingSoon = (): boolean =>
+  !insightsRuntimeConfig.insightsEnabled;

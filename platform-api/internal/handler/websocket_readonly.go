@@ -51,6 +51,14 @@ func (h *WebSocketHandler) skipActiveStatusUpdate(gateway *model.Gateway) bool {
 	return true
 }
 
+// isReadOnlyOrg reports, without logging, whether the organization is
+// read-only. The periodic active-status re-assert uses it, so a read-only
+// organization's gateways are skipped there exactly as on connect and
+// disconnect, without a warning on every pass.
+func (h *WebSocketHandler) isReadOnlyOrg(orgID string) bool {
+	return h.readOnly != nil && h.readOnly.IsReadOnlyOrg(orgID)
+}
+
 // dropDeploymentAck reports whether a deployment.ack from the connection must be
 // dropped because its organization is read-only: the deployment status rows
 // must not change. An in-flight deployment of such an organization therefore

@@ -72,6 +72,12 @@ pip install -r requirements.txt
 
 Optional: `MODEL` (defaults to `gemini-3.6-flash`), `THRESHOLD` (defaults to `1.5`).
 
+`agent.py` verifies the gateway's TLS certificate for both `LLM_URL` and `MCP_URL`. If your AI gateway uses a self-signed or private-CA certificate (the self-hosted gateway from guide Step 3 does by default), set `LLM_CA_CERT` to the path of a PEM file containing that certificate or its CA:
+
+```shell
+export LLM_CA_CERT="/path/to/gateway-ca.pem"
+```
+
 **Run it:**
 
 ```shell

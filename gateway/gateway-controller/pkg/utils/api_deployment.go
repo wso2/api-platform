@@ -31,6 +31,7 @@ import (
 	commonconstants "github.com/wso2/api-platform/common/constants"
 	"github.com/wso2/api-platform/common/eventhub"
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/audit"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
@@ -51,6 +52,12 @@ type APIDeploymentParams struct {
 	DeployedAt    *time.Time    // Deployment timestamp from platform event (nil for gateway-api origin)
 	CorrelationID string        // Correlation ID for tracking
 	Logger        *slog.Logger  // Logger instance
+	Actor         string        // Authenticated user, recorded in the audit log
+}
+
+var auditResourceTypes = map[models.ArtifactKind]string{
+	models.KindRestApi:    "rest_api",
+	models.KindGraphQLApi: "graphql_api",
 }
 
 // APIDeploymentResult contains the result of API deployment
@@ -82,6 +89,11 @@ type APIDeploymentService struct {
 	eventHub        eventhub.EventHub
 	gatewayID       string
 	secretResolver  funcs.SecretResolver
+	auditService    *audit.AuditService
+}
+
+func (s *APIDeploymentService) SetAuditService(auditService *audit.AuditService) {
+	s.auditService = auditService
 }
 
 func (s *APIDeploymentService) validateArtifactConflicts(kind, currentID, displayName, version, handle string) error {
@@ -145,6 +157,12 @@ func NewAPIDeploymentService(
 // TODO: (VirajSalaka) We do not need gatewayID in the event as it is part of the publishEvent.
 // publishEvent publishes an event to the EventHub for async processing.
 func (s *APIDeploymentService) publishEvent(eventType eventhub.EventType, action, entityID, correlationID string, logger *slog.Logger) {
+	_ = s.tryPublishEvent(eventType, action, entityID, correlationID, logger)
+}
+
+// tryPublishEvent is publishEvent for a caller that must know whether the event hub took the event: it logs a failure
+// the same way and also returns it.
+func (s *APIDeploymentService) tryPublishEvent(eventType eventhub.EventType, action, entityID, correlationID string, logger *slog.Logger) error {
 	event := eventhub.Event{
 		GatewayID:           s.gatewayID,
 		OriginatedTimestamp: time.Now(),
@@ -160,7 +178,9 @@ func (s *APIDeploymentService) publishEvent(eventType eventhub.EventType, action
 			slog.String("action", action),
 			slog.String("entity_id", entityID),
 			slog.Any("error", err))
+		return err
 	}
+	return nil
 }
 
 // KindDeployParser parses raw deployment payload bytes into a typed config for
@@ -239,7 +259,7 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 		handle = restConfig.Metadata.Name
 		kind = string(restConfig.Kind)
 		parsedConfig = restConfig
-		annotationArtifactID = annotationValue(restConfig.Metadata.Annotations, commonconstants.AnnotationArtifactID)
+		annotationArtifactID = AnnotationValue(restConfig.Metadata.Annotations, commonconstants.AnnotationArtifactID)
 	default:
 		if fn, ok := kindDeployParsers[resolvedKind]; ok {
 			var err error
@@ -369,8 +389,15 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 	// Try to save/update the configuration using timestamp-guarded upsert.
 	// affected=true means the row was actually inserted or updated in the DB.
 	// affected=false means a newer version already exists (stale event — no-op).
+	action := "CREATE"
+	if isUpdate {
+		action = "UPDATE"
+	}
 	affected, saveErr := s.saveOrUpdateConfig(storedCfg, params.Logger)
 	if saveErr != nil {
+		if resourceType, ok := auditResourceTypes[models.ArtifactKind(kind)]; ok {
+			s.auditService.Record(action, storedCfg.UUID, storedCfg.Handle, resourceType, audit.OutcomeFailed, params.Actor, params.CorrelationID)
+		}
 		return nil, saveErr
 	}
 
@@ -408,11 +435,10 @@ func (s *APIDeploymentService) DeployAPIConfiguration(params APIDeploymentParams
 			slog.String("correlation_id", params.CorrelationID))
 	}
 
-	action := "CREATE"
-	if isUpdate {
-		action = "UPDATE"
-	}
 	s.publishEvent(eventhub.EventTypeAPI, action, apiID, params.CorrelationID, params.Logger)
+	if resourceType, ok := auditResourceTypes[models.ArtifactKind(kind)]; ok {
+		s.auditService.Record(action, storedCfg.UUID, storedCfg.Handle, resourceType, audit.OutcomeSucceeded, params.Actor, params.CorrelationID)
+	}
 
 	return &APIDeploymentResult{
 		StoredConfig: storedCfg,
@@ -723,8 +749,8 @@ func RegisterKindVhostSentinelResolver(goTypeName string, fn KindVhostSentinelRe
 	kindVhostSentinelResolvers[goTypeName] = fn
 }
 
-// annotationValue safely reads a single annotation key from a pointer-to-map.
-func annotationValue(annotations *map[string]string, key string) string {
+// AnnotationValue safely reads a single annotation key from a pointer-to-map.
+func AnnotationValue(annotations *map[string]string, key string) string {
 	if annotations == nil {
 		return ""
 	}

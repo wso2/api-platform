@@ -498,7 +498,9 @@ func servingConfig(t *testing.T, db config.Database) *config.Server {
 	t.Helper()
 	cfg := &config.Server{Database: db}
 	cfg.Listeners = httpOnly(freePort(t))
-	cfg.Health = config.Health{CacheTTL: time.Nanosecond, Database: testDatabaseSettings()}
+	// The refresh interval startServing starts the health checker with: short, so a
+	// change shows quickly, without running the checks back to back.
+	cfg.Health = config.Health{CacheTTL: 20 * time.Millisecond, Database: testDatabaseSettings()}
 	cfg.Health.Database.CheckTimeout = 100 * time.Millisecond
 	return cfg
 }
@@ -589,6 +591,8 @@ func TestStartServingRejectsInvalidAllowedClients(t *testing.T) {
 func TestHealthCheckerServesOnlyAllowedClients(t *testing.T) {
 	cfg := servingConfig(t, sqliteDatabase(t))
 	cfg.Health.AllowedClients = []string{"127.0.0.1", "::1"}
+	// Not started and not cached, so every served request runs the checks.
+	cfg.Health.CacheTTL = time.Nanosecond
 	checker, err := newHealthChecker(cfg, discardLogger())
 	if err != nil {
 		t.Fatalf("newHealthChecker: %v", err)
@@ -629,6 +633,8 @@ func TestStartupWaitLogsDatabaseFailureOnce(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	cfg := servingConfig(t, sqliteDatabase(t))
+	// Not started and not cached, so every poll of the wait runs the checks.
+	cfg.Health.CacheTTL = time.Nanosecond
 	checker, err := newHealthChecker(cfg, logger)
 	if err != nil {
 		t.Fatalf("newHealthChecker: %v", err)

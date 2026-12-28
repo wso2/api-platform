@@ -326,7 +326,7 @@ jobs:
 
       - name: System policy unit tests
         run: |
-          for m in a2a analytics jwks; do
+          for m in a2a ai-cost analytics jwks; do
             (cd "gateway/system-policies/$m" && go test -count=1 ./...)
           done
 
@@ -640,6 +640,9 @@ jobs:
 
       - name: Build A2A trip-planner image
         run: make -C tests/framework a2a-trip-planner
+
+      - name: Build OTLP collector image
+        run: make -C tests/framework otel-collector
 
       - name: Build ap CLI binary
         run: make -C tests/framework ap-cli

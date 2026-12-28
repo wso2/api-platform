@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -464,8 +465,12 @@ func TestAgentImport_PublicResponseIsReadOnlyAndOnlyMetadataIsEditable(t *testin
 
 	cfg := &config.Server{}
 	cfg.Deployments.MaxPerAPIGateway = 10
+	auditSvc, err := NewAuditService(repository.NewAuditRepo(d.db), nil, nil, config.Audit{Enabled: true}, slog.Default())
+	if err != nil {
+		t.Fatalf("NewAuditService() error = %v", err)
+	}
 	proxySvc := NewAgentProxyService(d.agentRepo, d.projectRepo, d.deployment, d.gatewayRepo, nil,
-		slog.New(slog.NewTextHandler(io.Discard, nil)), repository.NewAuditRepo(d.db), cfg,
+		slog.New(slog.NewTextHandler(io.Discard, nil)), auditSvc, cfg,
 		NewIdentityService(repository.NewUserIdentityMappingRepo(d.db)))
 
 	got, err := proxySvc.Get(importTestOrgID, "weather-agent")

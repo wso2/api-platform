@@ -1,0 +1,210 @@
+{
+  "RunType": "HTTP",
+  "Labels": "wso2-gw-gateway-gateway-runtime.wso2.svc.cluster.local/headers , fortio-69f9c66bdc-k5mjs",
+  "StartTime": "2026-12-17T05:21:04.153845904Z",
+  "RequestedQPS": "max",
+  "RequestedDuration": "20s",
+  "ActualQPS": 10109.529098578556,
+  "ActualDuration": 20001426182,
+  "NumThreads": 16,
+  "GoMaxProcs": 24,
+  "NumCPU": 24,
+  "WarmupCalls": 16,
+  "Version": "1.77.0",
+  "DurationHistogram": {
+    "Count": 202205,
+    "Min": 0.000489674,
+    "Max": 0.004605831,
+    "Sum": 319.93597853099976,
+    "Avg": 0.0015822357435820071,
+    "StdDev": 0.00038225605085108304,
+    "Data": [
+      {
+        "Start": 0.000489674,
+        "End": 0.001,
+        "Percent": 3.8728023540466356,
+        "Count": 7831
+      },
+      {
+        "Start": 0.001,
+        "End": 0.002,
+        "Percent": 87.69466630399842,
+        "Count": 169492
+      },
+      {
+        "Start": 0.002,
+        "End": 0.003,
+        "Percent": 99.50841967310403,
+        "Count": 23888
+      },
+      {
+        "Start": 0.003,
+        "End": 0.004,
+        "Percent": 99.99159269058629,
+        "Count": 977
+      },
+      {
+        "Start": 0.004,
+        "End": 0.004605831,
+        "Percent": 100,
+        "Count": 17
+      }
+    ],
+    "Percentiles": [
+      {
+        "Percentile": 50,
+        "Value": 0.0015503003091591346
+      },
+      {
+        "Percentile": 90,
+        "Value": 0.0021951398191560616
+      },
+      {
+        "Percentile": 99,
+        "Value": 0.0029569637474882787
+      },
+      {
+        "Percentile": 99.9,
+        "Value": 0.003810435005117716
+      }
+    ]
+  },
+  "ErrorsDurationHistogram": {
+    "Count": 0,
+    "Min": 0,
+    "Max": 0,
+    "Sum": 0,
+    "Avg": 0,
+    "StdDev": 0,
+    "Data": null
+  },
+  "Exactly": 0,
+  "Jitter": false,
+  "Uniform": false,
+  "NoCatchUp": false,
+  "RunID": 0,
+  "AccessLoggerInfo": "",
+  "ID": "2026-12-17-052104_wso2_gw_gateway_gateway_runtime_wso2_svc_cluster_local_headers_fortio_69f9c66b",
+  "RetCodes": {
+    "200": 202205
+  },
+  "IPCountMap": {
+    "10.43.205.121:80": 16
+  },
+  "Insecure": false,
+  "MTLS": false,
+  "CACert": "",
+  "Cert": "",
+  "Key": "",
+  "UnixDomainSocket": "",
+  "URL": "http://wso2-gw-gateway-gateway-runtime.wso2.svc.cluster.local/headers",
+  "NumConnections": 1,
+  "Compression": false,
+  "DisableFastClient": false,
+  "HTTP10": false,
+  "H2": false,
+  "DisableKeepAlive": false,
+  "AllowHalfClose": false,
+  "FollowRedirects": false,
+  "Resolve": "",
+  "HTTPReqTimeOut": 3000000000,
+  "UserCredentials": "",
+  "ContentType": "",
+  "Payload": "",
+  "MethodOverride": "",
+  "LogErrors": true,
+  "SequentialWarmup": false,
+  "ConnReuseRange": [
+    0,
+    0
+  ],
+  "NoResolveEachConn": false,
+  "Offset": 0,
+  "Resolution": 0.001,
+  "Sizes": {
+    "Count": 202205,
+    "Min": 188,
+    "Max": 188,
+    "Sum": 38014540,
+    "Avg": 188,
+    "StdDev": 0,
+    "Data": [
+      {
+        "Start": 188,
+        "End": 188,
+        "Percent": 100,
+        "Count": 202205
+      }
+    ]
+  },
+  "HeaderSizes": {
+    "Count": 202205,
+    "Min": 188,
+    "Max": 188,
+    "Sum": 38014540,
+    "Avg": 188,
+    "StdDev": 0,
+    "Data": [
+      {
+        "Start": 188,
+        "End": 188,
+        "Percent": 100,
+        "Count": 202205
+      }
+    ]
+  },
+  "Sockets": [
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "SocketCount": 16,
+  "ConnectionStats": {
+    "Count": 16,
+    "Min": 0.000036701,
+    "Max": 0.000266631,
+    "Sum": 0.001950192,
+    "Avg": 0.000121887,
+    "StdDev": 0.0000576695299670892,
+    "Data": [
+      {
+        "Start": 0.000036701,
+        "End": 0.000266631,
+        "Percent": 100,
+        "Count": 16
+      }
+    ],
+    "Percentiles": [
+      {
+        "Percentile": 50,
+        "Value": 0.00014400166666666666
+      },
+      {
+        "Percentile": 90,
+        "Value": 0.0002421051333333333
+      },
+      {
+        "Percentile": 99,
+        "Value": 0.00026417841333333333
+      },
+      {
+        "Percentile": 99.9,
+        "Value": 0.0002663857413333333
+      }
+    ]
+  },
+  "AbortOn": 0
+}

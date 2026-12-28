@@ -18,27 +18,17 @@
 # under the License.
 # --------------------------------------------------------------------
 
+# Kept for image builds outside this repository that copy the portal source and
+# still start /app/docker-entrypoint.sh. The Dockerfile here does not use it: its
+# image starts `node src/server.js` directly, and this file is not in the binary zip.
+#
+# It starts the portal the same way. The base config is APIP_AP_CONFIG_PATH,
+# /app/configs/config.toml when unset; extra `--config <path>` arguments passed to
+# the container are layered on top of it. The app itself checks the TLS
+# certificate before it opens the database.
+
 set -e
 
-CERT_DIR=/etc/api-portal/tls
-TLS_ENABLED="${APIP_AP_SERVER_HTTPS_ENABLED:-false}"
+export APIP_AP_CONFIG_PATH="${APIP_AP_CONFIG_PATH:-/app/configs/config.toml}"
 
-# The server now requires an explicit --config (repeatable, last-wins) — there is
-# no default path and no silent-defaults fallback. The base config is mounted at
-# /app/configs/config.toml (docker-compose bind mount / helm configMap). Override
-# the base path with APIP_AP_CONFIG_PATH, and append overlay files by passing
-# extra `--config <path>` arguments to the container (forwarded via "$@" below).
-CONFIG_PATH="${APIP_AP_CONFIG_PATH:-/app/configs/config.toml}"
-
-# Fail closed: certificates are generated once by ./setup.sh (host-side, into a
-# bind-mounted directory), never here. Startup only checks that they exist —
-# it never generates a fallback, matching every other required secret.
-if [ "$TLS_ENABLED" = "true" ]; then
-  if [ ! -f "$CERT_DIR/cert.pem" ] || [ ! -f "$CERT_DIR/key.pem" ]; then
-    echo "[entrypoint] ERROR: TLS is enabled (APIP_AP_SERVER_HTTPS_ENABLED=true) but no certificate was found at $CERT_DIR/cert.pem / key.pem. Run ./setup.sh first, or mount your own certificate at $CERT_DIR." >&2
-    exit 1
-  fi
-  echo "[entrypoint] TLS certificate found at $CERT_DIR"
-fi
-
-exec node src/server.js --config "$CONFIG_PATH" "$@"
+exec node src/server.js "$@"

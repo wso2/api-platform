@@ -34,7 +34,7 @@ services:
       - api-portal-network
 
   api-portal:
-    image: ghcr.io/wso2/api-platform/api-portal:1.1.0-m6-SNAPSHOT
+    image: ghcr.io/wso2/api-platform/api-portal:1.1.0-alpha-SNAPSHOT
     container_name: api-portal
     restart: unless-stopped
     profiles: ["api-portal"]
@@ -75,28 +75,6 @@ services:
       timeout: 5s
       retries: 20
       start_period: 20s
-    networks:
-      - api-portal-network
-
-  ai-workspace:
-    image: ghcr.io/wso2/api-platform/ai-workspace:1.0.0-SNAPSHOT
-    restart: unless-stopped
-    profiles: ["ai-workspace"]
-    env_file:
-      - path: api-platform.env
-        required: true
-        format: raw
-    volumes:
-      - ./configs/config.toml:/etc/ai-workspace/config.toml:ro
-      - ./resources/certificates:/etc/ai-workspace/tls:ro
-    ports:
-      - "9643:9643"
-    healthcheck:
-      test: ["CMD", "curl", "-fk", "https://localhost:9643/healthz"]
-      interval: 30s
-      timeout: 5s
-      start_period: 10s
-      retries: 3
     networks:
       - api-portal-network
 

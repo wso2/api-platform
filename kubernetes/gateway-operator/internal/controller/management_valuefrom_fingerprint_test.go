@@ -37,7 +37,7 @@ func TestLlmProviderExternalDepsDrift_SecretRotation(t *testing.T) {
 				DisplayName: "p1",
 				Version:     "v1.0",
 				Template:    "t1",
-				AccessControl: apiv1.LLMAccessControl{
+				AccessControl: &apiv1.LLMAccessControl{
 					Mode: "allow_all",
 				},
 				Upstream: apiv1.LLMProviderUpstream{

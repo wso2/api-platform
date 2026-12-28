@@ -28,7 +28,6 @@ import (
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
-	extproc "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	matcher "github.com/envoyproxy/go-control-plane/envoy/type/matcher/v3"
 	"google.golang.org/protobuf/proto"
 	anypb "google.golang.org/protobuf/types/known/anypb"
@@ -418,11 +417,9 @@ func caseInsensitiveMatch(m *route.RouteMatch) (*route.RouteMatch, bool) {
 // buildNotFoundRoute builds a route answering the gateway's 404 for match without consulting the
 // policy engine.
 func buildNotFoundRoute(name string, match *route.RouteMatch) (*route.Route, error) {
-	extProcDisabledAny, err := anypb.New(&extproc.ExtProcPerRoute{
-		Override: &extproc.ExtProcPerRoute_Disabled{Disabled: true},
-	})
+	extProcDisabledAny, err := disabledFilterConfig()
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal ExtProcPerRoute for route %q: %w", name, err)
+		return nil, fmt.Errorf("failed to marshal the ext_proc override for route %q: %w", name, err)
 	}
 	return &route.Route{
 		Name:  name,

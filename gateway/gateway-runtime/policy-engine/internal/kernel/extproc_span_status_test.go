@@ -22,18 +22,22 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sort"
 	"testing"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 	"go.opentelemetry.io/otel/trace/noop"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
@@ -41,6 +45,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/executor"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/resolver"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/tracing"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
 )
 
@@ -117,7 +122,7 @@ func newSpanStatusServerWithCEL(t *testing.T, cel executor.CELEvaluator) (*Exter
 	k := NewKernel()
 	chainExecutor := executor.NewChainExecutor(nil, cel, tp.Tracer("test"))
 	server := NewExternalProcessorServer(k, chainExecutor, config.TracingConfig{}, "", testMaxDecompressedBytes, testMaxDecompressedBytes, nil)
-	server.tracer = tp.Tracer("test") // package-internal field; avoids mutating global otel state
+	server.tracer = tp.Tracer("test") // package-internal field; avoids replacing the global tracer provider
 	return server, k, sr
 }
 
@@ -804,4 +809,235 @@ func TestProcessSpanStatus_TracingDisabled(t *testing.T) {
 	imm := stream.responses[0].GetImmediateResponse()
 	require.NotNil(t, imm)
 	assert.EqualValues(t, 401, imm.GetStatus().GetCode())
+}
+
+// TestProcess_AwaitSpansCoverTheGapsBetweenPhases checks that the time the engine
+// spends blocked in Recv between phases is recorded under the root, placed inside
+// the gap rather than overlapping either phase, and not recorded at all when
+// tracing is disabled.
+func TestProcess_AwaitSpansCoverTheGapsBetweenPhases(t *testing.T) {
+	messages := func() []*extprocv3.ProcessingRequest {
+		return []*extprocv3.ProcessingRequest{
+			requestHeadersReq("test-route", "GET", "/pets"),
+			responseHeadersReq("200"),
+			responseBodyReq("OK"),
+		}
+	}
+
+	t.Run("one span per gap, between the phases it separates", func(t *testing.T) {
+		server, k, sr := newSpanStatusServer(t)
+		server.tracingEnabled = true
+		registerTestRoute(k, "test-route", emptyChain())
+
+		require.NoError(t, server.Process(newMockStream(messages())))
+
+		spans := sr.Ended()
+		root := spanByName(spans, constants.SpanExternalProcessingProcess)
+		require.NotNil(t, root)
+
+		var awaits []sdktrace.ReadOnlySpan
+		for _, s := range spans {
+			if s.Name() == constants.SpanAwaitNextMessage {
+				awaits = append(awaits, s)
+			}
+		}
+		require.Len(t, awaits, 2)
+		sort.Slice(awaits, func(i, j int) bool { return awaits[i].StartTime().Before(awaits[j].StartTime()) })
+
+		phases := []string{
+			constants.SpanProcessRequestHeaders,
+			constants.SpanProcessResponseHeaders,
+			constants.SpanProcessResponseBody,
+		}
+		for i, await := range awaits {
+			assert.Equal(t, root.SpanContext().SpanID(), await.Parent().SpanID(),
+				"await span %d must be a child of the root", i)
+			before := spanByName(spans, phases[i])
+			after := spanByName(spans, phases[i+1])
+			require.NotNil(t, before)
+			require.NotNil(t, after)
+			assert.False(t, await.StartTime().Before(before.EndTime()),
+				"await span %d must start after %s ends", i, phases[i])
+			assert.False(t, await.EndTime().After(after.StartTime()),
+				"await span %d must end before %s starts", i, phases[i+1])
+		}
+	})
+
+	t.Run("a streamed body adds no span between its chunks", func(t *testing.T) {
+		server, k, sr := newSpanStatusServer(t)
+		server.tracingEnabled = true
+		registerTestRoute(k, "test-route", emptyChain())
+
+		chunk := func(body string, endOfStream bool) *extprocv3.ProcessingRequest {
+			return &extprocv3.ProcessingRequest{
+				Request: &extprocv3.ProcessingRequest_ResponseBody{
+					ResponseBody: &extprocv3.HttpBody{Body: []byte(body), EndOfStream: endOfStream},
+				},
+			}
+		}
+		require.NoError(t, server.Process(newMockStream([]*extprocv3.ProcessingRequest{
+			requestHeadersReq("test-route", "GET", "/pets"),
+			responseHeadersReq("200"),
+			chunk("a", false),
+			chunk("b", false),
+			chunk("c", true),
+		})))
+
+		var awaits, bodyPhases []sdktrace.ReadOnlySpan
+		for _, s := range sr.Ended() {
+			switch s.Name() {
+			case constants.SpanAwaitNextMessage:
+				awaits = append(awaits, s)
+			case constants.SpanProcessResponseBody:
+				bodyPhases = append(bodyPhases, s)
+			}
+		}
+		require.Len(t, bodyPhases, 3, "each chunk is its own message and phase")
+		require.Len(t, awaits, 2, "only the gaps where the message type changes")
+
+		sort.Slice(awaits, func(i, j int) bool { return awaits[i].StartTime().Before(awaits[j].StartTime()) })
+		sort.Slice(bodyPhases, func(i, j int) bool { return bodyPhases[i].StartTime().Before(bodyPhases[j].StartTime()) })
+		assert.False(t, awaits[1].EndTime().After(bodyPhases[0].StartTime()),
+			"the second await span must end before the first chunk is processed")
+	})
+
+	t.Run("none when tracing is disabled", func(t *testing.T) {
+		server, k, sr := newSpanStatusServer(t)
+		registerTestRoute(k, "test-route", emptyChain())
+
+		require.NoError(t, server.Process(newMockStream(messages())))
+
+		assert.Nil(t, spanByName(sr.Ended(), constants.SpanAwaitNextMessage))
+	})
+}
+
+// =============================================================================
+// Root span parenting: stream metadata preferred, HTTP headers as fallback
+// =============================================================================
+
+const (
+	metaTraceparent   = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	headerTraceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+)
+
+// runTraceParentingTest drives one stream and returns the recorded root span.
+func runTraceParentingTest(t *testing.T, metaTP, headerTP string) sdktrace.ReadOnlySpan {
+	t.Helper()
+	prev := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() { otel.SetTextMapPropagator(prev) })
+
+	server, k, sr := newSpanStatusServer(t)
+	server.tracingEnabled = true
+	registerTestRoute(k, "test-route", emptyChain())
+
+	req := requestHeadersReq("test-route", "GET", "/pets")
+	if headerTP != "" {
+		hm := req.GetRequestHeaders().Headers
+		hm.Headers = append(hm.Headers, &corev3.HeaderValue{Key: "traceparent", RawValue: []byte(headerTP)})
+	}
+	stream := newMockStream([]*extprocv3.ProcessingRequest{req, responseHeadersReq("200")})
+	if metaTP != "" {
+		stream.ctx = metadata.NewIncomingContext(context.Background(), metadata.Pairs("traceparent", metaTP))
+	}
+
+	require.NoError(t, server.Process(stream))
+	root := spanByName(sr.Ended(), constants.SpanExternalProcessingProcess)
+	require.NotNil(t, root)
+	return root
+}
+
+func TestRootSpanParent_MetadataOnly(t *testing.T) {
+	root := runTraceParentingTest(t, metaTraceparent, "")
+	assert.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", root.SpanContext().TraceID().String())
+	assert.Equal(t, "00f067aa0ba902b7", root.Parent().SpanID().String())
+}
+
+func TestRootSpanParent_MetadataWinsOverHeader(t *testing.T) {
+	root := runTraceParentingTest(t, metaTraceparent, headerTraceparent)
+	assert.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", root.SpanContext().TraceID().String())
+	assert.Equal(t, "00f067aa0ba902b7", root.Parent().SpanID().String())
+}
+
+func TestRootSpanParent_HeaderFallback(t *testing.T) {
+	root := runTraceParentingTest(t, "", headerTraceparent)
+	assert.Equal(t, "0af7651916cd43dd8448eb211c80319c", root.SpanContext().TraceID().String())
+	assert.Equal(t, "b7ad6b7169203331", root.Parent().SpanID().String())
+}
+
+func TestRootSpanParent_NewRoot(t *testing.T) {
+	root := runTraceParentingTest(t, "", "")
+	assert.False(t, root.Parent().IsValid())
+}
+
+// An invalid traceparent in the stream metadata must not block the fallback to
+// a valid traceparent in the request headers.
+func TestRootSpanParent_InvalidMetadataFallsBackToHeader(t *testing.T) {
+	root := runTraceParentingTest(t, "00-not-a-valid-traceparent-01", headerTraceparent)
+	assert.Equal(t, "0af7651916cd43dd8448eb211c80319c", root.SpanContext().TraceID().String())
+	assert.Equal(t, "b7ad6b7169203331", root.Parent().SpanID().String())
+}
+
+// A stream that fails before its first message has no request headers, but its
+// root span must still be parented on the stream metadata (nil-req path).
+func TestRootSpanParent_RecvErrorBeforeFirstMessageUsesMetadata(t *testing.T) {
+	prev := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() { otel.SetTextMapPropagator(prev) })
+
+	server, _, sr := newSpanStatusServer(t)
+	server.tracingEnabled = true
+
+	stream := newMockStream([]*extprocv3.ProcessingRequest{})
+	stream.recvErr = errors.New("boom")
+	stream.ctx = metadata.NewIncomingContext(context.Background(), metadata.Pairs("traceparent", metaTraceparent))
+
+	require.Error(t, server.Process(stream))
+	root := spanByName(sr.Ended(), constants.SpanExternalProcessingProcess)
+	require.NotNil(t, root)
+	assert.Equal(t, "4bf92f3577b34da6a3ce929d0e0e4736", root.SpanContext().TraceID().String())
+	assert.Equal(t, "00f067aa0ba902b7", root.Parent().SpanID().String())
+}
+
+// With the production sampler, the root span follows the sampled flag of
+// Envoy's ext_proc span in the stream metadata: an unsampled Envoy span drops
+// the policy-engine root and its children even when the client's own header
+// says sampled, and a sampled one keeps them.
+func TestRootSpanSampling_FollowsMetadataParent(t *testing.T) {
+	const unsampledMeta = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00"
+	run := func(t *testing.T, metaTP string) []sdktrace.ReadOnlySpan {
+		prev := otel.GetTextMapPropagator()
+		otel.SetTextMapPropagator(propagation.TraceContext{})
+		t.Cleanup(func() { otel.SetTextMapPropagator(prev) })
+
+		sr := tracetest.NewSpanRecorder()
+		tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(sr), sdktrace.WithSampler(tracing.NewSampler(1.0)))
+		t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+
+		k := NewKernel()
+		server := NewExternalProcessorServer(k, executor.NewChainExecutor(nil, nil, tp.Tracer("test")),
+			config.TracingConfig{}, "", testMaxDecompressedBytes, testMaxDecompressedBytes, nil)
+		server.tracer = tp.Tracer("test")
+		server.tracingEnabled = true
+		registerTestRoute(k, "test-route", emptyChain())
+
+		req := requestHeadersReq("test-route", "GET", "/pets")
+		hm := req.GetRequestHeaders().Headers
+		hm.Headers = append(hm.Headers, &corev3.HeaderValue{Key: "traceparent", RawValue: []byte(headerTraceparent)})
+		stream := newMockStream([]*extprocv3.ProcessingRequest{req, responseHeadersReq("200")})
+		stream.ctx = metadata.NewIncomingContext(context.Background(), metadata.Pairs("traceparent", metaTP))
+
+		require.NoError(t, server.Process(stream))
+		return sr.Ended()
+	}
+
+	t.Run("unsampled metadata parent drops all spans", func(t *testing.T) {
+		assert.Empty(t, run(t, unsampledMeta))
+	})
+	t.Run("sampled metadata parent keeps spans", func(t *testing.T) {
+		spans := run(t, metaTraceparent)
+		root := spanByName(spans, constants.SpanExternalProcessingProcess)
+		require.NotNil(t, root)
+		assert.Equal(t, "00f067aa0ba902b7", root.Parent().SpanID().String())
+	})
 }

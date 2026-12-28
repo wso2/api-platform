@@ -8,6 +8,14 @@ const (
 	// AnnotationArtifactID is the annotation key that pins the artifact UUID on an API resource.
 	// When present and no UUID is provided externally, the gateway controller uses this value instead of generating one.
 	AnnotationArtifactID = "gateway.api-platform.wso2.com/artifact-id"
+	// AnnotationAgentID names the agent of an agent's hidden LLM proxy, set by the control
+	// plane beside the proxy's project-id annotation. The AI cost system policy on that
+	// route matches agent budget consumers by it.
+	AnnotationAgentID = "gateway.choreolabs.com/agent-id"
+	// AnnotationEnvironmentID names the environment an artifact is deployed to, set by the
+	// control plane beside the project-id annotation. It reaches the policy engine as
+	// SharedContext.EnvironmentID, the way the project does.
+	AnnotationEnvironmentID = "gateway.choreolabs.com/environment-id"
 )
 
 const (

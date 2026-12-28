@@ -223,9 +223,11 @@ const useInvalidateGraphQLApis = (orgId?: string) => {
   const queryClient = useQueryClient();
   const { org } = useApiScope({ orgId });
 
-  return () => {
-    if (!org) return;
-    void queryClient.invalidateQueries({ queryKey: graphQLApiKeys.all(org) });
+  // Returns the refetch, so a mutation's onSuccess waits for it: a caller's own onSuccess then
+  // runs once the API's detail holds the saved values (a GraphQL update is not applied optimistically).
+  return (): Promise<void> | undefined => {
+    if (!org) return undefined;
+    return queryClient.invalidateQueries({ queryKey: graphQLApiKeys.all(org) });
   };
 };
 

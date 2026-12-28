@@ -64,6 +64,11 @@ const (
 	GatewaySubscriptionPlansPath    = "/subscription-plans"
 	GatewaySubscriptionPlanByIDPath = "/subscription-plans/%s"
 
+	// Gateway budgets
+	GatewayBudgetsPath     = "/budgets"
+	GatewayBudgetByIDPath  = "/budgets/%s"
+	GatewayBudgetUsagePath = "/budgets/%s/usage"
+
 	// Subscription Endpoints
 	GatewaySubscriptionsPath    = "/subscriptions"
 	GatewaySubscriptionByIDPath = "/subscriptions/%s"

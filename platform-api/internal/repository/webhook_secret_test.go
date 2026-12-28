@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package repository
@@ -119,6 +120,26 @@ func TestWebhookSecretRepo_OrgScopeAndCascade(t *testing.T) {
 	}
 	if none, err := repo.GetVersionByHash("org-1", model.WebhookSecretMetadataTypePortal, "no-such-hash"); err != nil || none != nil {
 		t.Fatalf("an unknown hash must return nothing, not an error: %v %v", none, err)
+	}
+
+	// By hash alone: the version and the organization that owns it.
+	owned, owner, err := repo.GetVersionOwnerByHash(model.WebhookSecretMetadataTypePortal, "hmac-sha256:v1")
+	if err != nil || owned == nil || string(owned.SecretEnc) != "enc:v1" || owner != "org-1" {
+		t.Fatalf("lookup by hash alone: %v %q %v", owned, owner, err)
+	}
+	if none, owner, err := repo.GetVersionOwnerByHash(model.WebhookSecretMetadataTypePortal, "no-such-hash"); err != nil || none != nil || owner != "" {
+		t.Fatalf("an unknown hash must return nothing, not an error: %v %q %v", none, owner, err)
+	}
+	// The same hash held in two organizations names neither.
+	twin := &model.WebhookSecretMetadata{OrganizationID: "org-2", Handle: "portal-b", Name: "Portal B", Type: model.WebhookSecretMetadataTypePortal}
+	if err := repo.Create(twin, newWebhookSecretVersion("v1")); err != nil {
+		t.Fatalf("create twin: %v", err)
+	}
+	if got, owner, err := repo.GetVersionOwnerByHash(model.WebhookSecretMetadataTypePortal, "hmac-sha256:v1"); !errors.Is(err, model.ErrWebhookSecretHashAmbiguous) || got != nil || owner != "" {
+		t.Fatalf("a hash held twice: want ErrWebhookSecretHashAmbiguous, got %v %q %v", got, owner, err)
+	}
+	if err := repo.Delete("org-2", "portal-b"); err != nil {
+		t.Fatalf("delete twin: %v", err)
 	}
 
 	if _, err := repo.GetMetadata("org-2", "portal-a"); !isAppErr(err, apperror.CodeWebhookSecretNotFound) {

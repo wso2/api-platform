@@ -1,5 +1,5 @@
 name: "💡 New Feature Request"
-description: Suggest new functionality and features for the product.
+description: Something new for users, such as an API, CLI command, policy, config option, UI page or integration. Needs a design document and a design mail before development.
 title: "[Feature]: "
 labels: ["Type/NewFeature"]
 type: feature
@@ -51,15 +51,32 @@ body:
       description: Link any related issues or pull requests.
     validations:
       required: false
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence Links
+      description: Fill these in as each step is done. Reviewers check a ticked step against its link.
+      value: |
+        - Specification:
+        - Design document:
+        - Design mail:
+        - Threat model:
+        - Pull requests:
+        - Documentation PR:
+    validations:
+      required: false
   - type: checkboxes
     id: steps_to_verify
     attributes:
       label: Steps to Verify
-      description: Check off each step as it is completed before marking this feature as done.
+      description: Tick each step only when it is done, in order. A step ticked before the steps it depends on gets no label, and the issue cannot be closed as completed until every step is ticked.
       options:
-        - label: "**Design Document** — A detailed design document has been created and reviewed, covering architecture, data flow, and edge cases."
+        - label: "**Specification** — A specification (user stories, acceptance criteria, API and contract changes) has been written and reviewed before the design, for example with Spec Kit (/speckit.specify, /speckit.plan)."
+        - label: "**Design Document** — A detailed design document, derived from the specification, has been created and reviewed, covering architecture, data flow, and edge cases."
         - label: "**Design Mail** — A design summary email has been sent to relevant stakeholders for awareness and feedback."
-        - label: "**Code Review** — All code changes have been peer-reviewed and approved according to the project's review standards."
+        - label: "**Threat Model** — A threat model of the design (assets, trust boundaries, threats, mitigations) has been done and reviewed, and its findings are fixed or tracked, before code review starts."
+        - label: "**Code Review** — All code changes have been reviewed and approved according to the project's review standards."
         - label: "**Testing Complete** — Adequate unit, integration, and/or end-to-end tests have been written and are passing."
-        - label: "**Documentation Review** — User-facing and/or developer documentation has been updated to reflect the new feature and reviewed."
+        - label: "**Documentation Review** — User-facing and/or developer documentation has been updated to reflect the new feature, reviewed, and merged."
+        - label: "**Peer Review** — After the documentation is merged, someone who did not build the feature has used it end to end by following the published documentation, and confirmed it works as specified."
         - label: "**Feature Complete** — The feature is fully implemented, all checklist items above are done, and it is ready for release."

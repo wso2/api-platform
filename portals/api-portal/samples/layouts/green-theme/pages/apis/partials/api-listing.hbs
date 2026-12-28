@@ -79,12 +79,12 @@
             avatar overlapping it, and a full-width footer CTA (a different card
             type and arrangement, not just a recolour of the default card). --}}
       <div class="col-lg-4 col-md-6 col-sm-12" id="apiCard-{{id}}">
-        <article class="lgn-apicard{{#if hasSubscription}} lgn-apicard--subscribed{{/if}}">
+        <article class="lgn-apicard">
           <div class="lgn-apicard-click" data-href="{{../baseUrl}}/api/{{id}}" style="cursor:pointer;">
 
-            <!-- Coloured cover band: subscribed flag on the left, type chip pinned top-right -->
+            <!-- Coloured cover band, type chip pinned top-right. No "Subscribed" flag, as on the default
+                 card: "View subscription" in the footer says it; the details page marks the plan. -->
             <div class="lgn-apicard-cover">
-              {{#if hasSubscription}}<span class="lgn-apicard-sub"><i class="bi bi-check-circle-fill"></i> Subscribed</span>{{/if}}
               <span class="lgn-apicard-type dp-badge
                 {{#if (eq type "GRAPHQL")}}dp-badge--graphql
                 {{else if (eq type "WS")}}dp-badge--ws
@@ -130,18 +130,32 @@
             </div>
           </div>
 
-          {{#if subscriptionPlans.length}}
+          {{!-- Counts the plans the server page shows: a paid plan not on sale for it is left out. --}}
+          {{!-- A subscriber keeps "View subscription" even when no plan of the API is on sale any more. --}}
+          {{!-- Every card has the footer, so its line and the space below it sit alike on every card. --}}
           <div class="lgn-apicard-foot">
-            <span class="lgn-apicard-plans"><i class="bi bi-tag"></i> {{subscriptionPlans.length}} plans</span>
-            {{#if hasSubscription}}
-            <a class="lgn-apicard-cta" href="{{../baseUrl}}/api/{{id}}#subscriptionPlans"><i class="bi bi-check-circle"></i> View</a>
+            {{#if subscriptionPlanDetails.length}}
+            <a class="lgn-apicard-plans" href="{{../baseUrl}}/api/{{id}}#subscriptionPlans"><i class="bi bi-tag"></i> {{subscriptionPlanDetails.length}} {{conditionalIf (eq subscriptionPlanDetails.length 1) "plan" "plans"}}</a>
             {{else}}
-            <a class="lgn-apicard-cta lgn-apicard-cta--primary{{#if @root.isReadOnlyMode}} is-disabled{{/if}}"
-               href="{{../baseUrl}}/api/{{id}}#subscriptionPlans"
-               {{#if @root.isReadOnlyMode}}aria-disabled="true" tabindex="-1"{{/if}}>Subscribe <i class="bi bi-arrow-right"></i></a>
+            {{#unless hasSubscription}}<span class="lgn-apicard-plans"><i class="bi bi-tag"></i> No plans</span>{{/unless}}
+            {{/if}}
+            {{#if hasSubscription}}
+            <a class="lgn-apicard-cta" href="{{../baseUrl}}/api/{{id}}#subscriptionPlans"><i class="bi bi-check-circle"></i> View subscription</a>
+            {{!-- Nothing to subscribe to without a plan. --}}
+            {{else if subscriptionPlanDetails.length}}
+            {{#if @root.access.offerSubscribe}}
+            {{#if @root.access.signedIn}}
+            {{!-- Opens the plan dialog (plan-picker.js): each plan's name and description, to pick one and subscribe. --}}
+            <button type="button" class="lgn-apicard-cta lgn-apicard-cta--primary" data-plan-picker
+              data-api-id="{{id}}" data-org-id="{{@root.orgId}}" data-api-name="{{or title name}}"
+              data-plans="{{jsonAttr (pickerPlans subscriptionPlanDetails)}}"
+              data-detail-url="{{../baseUrl}}/api/{{id}}">Subscribe <i class="bi bi-arrow-right"></i></button>
+            {{else}}
+            <a class="lgn-apicard-cta lgn-apicard-cta--primary" href="{{../baseUrl}}/api/{{id}}#subscriptionPlans">Subscribe <i class="bi bi-arrow-right"></i></a>
+            {{/if}}
+            {{/if}}
             {{/if}}
           </div>
-          {{/if}}
         </article>
       </div>
       {{/apiMetadata}}

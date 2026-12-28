@@ -1,0 +1,6 @@
+apiVersion: api-portal.api-platform.wso2.com/v1alpha1
+kind: Agent
+metadata:
+  name: ${VALUE:name}
+spec:
+  types: ${VALUE:types}

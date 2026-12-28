@@ -18,7 +18,9 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -180,9 +182,24 @@ func (a *apiKeyAdapter) Deploy(ctx context.Context, k8sClient client.Client, gat
 		return DeployResult{}, err
 	}
 	if err := gatewayclient.DeployAPIKey(ctx, gatewayEndpoint, cr.Spec.ParentRef.Kind, cr.Spec.ParentRef.Name, cr.Name, payload, exists, authFn); err != nil {
+		if !exists {
+			return DeployResult{}, retryMissingAPIKeyParent(err)
+		}
 		return DeployResult{}, err
 	}
 	return DeployResult{}, nil
+}
+
+// retryMissingAPIKeyParent turns the gateway's 404 for creating a key into a
+// RetryableError. Creating a key returns 404 only when the gateway does not have
+// its parent yet, and a key applied together with its parent (a Model and its
+// key in one file, for example) often reaches the gateway first.
+func retryMissingAPIKeyParent(err error) error {
+	var nr *gatewayclient.NonRetryableError
+	if errors.As(err, &nr) && nr.StatusCode == http.StatusNotFound {
+		return &gatewayclient.RetryableError{Err: nr.Err, StatusCode: nr.StatusCode}
+	}
+	return err
 }
 
 func (a *apiKeyAdapter) Delete(ctx context.Context, gatewayEndpoint string, obj client.Object, authFn gatewayclient.AuthHeaderFunc) error {

@@ -43,6 +43,7 @@ const ADMIN_ONLY = [
     'GET /billing-reports/revenue', 'GET /billing-reports/invoices',
     'GET /meters', 'POST /meters', 'GET /meters/{meterId}', 'PUT /meters/{meterId}', 'DELETE /meters/{meterId}',
     'POST /subscription-plans', 'PUT /subscription-plans', 'DELETE /subscription-plans/{planId}',
+    'POST /subscription-plans/deprecate',
     'GET /webhook-events', 'GET /webhook-events/{eventId}',
 ];
 // Billing operations a subscriber may call too (on their own records; the services filter by caller).

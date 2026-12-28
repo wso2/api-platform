@@ -30,7 +30,7 @@ In [multi-organization mode](multi-organization.md#webhooks) one portal delivers
 | `apikey.revoked` | An API key was revoked | — |
 | `apikey.application_updated` | A key's application association changed | — |
 | `subscription.created` | A developer subscribed to an API | Subscription token (`token`) |
-| `subscription.updated` | A subscription's status changed (ACTIVE ↔ INACTIVE) | — |
+| `subscription.updated` | A subscription's status changed (ACTIVE ↔ INACTIVE) or it was renamed | — |
 | `subscription.plan_changed` | A subscription's plan was changed in-place | — |
 | `subscription.token_regenerated` | A subscription token was regenerated | New subscription token (`token`) |
 | `subscription.billing_updated` | The billing status of a paid subscription changed (Stripe confirmed or failed a payment, or ended the subscription) | — |
@@ -40,7 +40,8 @@ In [multi-organization mode](multi-organization.md#webhooks) one portal delivers
 | `application.deleted` | An application was deleted | — |
 | `subscription_plan.created` | An administrator created a subscription plan | — |
 | `subscription_plan.updated` | A subscription plan's name, description or limits changed | — |
-| `subscription_plan.deleted` | A subscription plan was deleted | — |
+| `subscription_plan.deprecated` | A subscription plan was deprecated | — |
+| `subscription_plan.deleted` | A subscription plan nothing used was deleted | — |
 | `meter.created` | An administrator created a meter | — |
 | `meter.updated` | A meter's name, description, type, event key or filter fields changed | — |
 | `meter.deleted` | A meter was deleted | — |
@@ -301,6 +302,7 @@ Fired when a developer subscribes to an API. The subscription token is delivered
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "ACTIVE",
     "subscription_plan": {
       "ref_id": "plan-uuid",
@@ -323,13 +325,15 @@ Fired when a developer subscribes to an API. The subscription token is delivered
 
 - `subscriber_id` is the **IdP subject** (`sub` claim) of the user who created the subscription — the same identity the REST API returns as `createdBy`. Its exact format depends on your identity provider (e.g. an email like `user@example.com`, or an opaque subject such as `auth0|abc123`). For subscriptions created by a machine credential (API key / mTLS, which carry no user identity) the value is the literal string `"system"`
 - `status` is the subscription's current state (`ACTIVE` / `INACTIVE`) — present on every subscription event, not only `subscription.updated`
+- A developer may hold several subscriptions to the same API, even on the same plan, each with its own token. Identify a subscription by `subscription_id`, never by the subscriber and API together
+- `name` is the developer's own label for the subscription, or `null` when it has none. It is not unique and plays no part in access control. It is present on every subscription event; renaming a subscription fires `subscription.updated`, so the value is always the current name
 - `token` decrypts to the subscription token — the value developers must include as `X-Subscription-Token` on APIs that use token-based subscription enforcement
 - `token` and its entry in `encrypted_fields` are present only when a secret is configured for the subscriber; if no secret is configured, the token is not delivered
 - `billing` is present for a subscription to a paid plan, which is created only after Stripe confirms the checkout: `{ "status": "ACTIVE", "customer_id": "cus_...", "subscription_id": "sub_..." }`. `customer_id` is the Stripe customer, which the gateway also reports usage to Moesif under. See [`subscription.billing_updated`](#subscriptionbilling_updated) for the statuses
 
 ### `subscription.updated`
 
-Fired when a subscription's status changes (ACTIVE ↔ INACTIVE). No encrypted fields are included.
+Fired when a subscription's status changes (ACTIVE ↔ INACTIVE) or it is renamed. `status` is the current status, unchanged for a rename. No encrypted fields are included.
 
 ```json
 {
@@ -338,6 +342,7 @@ Fired when a subscription's status changes (ACTIVE ↔ INACTIVE). No encrypted f
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "INACTIVE",
     "subscription_plan": {
       "ref_id": "plan-uuid",
@@ -364,6 +369,7 @@ Fired when a developer switches their subscription to a different plan. The subs
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "ACTIVE",
     "subscription_plan": {
       "ref_id": "new-plan-uuid",
@@ -397,6 +403,7 @@ Fired when a developer regenerates a subscription token. The old token is immedi
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "ACTIVE",
     "subscription_plan": {
       "ref_id": "plan-uuid",
@@ -432,6 +439,7 @@ Fired when the billing status of a paid subscription changes. The portal reads t
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "ACTIVE",
     "subscription_plan": { "ref_id": "gold", "name": "Gold" },
     "api": { "name": "Order API", "version": "v1.0", "ref_id": "cp-api-uuid", "type": "RestApi" },
@@ -453,6 +461,7 @@ Fired when a developer unsubscribes. Your subscriber should revoke access for th
   "data": {
     "subscription_id": "sub-uuid",
     "subscriber_id": "user@example.com",
+    "name": "Mobile app",
     "status": "ACTIVE",
     "subscription_plan": {
       "ref_id": "plan-uuid",
@@ -547,12 +556,19 @@ Both events carry the plan's [`pricing`](#pricing), or `null` for a free plan. P
     "limits": [
       { "limit_type": "REQUEST_COUNT", "limit_count": 5000, "time_unit": "MINUTE", "time_amount": 1 }
     ],
+    "conditions": [
+      {
+        "id": "requests",
+        "type": "request-count",
+        "params": { "limits": [{ "count": 5000, "timeAmount": 1, "timeUnit": "MINUTE" }], "onExceed": "reject" }
+      }
+    ],
     "pricing": null
   }
 }
 ```
 
-`handle` is the plan's Platform API handle: the plan's `refId` when it has one, otherwise its portal handle, which then becomes its `refId`. `limit_count` is `-1` for an unlimited limit.
+`handle` is the plan's Platform API handle: the plan's `refId` when it has one, otherwise its portal handle, which then becomes its `refId`. `conditions` are the plan's [conditions](subscription-plans.md#conditions); a plan saved before conditions sends its request and total token limits as request-count and token-count conditions. `limits` are the windows of the request-count condition as `REQUEST_COUNT` limits, kept for subscribers that predate conditions. An unlimited plan has no conditions and no `limits`.
 
 #### Pricing
 
@@ -620,9 +636,15 @@ A paid plan is either a flat rate or usage based. Amounts are decimal strings in
 - Values are not checked against what the property holds. A filter that can't match the event field, such as text on a number field, counts nothing. Our gateway's API types are `RestApi`, `WebSubApi`, `LlmProvider`, `LlmProxy`, `Mcp` and `Agent`, and an MCP method is a JSON-RPC method such as `tools/call`.
 - `pricing_model` is `PER_UNIT`, `VOLUME` or `GRADUATED`. `PER_UNIT` charges `unit_amount` per `unit_quantity` units. The tiered models carry `tiers` as `[{ "up_to", "unit_amount", "flat_amount" }]`, with `up_to` null on the last tier; `VOLUME` prices all the units at the tier their total falls in, and `GRADUATED` prices the units in each tier at that tier's price.
 
+### `subscription_plan.deprecated`
+
+Fired when a subscription plan is deprecated (`POST /subscription-plans/deprecate` with `{"id": "<planId>"}`): the plan is kept for its subscriptions and no longer offered for new ones. The Platform API deprecates the plan too. `data` carries only `handle`.
+
 ### `subscription_plan.deleted`
 
-Fired when a subscription plan is deleted. `data` carries only `handle`.
+Fired when a subscription plan is deleted (`DELETE /subscription-plans/{planId}`), which the portal allows only while no API offers the plan and it has no subscriptions. The Platform API deletes the plan too. `data` carries only `handle`.
+
+The two are separate events: a subscriber gets each only if it selected it, `subscription_plan.*`, or all events.
 
 ### `meter.created` / `meter.updated`
 

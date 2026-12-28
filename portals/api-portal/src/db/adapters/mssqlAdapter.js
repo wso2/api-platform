@@ -104,8 +104,12 @@ function isVarcharSafe(value) {
     return typeof value === 'string' && value.length <= VARCHAR_PARAM_LENGTH && ASCII_ONLY.test(value);
 }
 
-/** `hooks.onPoolError(err)` receives every connection error the pool raises. */
+/**
+ * `hooks.onPoolError(err)` receives every connection error the pool raises.
+ * `hooks.logger` replaces the portal logger, which is loaded on first use otherwise.
+ */
 function createMssqlAdapter(config, hooks = {}) {
+    const warn = (message, meta) => (hooks.logger || require('../../config/logger')).warn(message, meta);
     const pool = new sql.ConnectionPool(buildConnectionConfig(config));
     const ready = pool.connect();
     // Every caller awaits `ready` before issuing a query (see run()/withTransaction()
@@ -162,16 +166,19 @@ function createMssqlAdapter(config, hooks = {}) {
         return request.query(sqlText);
     }
 
-    function makeHandle(requestFactory) {
+    // `track` sees every statement's promise, so a transaction can wait for its own
+    // statements before it commits or rolls back.
+    function makeHandle(requestFactory, track = (pending) => pending) {
+        const exec = (sqlText, params) => track(run(requestFactory, sqlText, params));
         return {
             getDialect: () => 'mssql',
-            query: async (sqlText, params) => (await run(requestFactory, sqlText, params)).recordset || [],
+            query: async (sqlText, params) => (await exec(sqlText, params)).recordset || [],
             queryOne: async (sqlText, params) => {
-                const rows = (await run(requestFactory, sqlText, params)).recordset || [];
+                const rows = (await exec(sqlText, params)).recordset || [];
                 return rows[0] || null;
             },
             execute: async (sqlText, params) => {
-                const result = await run(requestFactory, sqlText, params);
+                const result = await exec(sqlText, params);
                 return { rowCount: result.rowsAffected?.[0] ?? 0, insertId: null };
             },
         };
@@ -179,24 +186,85 @@ function createMssqlAdapter(config, hooks = {}) {
 
     const handle = makeHandle(() => pool.request());
 
+    /*
+     * A transaction holds one pooled connection from begin() until a commit() or
+     * rollback() succeeds. Both refuse to run while one of the transaction's statements
+     * is still in flight (EREQINPROG), which is exactly the state a callback leaves
+     * behind when it throws without awaiting every statement it started, and a refused
+     * rollback leaves the connection checked out for good. So the transaction waits for
+     * its own statements to settle first, and refuses new ones from then on.
+     */
     handle.withTransaction = async (fn) => {
         await ready;
         const transaction = new sql.Transaction(pool);
         await transaction.begin();
+        const inflight = new Set();
+        let finishing = false;
+        const track = (pending) => {
+            inflight.add(pending);
+            const settled = () => inflight.delete(pending);
+            pending.then(settled, settled);
+            return pending;
+        };
+        const txHandle = makeHandle(() => {
+            if (finishing) {
+                throw Object.assign(new Error('The transaction has already finished.'), { code: 'ETXFINISHED' });
+            }
+            return new sql.Request(transaction);
+        }, track);
+        const settle = async () => {
+            finishing = true;
+            await Promise.allSettled([...inflight]);
+        };
         try {
-            const result = await fn(makeHandle(() => new sql.Request(transaction)));
+            const result = await fn(txHandle);
+            await settle();
             await transaction.commit();
             return result;
         } catch (err) {
+            await settle();
             try {
                 await transaction.rollback();
-            } catch (_rollbackErr) {
-                // Transaction may already be aborted by SQL Server (e.g. a doomed
-                // transaction after certain errors) — nothing more we can do.
+            } catch (rollbackErr) {
+                // The code only: the error can carry the failed statement's detail.
+                warn('SQL Server transaction rollback failed', { code: rollbackErr?.code });
+                releaseHeldConnection(transaction);
             }
             throw err;
         }
     };
+
+    /*
+     * Gives back the connection of a transaction whose rollback failed while still
+     * holding it. Most failed rollbacks have already let go of it: SQL Server aborted
+     * the transaction itself (EABORT; the driver released the connection when it saw
+     * the abort), or the ROLLBACK statement failed (the driver releases the connection
+     * in either outcome). What remains is a rollback refused before it reached the
+     * server, after which nothing else would ever release the connection.
+     *
+     * mssql 12.7 has no public call for this: a transaction's connection is released
+     * only by a successful commit() or rollback(), or by the driver's own abort handler
+     * (lib/tedious/transaction.js, _abort). This does what that handler does: detach
+     * the transaction's abort listener, drop its hold on the connection, and hand the
+     * connection to the pool's public release(). It closes the connection first: its
+     * transaction is still open on the server, and ending the session is what rolls it
+     * back. The pool then discards the closed connection instead of lending it out
+     * again, as its validation rejects a closed one (lib/tedious/connection-pool.js,
+     * _poolValidate).
+     */
+    function releaseHeldConnection(transaction) {
+        const connection = transaction._acquiredConnection;
+        if (!connection) return;
+        connection.removeListener('rollbackTransaction', transaction._abort);
+        transaction._acquiredConnection = null;
+        transaction._acquiredConfig = null;
+        try {
+            connection.close();
+        } catch (closeErr) {
+            warn('SQL Server connection close failed', { code: closeErr?.code });
+        }
+        pool.release(connection);
+    }
 
     handle.close = async () => pool.close();
 

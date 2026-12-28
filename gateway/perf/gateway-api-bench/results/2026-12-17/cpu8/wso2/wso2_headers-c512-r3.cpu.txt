@@ -1,0 +1,10 @@
+1797485071 wso2-gw-gateway-controller-7dd666cc9-x2nmv         gateway-controller   1m      23Mi    
+1797485071 wso2-gw-gateway-gateway-runtime-6d5658fc75-ngjhx   gateway-runtime      6855m   140Mi   
+1797485076 wso2-gw-gateway-controller-7dd666cc9-x2nmv         gateway-controller   1m      23Mi    
+1797485076 wso2-gw-gateway-gateway-runtime-6d5658fc75-ngjhx   gateway-runtime      6855m   140Mi   
+1797485081 wso2-gw-gateway-controller-7dd666cc9-x2nmv         gateway-controller   1m      23Mi    
+1797485081 wso2-gw-gateway-gateway-runtime-6d5658fc75-ngjhx   gateway-runtime      6855m   140Mi   
+1797485086 wso2-gw-gateway-controller-7dd666cc9-x2nmv         gateway-controller   1m      22Mi    
+1797485086 wso2-gw-gateway-gateway-runtime-6d5658fc75-ngjhx   gateway-runtime      6279m   142Mi   
+1797485091 wso2-gw-gateway-controller-7dd666cc9-x2nmv         gateway-controller   1m      22Mi    
+1797485091 wso2-gw-gateway-gateway-runtime-6d5658fc75-ngjhx   gateway-runtime      6279m   142Mi   

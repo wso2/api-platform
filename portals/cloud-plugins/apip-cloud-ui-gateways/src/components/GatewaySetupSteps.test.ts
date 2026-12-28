@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -18,11 +18,11 @@
 
 import { describe, expect, it, vi } from 'vitest';
 
-// Only the pure version check is under test; keep the UI library out of the module graph.
+// Only the pure helpers are under test; keep the UI library out of the module graph.
 vi.mock('@wso2/oxygen-ui', () => ({}));
 vi.mock('@wso2/oxygen-ui-icons-react', () => ({}));
 
-import { isGatewayV12OrAbove } from './GatewaySetupSteps';
+import { isGatewayV12OrAbove, isShellSafeMoesifKey } from './GatewaySetupSteps';
 
 describe('isGatewayV12OrAbove', () => {
   it('is false for releases before 1.2', () => {
@@ -44,5 +44,15 @@ describe('isGatewayV12OrAbove', () => {
     expect(isGatewayV12OrAbove('latest')).toBe(true);
     expect(isGatewayV12OrAbove('1')).toBe(true);
     expect(isGatewayV12OrAbove('2026.05.13')).toBe(true);
+  });
+});
+
+describe('isShellSafeMoesifKey', () => {
+  it('accepts a collector key', () => {
+    expect(isShellSafeMoesifKey('eyJhcHAiOiI1MjQ6NzIyIiwidmVyIjoiMi4xIn0.abc-def_123/+=')).toBe(true);
+  });
+
+  it.each(['', 'key with space', "key'quote", 'key$(id)', 'key\nENVFILE', 'key"'])('rejects %j', (key) => {
+    expect(isShellSafeMoesifKey(key)).toBe(false);
   });
 });

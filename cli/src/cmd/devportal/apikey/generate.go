@@ -22,8 +22,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -61,10 +63,10 @@ var (
 
 // apiKeyRequest is the ApiKeyBody request payload defined in
 // docs/devportal-openapi-spec-v1.yaml.
+// apiKeyRequest is the API Portal's generate body; the key name is its id.
 type apiKeyRequest struct {
-	APIID     string `json:"apiId"`
-	Name      string `json:"name"`
-	ExpiresAt string `json:"expiresAt,omitempty"`
+	ID        string      `json:"id"`
+	ExpiresAt interface{} `json:"expiresAt,omitempty"`
 }
 
 var generateCmd = &cobra.Command{
@@ -99,7 +101,11 @@ func runGenerateCommand() error {
 		}
 	}
 
-	payload, err := buildAPIKeyPayload(generateAPIID, generateName, generateExpiresAt)
+	apiID := strings.TrimSpace(generateAPIID)
+	if apiID == "" {
+		return fmt.Errorf("api ID is required")
+	}
+	payload, err := buildAPIKeyPayload(generateName, generateExpiresAt)
 	if err != nil {
 		return err
 	}
@@ -115,7 +121,7 @@ func runGenerateCommand() error {
 	}
 
 	client := internaldevportal.NewClientWithOptions(devPortal, generateInsecure)
-	path := internaldevportal.ResourcePath("api-keys/generate")
+	path := apiKeysPath(apiID, "generate")
 	resp, err := client.PostJSON(path, payload)
 	if err != nil {
 		return internaldevportal.WrapRequestError("generate API key", err, generateInsecure)
@@ -150,26 +156,42 @@ func promptForGenerateInputs() error {
 	return nil
 }
 
-func buildAPIKeyPayload(apiID, name, expiresAt string) ([]byte, error) {
-	request := apiKeyRequest{
-		APIID: strings.TrimSpace(apiID),
-		Name:  strings.TrimSpace(name),
-	}
-	if request.APIID == "" {
-		return nil, fmt.Errorf("api ID is required")
-	}
-	if request.Name == "" {
+func buildAPIKeyPayload(name, expiresAt string) ([]byte, error) {
+	request := apiKeyRequest{ID: strings.TrimSpace(name)}
+	if request.ID == "" {
 		return nil, fmt.Errorf("api key name is required")
 	}
-	if !keyNamePattern.MatchString(request.Name) {
-		return nil, fmt.Errorf("api key name %q is invalid: must match ^[a-z0-9][a-z0-9_-]{0,127}$ (lowercase letters, numbers, '_' and '-')", request.Name)
+	if !keyNamePattern.MatchString(request.ID) {
+		return nil, fmt.Errorf("api key name %q is invalid: must match ^[a-z0-9][a-z0-9_-]{0,127}$ (lowercase letters, numbers, '_' and '-')", request.ID)
 	}
-
 	if expires := strings.TrimSpace(expiresAt); expires != "" {
-		request.ExpiresAt = expires
+		// Epoch seconds or milliseconds go as a number; the portal reads a string as ISO-8601.
+		if epoch, err := strconv.ParseInt(expires, 10, 64); err == nil {
+			request.ExpiresAt = epoch
+		} else {
+			request.ExpiresAt = expires
+		}
 	}
 
 	data, err := json.Marshal(request)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build API key payload: %w", err)
+	}
+	return data, nil
+}
+
+// apiKeysPath is the API Portal path of an API's key collection, with an optional action.
+func apiKeysPath(apiID, action string) string {
+	resource := "apis/" + url.PathEscape(apiID) + "/api-keys"
+	if action != "" {
+		resource += "/" + action
+	}
+	return internaldevportal.ResourcePath(resource)
+}
+
+// keyIDPayload is the body of the regenerate and revoke actions.
+func keyIDPayload(keyID string) ([]byte, error) {
+	data, err := json.Marshal(map[string]string{"keyId": keyID})
 	if err != nil {
 		return nil, fmt.Errorf("failed to build API key payload: %w", err)
 	}

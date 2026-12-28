@@ -21,6 +21,8 @@ import { defineMessages, useIntl } from 'react-intl';
 
 import { isApiError } from '@/api/core/errors';
 import { useAllApiDocuments } from '@/api/resources/apiDocuments';
+import { useAllSubscriptionPlans } from '@/api/resources/subscriptionPlans';
+import { isExpired } from '../../develop/usagePlans/usagePlans';
 import {
   usePublishApiToApiPortal,
   useSaveApiPublicationDraft,
@@ -90,9 +92,10 @@ type PublishWithDefaultsProps = {
 
 /**
  * The portal card's one-click Publish, run without leaving the card: the API's own details,
- * Production URL, thumbnail and specification, every document, no plan and no landing page.
+ * Production URL, thumbnail and specification, every document, the plans attached to it on Usage Plans
+ * that are active and not deprecated (as a first publish ticks them), and no landing page.
  * Mounted for one publish and renders nothing. The page is opened instead when something
- * is saved for this portal after all, a read fails, the document list is cut short, the API
+ * is saved for this portal after all, a read fails, the document or plan list is cut short, the API
  * has no specification or one that does not parse, or its details or thumbnail are sure to be
  * refused.
  */
@@ -109,6 +112,7 @@ export function PublishWithDefaults({
   const { notify } = useNotifications();
   const data = usePublishPageData(apiPortalId, target, false);
   const documentsQuery = useAllApiDocuments(target.apiType, target.apiHandle);
+  const plansQuery = useAllSubscriptionPlans();
   const saveDraft = useSaveApiPublicationDraft();
   const saveDefinition = useSaveApiPublicationDraftDefinition();
   const saveThumbnail = useSaveApiPublicationDraftThumbnail();
@@ -122,7 +126,14 @@ export function PublishWithDefaults({
       onDone();
       return;
     }
-    if (data.isLoading || documentsQuery.isPending || documentsQuery.isFetching) return;
+    if (
+      data.isLoading ||
+      documentsQuery.isPending ||
+      documentsQuery.isFetching ||
+      plansQuery.isPending ||
+      plansQuery.isFetching
+    )
+      return;
     started.current = true;
 
     const openPage = () => {
@@ -131,6 +142,7 @@ export function PublishWithDefaults({
       onOpenPage();
     };
     const documents = documentsQuery.data;
+    const plans = plansQuery.data;
     const { seed } = data;
     // A failed refetch keeps the cached list beside its error, so the error is checked, not just the list.
     if (
@@ -138,6 +150,9 @@ export function PublishWithDefaults({
       !documents ||
       documentsQuery.error ||
       documents.list.length < documents.pagination.total ||
+      !plans ||
+      plansQuery.error ||
+      plans.list.length < plans.pagination.total ||
       data.error ||
       data.productionUrlsFailed ||
       data.apiThumbnail.error ||
@@ -150,7 +165,12 @@ export function PublishWithDefaults({
     const values = {
       ...seed.values,
       docIds: documents.list.map((doc) => doc.id),
-      subscriptionPlanIds: [],
+      // A first publish offers the API's attached plans that are active and not deprecated.
+      subscriptionPlanIds: seed.values.subscriptionPlanIds.filter((id) =>
+        plans.list.some(
+          (plan) => plan.id === id && plan.status === 'ACTIVE' && !plan.deprecated && !isExpired(plan),
+        ),
+      ),
     };
     const definition = definitionBodyOf(target, seed.definition);
     // Checked before anything is written, so none of these refusals leaves a half-saved draft behind.

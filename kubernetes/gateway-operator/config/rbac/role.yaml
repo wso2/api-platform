@@ -79,6 +79,8 @@ rules:
   - llmproxies
   - managedsecrets
   - mcps
+  - modelendpoints
+  - models
   - restapis
   - subscriptionplans
   - subscriptions
@@ -102,6 +104,8 @@ rules:
   - llmproxies/finalizers
   - managedsecrets/finalizers
   - mcps/finalizers
+  - modelendpoints/finalizers
+  - models/finalizers
   - restapis/finalizers
   - subscriptionplans/finalizers
   - subscriptions/finalizers
@@ -120,6 +124,8 @@ rules:
   - llmproxies/status
   - managedsecrets/status
   - mcps/status
+  - modelendpoints/status
+  - models/status
   - restapis/status
   - subscriptionplans/status
   - subscriptions/status
@@ -135,6 +141,32 @@ rules:
   - get
   - list
   - watch
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - gateway.choreolabs.com
+  resources:
+  - budgets/status
+  verbs:
+  - get
+  - patch
+  - update
 - apiGroups:
   - gateway.networking.k8s.io
   resources:

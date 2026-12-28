@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package webhook
@@ -46,6 +47,10 @@ type subscriptionPlanRef struct {
 
 // subscriptionData is the data payload for subscription.* events.
 //
+// subscription_id is required: it is the API Portal's ID for the subscription, which a subscription
+// the webhook creates takes as its own, so later events find it by that ID. A subscriber may hold
+// several subscriptions to one API.
+//
 // subscriber_id is required: a Platform API subscription belongs to a subscriber (the subscriptions
 // table enforces NOT NULL). application_id is optional.
 //
@@ -54,6 +59,7 @@ type subscriptionPlanRef struct {
 // envelope's encrypted_fields as "token"); once decrypted it is persisted as-is so the same token
 // validates end to end. When absent, the Platform API generates its own.
 type subscriptionData struct {
+	SubscriptionID   string                   `json:"subscription_id"`
 	SubscriberID     string                   `json:"subscriber_id"`
 	ApplicationID    string                   `json:"application_id"`
 	Token            *EncryptedKey            `json:"token"`
@@ -95,8 +101,16 @@ func (d *subscriptionData) validate() error {
 	if strings.TrimSpace(d.SubscriberID) == "" {
 		return fmt.Errorf("%w: data.subscriber_id is required", ErrInvalidEnvelope)
 	}
+	id, err := requireHandle("subscription_id", d.SubscriptionID, maxSubscriptionIDLength)
+	if err != nil {
+		return err
+	}
+	d.SubscriptionID = id
 	return nil
 }
+
+// maxSubscriptionIDLength is the width of subscriptions.uuid.
+const maxSubscriptionIDLength = 40
 
 func (d *subscriptionData) applicationIDPtr() *string {
 	if strings.TrimSpace(d.ApplicationID) == "" {
@@ -106,15 +120,15 @@ func (d *subscriptionData) applicationIDPtr() *string {
 	return &v
 }
 
-// findSubscription locates an existing subscription by API (handle + kind) and subscriber within
-// the org. kind scopes the API resolution to the artifact table backing that kind, so a handle
-// shared across kinds resolves unambiguously. Returns (nil, nil) when none exists.
-func (r *Receiver) findSubscription(orgID, apiRefID, kind, subscriberID string) (*model.Subscription, error) {
-	return r.subs.FindByArtifactKindAndSubscriber(orgID, apiRefID, kind, subscriberID)
+// findSubscription locates the subscription an event is about, by the API Portal's subscription ID,
+// within the event's API (handle + kind) and subscriber. Returns (nil, nil) when none matches.
+func (r *Receiver) findSubscription(orgID string, d *subscriptionData) (*model.Subscription, error) {
+	return r.subs.FindSyncedSubscription(orgID, d.SubscriptionID, d.API.RefID, d.API.kind(), d.SubscriberID, d.applicationIDPtr())
 }
 
-// handleSubscriptionCreated reconciles a subscription created in the API Portal. The existing
-// service generates the subscription's token, persists it, and broadcasts to deployed gateways.
+// handleSubscriptionCreated reconciles a subscription created in the API Portal. The subscription
+// takes the portal's subscription ID; the service persists it and broadcasts to deployed gateways.
+// A repeated delivery of the event changes nothing.
 func (r *Receiver) handleSubscriptionCreated(ctx context.Context, env *Envelope) error {
 	var d subscriptionData
 	if err := env.decodeData(&d); err != nil {
@@ -135,8 +149,8 @@ func (r *Receiver) handleSubscriptionCreated(ctx context.Context, env *Envelope)
 		token = decrypted
 	}
 
-	// API Portal sync events have no interactive platform user, so the audit
-	// actor is left empty (there is no internal-UUID identity to attribute).
+	// API Portal sync events have no interactive platform user; the service records
+	// model.SubscriptionCreatedByAPIPortal as the creator.
 	var billing *model.SubscriptionBilling
 	if d.Billing != nil {
 		var err error
@@ -144,19 +158,13 @@ func (r *Receiver) handleSubscriptionCreated(ctx context.Context, env *Envelope)
 			return err
 		}
 	}
-	_, err := r.subs.CreateSubscriptionWithBilling(d.API.RefID, d.API.kind(), env.OrgID, d.SubscriberID, d.applicationIDPtr(), &d.SubscriptionPlan.RefID, token, d.Status, "", billing)
-	if err != nil {
-		// Domain-level idempotency: a duplicate delivery whose subscription already exists is success.
-		if apperror.SubscriptionExists.Is(err) {
-			return nil
-		}
-		return err
-	}
-	return nil
+	_, err := r.subs.CreateSyncedSubscription(d.SubscriptionID, d.API.RefID, d.API.kind(), env.OrgID, d.SubscriberID, d.applicationIDPtr(), &d.SubscriptionPlan.RefID, token, d.Status, billing)
+	return err
 }
 
 // handleSubscriptionUpdated applies a subscription status change (subscription.updated). The event
-// carries the new status; the plan and token are unchanged, and no encrypted fields are present.
+// carries the current status; the plan and token are unchanged, and no encrypted fields are present.
+// An event whose status is the stored one (a rename in the API Portal) changes nothing.
 func (r *Receiver) handleSubscriptionUpdated(ctx context.Context, env *Envelope) error {
 	var d subscriptionData
 	if err := env.decodeData(&d); err != nil {
@@ -169,12 +177,17 @@ func (r *Receiver) handleSubscriptionUpdated(ctx context.Context, env *Envelope)
 		return fmt.Errorf("%w: data.status is required for %s", ErrInvalidEnvelope, env.EventType)
 	}
 
-	sub, err := r.findSubscription(env.OrgID, d.API.RefID, d.API.kind(), d.SubscriberID)
+	sub, err := r.findSubscription(env.OrgID, &d)
 	if err != nil {
 		return err
 	}
 	if sub == nil {
 		return apperror.SubscriptionNotFound.New()
+	}
+	// The API Portal also sends this event when a subscription is renamed, with the status
+	// unchanged. The name plays no part here, so such an event changes nothing and reaches no gateway.
+	if strings.EqualFold(string(sub.Status), strings.TrimSpace(d.Status)) {
+		return nil
 	}
 
 	_, err = r.subs.UpdateSubscription(sub.UUID, env.OrgID, d.SubscriberID, d.Status, "")
@@ -193,7 +206,7 @@ func (r *Receiver) handleSubscriptionPlanChanged(ctx context.Context, env *Envel
 		return err
 	}
 
-	sub, err := r.findSubscription(env.OrgID, d.API.RefID, d.API.kind(), d.SubscriberID)
+	sub, err := r.findSubscription(env.OrgID, &d)
 	if err != nil {
 		return err
 	}
@@ -225,7 +238,7 @@ func (r *Receiver) handleSubscriptionTokenRegenerated(ctx context.Context, env *
 		return err
 	}
 
-	sub, err := r.findSubscription(env.OrgID, d.API.RefID, d.API.kind(), d.SubscriberID)
+	sub, err := r.findSubscription(env.OrgID, &d)
 	if err != nil {
 		return err
 	}
@@ -247,7 +260,7 @@ func (r *Receiver) handleSubscriptionDeleted(ctx context.Context, env *Envelope)
 		return err
 	}
 
-	sub, err := r.findSubscription(env.OrgID, d.API.RefID, d.API.kind(), d.SubscriberID)
+	sub, err := r.findSubscription(env.OrgID, &d)
 	if err != nil {
 		return err
 	}
@@ -282,5 +295,5 @@ func (r *Receiver) handleSubscriptionBillingUpdated(ctx context.Context, env *En
 	if err != nil {
 		return err
 	}
-	return r.subs.ApplyBillingFromWebhook(env.OrgID, d.API.RefID, d.API.kind(), d.SubscriberID, billing)
+	return r.subs.ApplyBillingFromWebhook(env.OrgID, d.SubscriptionID, d.API.RefID, d.API.kind(), d.SubscriberID, d.applicationIDPtr(), billing)
 }

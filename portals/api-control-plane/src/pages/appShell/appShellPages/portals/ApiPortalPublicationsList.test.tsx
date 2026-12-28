@@ -37,6 +37,7 @@ import {
   aPublicationDraftDetails,
   aPublicationSummary,
   aRestApi,
+  aSubscriptionPlan,
   collection,
   failure,
   recorder,
@@ -215,9 +216,15 @@ describe('ApiPortalPublicationsList', () => {
     const SPEC = '{"openapi":"3.0.3","info":{"title":"Loans","version":"1.0.0"},"paths":{}}';
 
     /** What the card reads before it publishes: nothing saved for the portal, and the API's own content. */
-    function serveNothingSaved({ draft = false, thumbnail = false } = {}) {
+    function serveNothingSaved({
+      draft = false,
+      thumbnail = false,
+      restApi = api,
+      plans = [] as ReturnType<typeof aSubscriptionPlan>[],
+    } = {}) {
       server.use(
-        resource('/rest-apis/:restApiId', api),
+        resource('/rest-apis/:restApiId', restApi),
+        collection('/subscription-plans', plans),
         collection(`/rest-apis/${API}/gateways`, []),
         draft ? resource(DRAFT_PATH, aPublicationDraftDetails()) : failure('get', DRAFT_PATH, 404, 'DRAFT_NOT_FOUND'),
         failure('get', `${DRAFT_PATH}/definition`, 404, 'DRAFT_NOT_FOUND'),
@@ -315,6 +322,34 @@ describe('ApiPortalPublicationsList', () => {
 
     const orgsWrittenTo = (...recorders: Recorder[]) =>
       recorders.flatMap((record) => record.calls.map((call) => call.headers.get('X-Org-Id')));
+
+    it('publishes with the API’s attached plans that are active and not deprecated', async () => {
+      servePublications([aPublicationSummary({ apiPortalId: 'acme-portal', apiPortalName: 'API Portal 1' })]);
+      serveNothingSaved({
+        restApi: aRestApi({
+          displayName: 'Loan Management Service',
+          id: API,
+          projectId: PROJECT,
+          subscriptionPlans: [{ id: 'gold' }, { id: 'silver' }, { id: 'retired' }, { id: 'old' }],
+        } as never),
+        plans: [
+          aSubscriptionPlan({ displayName: 'Gold', id: 'gold', status: 'ACTIVE' }),
+          aSubscriptionPlan({ displayName: 'Silver', id: 'silver', status: 'ACTIVE' }),
+          aSubscriptionPlan({ displayName: 'Retired', id: 'retired', status: 'INACTIVE' }),
+          aSubscriptionPlan({ deprecated: true, displayName: 'Old', id: 'old', status: 'ACTIVE' }),
+          // Active, but not attached to the API.
+          aSubscriptionPlan({ displayName: 'Bronze', id: 'bronze', status: 'ACTIVE' }),
+        ],
+      });
+      const writes = recordWrites();
+      const { user } = renderPage();
+
+      await clickPublish(user);
+
+      expect(await screen.findByText('Published Loan Management Service to API Portal 1.')).toBeInTheDocument();
+      expect(JSON.parse(writes.draft.last()?.body ?? '{}')).toMatchObject({ subscriptionPlanIds: ['gold', 'silver'] });
+      expect(writes.publish.count()).toBe(1);
+    });
 
     it('publishes from the card with the API’s details and specification, every document and no plan', async () => {
       servePublications([aPublicationSummary({ apiPortalId: 'acme-portal', apiPortalName: 'API Portal 1' })]);

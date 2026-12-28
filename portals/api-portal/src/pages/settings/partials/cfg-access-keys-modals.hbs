@@ -1,0 +1,117 @@
+{{!-- Dialogs of the Access Keys panel. Included after cfg-modals, outside the settings
+     layout, like the other settings dialogs (inside it they render behind the backdrop). --}}
+<!-- Create key modal -->
+<div class="cfg-modal-overlay" id="cfg-access-key-modal" style="display:none;">
+  <div class="cfg-form-modal" role="dialog" aria-modal="true" aria-labelledby="cfg-access-key-modal-title">
+    <div class="cfg-modal-titlerow">
+      <h2 class="cfg-modal-form-title" id="cfg-access-key-modal-title">Create Access Key</h2>
+      <button type="button" class="cfg-modal-close" id="cfg-access-key-modal-close" aria-label="Close"><i class="bi bi-x-lg"></i></button>
+    </div>
+    <div class="cfg-form-group" style="margin-bottom:24px;">
+      <label for="access-key-name">Name <span class="required">*</span></label>
+      <input type="text" id="access-key-name" class="cfg-form-input" maxlength="255" placeholder="e.g. AI Control Plane (production)" />
+      <p class="cfg-field-hint">Name the control plane that will use it.</p>
+    </div>
+    <div class="cfg-modal-actions">
+      <button type="button" class="cfg-btn-secondary" id="cfg-access-key-modal-cancel">Cancel</button>
+      <button type="button" class="cfg-btn-primary" id="cfg-access-key-modal-save">Create key</button>
+    </div>
+  </div>
+</div>
+
+<!-- Show the new key once (after create) -->
+<div class="cfg-modal-overlay" id="cfg-access-key-created-modal" style="display:none;">
+  <div class="cfg-form-modal" role="dialog" aria-modal="true" aria-labelledby="cfg-access-key-created-title">
+    <div class="cfg-modal-titlerow">
+      <h2 class="cfg-modal-form-title" id="cfg-access-key-created-title">Copy your key</h2>
+    </div>
+    <p class="cfg-field-hint" style="font-size:.813rem;margin:0 0 12px;">
+      <i class="bi bi-exclamation-triangle"></i>
+      Copy it now. It won't be shown again.
+    </p>
+    <div class="cfg-form-group" style="margin-bottom:12px;">
+      <label for="access-key-value">Key for <strong id="access-key-created-name"></strong></label>
+      <div style="display:flex;gap:8px;">
+        <input type="text" id="access-key-value" class="cfg-form-input cfg-form-input--mono" readonly style="flex:1;min-width:0;" />
+        <button type="button" class="cfg-btn-secondary" id="cfg-access-key-copy"><i class="bi bi-clipboard" aria-hidden="true"></i> <span aria-live="polite">Copy</span></button>
+      </div>
+    </div>
+    <p class="cfg-field-hint" style="margin-bottom:24px;">
+      In the control plane, add this portal with its URL and this key.
+    </p>
+    <div class="cfg-modal-actions">
+      <button type="button" class="cfg-btn-primary" id="cfg-access-key-created-done">I've copied the key</button>
+    </div>
+  </div>
+</div>
+
+<!-- Key details: who made it, its keys (one, or more while rotating) with Remove, and Rotate,
+     which shows the new key here, once, above the keys. Delete is on the row, as other
+     settings tables keep it. -->
+<div class="cfg-modal-overlay" id="cfg-access-key-detail-modal" style="display:none;">
+  <div class="cfg-form-modal cfg-form-modal--xwide" role="dialog" aria-modal="true" aria-labelledby="cfg-access-key-detail-title">
+    <div class="cfg-modal-titlerow">
+      <h2 class="cfg-modal-form-title" id="cfg-access-key-detail-title"></h2>
+      <button type="button" class="cfg-modal-close" id="cfg-access-key-detail-close" aria-label="Close"><i class="bi bi-x-lg"></i></button>
+    </div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;">
+      <p class="cfg-field-hint" id="cfg-access-key-detail-meta" style="margin:0;"></p>
+      <button type="button" class="cfg-btn-secondary cfg-btn-sm" id="cfg-access-key-detail-rotate" style="flex:none;"><i class="bi bi-arrow-repeat" aria-hidden="true"></i> Rotate</button>
+    </div>
+    <div id="cfg-access-key-detail-issued" style="display:none;margin-bottom:16px;">
+      <p class="cfg-paid-notice" role="status" style="margin:0 0 8px;">
+        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+        <span>Copy the new key now. It won't be shown again.</span>
+      </p>
+      <div style="display:flex;gap:8px;">
+        <input type="text" id="access-key-rotated-value" class="cfg-form-input cfg-form-input--mono" aria-label="New key" readonly style="flex:1;min-width:0;font-size:.75rem;" />
+        <button type="button" class="cfg-btn-secondary" id="cfg-access-key-rotated-copy"><i class="bi bi-clipboard" aria-hidden="true"></i> <span aria-live="polite">Copy</span></button>
+      </div>
+      <p class="cfg-field-hint" style="margin:8px 0 0;">In the control plane, edit this portal and enter this key.</p>
+    </div>
+    <div class="cfg-table-wrap" style="margin-bottom:16px;">
+      <table class="cfg-table">
+        <thead>
+          <tr><th>Key</th><th>Created by</th><th>Created</th><th>Last used</th><th style="width:50px;"></th></tr>
+        </thead>
+        <tbody id="cfg-access-key-detail-keys"></tbody>
+      </table>
+    </div>
+    <p class="cfg-field-hint" id="cfg-access-key-detail-rotating" style="margin:0 0 8px;display:none;">
+      All these keys work. Remove an old one once the control plane uses the new one (its <strong>Last used</strong> updates).
+    </p>
+    <div class="cfg-modal-actions">
+      <button type="button" class="cfg-btn-secondary" id="cfg-access-key-detail-done">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- Remove one key modal -->
+<div class="cfg-modal-overlay" id="cfg-remove-access-key-modal" style="display:none;">
+  <div class="cfg-modal" role="dialog" aria-modal="true" aria-labelledby="cfg-remove-access-key-title">
+    <div class="cfg-modal-header">
+      <span class="cfg-modal-icon"><i class="bi bi-trash"></i></span>
+      <h2 class="cfg-modal-title" id="cfg-remove-access-key-title">Remove key</h2>
+    </div>
+    <p class="cfg-modal-body">Remove key <strong id="cfg-rem-access-key-hint-txt"></strong> of <strong id="cfg-rem-access-key-name-txt"></strong>? A control plane still using it can no longer publish to this organization; its other keys keep working. This action can't be undone.</p>
+    <div class="cfg-modal-actions">
+      <button type="button" class="cfg-btn-secondary" id="cfg-rem-access-key-cancel">Cancel</button>
+      <button type="button" class="cfg-btn-danger" id="cfg-rem-access-key-confirm">Remove key</button>
+    </div>
+  </div>
+</div>
+
+<!-- Delete key (group) modal -->
+<div class="cfg-modal-overlay" id="cfg-delete-access-key-modal" style="display:none;">
+  <div class="cfg-modal" role="dialog" aria-modal="true" aria-labelledby="cfg-delete-access-key-title">
+    <div class="cfg-modal-header">
+      <span class="cfg-modal-icon"><i class="bi bi-trash"></i></span>
+      <h2 class="cfg-modal-title" id="cfg-delete-access-key-title">Delete Access Key</h2>
+    </div>
+    <p class="cfg-modal-body">Delete <strong id="cfg-del-access-key-name-txt"></strong> and all its keys? A control plane using it can no longer publish to this organization. What it already published stays. This action can't be undone.</p>
+    <div class="cfg-modal-actions">
+      <button type="button" class="cfg-btn-secondary" id="cfg-del-access-key-cancel">Cancel</button>
+      <button type="button" class="cfg-btn-danger" id="cfg-del-access-key-confirm">Delete key</button>
+    </div>
+  </div>
+</div>

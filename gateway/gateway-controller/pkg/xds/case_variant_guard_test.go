@@ -131,8 +131,8 @@ func TestTranslateConfigs_CaseVariantGuards(t *testing.T) {
 			if tt.want == "guard" {
 				assert.True(t, isCaseVariantGuard(got), "%s %s: want a case-variant guard, got %q", tt.method, tt.path, got.GetName())
 				assert.Equal(t, uint32(404), got.GetDirectResponse().GetStatus())
-				assert.Contains(t, got.GetTypedPerFilterConfig(), constants.ExtProcFilterName,
-					"the guard must not consult the policy engine")
+				// The guard must not consult the policy engine.
+				assertFilterDisabledOnRoute(t, got, constants.ExtProcFilterName)
 				continue
 			}
 			assert.Equal(t, tt.want, strings.SplitN(got.GetName(), "|localhost", 2)[0], "%s %s", tt.method, tt.path)

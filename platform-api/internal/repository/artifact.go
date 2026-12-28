@@ -19,6 +19,7 @@ package repository
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -160,6 +161,35 @@ func (r *ArtifactRepo) GetAPIMetadataByHandleAndKind(handle, kind, orgUUID strin
 		return nil, err
 	}
 	return metadata, nil
+}
+
+// AttachedPlanHandles returns the handles of the subscription plans attached to an artifact of the given
+// kind, read from its configuration, and whether it lists any. An artifact without a subscriptionPlans
+// list, or with an empty one, offers every active plan, so listed is false. A missing artifact lists none.
+func (r *ArtifactRepo) AttachedPlanHandles(artifactUUID, kind, orgUUID string) (handles []string, listed bool, err error) {
+	entry, ok := r.reg.TableByKindKey(kind)
+	if !ok {
+		return nil, false, fmt.Errorf("%w: %q", ErrUnknownArtifactKind, kind)
+	}
+	query := fmt.Sprintf("SELECT configuration FROM %s WHERE uuid = ? AND organization_uuid = ?", entry.Table)
+	var raw sql.NullString
+	if err := r.db.QueryRow(r.db.Rebind(query), artifactUUID, orgUUID).Scan(&raw); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if !raw.Valid || strings.TrimSpace(raw.String) == "" {
+		return nil, false, nil
+	}
+	var config struct {
+		SubscriptionPlans model.AttachedPlans `json:"subscriptionPlans"`
+	}
+	if err := json.Unmarshal([]byte(raw.String), &config); err != nil {
+		return nil, false, fmt.Errorf("reading the plans attached to %s %s: %w", kind, artifactUUID, err)
+	}
+	handles = config.SubscriptionPlans.Handles()
+	return handles, len(handles) > 0, nil
 }
 
 // GetProjectHandle returns the handle of the project an artifact of the given kind

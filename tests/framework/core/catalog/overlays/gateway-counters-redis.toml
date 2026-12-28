@@ -1,0 +1,9 @@
+# Budgets on, with the shared counters (budget spend, AI cost) in the block's Redis. The password
+# comes from the Redis component (APIP_GW_REDIS_PASSWORD).
+[ai_cost.budgets]
+enabled = true
+
+[redis]
+enabled = true
+address = "redis:6379"
+password = '{{ env "APIP_GW_REDIS_PASSWORD" "" }}'

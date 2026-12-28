@@ -27,18 +27,23 @@ const (
 	llmProxiesPath           = ManagementAPIBasePath + "/llm-proxies"
 	mcpProxiesPath           = ManagementAPIBasePath + "/mcp-proxies"
 	agentsPath               = ManagementAPIBasePath + "/agents"
+	modelsPath               = ManagementAPIBasePath + "/models"
+	modelEndpointsPath       = ManagementAPIBasePath + "/model-endpoints"
 	secretsPath              = ManagementAPIBasePath + "/secrets"
 	certificatesPath         = ManagementAPIBasePath + "/certificates"
 	subscriptionPlansPath    = ManagementAPIBasePath + "/subscription-plans"
 	subscriptionsPath        = ManagementAPIBasePath + "/subscriptions"
+	budgetsPath              = ManagementAPIBasePath + "/budgets"
 )
 
 // ApiKeyParentKind values map to the parent path segment used when nesting
 // /api-keys/{name}.
 const (
-	ApiKeyParentKindRestApi     = "RestApi"
-	ApiKeyParentKindLlmProvider = "LlmProvider"
-	ApiKeyParentKindLlmProxy    = "LlmProxy"
+	ApiKeyParentKindRestApi       = "RestApi"
+	ApiKeyParentKindLlmProvider   = "LlmProvider"
+	ApiKeyParentKindLlmProxy      = "LlmProxy"
+	ApiKeyParentKindModel         = "Model"
+	ApiKeyParentKindModelEndpoint = "ModelEndpoint"
 )
 
 // apiKeyParentPath returns the management-API path fragment for the parent
@@ -52,6 +57,10 @@ func apiKeyParentPath(kind string) (string, error) {
 		return llmProvidersPath, nil
 	case ApiKeyParentKindLlmProxy:
 		return llmProxiesPath, nil
+	case ApiKeyParentKindModel:
+		return modelsPath, nil
+	case ApiKeyParentKindModelEndpoint:
+		return modelEndpointsPath, nil
 	default:
 		return "", fmt.Errorf("unsupported ApiKey parent kind %q", kind)
 	}
@@ -72,6 +81,12 @@ func MCPProxiesPath() string { return mcpProxiesPath }
 // AgentsPath returns the configured /agents base path.
 func AgentsPath() string { return agentsPath }
 
+// ModelsPath returns the configured /models base path.
+func ModelsPath() string { return modelsPath }
+
+// ModelEndpointsPath returns the configured /model-endpoints base path.
+func ModelEndpointsPath() string { return modelEndpointsPath }
+
 // SecretsPath returns the configured /secrets base path.
 func SecretsPath() string { return secretsPath }
 
@@ -83,3 +98,6 @@ func SubscriptionPlansPath() string { return subscriptionPlansPath }
 
 // SubscriptionsPath returns the configured /subscriptions base path.
 func SubscriptionsPath() string { return subscriptionsPath }
+
+// BudgetsPath returns the configured /budgets base path.
+func BudgetsPath() string { return budgetsPath }

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -46,7 +46,9 @@ import {
   GatewaySetupStepsPreV1_2,
   GatewaySetupStepsV1_2Plus,
   isGatewayV12OrAbove,
+  MoesifUnavailableNote,
   RELEASE_PATH,
+  useMoesifSetup,
   type SetupCommandStep,
 } from './GatewaySetupSteps';
 import { gatewayStatusColor, gatewayStatusLabel, gatewayTypeLabel } from '../utils/gateway';
@@ -87,6 +89,8 @@ export type GatewayOverviewProps = {
   renderPolicies?: (gatewayId: string) => ReactNode;
   /** The host's feature-usage reporter, when it has one; see `AIWorkspaceHostPort.trackFeature`. */
   trackFeature?: AIWorkspaceHostPort['trackFeature'];
+  /** Adds analytics to a self-hosted gateway's setup commands; see `AIWorkspaceHostPort.moesifAnalytics`. */
+  moesifAnalytics?: AIWorkspaceHostPort['moesifAnalytics'];
 };
 
 const ACCENT = '#f7882f';
@@ -179,6 +183,7 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
   canEdit = true,
   renderPolicies,
   trackFeature,
+  moesifAnalytics,
 }) => {
   const [tab, setTab] = useState<'configurations' | 'policies'>('configurations');
   // The Policies tab is reported once per visit, the first time it is opened, as on
@@ -199,6 +204,11 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
   const [isReconfigureConfirmOpen, setIsReconfigureConfirmOpen] = useState(false);
   // The first-token check runs once per opened gateway, not again on a re-render.
   const firstTokenCheckedRef = useRef(false);
+  const {
+    moesif,
+    moesifLoading: isMoesifLoading,
+    moesifUnavailable: isMoesifUnavailable,
+  } = useMoesifSetup(moesifAnalytics, gateway.hosting === 'self-hosted' ? gateway.environmentId : undefined);
 
   // The catalog entry whose release this gateway was created against. A gateway that
   // reports a version is matched by it, and when the catalog does not list it the setup
@@ -283,6 +293,8 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
     isRegeneratingToken: isRegeneratingToken || !canManageTokens,
     onRegenerateToken: requestReconfigure,
     onCommandCopied: (step: SetupCommandStep) => reportCopy(step),
+    moesif,
+    moesifLoading: isMoesifLoading,
   };
 
   const isActive = gateway.status === 'active';
@@ -481,6 +493,8 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
                   ) : null}
                 </PrerequisitesCard>
 
+                {isMoesifUnavailable ? <MoesifUnavailableNote /> : null}
+
                 {installMethod === 'Kubernetes' ? (
                   <GatewaySetupStepsKubernetes
                     gatewayVersionHelm={resolvedVersion.replace(/^v/, '')}
@@ -491,6 +505,8 @@ const GatewayOverview: FC<GatewayOverviewProps> = ({
                     isRegeneratingToken={isRegeneratingToken || !canManageTokens}
                     onRegenerateToken={requestReconfigure}
                     onCommandCopied={reportCopy}
+                    moesif={moesif}
+                    moesifLoading={isMoesifLoading}
                   />
                 ) : isGatewayV12OrAbove(distVersion) ? (
                   <GatewaySetupStepsV1_2Plus {...setupStepsProps} />

@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -177,7 +178,7 @@ func (m *mockSecretRepo) Count(orgID string) (int, error) {
 
 func TestSecretService_Create_SetsOrgSharedValueScope(t *testing.T) {
 	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	_, err := svc.Create("org1", "alice", &dto.CreateSecretRequest{
 		Handle:      "my-secret",
@@ -200,7 +201,7 @@ func TestSecretService_Create_SetsOrgSharedValueScope(t *testing.T) {
 
 func TestSecretService_Create_ReturnsCleartextValue(t *testing.T) {
 	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	_, err := svc.Create("org1", "alice", &dto.CreateSecretRequest{
 		Handle: "secret-with-value",
@@ -216,7 +217,7 @@ func TestSecretService_Create_DuplicateHandle_ReturnsError(t *testing.T) {
 	// Pre-populate so Exists returns true
 	repo.secrets["dup"] = &model.Secret{Handle: "dup", Status: model.SecretStatusActive}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 	_, err := svc.Create("org1", "alice", &dto.CreateSecretRequest{
 		Handle: "dup",
 		Value:  "val",
@@ -233,7 +234,7 @@ func TestSecretService_Create_EncryptionError_PropagatesError(t *testing.T) {
 			return nil, errors.New("vault unavailable")
 		},
 	}
-	svc := NewSecretService(repo, v, newTestIdentityService())
+	svc := NewSecretService(repo, v, newTestIdentityService(), nil)
 
 	_, err := svc.Create("org1", "alice", &dto.CreateSecretRequest{
 		Handle: "new-secret",
@@ -246,7 +247,7 @@ func TestSecretService_Create_EncryptionError_PropagatesError(t *testing.T) {
 
 func TestSecretService_Create_DefaultsTypeToGeneric(t *testing.T) {
 	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	_, err := svc.Create("org1", "alice", &dto.CreateSecretRequest{
 		Handle: "typed-secret",
@@ -264,7 +265,7 @@ func TestSecretService_Create_DefaultsTypeToGeneric(t *testing.T) {
 
 func TestSecretService_Create_InvalidType_ReturnsError(t *testing.T) {
 	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	_, err := svc.Create("org1", "alice", &dto.CreateSecretRequest{
 		Handle: "bad-type-secret",
@@ -284,7 +285,7 @@ func TestSecretService_List_ReturnsPagination(t *testing.T) {
 		repo.secrets[h] = &model.Secret{Handle: h, Status: model.SecretStatusActive}
 	}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 	resp, err := svc.List("org1", 10, 0, nil)
 	if err != nil {
 		t.Fatalf("List: %v", err)
@@ -303,7 +304,7 @@ func TestSecretService_List_ReturnsPagination(t *testing.T) {
 
 func TestSecretService_List_PaginationReflectsOffset(t *testing.T) {
 	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	resp, err := svc.List("org1", 5, 10, nil)
 	if err != nil {
@@ -321,7 +322,7 @@ func TestSecretService_List_PaginationReflectsOffset(t *testing.T) {
 
 func TestSecretService_Get_NotFound(t *testing.T) {
 	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	_, err := svc.Get("org1", "missing")
 	if !apperror.SecretNotFound.Is(err) {
@@ -337,7 +338,7 @@ func TestSecretService_Get_ReturnsSecret(t *testing.T) {
 		Status:      model.SecretStatusActive,
 	}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 	summary, err := svc.Get("org1", "s1")
 	if err != nil {
 		t.Fatalf("Get: %v", err)
@@ -351,7 +352,7 @@ func TestSecretService_Get_ReturnsSecret(t *testing.T) {
 
 func TestSecretService_Update_NotFound(t *testing.T) {
 	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	_, err := svc.Update("org1", "ghost", "alice", &dto.UpdateSecretRequest{Value: "v"})
 	if !apperror.SecretNotFound.Is(err) {
@@ -365,7 +366,7 @@ func TestSecretService_Update_EncryptsNewValue(t *testing.T) {
 		Handle: "upd",
 		Status: model.SecretStatusActive,
 	}
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	_, err := svc.Update("org1", "upd", "bob", &dto.UpdateSecretRequest{Value: "new-value"})
 	if err != nil {
@@ -387,7 +388,7 @@ func TestSecretService_Delete_BlockedWhenInUse(t *testing.T) {
 		}, nil
 	}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 	err := svc.Delete("org1", "in-use", "alice")
 	if err == nil {
 		t.Fatal("expected error when secret is in use")
@@ -412,7 +413,7 @@ func TestSecretService_Delete_BlockedByArtifactLevelRef(t *testing.T) {
 		}, nil
 	}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 	err := svc.Delete("org1", "config-secret", "alice")
 	if err == nil {
 		t.Fatal("should block deletion even for undeployed artifacts")
@@ -423,7 +424,7 @@ func TestSecretService_Delete_SucceedsWhenNotInUse(t *testing.T) {
 	repo := newMockRepo()
 	repo.secrets["unused"] = &model.Secret{Handle: "unused", Status: model.SecretStatusActive}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 	if err := svc.Delete("org1", "unused", "alice"); err != nil {
 		t.Errorf("Delete: %v", err)
 	}
@@ -434,7 +435,7 @@ func TestSecretService_Delete_SucceedsWhenNotInUse(t *testing.T) {
 
 func TestSecretService_Delete_NotFound(t *testing.T) {
 	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	err := svc.Delete("org1", "ghost", "alice")
 	if !apperror.SecretNotFound.Is(err) {
@@ -446,7 +447,7 @@ func TestSecretService_Delete_NotFound(t *testing.T) {
 
 func TestSecretService_ValidateSecretRefs_NoPlaceholders(t *testing.T) {
 	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	if err := svc.ValidateSecretRefs("org1", `{"plain": "config"}`); err != nil {
 		t.Errorf("unexpected error for config without placeholders: %v", err)
@@ -458,7 +459,7 @@ func TestSecretService_ValidateSecretRefs_AllExist(t *testing.T) {
 	repo.secrets["key1"] = &model.Secret{Handle: "key1", Status: model.SecretStatusActive}
 	repo.secrets["key2"] = &model.Secret{Handle: "key2", Status: model.SecretStatusActive}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 	config := `{{ secret "key1" }} {{ secret "key2" }}`
 	if err := svc.ValidateSecretRefs("org1", config); err != nil {
 		t.Errorf("unexpected error: %v", err)
@@ -467,7 +468,7 @@ func TestSecretService_ValidateSecretRefs_AllExist(t *testing.T) {
 
 func TestSecretService_ValidateSecretRefs_MissingHandle(t *testing.T) {
 	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	config := `{{ secret "missing-key" }}`
 	err := svc.ValidateSecretRefs("org1", config)
@@ -483,7 +484,7 @@ func TestSecretService_ValidateSecretRefs_JSONEscapedForm(t *testing.T) {
 	repo := newMockRepo()
 	repo.secrets["my-key"] = &model.Secret{Handle: "my-key", Status: model.SecretStatusActive}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 	// Simulates what Go's json.Marshal produces when the placeholder is inside a string field:
 	// the surrounding quotes are escaped as \", giving {{ secret \"my-key\" }}.
 	config := `{{ secret \"my-key\" }}`
@@ -494,7 +495,7 @@ func TestSecretService_ValidateSecretRefs_JSONEscapedForm(t *testing.T) {
 
 func TestSecretService_ValidateSecretRefs_JSONEscapedForm_Missing(t *testing.T) {
 	repo := newMockRepo()
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	config := `{{ secret \"nonexistent-key\" }}`
 	err := svc.ValidateSecretRefs("org1", config)
@@ -514,7 +515,7 @@ func TestSecretService_ValidateSecretRefs_DeduplicatesHandles(t *testing.T) {
 		return true, nil
 	}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 	config := `{{ secret "key1" }} {{ secret "key1" }} {{ secret "key1" }}`
 	if err := svc.ValidateSecretRefs("org1", config); err != nil {
 		t.Errorf("unexpected error: %v", err)
@@ -534,7 +535,7 @@ func TestSecretService_Decrypt_ReturnsPlaintext(t *testing.T) {
 		Status:     model.SecretStatusActive,
 	}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 	plain, err := svc.Decrypt("org1", "enc-secret")
 	if err != nil {
 		t.Fatalf("Decrypt: %v", err)
@@ -552,7 +553,7 @@ func TestSecretService_Decrypt_DeprecatedSecret_ReturnsError(t *testing.T) {
 		Status:     model.SecretStatusDeprecated,
 	}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 	_, err := svc.Decrypt("org1", "dep-secret")
 	if err == nil {
 		t.Fatal("expected error decrypting deprecated secret")
@@ -570,7 +571,7 @@ func TestCleanupRotatedSecret_NilLogger_DoesNotPanicOnDeleteFailure(t *testing.T
 		return []model.SecretReference{{Type: "llm_provider", Handle: "still-using-it"}}, nil
 	}
 
-	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService())
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), nil)
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -581,5 +582,47 @@ func TestCleanupRotatedSecret_NilLogger_DoesNotPanicOnDeleteFailure(t *testing.T
 
 	if got := repo.secrets["old-handle"].Status; got != model.SecretStatusActive {
 		t.Errorf("expected still-referenced secret to remain ACTIVE (Delete should have failed), got %q", got)
+	}
+}
+
+func TestSecretService_Delete_RecordsAudit(t *testing.T) {
+	repo := newMockRepo()
+	audit := &mockAPIPortalAuditRepository{}
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), audit)
+
+	if _, err := svc.Create("org1", "alice", &dto.CreateSecretRequest{Handle: "to-delete", Value: "v"}); err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if err := svc.Delete("org1", "to-delete", "bob"); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if err := svc.Delete("org1", "missing", "bob"); err == nil {
+		t.Fatal("deleting a missing secret must fail")
+	}
+
+	want := []auditRecord{
+		{"CREATE", "uuid-to-delete", "secret", "org1", "alice"},
+		{"DELETE", "uuid-to-delete", "secret", "org1", "bob"},
+	}
+	if len(audit.records) != len(want) || audit.records[0] != want[0] || audit.records[1] != want[1] {
+		t.Fatalf("audit records = %+v, want %+v", audit.records, want)
+	}
+}
+
+func TestSecretService_Delete_InUse_RecordsNoAudit(t *testing.T) {
+	repo := newMockRepo()
+	repo.findRefsFn = func(string, string) ([]model.SecretReference, error) {
+		return []model.SecretReference{{Handle: "api-a"}}, nil
+	}
+	audit := &mockAPIPortalAuditRepository{}
+	svc := NewSecretService(repo, &mockVault{}, newTestIdentityService(), audit)
+	repo.secrets["in-use"] = &model.Secret{UUID: "uuid-in-use", Handle: "in-use"}
+
+	var inUse *SecretInUseError
+	if err := svc.Delete("org1", "in-use", "bob"); !errors.As(err, &inUse) {
+		t.Fatalf("Delete error = %v, want SecretInUseError", err)
+	}
+	if len(audit.records) != 0 {
+		t.Fatalf("audit records = %+v, want none", audit.records)
 	}
 }

@@ -3,6 +3,8 @@ name: Go Third-party License Report
 on:
   workflow_dispatch:
   push:
+    branches:
+      - '**'
     paths:
       - 'gateway/gateway-controller/go.mod'
       - 'gateway/gateway-controller/go.sum'
@@ -56,6 +58,9 @@ jobs:
           REPORT_BRANCH="automation/go-third-party-license-report-${BRANCH_NAME//\//-}"
           git checkout -B "${REPORT_BRANCH}"
           git commit -m "Update Go third-party license reports"
+          # The checkout is shallow, so fetch the report branch if an earlier run left it on the remote;
+          # otherwise the lease below treats it as unknown and rejects the push.
+          git fetch --depth=1 origin "${REPORT_BRANCH}" || true
           git push --force-with-lease origin "HEAD:${REPORT_BRANCH}"
 
           EXISTING_PR="$(gh pr list \

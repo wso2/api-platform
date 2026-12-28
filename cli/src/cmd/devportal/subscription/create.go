@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -36,6 +36,9 @@ const (
 	CreateCmdExample = `# Create a platform subscription
 ap devportal subscription create --api-id api_1 --subscription-plan gold
 
+# Create a named subscription; a user may hold several to one API and plan
+ap devportal subscription create --api-id api_1 --subscription-plan gold --subscription-name "Mobile app"
+
 # Create using a specific devportal
 ap devportal subscription create --api-id api_1 --subscription-plan gold --display-name my-portal --platform eu`
 )
@@ -43,6 +46,7 @@ ap devportal subscription create --api-id api_1 --subscription-plan gold --displ
 var (
 	createAPIID            string
 	createSubscriptionPlan string
+	createSubscriptionName string
 	createName             string
 	createPlatform         string
 	createInsecure         bool
@@ -54,6 +58,7 @@ var createCmd = &cobra.Command{
 	Long:    "Creates a platform subscription in the selected DevPortal using request flags or a JSON request body from a file.",
 	Example: CreateCmdExample,
 	Run: func(cmd *cobra.Command, args []string) {
+		createNameGiven = cmd.Flags().Changed(utils.FlagSubscriptionName)
 		if err := runCreateCommand(); err != nil {
 			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
@@ -64,6 +69,7 @@ var createCmd = &cobra.Command{
 func init() {
 	utils.AddStringFlag(createCmd, utils.FlagAPIID, &createAPIID, "", "API ID")
 	utils.AddStringFlag(createCmd, utils.FlagSubscriptionPlan, &createSubscriptionPlan, "", "Subscription plan name")
+	utils.AddStringFlag(createCmd, utils.FlagSubscriptionName, &createSubscriptionName, "", "Optional name that tells your subscriptions apart")
 	utils.AddStringFlag(createCmd, utils.FlagName, &createName, "", "DevPortal display name")
 	utils.AddStringFlag(createCmd, utils.FlagPlatform, &createPlatform, "", "Platform name")
 	createCmd.Flags().BoolVar(&createInsecure, utils.FlagInsecure, false, "Skip TLS certificate verification")
@@ -99,6 +105,19 @@ func runCreateCommand() error {
 	return internaldevportal.PrintJSONResponse(resp)
 }
 
+// createNameGiven is whether --subscription-name was given on create, even as an empty string.
+var createNameGiven bool
+
+// subscriptionNameArg returns the trimmed --subscription-name. A name given (given is whether the
+// flag was set) but blank is refused, as the API Portal refuses it, rather than dropped.
+func subscriptionNameArg(raw string, given bool) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" && (given || raw != "") {
+		return "", fmt.Errorf("--%s cannot be blank", utils.FlagSubscriptionName)
+	}
+	return name, nil
+}
+
 func buildCreatePayload() ([]byte, error) {
 	apiID := strings.TrimSpace(createAPIID)
 	subscriptionPlan := strings.TrimSpace(createSubscriptionPlan)
@@ -112,6 +131,13 @@ func buildCreatePayload() ([]byte, error) {
 	}
 	if subscriptionPlan != "" {
 		payload["subscriptionPlanId"] = subscriptionPlan
+	}
+	name, err := subscriptionNameArg(createSubscriptionName, createNameGiven)
+	if err != nil {
+		return nil, err
+	}
+	if name != "" {
+		payload["name"] = name
 	}
 
 	data, err := json.Marshal(payload)
