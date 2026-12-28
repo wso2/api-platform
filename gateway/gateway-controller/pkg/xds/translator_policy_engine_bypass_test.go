@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -29,11 +29,11 @@ import (
 )
 
 // TestCreateRouteFromRDC_PolicyEngineBypass checks the Envoy side of the bypass: a route
-// that needs nothing from the policy engine gets ext_proc and Lua disabled per route,
-// only while router.policy_engine.enable_empty_chain_bypass is on, and a route that picked
-// its upstream through the cluster header names its default cluster instead. Which routes
-// need the engine is covered by the RouteNeedsPolicyEngine tests in pkg/models and
-// pkg/transform.
+// that needs nothing from the policy engine gets ext_proc, Lua and the router's upstream
+// path filter disabled per route, only while router.policy_engine.enable_empty_chain_bypass
+// is on, and a route that picked its upstream through the cluster header names its default
+// cluster instead. Which routes need the engine is covered by the RouteNeedsPolicyEngine
+// tests in pkg/models and pkg/transform.
 func TestCreateRouteFromRDC_PolicyEngineBypass(t *testing.T) {
 	const routeKey = "GET|/api/v1.0/items|"
 	withPolicy := &models.PolicyChain{Policies: []models.Policy{{Name: "set-headers", Version: "v1"}}}
@@ -99,11 +99,15 @@ func TestCreateRouteFromRDC_PolicyEngineBypass(t *testing.T) {
 			if !tt.wantDisabled {
 				assert.NotContains(t, perFilter, constants.ExtProcFilterName, "ext_proc must stay on")
 				assert.NotContains(t, perFilter, constants.LuaFilterName, "lua must stay on")
+				assert.NotContains(t, perFilter, upstreamPathFilterName, "the upstream path filter must stay on")
 				return
 			}
 
 			assertFilterDisabledOnRoute(t, r, constants.ExtProcFilterName)
 			assertFilterDisabledOnRoute(t, r, constants.LuaFilterName)
+			// With the Lua script off nothing leaves a path for the router's upstream filter
+			// to write back, so it is off on the route too.
+			assertFilterDisabledOnRoute(t, r, upstreamPathFilterName)
 		})
 	}
 }

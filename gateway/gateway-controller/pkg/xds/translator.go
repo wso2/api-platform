@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -55,6 +55,7 @@ import (
 	luav3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/lua/v3"
 	rbacv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/rbac/v3"
 	router "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/router/v3"
+	upstreamcodec "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/upstream_codec/v3"
 	tlsinspectorv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/listener/tls_inspector/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	otelresourcedetectorsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/tracers/opentelemetry/resource_detectors/v3"
@@ -527,6 +528,7 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			},
 			Substitution: upstreamPath + rdcRoute.UpstreamPathOverride,
 		}
+		setFixedUpstreamPathRoute(r)
 	} else if isMCPResourceRoute || isGraphQLRoute {
 		// MCP "/mcp" resource: the whole gateway-facing path ("<context>/mcp") maps to
 		// exactly the configured upstream URL path. We deliberately do NOT append "/mcp"
@@ -543,6 +545,7 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			},
 			Substitution: mcpSubstitution,
 		}
+		setFixedUpstreamPathRoute(r)
 	} else if isRootPath {
 		// Root path ("/") matches both /ctx and /ctx/. Using a non-capturing pattern
 		// avoids an empty capture group when the trailing slash is absent, which would
@@ -572,6 +575,9 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			Substitution: upstreamPath + "\\1",
 		}
 	}
+	if isWildcardPath && !isMCPResourceRoute && !isGraphQLRoute && rdcRoute.UpstreamPathOverride == "" {
+		setWildcardOperationRoute(r)
+	}
 
 	if t.routerConfig.PolicyEngine.EnableEmptyChainBypass && !rdc.RouteNeedsPolicyEngine(routeKey, rdcRoute) {
 		if err := disablePolicyEngineFilters(r); err != nil {
@@ -590,10 +596,12 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 }
 
 // disablePolicyEngineFilters turns off, for one route, the ext_proc call to the policy
-// engine and the Lua filter. The Lua script only applies the path, host and method
-// rewrites the engine leaves in ext_proc dynamic metadata, so without the engine it has
-// nothing to do. Both overrides are built before either is set, so a route never ends up
-// with Lua off and the engine still on.
+// engine, the Lua filter and the router's upstream path filter. The Lua script only applies
+// the path, host and method rewrites the engine leaves in ext_proc dynamic metadata, so
+// without the engine it has nothing to do. The upstream path filter only writes back a path
+// the Lua script left in dynamic metadata, so without the script it has nothing to do either.
+// All three overrides are built before any is set, so a route never ends up with Lua off and
+// the engine still on.
 func disablePolicyEngineFilters(r *route.Route) error {
 	extProcOff, err := disabledFilterConfig()
 	if err != nil {
@@ -603,11 +611,16 @@ func disablePolicyEngineFilters(r *route.Route) error {
 	if err != nil {
 		return fmt.Errorf("lua per-route override: %w", err)
 	}
+	upstreamPathOff, err := disabledFilterConfig()
+	if err != nil {
+		return fmt.Errorf("upstream path per-route override: %w", err)
+	}
 	if r.TypedPerFilterConfig == nil {
 		r.TypedPerFilterConfig = map[string]*anypb.Any{}
 	}
 	r.TypedPerFilterConfig[constants.ExtProcFilterName] = extProcOff
 	r.TypedPerFilterConfig[constants.LuaFilterName] = luaOff
+	r.TypedPerFilterConfig[upstreamPathFilterName] = upstreamPathOff
 	return nil
 }
 
@@ -1651,11 +1664,9 @@ func (t *Translator) createListener(virtualHosts []*route.VirtualHost, isHTTPS b
 func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.VirtualHost, isHTTPS bool, certRequest clientCertRequest) (*listener.Listener, *route.RouteConfiguration, error) {
 	routeConfig := t.createRouteConfiguration(virtualHosts)
 
-	// Create router filter with typed config
-	routerConfig := &router.Router{}
-	routerAny, err := anypb.New(routerConfig)
+	routerFilter, err := createRouterFilter()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create router config: %w", err)
+		return nil, nil, err
 	}
 
 	// Build HTTP filters chain
@@ -1684,12 +1695,7 @@ func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.Virtual
 	httpFilters = append(httpFilters, luaFilter)
 
 	// Add router filter (must be last)
-	httpFilters = append(httpFilters, &hcm.HttpFilter{
-		Name: wellknown.Router,
-		ConfigType: &hcm.HttpFilter_TypedConfig{
-			TypedConfig: routerAny,
-		},
-	})
+	httpFilters = append(httpFilters, routerFilter)
 
 	// Create HTTP connection manager with RDS (Route Discovery Service)
 	// This allows route configuration to be shared between HTTP and HTTPS listeners
@@ -2222,6 +2228,7 @@ func (t *Translator) createRoute(apiId, apiName, apiVersion, context, method, pa
 			},
 			Substitution: mcpSubstitution,
 		}
+		setFixedUpstreamPathRoute(r)
 	} else if isRootPath {
 		// Root path ("/") matches both /ctx and /ctx/. Using a non-capturing pattern
 		// avoids an empty capture group when the trailing slash is absent, which would
@@ -2250,6 +2257,9 @@ func (t *Translator) createRoute(apiId, apiName, apiVersion, context, method, pa
 			},
 			Substitution: upstreamPath + "\\1",
 		}
+	}
+	if isWildcardPath && !isMCPResourceRoute {
+		setWildcardOperationRoute(r)
 	}
 
 	return r
@@ -2311,6 +2321,9 @@ func (t *Translator) createRoutePerTopic(apiId, apiName, apiVersion, context, me
 	}
 
 	r.GetRoute().PrefixRewrite = "/hub"
+	// Every topic's subscription goes to the hub's one path, not to a path the script would
+	// complete from the API context, so the route's rewrite stays in charge.
+	setFixedUpstreamPathRoute(r)
 
 	t.stripClientCertificateHeaders(r)
 	return r
@@ -3916,6 +3929,40 @@ func setRouteHTTPRoute(r *route.Route, pathTemplate string) {
 	routeMeta.Fields[envoyRouteHTTPRouteKey] = structpb.NewStringValue(pathTemplate)
 }
 
+// setFixedUpstreamPathRoute marks route r, in its metadata under the request transformation
+// filter's name, as a route whose rewrite maps its whole path to one fixed upstream path (an
+// MCP endpoint, a GraphQL API, an agent card, a WebSub topic's subscriptions, which all go to
+// the hub's /hub) rather than stripping the API context and
+// prepending the upstream's base path. The script computes a path the second way, so on such a
+// route it leaves the route's rewrite in charge instead of handing its path to the router's
+// upstream filter (see lua/request_transformation.lua).
+func setFixedUpstreamPathRoute(r *route.Route) {
+	setRequestTransformationRouteFlag(r, fixedUpstreamPathRouteKey)
+}
+
+// setWildcardOperationRoute marks route r, in its metadata under the request transformation
+// filter's name, as a wildcard operation's route (an operation path ending in "/*"). Its rewrite
+// forwards the bare API context as the upstream's base path itself ("/orders" reaches "/v2"),
+// where a root operation's route forwards it with a slash ("/v2/"). The script reads the marker to
+// complete a policy's path for the bare context the same way (see lua/request_transformation.lua).
+func setWildcardOperationRoute(r *route.Route) {
+	setRequestTransformationRouteFlag(r, wildcardOperationRouteKey)
+}
+
+// setRequestTransformationRouteFlag sets key to true in route r's metadata under the request
+// transformation filter's name, where the script reads it with handle:metadata().
+func setRequestTransformationRouteFlag(r *route.Route, key string) {
+	filterMetadata := ensureRouteFilterMetadata(r)
+	luaMeta := filterMetadata[wellknown.Lua]
+	if luaMeta == nil {
+		luaMeta = &structpb.Struct{Fields: map[string]*structpb.Value{}}
+		filterMetadata[wellknown.Lua] = luaMeta
+	} else if luaMeta.Fields == nil {
+		luaMeta.Fields = map[string]*structpb.Value{}
+	}
+	luaMeta.Fields[key] = structpb.NewBoolValue(true)
+}
+
 // setEndpointTransportSocketMatchID tags an endpoint with the lb_id its Cluster_
 // TransportSocketMatch was registered under, so Envoy selects the matching per-endpoint TLS
 // transport socket. Shared by the single-endpoint (processEndpoint) and weighted
@@ -3976,6 +4023,81 @@ func (t *Translator) createLuaFilter() (*hcm.HttpFilter, error) {
 		ConfigType: &hcm.HttpFilter_TypedConfig{
 			TypedConfig: luaAny,
 		},
+	}, nil
+}
+
+const (
+	// upstreamPathMetadataNamespace and upstreamPathMetadataKey name the dynamic metadata where
+	// the request transformation script (lua/request_transformation.lua) leaves a path it
+	// completed (the API context stripped, the target upstream's base path prepended), besides
+	// writing it to :path. The policy engine can't write this namespace: ext_proc accepts
+	// metadata only in its own.
+	upstreamPathMetadataNamespace = "api_platform.request_transformation"
+	upstreamPathMetadataKey       = "upstream_path"
+
+	// fixedUpstreamPathRouteKey marks a route that maps its whole path to one fixed upstream
+	// path; the script hands no path to the router's upstream filter there. See
+	// setFixedUpstreamPathRoute.
+	fixedUpstreamPathRouteKey = "fixed_upstream_path"
+
+	// wildcardOperationRouteKey marks a wildcard operation's route, whose rewrite forwards the
+	// bare API context with no slash added. See setWildcardOperationRoute.
+	wildcardOperationRouteKey = "wildcard_operation"
+
+	// upstreamPathFilterName names the router's upstream filter that applies that path.
+	upstreamPathFilterName = "api_platform.upstream_path"
+
+	// upstreamCodecFilterName is the codec filter every upstream filter chain ends with.
+	upstreamCodecFilterName = "envoy.filters.http.upstream_codec"
+
+	// upstreamPathLuaCode writes the path the request transformation script completed back to
+	// :path. It runs as a router upstream filter, after the router has applied the route's own
+	// path rewrite, which rewrites a completed path again whenever it still begins with the API
+	// context. Any other request keeps the route's rewrite.
+	upstreamPathLuaCode = `function envoy_on_request(handle)
+  local md = handle:streamInfo():dynamicMetadata():get("` + upstreamPathMetadataNamespace + `")
+  if md == nil then
+    return
+  end
+  local path = md["` + upstreamPathMetadataKey + `"]
+  if type(path) == "string" and path ~= "" then
+    handle:headers():replace(":path", path)
+  end
+end
+`
+)
+
+// createRouterFilter returns the router filter, with the upstream filter that writes back the
+// path the request transformation script completed. The router applies the route's path
+// rewrite to the path it forwards, so a completed path the script wrote to :path was rewritten
+// again whenever it still began with the API context; the upstream filter runs after that
+// rewrite.
+func createRouterFilter() (*hcm.HttpFilter, error) {
+	upstreamPathAny, err := anypb.New(&luav3.Lua{
+		DefaultSourceCode: &core.DataSource{
+			Specifier: &core.DataSource_InlineString{InlineString: upstreamPathLuaCode},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal the upstream path filter config: %w", err)
+	}
+	codecAny, err := anypb.New(&upstreamcodec.UpstreamCodec{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal the upstream codec config: %w", err)
+	}
+	routerAny, err := anypb.New(&router.Router{
+		UpstreamHttpFilters: []*hcm.HttpFilter{
+			{Name: upstreamPathFilterName, ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: upstreamPathAny}},
+			// The upstream filter chain must end with the codec filter.
+			{Name: upstreamCodecFilterName, ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: codecAny}},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create router config: %w", err)
+	}
+	return &hcm.HttpFilter{
+		Name:       wellknown.Router,
+		ConfigType: &hcm.HttpFilter_TypedConfig{TypedConfig: routerAny},
 	}, nil
 }
 
