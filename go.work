@@ -18,6 +18,7 @@ use (
 	./gateway/system-policies/ai-cost
 	./gateway/system-policies/jwks
 	./gateway/system-policies/model
+	./gateway/system-policies/soap
 	./httpkit
 	./kubernetes/conformance/runner
 	./kubernetes/gateway-operator

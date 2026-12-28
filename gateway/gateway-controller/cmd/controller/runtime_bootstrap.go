@@ -1,3 +1,21 @@
+/*
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ *
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
 package main
 
 import (
@@ -106,6 +124,7 @@ func loadStartupRuntimeConfigs(
 	runtimeStore *storage.RuntimeConfigStore,
 	secretResolver funcs.SecretResolver,
 	transformer models.ConfigTransformer,
+	policyValidator *config.PolicyValidator,
 	routerConfig *config.RouterConfig,
 	gatewayJWKSEnabled bool,
 	skipInvalidDeployments bool,
@@ -114,7 +133,7 @@ func loadStartupRuntimeConfigs(
 ) error {
 	refused := 0
 	loadedCount, err := loadRuntimeConfigsFromExistingAPIConfigurations(
-		loadedAPIs, runtimeStore, secretResolver, transformer, log, skipInvalidDeployments,
+		loadedAPIs, runtimeStore, secretResolver, transformer, policyValidator, log, skipInvalidDeployments,
 		func(c *models.StoredConfig) error {
 			refused++
 			if onRefused == nil {
@@ -150,6 +169,7 @@ func loadRuntimeConfigsFromExistingAPIConfigurations(
 	runtimeStore *storage.RuntimeConfigStore,
 	secretResolver funcs.SecretResolver,
 	transformer models.ConfigTransformer,
+	policyValidator *config.PolicyValidator,
 	log *slog.Logger,
 	skipInvalidDeployments bool,
 	onEnvRefused func(*models.StoredConfig) error,
@@ -201,6 +221,13 @@ func loadRuntimeConfigsFromExistingAPIConfigurations(
 				}
 				return loadedCount, fmt.Errorf("failed to render config for startup %s: %w", apiConfig.UUID, err)
 			}
+		}
+
+		// Rendering leaves templated policy params as strings; restore their schema
+		// types as the event listener does, or the policy receives "10" for 10.
+		if soapAPI, ok := apiConfig.Configuration.(api.SoapAPI); ok && policyValidator != nil {
+			policyValidator.CoerceSoapAPIPolicies(&soapAPI)
+			apiConfig.Configuration = soapAPI
 		}
 
 		rdc, err := transformer.Transform(apiConfig)
@@ -264,7 +291,7 @@ func undeployRefusedModels(configs []*models.StoredConfig, secretResolver funcs.
 // endpoints' configs and has none of its own.
 func supportsRuntimeBootstrapKind(kind string) bool {
 	switch kind {
-	case models.KindRestApi, models.KindMcp, models.KindLlmProvider, models.KindLlmProxy, models.KindAgent, models.KindGraphQLApi,
+	case models.KindRestApi, models.KindMcp, models.KindLlmProvider, models.KindLlmProxy, models.KindAgent, models.KindGraphQLApi, models.KindSoapApi,
 		models.KindModelEndpoint:
 		return true
 	default:

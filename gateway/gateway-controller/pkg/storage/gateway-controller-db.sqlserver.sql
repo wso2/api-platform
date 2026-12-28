@@ -133,6 +133,18 @@ CREATE TABLE dbo.graphql_apis (
     FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
 );
 
+-- soap_apis, like graphql_apis, is a core kind defined directly here as a
+-- one-column-identical clone of rest_apis. An existing database gets it from
+-- gateway/migrations/storage/next/.
+IF OBJECT_ID(N'dbo.soap_apis', N'U') IS NULL
+CREATE TABLE dbo.soap_apis (
+    uuid NVARCHAR(64) NOT NULL,
+    gateway_id NVARCHAR(64) NOT NULL,
+    configuration NVARCHAR(MAX) NOT NULL,
+    PRIMARY KEY (gateway_id, uuid),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
+
 -- Models (added in schema version 7). A Model is served on the model endpoints it
 -- names and compiled into each one's config; the row holds the authored Model as
 -- JSON, like every other per-kind table.

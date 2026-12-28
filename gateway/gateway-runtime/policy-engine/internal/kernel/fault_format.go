@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -108,7 +108,7 @@ func (ec *PolicyExecutionContext) faultFormatInput(
 		APIKind:          ec.apiKind(),
 		Transport:        ec.resolvedTransport(),
 		RouteFormat:      ec.errorFormat,
-		ContentType:      ec.requestHeader(headerContentType),
+		ContentType:      ec.faultContentType(),
 		Accept:           ec.requestHeader(headerAccept),
 		RequestMethod:    ec.requestMethod(),
 	}
@@ -254,6 +254,18 @@ func (ec *PolicyExecutionContext) requestHeader(name string) string {
 		return ""
 	}
 	return values[0]
+}
+
+// faultContentType is the request Content-Type the fault shape is negotiated from. On a
+// SoapApi route it is the one the client sent, recorded before any policy ran: the SOAP
+// version of the Fault must match the client's envelope, even if a request policy rewrote the
+// header on its way upstream or in the client-request snapshot. Other kinds read the live
+// request header.
+func (ec *PolicyExecutionContext) faultContentType() string {
+	if ec.apiKind() == policy.APIKindSoapApi {
+		return ec.clientContentType
+	}
+	return ec.requestHeader(headerContentType)
 }
 
 // Request headers the shape decision reads.
@@ -429,7 +441,7 @@ func (ec *PolicyExecutionContext) shapeSignals() requestShapeSignals {
 	return requestShapeSignals{
 		APIKind:     ec.apiKind(),
 		Method:      ec.requestMethod(),
-		ContentType: ec.requestHeader(headerContentType),
+		ContentType: ec.faultContentType(),
 		Accept:      ec.requestHeader(headerAccept),
 		Transport:   ec.resolvedTransport(),
 		RouteFormat: ec.errorFormat,

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -23,6 +23,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -236,7 +237,20 @@ func (s *AgentService) Create(params CreateParams) (*CreateResult, error) {
 	if isUpdate {
 		action = "UPDATE"
 	}
+	// The route lock and check keep an Agent off routes a deployed SoapApi publishes; the
+	// Agent's keys are worked out by its own transformer.
+	releaseRoutes, err := utils.GuardRoutesForUpsert(s.db, nil, s.secretResolver, routeCheckCandidate(storedCfg), log)
+	if errors.Is(err, utils.ErrStaleRouteClaim) {
+		log.Debug("Skipped stale agent configuration (newer version exists in DB)",
+			slog.String("agent_id", artifactID),
+			slog.String("handle", storedCfg.Handle))
+		return &CreateResult{StoredConfig: storedCfg, IsUpdate: isUpdate, IsStale: true}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	affected, err := s.db.UpsertConfig(storedCfg)
+	releaseRoutes()
 	if err != nil {
 		s.auditService.Record(action, artifactID, storedCfg.Handle, "agent", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, fmt.Errorf("failed to persist agent configuration: %w", err)
@@ -407,7 +421,14 @@ func (s *AgentService) Update(params UpdateParams) (*UpdateResult, error) {
 	existing.UpdatedAt = now
 	existing.DeployedAt = &truncatedNow
 
-	if err := s.db.UpdateConfig(existing); err != nil {
+	releaseRoutes, err := utils.GuardRoutes(s.db, nil, s.secretResolver, existing.Kind, routeCheckCandidate(existing), existing.UUID,
+		existing.DesiredState == models.StateDeployed, log)
+	if err != nil {
+		return nil, err
+	}
+	err = s.db.UpdateConfig(existing)
+	releaseRoutes()
+	if err != nil {
 		log.Error("Failed to update agent config in database", slog.Any("error", err))
 		s.auditService.Record("UPDATE", existing.UUID, existing.Handle, "agent", audit.OutcomeFailed, params.Actor, params.CorrelationID)
 		return nil, fmt.Errorf("failed to persist configuration update: %w", err)
@@ -764,6 +785,16 @@ func (s *AgentService) loggerFor(log *slog.Logger) *slog.Logger {
 }
 
 // desiredStateOf reads the requested deployment state, defaulting to deployed.
+// routeCheckCandidate is cfg as the route check works its keys out from: its Configuration is
+// the unrendered SourceConfiguration, which the check renders once itself. cfg's own
+// Configuration is already rendered, and rendering it again would treat a resolved value that
+// looks like a template, such as a credential containing "{{", as one.
+func routeCheckCandidate(cfg *models.StoredConfig) *models.StoredConfig {
+	candidate := *cfg
+	candidate.Configuration = cfg.SourceConfiguration
+	return &candidate
+}
+
 func desiredStateOf(cfg *api.AgentConfiguration) models.DesiredState {
 	if cfg.Spec.DeploymentState != nil && *cfg.Spec.DeploymentState == api.AgentConfigDataDeploymentStateUndeployed {
 		return models.StateUndeployed

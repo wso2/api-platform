@@ -1,0 +1,220 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Scenario list: SOAP API Passthrough (SOAP).
+#
+# A SOAP API on the gateway is a passthrough to a SOAP backend: requests reach the upstream
+# with the context replaced by the upstream base path, policy rejections are rendered as SOAP
+# Faults of the request's SOAP version, and the service description (WSDL) the API serves
+# advertises the gateway's endpoints instead of the backend's.
+#
+# One entry per scenario, kept by hand. A scenario that automates an entry carries its ID
+# as a tag. Each layer (ui, it) records how it covers the ID:
+#   automated    the refs assert the expected result and run in CI
+#   known-issue  the refs assert it but carry @known-issue until `issue` is fixed
+#   exempt       the layer deliberately does not test the ID, for `reason`
+#   planned      not automated in this layer yet
+# Refs are feature paths relative to tests/framework plus the exact scenario name.
+code: SOAP
+title: SOAP API Passthrough
+scenarios:
+  - id: SOAP-001
+    title: "Deploy a SOAP API through the gateway management API; it reports deployed, and a SOAP 1.1 and a SOAP 1.2 request reach the backend at the upstream base path and return its result with the request's Content-Type, and the API is then deleted."
+    priority: P0
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/deploy.feature
+          scenario: "Deploy a SOAP API and invoke it with SOAP 1.1 and SOAP 1.2"
+  - id: SOAP-002
+    title: "Send a request that the backend answers with a SOAP Fault to a SOAP API; the client gets the backend's 500 and SOAP Fault body unchanged, with the text/xml Content-Type."
+    priority: P1
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/deploy.feature
+          scenario: "A SOAP Fault from the backend passes through unchanged"
+  - id: SOAP-003
+    title: "Update a deployed SOAP API's display name and upstream; the update returns the new display name, and requests reach the new upstream base path."
+    priority: P0
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/deploy.feature
+          scenario: "Update a deployed SOAP API's upstream, and verify the change takes effect"
+  - id: SOAP-004
+    title: "Deploy a SOAP API whose upstream URL ends in a slash; POST and GET requests reach the backend at the upstream base path with no doubled slash."
+    priority: P2
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/deploy.feature
+          scenario: "An upstream URL with a trailing slash reaches the backend without a double slash"
+  - id: SOAP-005
+    title: "Create a SOAP API in the undeployed state, deploy it and undeploy it again; it serves traffic only while deployed (404 otherwise) and keeps its configuration throughout."
+    priority: P1
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/deploy.feature
+          scenario: "An undeployed SOAP API keeps its configuration and serves no traffic"
+  - id: SOAP-006
+    title: "Deploy a SOAP API with metadata labels; a GET of the API returns the same labels."
+    priority: P2
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/deploy.feature
+          scenario: "Deploy a SOAP API with labels and verify they are stored"
+  - id: SOAP-007
+    title: "Create a SOAP API with no upstream; 4xx with an error status, and the API is not deployed."
+    priority: P1
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/deploy.feature
+          scenario: "Deploy a SOAP API without an upstream fails validation"
+  - id: SOAP-008
+    title: "List SOAP APIs filtered by the display name of a SOAP API the scenario created; exactly that API is returned."
+    priority: P1
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/deploy.feature
+          scenario: "List SOAP APIs filtered by displayName"
+  - id: SOAP-009
+    title: "List SOAP APIs filtered by a display name no API has; the list is empty, while the same filter with the display name of a SOAP API the scenario created returns that API."
+    priority: P2
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/deploy.feature
+          scenario: "List SOAP APIs when none match a filter"
+  - id: SOAP-010
+    title: "Get a SOAP API by an ID that does not exist; 404 with an error status, while a get by the ID of a SOAP API the scenario created succeeds."
+    priority: P2
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/deploy.feature
+          scenario: "Get a non-existent SOAP API returns 404"
+  - id: SOAP-011
+    title: "Call a SOAP API with API key authentication with no key or an invalid key; 401 rendered as a SOAP 1.1 Fault for a text/xml request (including the WSDL route) and a SOAP 1.2 Fault for an application/soap+xml request, while a request with a key created for the API reaches the backend and the WSDL is served."
+    priority: P0
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/policies.feature
+          scenario: "API key authentication rejects requests with SOAP Faults and admits a valid key"
+  - id: SOAP-012
+    title: "Exceed a basic rate limit whose request count is a template expression on a SOAP API; requests within the limit succeed, and excess SOAP 1.1 and SOAP 1.2 requests get 429 rendered as a SOAP Fault of the request's SOAP version with fault code 900800."
+    priority: P1
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/policies.feature
+          scenario: "A rate limit from a templated parameter rejects excess requests with SOAP Faults"
+  - id: SOAP-013
+    title: "Get a SOAP API's WSDL through the gateway; every endpoint address points at the gateway authority the client requested and the API context, none at the backend, and the response is text/xml with Cache-Control no-store and no ETag."
+    priority: P0
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/wsdl.feature
+          scenario: "The WSDL's endpoint addresses point at the gateway"
+  - id: SOAP-014
+    title: "Get a SOAP API's WSDL with a different Host; the endpoint addresses use that authority, and neither another authority nor the backend appears."
+    priority: P1
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/wsdl.feature
+          scenario: "The addresses follow the authority the client requested"
+  - id: SOAP-015
+    title: "Get a SOAP API's WSDL that the backend serves in ISO-8859-1; it is served in ISO-8859-1 with its addresses rewritten to the gateway."
+    priority: P1
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/wsdl.feature
+          scenario: "A WSDL in ISO-8859-1 is rewritten and served in its declared encoding"
+  - id: SOAP-016
+    title: "Get a SOAP API's WSDL that carries a DOCTYPE; 502 SOAP Fault with no backend address, while the same API's WSDL without a DOCTYPE is served with 200."
+    priority: P1
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/wsdl.feature
+          scenario: "A WSDL with a DOCTYPE is refused instead of being served with the backend's addresses"
+  - id: SOAP-017
+    title: "Send a GET for a SOAP API path that is not a service description; the backend's HTML response reaches the client unchanged."
+    priority: P2
+    ui:
+      status: exempt
+      reason: SOAP APIs are deployed through the gateway management API and the behaviour is gateway traffic; no portal journey covers it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/soap/wsdl.feature
+          scenario: "A GET that is not a service description passes through unchanged"
