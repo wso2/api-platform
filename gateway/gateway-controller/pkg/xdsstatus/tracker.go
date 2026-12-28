@@ -359,6 +359,8 @@ func (t *Tracker) warnIfBehind(s *stream, typeURL string, r *resource) {
 //
 // Replicas known only by address can share one, so there s stands for a single replica and
 // takes over from one closed stream, the latest: any others may be replicas still missing.
+// A different replica connecting from that address can't be told from the same one coming
+// back. The second is far more common, so that is what it is taken for.
 func (t *Tracker) dropReplacedLocked(s *stream, typeURL string) {
 	var latest *stream
 	for key, old := range t.streams {

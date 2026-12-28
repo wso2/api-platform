@@ -93,4 +93,8 @@ A replica sends its name in the `GATEWAY_REPLICA_NAME` environment variable. The
 - On Kubernetes, the Helm chart sets it to the pod name.
 - Elsewhere, it defaults to the hostname. In Docker Compose that is the container ID, so set the variable if you want a readable name.
 
-A gateway runtime from a release without this setting still receives its configuration, and is listed by its IP address. Its policy engine does not say when it rejects an update; the controller works it out from the version in the answer, which can fail for the first update after the policy engine moves to another controller.
+A gateway runtime from a release without this setting still receives its configuration, and is listed by its IP address.
+
+If several of these older replicas reach the controller from the same address, for example through a proxy, they share one entry, which shows the worst state among them. The controller cannot tell whether a new connection from that address is the same replica coming back or another one, so a replica that disconnected can be missing from the list. Upgrade the runtimes to see each replica on its own.
+
+The policy engine of an older runtime does not say when it rejects an update; the controller works it out from the version in the answer, which can fail for the first update after the policy engine moves to another controller.
