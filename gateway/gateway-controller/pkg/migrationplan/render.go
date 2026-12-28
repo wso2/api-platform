@@ -100,22 +100,22 @@ func (p *Plan) renderConfig() string {
 	fmt.Fprintf(&b, "# Gateway configuration changes: %s -> %s\n\n", p.From, p.To)
 
 	if p.Config.Empty() {
-		b.WriteString("No configuration changed across these releases. Your `config.toml`\n")
-		b.WriteString("works as it is.\n")
+		b.WriteString("There are no configuration changes between these releases. No changes to\n")
+		b.WriteString("your `config.toml` are required.\n")
 		return b.String()
 	}
 
-	fmt.Fprintf(&b, "Releases crossed: %s\n\n", strings.Join(p.Releases, ", "))
-	b.WriteString("Your `config.toml` is yours - nothing here is applied for you, and an\n")
-	b.WriteString("upgrade never rewrites it. This is the list of edits to make.\n\n")
+	fmt.Fprintf(&b, "Releases covered: %s\n\n", strings.Join(p.Releases, ", "))
+	b.WriteString("This report lists the configuration changes to review when upgrading between\n")
+	b.WriteString("these releases. The upgrade does not modify your `config.toml`; apply any\n")
+	b.WriteString("changes to it yourself.\n\n")
+	b.WriteString("Changes are grouped by their effect on an existing deployment. Complete the\n")
+	b.WriteString("actions under Breaking before you upgrade.\n\n")
+	b.WriteString("Each entry lists the affected keys and the recommended action, followed by the\n")
+	b.WriteString("impact where further explanation is available. A `-` indicates that a column\n")
+	b.WriteString("does not apply or that no value is recorded.\n\n")
 
-	b.WriteString("Ordered by what each change costs you. Once the breaking section is done,\n")
-	b.WriteString("nothing else here has to happen before you upgrade.\n\n")
-	b.WriteString("Every entry reads the same way: the keys it covers, what to do, and why it\n")
-	b.WriteString("matters where there is more to say. A `-` means the column does not apply or\n")
-	b.WriteString("the changelog records no value.\n\n")
-
-	b.WriteString("| | Count | Because of | Means |\n|---|---|---|---|\n")
+	b.WriteString("| Category | Count | Changes | Description |\n|---|---|---|---|\n")
 	for _, impact := range impactOrder {
 		fmt.Fprintf(&b, "| **%s** | %d | %s | %s |\n", impactHeading(impact),
 			len(p.Config.ByImpact(impact)), p.Config.causes(impact), impactMeaning(impact))
@@ -142,10 +142,9 @@ func (p *Plan) renderConfig() string {
 	}
 
 	if len(p.Config.Vanished) > 0 {
-		b.WriteString("## Keys that came and went\n\n")
-		b.WriteString("Added and then removed inside the releases you are crossing. Your file\n")
-		b.WriteString("never held them and there is nothing to do; they are named here only so\n")
-		b.WriteString("their absence from the rest of this report is not a mystery.\n\n")
+		b.WriteString("## Keys added and later removed\n\n")
+		b.WriteString("These keys were added and then removed between the releases covered by this\n")
+		b.WriteString("report. They are listed for completeness; no action is required.\n\n")
 		for _, k := range p.Config.Vanished {
 			fmt.Fprintf(&b, "- `%s`\n", k)
 		}
@@ -184,8 +183,8 @@ func renderRenameChains(renames []Rename) string {
 	}
 	var b strings.Builder
 	b.WriteString("### Renamed more than once\n\n")
-	b.WriteString("Go straight from the name your file holds to the last one. The entries\n")
-	b.WriteString("below show each step; your file never held the names in between.\n\n")
+	b.WriteString("These keys were renamed more than once between these releases. Rename each\n")
+	b.WriteString("key directly to the new name shown here.\n\n")
 	b.WriteString(renderKeyTable(ConfigChange{Renames: renames}))
 	return b.String()
 }
@@ -230,17 +229,17 @@ func changeHeading(change string) string {
 func changeBlurb(change string) string {
 	switch change {
 	case ChangeAdded:
-		return "Keys that did not exist in your release."
+		return "Configuration keys introduced since your current release."
 	case ChangeRemoved:
-		return "Keys that are gone. Nothing replaces them, and a leftover one is\n" +
-			"read by nothing - it sits in your file looking active."
+		return "Configuration keys that are no longer supported and have no replacement.\n" +
+			"The gateway ignores these keys if they remain in your file."
 	case ChangeRenamed:
-		return "Keys that moved to a new name."
+		return "Configuration keys that have a new name."
 	case ChangeRetyped:
-		return "Keys that kept their name and changed shape."
+		return "Configuration keys whose value type has changed."
 	case ChangeRedefaulted:
-		return "Keys that kept their name; the value the gateway falls back to moved.\n" +
-			"A key your file pins is unaffected - only an unset one inherits the new default."
+		return "Configuration keys whose default value has changed. Keys set explicitly in\n" +
+			"your file are not affected; keys that are not set use the new default."
 	default:
 		return ""
 	}
@@ -264,11 +263,11 @@ func impactHeading(impact string) string {
 func impactBlurb(impact string) string {
 	switch impact {
 	case ImpactBreaking:
-		return "act before you upgrade"
+		return "action required before upgrading"
 	case ImpactDeprecated:
-		return "works now, breaks in a later release"
+		return "action required before a later release"
 	case ImpactCompatible:
-		return "nothing to do"
+		return "no action required"
 	default:
 		return ""
 	}
@@ -277,18 +276,18 @@ func impactBlurb(impact string) string {
 func impactMeaning(impact string) string {
 	switch impact {
 	case ImpactBreaking:
-		return "Upgrade without acting and the gateway behaves differently, or refuses to start"
+		return "Without action, the gateway behaves differently or does not start after the upgrade"
 	case ImpactDeprecated:
-		return "Still read, still works, logs a warning. Breaks in a later release"
+		return "Still supported, with a warning in the logs. Support ends in a later release"
 	case ImpactCompatible:
-		return "A gateway that does nothing behaves exactly as before"
+		return "Existing behavior is unchanged after the upgrade"
 	default:
 		return ""
 	}
 }
 
 // renderChange is the one format every entry has, whatever kind of change it is:
-// heading, key table, what to do, why it matters. A new kind of change needs a
+// heading, key table, recommended action, impact. A new kind of change needs a
 // heading and a blurb above, and nothing here.
 func renderChange(c ConfigChange) string {
 	var b strings.Builder
@@ -305,10 +304,10 @@ func renderChange(c ConfigChange) string {
 
 	b.WriteString(renderKeyTable(c))
 	if c.Action != "" {
-		b.WriteString("**What to do.**\n\n```\n" + c.Action + "\n```\n\n")
+		b.WriteString("**Recommended action**\n\n```\n" + c.Action + "\n```\n\n")
 	}
 	if c.Detail != "" {
-		fmt.Fprintf(&b, "**Why it matters.** %s\n\n", collapseWhitespace(c.Detail))
+		fmt.Fprintf(&b, "**Impact**\n\n%s\n\n", collapseWhitespace(c.Detail))
 	}
 	return b.String()
 }

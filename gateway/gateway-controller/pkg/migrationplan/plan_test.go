@@ -288,9 +288,9 @@ func TestRenderedReportLeadsWithCost(t *testing.T) {
 	// nesting and not just that the words appear.
 	at := 0
 	for _, want := range []string{
-		"\n## Breaking — act before you upgrade\n",
+		"\n## Breaking — action required before upgrading\n",
 		"\n### Added\n", "\n### Removed\n", "\n### Renamed\n", "\n### Default changed\n",
-		"\n## Compatible — nothing to do\n",
+		"\n## Compatible — no action required\n",
 		"\n### Added\n", "\n### Default changed\n",
 	} {
 		i := strings.Index(md[at:], want)
@@ -394,8 +394,8 @@ func TestEveryChangeKindRendersInOneFormat(t *testing.T) {
 		tc.entry.Action, tc.entry.Detail = "set - this", "because"
 		assert.Equal(t, renderChange(tc.entry),
 			"#### `a.k` (in 1.1.0)\n\n"+header+tc.row+"\n\n"+
-				"**What to do.**\n\n```\nset - this\n```\n\n"+
-				"**Why it matters.** because\n\n", tc.change)
+				"**Recommended action**\n\n```\nset - this\n```\n\n"+
+				"**Impact**\n\nbecause\n\n", tc.change)
 	}
 }
 
