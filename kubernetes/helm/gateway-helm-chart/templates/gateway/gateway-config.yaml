@@ -316,6 +316,24 @@ data:
     route_idle_timeout_ms = {{ $router.upstream.timeouts.route_idle_timeout_ms }}
     connect_timeout_ms = {{ $router.upstream.timeouts.connect_timeout_ms }}
 
+    {{- with $router.upstream.dns }}
+
+    [router.upstream.dns]
+    lookup_family = {{ .lookup_family | quote }}
+    refresh_rate_ms = {{ .refresh_rate_ms | int }}
+    failure_refresh_rate_ms = {{ .failure_refresh_rate_ms | int }}
+    failure_refresh_max_ms = {{ .failure_refresh_max_ms | int }}
+    jitter_ms = {{ .jitter_ms | int }}
+    respect_ttl = {{ .respect_ttl }}
+    min_ttl_refresh_rate_ms = {{ .min_ttl_refresh_rate_ms | int }}
+
+    [router.upstream.dns.resolver]
+    servers = {{ .resolver.servers | default list | toJson }}
+    use_tcp = {{ .resolver.use_tcp }}
+    enable_search_domains = {{ .resolver.enable_search_domains }}
+    max_queries_per_socket = {{ .resolver.max_queries_per_socket | int }}
+    {{- end }}
+
     {{- if $router.lua }}
     [router.lua.request_transformation]
     {{- if $router.lua.request_transformation.script_path }}

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -751,7 +751,7 @@ type RouterConfig struct {
 	GatewayHost   string           `koanf:"gateway_host"`
 	Lua           RouterLuaConfig  `koanf:"lua"`
 	LuaScriptPath string           `koanf:"lua_script_path"` // Deprecated: use router.lua.request_transformation.script_path
-	// Upstream holds upstream-side configuration (TLS and timeouts: route, idle, connect)
+	// Upstream holds upstream-side configuration (TLS, timeouts: route, idle, connect, and DNS)
 	Upstream           RouterUpstream     `koanf:"upstream"`
 	PolicyEngine       PolicyEngineConfig `koanf:"policy_engine"`
 	DownstreamTLS      DownstreamTLS      `koanf:"downstream_tls"`
@@ -773,10 +773,57 @@ type RouterHealthConfig struct {
 	AllowedClients ClientList `koanf:"allowed_clients"`
 }
 
-// RouterUpstream holds upstream-side configuration (TLS and timeouts for Envoy upstream).
+// RouterUpstream holds upstream-side configuration (TLS, timeouts and DNS for Envoy upstream).
 type RouterUpstream struct {
 	TLS      UpstreamTLS      `koanf:"tls"`
 	Timeouts UpstreamTimeouts `koanf:"timeouts"`
+	DNS      UpstreamDNS      `koanf:"dns"`
+}
+
+// UpstreamDNS configures how the Router looks up backend host names. It covers the
+// clusters built for API upstreams only, not the gateway's own (policy engine, access
+// log, tracing, xDS). See upstream_dns.go for the accepted values.
+//
+// migrate:next added/compatible
+//
+//	Every key keeps the previous behaviour except resolver.max_queries_per_socket.
+type UpstreamDNS struct {
+	// LookupFamily selects the IP versions to look up: V4_PREFERRED, V4_ONLY, V6_ONLY,
+	// AUTO or ALL. With V4_PREFERRED an IPv4 lookup that fails is followed by an IPv6 one,
+	// and "no IPv6 records" then removes the backend's known addresses. V4_ONLY keeps them.
+	LookupFamily string `koanf:"lookup_family"`
+	// RefreshRateMs is the time between lookups of a backend.
+	RefreshRateMs uint32 `koanf:"refresh_rate_ms"`
+	// FailureRefreshRateMs is the first retry interval after a failed lookup; it then backs
+	// off, with jitter, up to FailureRefreshMaxMs. 0 retries at RefreshRateMs.
+	FailureRefreshRateMs uint32 `koanf:"failure_refresh_rate_ms"`
+	// FailureRefreshMaxMs caps that back-off. 0 means 10 times FailureRefreshRateMs.
+	FailureRefreshMaxMs uint32 `koanf:"failure_refresh_max_ms"`
+	// JitterMs delays each refresh by a random time below this value. 0 means no jitter.
+	JitterMs uint32 `koanf:"jitter_ms"`
+	// RespectTTL refreshes when the DNS record expires instead of at RefreshRateMs.
+	RespectTTL bool `koanf:"respect_ttl"`
+	// MinTTLRefreshRateMs is the shortest refresh interval RespectTTL may use. 0 means no
+	// lower bound.
+	MinTTLRefreshRateMs uint32              `koanf:"min_ttl_refresh_rate_ms"`
+	Resolver            UpstreamDNSResolver `koanf:"resolver"`
+}
+
+// UpstreamDNSResolver configures the DNS client behind UpstreamDNS. All backend clusters
+// carry the same settings, so Envoy shares one client between them.
+type UpstreamDNSResolver struct {
+	// Servers are the DNS servers to ask, as "ip" or "ip:port". Empty uses /etc/resolv.conf.
+	Servers []string `koanf:"servers"`
+	// UseTCP sends lookups over TCP instead of UDP.
+	UseTCP bool `koanf:"use_tcp"`
+	// EnableSearchDomains tries the search domains of /etc/resolv.conf. When false, names are
+	// looked up exactly as written, so short Kubernetes names such as "my-service" no longer
+	// resolve.
+	EnableSearchDomains bool `koanf:"enable_search_domains"`
+	// MaxQueriesPerSocket is how many UDP lookups share one socket, and so one source port,
+	// before a new one is opened. Without a limit a busy gateway can keep using a port whose
+	// traffic is being dropped. 0 means no limit.
+	MaxQueriesPerSocket uint32 `koanf:"max_queries_per_socket"`
 }
 
 // UpstreamTLS holds TLS configuration for upstream connections.
@@ -1725,6 +1772,14 @@ func defaultConfig() *Config {
 					RouteIdleTimeoutMs: 300000,
 					ConnectTimeoutMs:   5000,
 				},
+				DNS: UpstreamDNS{
+					LookupFamily:  DNSLookupFamilyV4Preferred,
+					RefreshRateMs: 5000,
+					Resolver: UpstreamDNSResolver{
+						EnableSearchDomains: true,
+						MaxQueriesPerSocket: 100,
+					},
+				},
 			},
 			PolicyEngine: PolicyEngineConfig{
 				Mode:                   "uds",           // UDS mode by default
@@ -2245,6 +2300,10 @@ func (c *Config) Validate() error {
 
 	// Validate timeout configuration
 	if err := c.validateTimeoutConfig(); err != nil {
+		return err
+	}
+
+	if err := c.Router.Upstream.DNS.validate(); err != nil {
 		return err
 	}
 

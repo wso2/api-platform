@@ -518,6 +518,27 @@ gateway:
           route_idle_timeout_ms: 300000
           connect_timeout_ms: 5000
 
+        # How the Router looks up backend host names (milliseconds). Each key is described in
+        # gateway/configs/config-template.toml. To lower the number of queries per lookup, see
+        # also gatewayRuntime.deployment.dnsConfig (ndots).
+        dns:
+          # V4_PREFERRED | V4_ONLY | V6_ONLY | AUTO | ALL
+          lookup_family: V4_PREFERRED
+          refresh_rate_ms: 5000
+          # 0 retries a failed lookup every refresh_rate_ms
+          failure_refresh_rate_ms: 0
+          failure_refresh_max_ms: 0
+          jitter_ms: 0
+          respect_ttl: false
+          min_ttl_refresh_rate_ms: 0
+          resolver:
+            # "ip" or "ip:port"; empty uses the pod's /etc/resolv.conf
+            servers: []
+            use_tcp: false
+            # false stops short Kubernetes names such as "my-service" from resolving
+            enable_search_domains: true
+            max_queries_per_socket: 100
+
       # HTTP Connection Manager (downstream) configuration: server-header, path handling, and timeouts
       http_listener:
         # Server header handling: APPEND_IF_ABSENT | OVERWRITE | PASS_THROUGH
@@ -1502,6 +1523,11 @@ gateway:
       # Empty = Kubernetes default.
       dnsPolicy: ""
       # Pod DNS configuration (nameservers / searches / options); used with dnsPolicy.
+      # Kubernetes sets ndots to 5, so a backend lookup tries every search domain first. For
+      # one query per lookup of names with two or more dots, such as api.example.com:
+      #   options:
+      #     - name: ndots
+      #       value: "2"
       dnsConfig: {}
       # Override service account token automounting for this pod (takes precedence
       # over serviceAccount.automountServiceAccountToken). Uncomment to set.

@@ -685,6 +685,39 @@ route_timeout_ms = 60000
 route_idle_timeout_ms = 300000
 connect_timeout_ms = 5000
 
+# How the Router looks up backend host names. Applies to every API backend, not to the
+# gateway's own connections. Guide: docs/gateway/backend-dns-lookups.md
+[router.upstream.dns]
+# IP versions to look up: "V4_PREFERRED" (IPv4, then IPv6 if there is none), "V4_ONLY",
+# "V6_ONLY", "AUTO" (IPv6, then IPv4) or "ALL". With V4_PREFERRED, a failed IPv4 lookup of an
+# IPv4-only backend can end in 503 "no healthy upstream"; V4_ONLY avoids that.
+lookup_family = "V4_PREFERRED"
+# Time between lookups of a backend. A higher value means fewer DNS queries, but the Router
+# takes longer to notice a changed address.
+refresh_rate_ms = 5000
+# First retry interval after a failed lookup, backing off up to failure_refresh_max_ms.
+# 0 retries every refresh_rate_ms; a maximum of 0 means 10 times the first interval.
+failure_refresh_rate_ms = 0
+failure_refresh_max_ms = 0
+# Delay each lookup by a random time below this value, to spread the queries out. 0 = off.
+jitter_ms = 0
+# Look a backend up again when its DNS record expires, instead of every refresh_rate_ms.
+# min_ttl_refresh_rate_ms is the shortest interval this may lead to (0 = no lower bound).
+respect_ttl = false
+min_ttl_refresh_rate_ms = 0
+
+[router.upstream.dns.resolver]
+# DNS servers to ask, as "ip" or "ip:port". Empty uses the servers in /etc/resolv.conf.
+servers = []
+# Send lookups over TCP instead of UDP.
+use_tcp = false
+# Try the search domains of /etc/resolv.conf. When false, names are looked up exactly as
+# written, and short Kubernetes names such as "my-service" stop resolving.
+enable_search_domains = true
+# UDP lookups sent from one source port before a new one is used. This keeps a busy gateway
+# from staying on a port whose DNS traffic is being dropped. 0 = no limit.
+max_queries_per_socket = 100
+
 [router.http_listener]
 server_header_transformation = "OVERWRITE"
 server_header_value = "WSO2 API Platform"
