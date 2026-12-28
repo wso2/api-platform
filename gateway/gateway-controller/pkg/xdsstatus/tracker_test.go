@@ -347,12 +347,32 @@ func TestOldConnectionClosingAfterTheNewOneIsUp(t *testing.T) {
 
 func TestReplicasSharingAnAddressDoNotReplaceEachOther(t *testing.T) {
 	f := newFixture(t)
-	for id := range int64(2) {
+	connect := func(id int64) {
 		f.open(ServerMain, id, "127.0.0.6")
 		f.Request(ServerMain, id, subscribe(node(""), clusters))
 	}
+	connect(0)
+	connect(1)
 	f.StreamClosed(ServerMain, 0)
 	assert.Equal(t, StateDisconnected, f.replica("127.0.0.6").State, "it can be another replica that is still connected")
+
+	f.clock = f.clock.Add(time.Second)
+	f.StreamClosed(ServerMain, 1)
+	connect(2)
+	assert.Equal(t, StateDisconnected, f.replica("127.0.0.6").State, "two left and one came back")
+	connect(3)
+	assert.Equal(t, StateInSync, f.replica("127.0.0.6").State, "both are back")
+}
+
+// Runtimes that predate replica names must not stay disconnected after a short network cut.
+func TestReplicaKnownByAddressReconnects(t *testing.T) {
+	f := newFixture(t)
+	f.open(ServerMain, 0, "10.0.0.7")
+	f.Request(ServerMain, 0, subscribe(node(""), clusters))
+	f.StreamClosed(ServerMain, 0)
+	f.open(ServerMain, 1, "10.0.0.7")
+	f.Request(ServerMain, 1, subscribe(node(""), clusters))
+	assert.Equal(t, StateInSync, f.replica("10.0.0.7").State)
 }
 
 func TestEquallyStaleStreamsShowTheOldestUpdate(t *testing.T) {

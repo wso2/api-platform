@@ -354,16 +354,28 @@ func (t *Tracker) warnIfBehind(s *stream, typeURL string, r *resource) {
 			slog.Time("behind_since", r.behindSince))...)
 }
 
-// dropReplacedLocked forgets the closed stream that s, on its first request for typeURL,
+// dropReplacedLocked forgets the closed streams that s, on its first request for typeURL,
 // takes over from. The event gateway holds one stream per type, so the type must match.
+//
+// Replicas known only by address can share one, so there s stands for a single replica and
+// takes over from one closed stream, the latest: any others may be replicas still missing.
 func (t *Tracker) dropReplacedLocked(s *stream, typeURL string) {
+	var latest *stream
 	for key, old := range t.streams {
 		if !old.closed() || old.component != s.component || old.name != s.name {
 			continue
 		}
-		if _, ok := old.resources[typeURL]; ok {
-			delete(t.streams, key)
+		if _, ok := old.resources[typeURL]; !ok {
+			continue
 		}
+		if s.sentName {
+			delete(t.streams, key)
+		} else if latest == nil || old.closedAt.After(latest.closedAt) {
+			latest = old
+		}
+	}
+	if latest != nil {
+		delete(t.streams, latest.key)
 	}
 }
 
