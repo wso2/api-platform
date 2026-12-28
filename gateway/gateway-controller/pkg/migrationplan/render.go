@@ -142,7 +142,7 @@ func (p *Plan) renderConfig() string {
 	}
 
 	if len(p.Config.Vanished) > 0 {
-		b.WriteString("## Keys added and later removed\n\n")
+		b.WriteString("## Configurations added and later removed\n\n")
 		b.WriteString("These keys were added and then removed between the releases covered by this\n")
 		b.WriteString("report. They are listed for completeness; no action is required.\n\n")
 		for _, k := range p.Config.Vanished {
@@ -182,7 +182,7 @@ func renderRenameChains(renames []Rename) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("### Renamed more than once\n\n")
+	b.WriteString("### Configurations renamed more than once\n\n")
 	b.WriteString("These keys were renamed more than once between these releases. Rename each\n")
 	b.WriteString("key directly to the new name shown here.\n\n")
 	b.WriteString(renderKeyTable(ConfigChange{Renames: renames}))
@@ -190,7 +190,7 @@ func renderRenameChains(renames []Rename) string {
 }
 
 // causes summarises which kinds of change a cost comes from, for the table at
-// the top: "3 added, 2 removed".
+// the top: "3 newly introduced, 2 removed".
 func (r ConfigReport) causes(impact string) string {
 	var parts []string
 	for _, g := range r.Groups {
@@ -198,7 +198,7 @@ func (r ConfigReport) causes(impact string) string {
 			continue
 		}
 		for _, cg := range g.Changes {
-			parts = append(parts, fmt.Sprintf("%d %s", len(cg.Entries), strings.ToLower(changeHeading(cg.Change))))
+			parts = append(parts, fmt.Sprintf("%d %s", len(cg.Entries), changeLabel(cg.Change)))
 		}
 	}
 	if len(parts) == 0 {
@@ -212,15 +212,30 @@ func (r ConfigReport) causes(impact string) string {
 func changeHeading(change string) string {
 	switch change {
 	case ChangeAdded:
-		return "Added"
+		return "Newly introduced configurations"
 	case ChangeRemoved:
-		return "Removed"
+		return "Removed configurations (no longer available)"
 	case ChangeRenamed:
-		return "Renamed"
+		return "Renamed configurations"
 	case ChangeRetyped:
-		return "Retyped"
+		return "Configurations with a new value type"
 	case ChangeRedefaulted:
-		return "Default changed"
+		return "Configurations with a new default value"
+	default:
+		return change
+	}
+}
+
+// changeLabel is the short form of changeHeading, for the counts in the summary
+// table: "3 newly introduced, 2 removed".
+func changeLabel(change string) string {
+	switch change {
+	case ChangeAdded:
+		return "newly introduced"
+	case ChangeRetyped:
+		return "with a new type"
+	case ChangeRedefaulted:
+		return "with a new default"
 	default:
 		return change
 	}

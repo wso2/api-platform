@@ -289,9 +289,9 @@ func TestRenderedReportLeadsWithCost(t *testing.T) {
 	at := 0
 	for _, want := range []string{
 		"\n## Breaking — action required before upgrading\n",
-		"\n### Added\n", "\n### Removed\n", "\n### Renamed\n", "\n### Default changed\n",
+		"\n### Newly introduced configurations\n", "\n### Removed configurations (no longer available)\n", "\n### Renamed configurations\n", "\n### Configurations with a new default value\n",
 		"\n## Compatible — no action required\n",
-		"\n### Added\n", "\n### Default changed\n",
+		"\n### Newly introduced configurations\n", "\n### Configurations with a new default value\n",
 	} {
 		i := strings.Index(md[at:], want)
 		assert.Assert(t, i >= 0, "report is missing %q, or has it out of order", want)
@@ -300,7 +300,7 @@ func TestRenderedReportLeadsWithCost(t *testing.T) {
 
 	// The summary says what each cost comes from, and a cost with nothing
 	// under it is stated there rather than given an empty section.
-	assert.Assert(t, strings.Contains(md, "3 added, 2 removed, 1 renamed, 1 default changed"))
+	assert.Assert(t, strings.Contains(md, "3 newly introduced, 2 removed, 1 renamed, 1 with a new default"))
 	assert.Assert(t, strings.Contains(md, "| **Deprecated** | 0 | - |"))
 	assert.Assert(t, !strings.Contains(md, "\n## Deprecated"))
 }
@@ -408,7 +408,7 @@ func TestOnlyARenameChainGetsItsOwnTable(t *testing.T) {
 		{Release: "1.2.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.b", To: "x.c"}, {From: "y.a", To: "y.b"}}},
 	}, []string{"1.1.0", "1.2.0"})
 	md := plan.renderConfig()
-	assert.Assert(t, strings.Contains(md, "### Renamed more than once"))
+	assert.Assert(t, strings.Contains(md, "### Configurations renamed more than once"))
 	assert.Equal(t, strings.Count(md, "| `x.a` | `x.c` |"), 1)
 	assert.Equal(t, strings.Count(md, "| `y.a` | `y.b` |"), 1)
 }
