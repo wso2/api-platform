@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -424,8 +424,8 @@ func TestDiscoveryNode_AdvertisesResolverCapabilities(t *testing.T) {
 // safety — and bumping the version would withhold every Agent route from a runtime
 // that can in fact serve them.
 //
-// So this pins the negative: version 1, exactly two capability keys, nothing about
-// guards.
+// So this pins the negative: version 1, exactly two capability keys beside the
+// replica name, nothing about guards.
 func TestDiscoveryNode_HeaderValidationAddsNoCapabilityKey(t *testing.T) {
 	c := &Client{resolvers: registryWithResolvers(t, &stubResolver{name: "a2a"})}
 
@@ -442,6 +442,7 @@ func TestDiscoveryNode_HeaderValidationAddsNoCapabilityKey(t *testing.T) {
 	}
 	sort.Strings(keys)
 	assert.Equal(t, []string{
+		constants.NodeMetaReplicaName,
 		constants.NodeMetaResolutionProtocolVersion,
 		constants.NodeMetaSupportedResolvers,
 	}, keys, "no request-guard capability key or supported-guard list may appear here")

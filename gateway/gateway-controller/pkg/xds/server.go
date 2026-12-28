@@ -38,6 +38,7 @@ import (
 	"github.com/envoyproxy/go-control-plane/pkg/server/v3"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/metrics"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/tlsauth"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xdsstatus"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
@@ -74,7 +75,15 @@ type serverMTLS struct {
 type ServerOption func(*serverOptions)
 
 type serverOptions struct {
-	mtls *serverMTLS
+	mtls    *serverMTLS
+	tracker *xdsstatus.Tracker
+}
+
+// WithReplicaTracker records which configuration each connected Router accepted.
+func WithReplicaTracker(tracker *xdsstatus.Tracker) ServerOption {
+	return func(o *serverOptions) {
+		o.tracker = tracker
+	}
 }
 
 // WithMTLS enables mutual TLS on the main xDS gRPC server (serving Envoy).
@@ -127,6 +136,7 @@ func NewServer(snapshotManager *SnapshotManager, sdsSecretManager *SDSSecretMana
 	// Create xDS server with the snapshot cache (shared with SDS)
 	cache := snapshotManager.GetCache()
 	callbacks := NewServerCallbacks(logger, onFirstConnect, allowedIdentities)
+	callbacks.tracker = o.tracker
 	xdsServer := server.NewServer(context.Background(), cache, callbacks)
 
 	// Register xDS services
@@ -187,6 +197,7 @@ type serverCallbacks struct {
 	firstConnectOnce  sync.Once
 	pendingNonces     map[int64]string // stream_id -> last sent nonce
 	allowedIdentities map[string]bool  // nil when mTLS is not configured -- no identity check performed
+	tracker           *xdsstatus.Tracker
 }
 
 func NewServerCallbacks(logger *slog.Logger, onFirstConnect chan struct{}, allowedIdentities map[string]bool) *serverCallbacks {
@@ -208,15 +219,18 @@ func (cb *serverCallbacks) OnStreamOpen(ctx context.Context, id int64, typ strin
 			return err
 		}
 	}
+	cb.tracker.StreamOpened(ctx, xdsstatus.ServerMain, id)
 	cb.logger.Info("xDS stream opened", slog.Int64("stream_id", id), slog.String("type", typ))
 	return nil
 }
 
 func (cb *serverCallbacks) OnStreamClosed(id int64, node *core.Node) {
 	cb.logger.Info("xDS stream closed", slog.Int64("stream_id", id))
+	cb.tracker.StreamClosed(xdsstatus.ServerMain, id)
 
 	cb.activeStreamsMu.Lock()
 	defer cb.activeStreamsMu.Unlock()
+	delete(cb.pendingNonces, id)
 
 	// Remove from active streams and decrement metric using the stored node ID
 	// to ensure label consistency with the increment in OnStreamRequest
@@ -237,6 +251,8 @@ func (cb *serverCallbacks) OnStreamRequest(id int64, req *discoverygrpc.Discover
 		slog.String("type_url", req.TypeUrl),
 		slog.String("version", req.VersionInfo),
 	)
+
+	cb.tracker.Request(xdsstatus.ServerMain, id, req)
 
 	// Track the node ID when we first see a request
 	nodeID := "unknown"
@@ -271,29 +287,16 @@ func (cb *serverCallbacks) OnStreamResponse(ctx context.Context, id int64, req *
 	cb.activeStreamsMu.Lock()
 	cb.pendingNonces[id] = resp.Nonce
 	cb.activeStreamsMu.Unlock()
-
-	// Determine if this is an ACK or NACK
-	status := "ack"
-	if req != nil && resp != nil {
-		// NACK if error detail is present
-		if req.ErrorDetail != nil {
-			status = "nack"
-		} else if req.ResponseNonce == resp.Nonce {
-			// ACK if no error and nonce matches
-			status = "ack"
-		}
-	}
+	cb.tracker.Response(xdsstatus.ServerMain, id, resp)
 
 	cb.logger.Debug("xDS stream response",
 		slog.Int64("stream_id", id),
 		slog.String("type_url", resp.TypeUrl),
 		slog.String("version", resp.VersionInfo),
 		slog.Int("num_resources", len(resp.Resources)),
-		slog.String("status", status),
 	)
 
 	metrics.XDSStreamRequestsTotal.WithLabelValues("main", resp.TypeUrl, "response").Inc()
-	metrics.XDSSnapshotAckTotal.WithLabelValues("main", "client", status).Inc()
 }
 
 func (cb *serverCallbacks) OnFetchRequest(ctx context.Context, req *discoverygrpc.DiscoveryRequest) error {

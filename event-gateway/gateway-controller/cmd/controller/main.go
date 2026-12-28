@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -73,6 +73,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	coreversion "github.com/wso2/api-platform/gateway/gateway-controller/pkg/version"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xdsstatus"
 	gohttpkit "github.com/wso2/api-platform/httpkit/middleware"
 
 	eventgateway "github.com/wso2/api-platform/event-gateway/gateway-controller/pkg/api/eventgateway"
@@ -484,7 +485,10 @@ func main() {
 	routerConnected := make(chan struct{})
 	policyEngineConnected := make(chan struct{})
 
-	xdsServer := xds.NewServer(snapshotManager, sdsSecretManager, cfg.Controller.Server.XDSPort, log, routerConnected)
+	// Records which configuration each connected gateway replica accepted.
+	replicaTracker := xdsstatus.NewTracker(log)
+
+	xdsServer := xds.NewServer(snapshotManager, sdsSecretManager, cfg.Controller.Server.XDSPort, log, routerConnected, xds.WithReplicaTracker(replicaTracker))
 	go func() {
 		if err := xdsServer.Start(); err != nil {
 			log.Error("xDS server failed", slog.Any("error", err))
@@ -553,7 +557,10 @@ func main() {
 	}
 	cancel()
 
-	serverOpts := []policyxds.ServerOption{policyxds.WithOnFirstConnect(policyEngineConnected)}
+	serverOpts := []policyxds.ServerOption{
+		policyxds.WithOnFirstConnect(policyEngineConnected),
+		policyxds.WithReplicaTracker(replicaTracker),
+	}
 	if cfg.Controller.PolicyServer.TLS.Enabled {
 		policyXDSTLSConfig, err := coreconfig.BuildXDSServerTLSConfig(cfg.Controller.PolicyServer.TLS)
 		if err != nil {
@@ -680,6 +687,7 @@ func main() {
 	}
 	// Without an encryption provider, gateway identity uploads are refused.
 	apiServer.SetEncryptionManager(encryptionProviderManager)
+	apiServer.SetReplicaTracker(replicaTracker)
 
 	eventGatewayHandler := handler.NewWebSubServer(handler.Deps{
 		Store:                configStore,

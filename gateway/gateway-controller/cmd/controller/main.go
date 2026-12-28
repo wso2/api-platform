@@ -67,6 +67,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/version"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xdsstatus"
 	"github.com/wso2/api-platform/httpkit/httpclient"
 	gohttpkit "github.com/wso2/api-platform/httpkit/middleware"
 )
@@ -597,8 +598,11 @@ func main() {
 	routerConnected := make(chan struct{})
 	policyEngineConnected := make(chan struct{})
 
+	// Records which configuration each connected gateway replica accepted.
+	replicaTracker := xdsstatus.NewTracker(log)
+
 	// Start xDS gRPC server with SDS support
-	var xdsServerOpts []xds.ServerOption
+	xdsServerOpts := []xds.ServerOption{xds.WithReplicaTracker(replicaTracker)}
 	if cfg.Controller.Server.XDSTLS.Enabled {
 		xdsTLSConfig, err := config.BuildXDSServerTLSConfig(cfg.Controller.Server.XDSTLS)
 		if err != nil {
@@ -670,6 +674,7 @@ func main() {
 	// Start policy xDS server in a separate goroutine
 	serverOpts := []policyxds.ServerOption{
 		policyxds.WithOnFirstConnect(policyEngineConnected),
+		policyxds.WithReplicaTracker(replicaTracker),
 	}
 	if cfg.Controller.PolicyServer.TLS.Enabled {
 		policyXDSTLSConfig, err := config.BuildXDSServerTLSConfig(cfg.Controller.PolicyServer.TLS)
@@ -903,6 +908,7 @@ func main() {
 	}
 	// Without an encryption provider, gateway identity uploads are refused.
 	apiServer.SetEncryptionManager(encryptionProviderManager)
+	apiServer.SetReplicaTracker(replicaTracker)
 	if cfg.AICost.Budgets.Enabled {
 		// Budget usage reads spend from the counter store.
 		var reported budget.UsageResender

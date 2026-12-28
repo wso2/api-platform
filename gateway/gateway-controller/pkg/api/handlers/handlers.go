@@ -29,6 +29,7 @@ import (
 
 	"log/slog"
 	"net/http"
+	"os"
 
 	"github.com/wso2/api-platform/common/authenticators"
 	"github.com/wso2/api-platform/common/eventhub"
@@ -53,6 +54,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/utils"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xds"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xdsstatus"
 	"github.com/wso2/api-platform/httpkit/httputil"
 )
 
@@ -70,6 +72,7 @@ type APIServer struct {
 	db                          storage.Storage
 	snapshotManager             *xds.SnapshotManager
 	policyManager               *policyxds.PolicyManager
+	replicaTracker              *xdsstatus.Tracker
 	policyDefinitions           map[string]models.PolicyDefinition // key name|version
 	policyDefMu                 sync.RWMutex
 	parser                      *config.Parser
@@ -285,10 +288,18 @@ func (s *APIServer) GetXDSSyncStatusResponse() adminapi.XDSSyncStatusResponse {
 	component := "gateway-controller"
 	policyChainVersion := s.getPolicyChainVersionString()
 
+	controller, err := os.Hostname()
+	if err != nil {
+		controller = "unknown"
+	}
+	replicas := replicaStatuses(s.replicaTracker.Replicas())
+
 	return adminapi.XDSSyncStatusResponse{
 		Component:          &component,
 		Timestamp:          &timestamp,
 		PolicyChainVersion: &policyChainVersion,
+		Controller:         &controller,
+		Replicas:           &replicas,
 	}
 }
 

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -67,6 +67,8 @@ type Gauge interface {
 type GaugeVec interface {
 	WithLabelValues(labels ...string) Gauge
 	With(prometheus.Labels) Gauge
+	// DeleteLabelValues removes the series with these label values, if it exists.
+	DeleteLabelValues(labels ...string) bool
 	// Reset removes every series set on this vector.
 	Reset()
 }
@@ -116,6 +118,7 @@ type noopGaugeVec struct{}
 
 func (noopGaugeVec) WithLabelValues(...string) Gauge { return safeNoopGauge }
 func (noopGaugeVec) With(prometheus.Labels) Gauge    { return safeNoopGauge }
+func (noopGaugeVec) DeleteLabelValues(...string) bool { return false }
 func (noopGaugeVec) Reset()                          {}
 
 // safeNoopGaugeFunc returns a singleton noop GaugeFunc that's safe to use

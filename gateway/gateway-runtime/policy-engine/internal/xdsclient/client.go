@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -32,9 +32,11 @@ import (
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -98,6 +100,9 @@ type Client struct {
 	// can withhold routes whose resolver this binary does not have.
 	resolvers resolver.ResolverRegistry
 
+	// replicaName is the name of this gateway replica, sent in Node.Metadata.
+	replicaName string
+
 	// Lifecycle management
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -120,6 +125,7 @@ func NewClient(config *Config, k *kernel.Kernel, reg *registry.PolicyRegistry, r
 		config:           config,
 		handler:          NewResourceHandler(k, reg, resolvers),
 		resolvers:        resolvers,
+		replicaName:      replicaName(),
 		reconnectManager: NewReconnectManager(config),
 		state:            StateDisconnected,
 		// The client starts without a connection.
@@ -136,7 +142,8 @@ func NewClient(config *Config, k *kernel.Kernel, reg *registry.PolicyRegistry, r
 func (c *Client) Start() error {
 	slog.InfoContext(c.ctx, "Starting xDS client",
 		"server", c.config.ServerAddress,
-		"node_id", constants.XDSNodeID)
+		"node_id", constants.XDSNodeID,
+		"replica", c.replicaName)
 
 	go c.run()
 
@@ -448,6 +455,22 @@ func loadTLSConfig(cfg *Config) (*tls.Config, error) {
 	}, nil
 }
 
+// replicaName returns the name of this gateway replica: the one it was given, or else the
+// hostname, which is the pod name on Kubernetes. docker-entrypoint.sh gives an empty name
+// when it can't use the configured one; it is kept, so that the Router and the policy engine
+// always go by the same name.
+func replicaName() string {
+	if name, set := os.LookupEnv(constants.ReplicaNameEnv); set {
+		return name
+	}
+	name, err := os.Hostname()
+	if err != nil {
+		slog.Warn("Failed to read the hostname; the controller will show this replica by its address", "error", err)
+		return ""
+	}
+	return name
+}
+
 // discoveryNode builds the Node this runtime presents on every discovery request.
 //
 // Beyond identity it advertises what this binary can actually do with the
@@ -480,6 +503,7 @@ func (c *Client) discoveryNode() *corev3.Node {
 			constants.NodeMetaSupportedResolvers: structpb.NewListValue(
 				&structpb.ListValue{Values: supported},
 			),
+			constants.NodeMetaReplicaName: structpb.NewStringValue(c.replicaName),
 		},
 	}
 	return node
@@ -630,7 +654,7 @@ func (c *Client) processStream(stream discoveryv3.AggregatedDiscoveryService_Str
 			}
 			c.mu.RUnlock()
 
-			if sendErr := c.sendDiscoveryRequestForType(resp.TypeUrl, currentVersion, resp.Nonce); sendErr != nil {
+			if sendErr := c.sendDiscoveryRequestForType(resp.TypeUrl, currentVersion, resp.Nonce, true); sendErr != nil {
 				return fmt.Errorf("failed to send NACK: %w", sendErr)
 			}
 
@@ -658,7 +682,7 @@ func (c *Client) processStream(stream discoveryv3.AggregatedDiscoveryService_Str
 		c.mu.Unlock()
 
 		// Send ACK for this specific resource type
-		if err := c.sendDiscoveryRequestForType(resp.TypeUrl, resp.VersionInfo, resp.Nonce); err != nil {
+		if err := c.sendDiscoveryRequestForType(resp.TypeUrl, resp.VersionInfo, resp.Nonce, false); err != nil {
 			return fmt.Errorf("failed to send ACK: %w", err)
 		}
 
@@ -696,8 +720,9 @@ func (c *Client) processStream(stream discoveryv3.AggregatedDiscoveryService_Str
 	}
 }
 
-// sendDiscoveryRequestForType sends a DiscoveryRequest for a specific resource type with its own version
-func (c *Client) sendDiscoveryRequestForType(typeURL, versionInfo, responseNonce string) error {
+// sendDiscoveryRequestForType sends a DiscoveryRequest for a specific resource type with its own version.
+// rejected says that the response with this nonce was not applied (a NACK).
+func (c *Client) sendDiscoveryRequestForType(typeURL, versionInfo, responseNonce string, rejected bool) error {
 	c.mu.RLock()
 	stream := c.stream
 	c.mu.RUnlock()
@@ -711,6 +736,10 @@ func (c *Client) sendDiscoveryRequestForType(typeURL, versionInfo, responseNonce
 		VersionInfo:   versionInfo,
 		ResponseNonce: responseNonce,
 		Node:          c.discoveryNode(),
+	}
+	if rejected {
+		// The reason stays in this replica's log: it can quote policy parameters.
+		req.ErrorDetail = status.New(codes.InvalidArgument, "the policy engine could not apply the update; see its log for the reason").Proto()
 	}
 
 	slog.DebugContext(c.ctx, "Sending discovery request for specific type",

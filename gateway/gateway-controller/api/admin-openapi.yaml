@@ -1,3 +1,19 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
 openapi: 3.0.3
 info:
   title: Gateway Controller Admin API
@@ -137,7 +153,13 @@ paths:
     get:
       summary: Get xDS policy sync status
       description: |
-        Returns the current policy chain xDS version produced by the gateway controller.
+        Returns the current policy chain xDS version produced by the gateway controller, and
+        whether each gateway replica runs the configuration this controller sent it.
+
+        The replicas are only those connected to the controller that answers, and those
+        disconnected from it in the last 15 minutes. With several controllers, ask each one: a
+        replica's router and policy engine can be connected to different controllers, and
+        versions are numbered by each controller on its own.
       operationId: getXDSSyncStatus
       tags:
         - System
@@ -419,6 +441,94 @@ components:
         policy_chain_version:
           type: string
           description: Latest policy chain version published by the controller
+        controller:
+          type: string
+          description: Hostname of the controller that answered
+        replicas:
+          type: array
+          description: Gateway replicas connected to this controller, or disconnected in the last 15 minutes
+          items:
+            $ref: "#/components/schemas/XDSReplicaStatus"
+
+    XDSReplicaState:
+      type: string
+      description: |
+        - `in_sync`: accepted everything it was sent
+        - `updating`: has not answered an update sent less than 30 seconds ago
+        - `behind`: has not answered an update for 30 seconds or longer
+        - `rejected`: rejected an update and keeps its old configuration
+        - `disconnected`: lost its connection to this controller; it may still be serving its old configuration
+      enum: [in_sync, updating, behind, rejected, disconnected]
+
+    XDSReplicaStatus:
+      type: object
+      required: [name, component, address, state, connected_at, resources]
+      properties:
+        name:
+          type: string
+          description: Name of the gateway replica (the pod name on Kubernetes), or its IP address when it does not send a name
+          example: gateway-runtime-7c9d8b6f5-x2k4p
+        component:
+          type: string
+          description: The process of the replica that holds the connection
+          enum: [router, policy-engine, event-gateway]
+        address:
+          type: string
+          description: IP address the replica connected from
+        state:
+          $ref: "#/components/schemas/XDSReplicaState"
+        behind_since:
+          type: string
+          format: date-time
+          description: When the oldest update the replica has not accepted was sent; present only while there is one
+        connected_at:
+          type: string
+          format: date-time
+        disconnected_at:
+          type: string
+          format: date-time
+          description: Present only when disconnected
+        resources:
+          type: array
+          description: State of each xDS resource type the replica uses
+          items:
+            $ref: "#/components/schemas/XDSReplicaResourceStatus"
+
+    XDSReplicaResourceStatus:
+      type: object
+      description: |
+        State of one xDS resource type on a replica. A version and its time are present once the
+        event has happened on the current connection.
+      required: [type_url, state]
+      properties:
+        type_url:
+          type: string
+          example: type.googleapis.com/envoy.config.route.v3.RouteConfiguration
+        state:
+          $ref: "#/components/schemas/XDSReplicaState"
+        behind_since:
+          type: string
+          format: date-time
+          description: When the oldest update not accepted was sent; present only while there is one
+        sent_version:
+          type: string
+        sent_at:
+          type: string
+          format: date-time
+        accepted_version:
+          type: string
+        accepted_at:
+          type: string
+          format: date-time
+        rejected_version:
+          type: string
+          description: Latest version the replica rejected
+        rejected_at:
+          type: string
+          format: date-time
+        last_error:
+          type: string
+          description: Reason the replica gave for the latest rejection
 
 tags:
   - name: System

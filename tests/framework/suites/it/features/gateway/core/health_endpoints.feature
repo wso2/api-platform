@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -182,3 +182,7 @@ Feature: Gateway liveness and readiness endpoints
       | case                                 | context                              | operation                    |
       | context inside the namespace         | /_gateway-health/${CTX:probeSegment} | /status                      |
       | operation resolving to a health path | ${CTX:apiContext}/$version           | /../../_gateway-health/ready |
+
+  @HEALTH-037
+  Scenario: The controller names the gateway replica and reports it in sync
+    Then the gateway controller should report the router and policy engine of the gateway replica in sync under one name
