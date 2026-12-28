@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package migrationplan
@@ -230,6 +231,10 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 	// Thread renames: follow each chain to the name it ends on.
 	final := map[string]string{}      // original name -> current name
 	renameCost := map[string]string{} // original name -> impact of its dearest hop
+	// Every name a chain passes through -> the name it ends on. final cannot
+	// answer for the names in between: once a->b->c collapses to a->c, nothing
+	// in it says that b was ever the same key.
+	endpoint := map[string]string{}
 	for _, c := range sortedByRelease(all, rank) {
 		for _, rn := range c.Renames {
 			origin := rn.From
@@ -240,32 +245,24 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 				}
 			}
 			final[origin] = rn.To
+			for name, to := range endpoint {
+				if to == rn.From {
+					endpoint[name] = rn.To
+				}
+			}
+			endpoint[rn.From], endpoint[rn.To] = rn.To, rn.To
 			if cost, seen := renameCost[origin]; !seen || costRank(c.Impact) < costRank(cost) {
 				renameCost[origin] = c.Impact
 			}
 		}
 	}
-	// Resolve a name to the identity it belongs to, following the rename
-	// chain in both directions: a key can be added under one name, renamed,
-	// and removed under another, and that is still one key.
-	canonical := func(name string) string {
-		seen := map[string]bool{}
-		for {
-			to, ok := final[name]
-			if !ok || to == name || seen[name] {
-				return name
-			}
-			seen[name] = true
-			name = to
-		}
-	}
+	// Resolve a name to the identity it belongs to: a key can be added under one
+	// name, renamed, and removed under another, and that is still one key.
 	identity := func(name string) string {
-		for from, to := range final {
-			if to == name {
-				return canonical(from)
-			}
+		if to, ok := endpoint[name]; ok {
+			return to
 		}
-		return canonical(name)
+		return name
 	}
 
 	// Keys that appeared and disappeared inside the span, by identity.
@@ -341,6 +338,22 @@ func collapse(all []ConfigChange, span []string) ConfigReport {
 				continue // every key in the entry vanished inside the span
 			}
 			c.Keys = kept
+		}
+		if c.Renames != nil {
+			// Only a transient key's renames go. One the operator already held
+			// keeps its entry even if the destination is removed later: the
+			// removal names a key their file does not, and this is what
+			// connects the two.
+			kept := c.Renames[:0:0]
+			for _, rn := range c.Renames {
+				if !vanished[identity(rn.From)] {
+					kept = append(kept, rn)
+				}
+			}
+			if len(kept) == 0 {
+				continue
+			}
+			c.Renames = kept
 		}
 		if byImpact[c.Impact] == nil {
 			byImpact[c.Impact] = map[string][]ConfigChange{}

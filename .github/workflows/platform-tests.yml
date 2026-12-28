@@ -88,6 +88,8 @@ jobs:
       # gateway/migrations (the steps, the config changelogs and the migration.yaml
       # release chain that orders both) and the operator-facing config-template.toml. These guard the upgrade path, which only a change to one of
       # those surfaces can break, so the migration jobs stay off every other pull request.
+      # The two release workflows that promote those files count too: migrations_only below
+      # keeps them off the backend suites, so this is their only coverage.
       # A manual run runs everything.
       - name: Classify changed files
         id: filter
@@ -124,7 +126,7 @@ jobs:
           migrations_only='^(gateway/migrations/|\.github/workflows/gateway-(migrations-promote|release)\.yml$)'
           cloud_match='^(tests/framework/|\.github/workflows/platform-tests\.yml$)'
           ui_match='^(portals/|platform-api/|gateway/|common/|httpkit/|tests/framework/|\.github/workflows/platform-tests\.yml$)'
-          migrations_match='^(gateway/(gateway-controller/(pkg/storage|resources)/.*\.sql$|migrations/|configs/config-template\.toml$)|\.github/workflows/platform-tests\.yml$)'
+          migrations_match='^(gateway/(gateway-controller/(pkg/storage|resources)/.*\.sql$|migrations/|configs/config-template\.toml$)|\.github/workflows/(platform-tests|gateway-migrations-promote|gateway-release)\.yml$)'
 
           # Captured rather than piped into grep -q: under pipefail an early-exiting grep -q can
           # turn a match into a failed pipeline.

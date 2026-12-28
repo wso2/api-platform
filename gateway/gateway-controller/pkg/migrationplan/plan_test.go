@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package migrationplan
@@ -306,21 +307,43 @@ func TestRenderedReportLeadsWithCost(t *testing.T) {
 }
 
 func TestTransientKeyIsTrackedThroughARename(t *testing.T) {
-	// Added as x.a, renamed to x.b, removed as x.b. One identity, and the
-	// operator's file never held any spelling of it.
+	for name, all := range map[string][]ConfigChange{
+		"one rename": {
+			{Release: "1.1.0", Change: ChangeAdded, Impact: ImpactCompatible, Keys: []Key{{Key: "x.a"}}},
+			{Release: "1.2.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.a", To: "x.b"}}},
+			{Release: "2026.10.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "x.b"}}},
+		},
+		// The default moves while the key has a name that is neither where
+		// the chain starts nor where it ends.
+		"changed under an intermediate name": {
+			{Release: "1.1.0", Change: ChangeAdded, Impact: ImpactCompatible, Keys: []Key{{Key: "x.a"}}},
+			{Release: "1.2.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.a", To: "x.b"}}},
+			{Release: "1.3.0", Change: ChangeRedefaulted, Impact: ImpactBreaking, Keys: []Key{{Key: "x.b"}}},
+			{Release: "1.4.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.b", To: "x.c"}}},
+			{Release: "2026.10.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "x.c"}}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// One identity, and the operator's file never held any spelling
+			// of it: no entry of any kind may mention it.
+			got := collapse(all, []string{"1.1.0", "1.2.0", "1.3.0", "1.4.0", "2026.10.0"})
+			assert.Equal(t, len(got.Renames), 0, "a key that came and went is still offered as a rename")
+			assert.Equal(t, len(got.Groups), 0, "transient key still reported: %+v", got.Groups)
+			assert.Equal(t, len(got.Vanished), 1)
+		})
+	}
+}
+
+func TestATransientRenameDoesNotTakeItsNeighboursWithIt(t *testing.T) {
+	// One entry moves a section: x.a is new inside the span, y.a is not.
 	all := []ConfigChange{
 		{Release: "1.1.0", Change: ChangeAdded, Impact: ImpactCompatible, Keys: []Key{{Key: "x.a"}}},
-		{Release: "1.2.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.a", To: "x.b"}}},
+		{Release: "1.2.0", Change: ChangeRenamed, Impact: ImpactBreaking, Renames: []Rename{{From: "x.a", To: "x.b"}, {From: "y.a", To: "y.b"}}},
 		{Release: "2026.10.0", Change: ChangeRemoved, Impact: ImpactBreaking, Keys: []Key{{Key: "x.b"}}},
 	}
 	got := collapse(all, []string{"1.1.0", "1.2.0", "2026.10.0"})
-
-	assert.Equal(t, len(got.Renames), 0, "a key that came and went is still offered as a rename")
-	for _, c := range append(append(got.Breaking(), got.Deprecated()...), got.Compatible()...) {
-		for _, k := range c.Keys {
-			assert.Assert(t, k.Key != "x.a" && k.Key != "x.b", "transient key still reported")
-		}
-	}
+	assert.Equal(t, len(got.Breaking()), 1)
+	assert.DeepEqual(t, got.Breaking()[0].Renames, []Rename{{From: "y.a", To: "y.b"}})
 }
 
 func TestRenameToAKeyThatIsLaterRemovedIsNotOffered(t *testing.T) {
