@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
  *
- * Choreo Labs licenses this file to you under the Apache License,
+ * WSO2 LLC. licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -37,7 +37,7 @@ func BuildSpec(version string) (builder.Spec, error) {
 				Supported:  true,
 				SourceRoot: "portals/api-portal/src/scripts",
 				Include:    []string{"**/*.js", "**/*.jsx", "**/*.ts", "**/*.tsx"},
-				Exclude:    []string{"**/*.test.*", "**/*.min.js", "**/node_modules/**"},
+				Exclude:    []string{"**/*.test.*", "**/node_modules/**"},
 				OutputDir:  "/coverage/browser",
 			},
 		},

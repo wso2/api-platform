@@ -26,8 +26,15 @@ const vm = require('node:vm')
 
 const script = path.join(__dirname, 'instrument-browser-coverage.js')
 
-test('instruments browser scripts with Istanbul counters', () => {
+// Creates a folder for one test and removes it when the test ends, also when it fails.
+function temporaryRoot(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'api-portal-browser-coverage-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  return root
+}
+
+test('instruments browser scripts with Istanbul counters', (t) => {
+  const root = temporaryRoot(t)
   const source = path.join(root, 'journey.js')
   fs.writeFileSync(source, 'if (globalThis.enabled) globalThis.result = "hit"\n')
 
@@ -43,8 +50,8 @@ test('instruments browser scripts with Istanbul counters', () => {
   assert.equal(Object.values(coverage)[0].s[0], 1)
 })
 
-test('does not instrument test files', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'api-portal-browser-coverage-'))
+test('does not instrument test files', (t) => {
+  const root = temporaryRoot(t)
   const source = path.join(root, 'journey.test.js')
   const original = 'globalThis.testOnly = true\n'
   fs.writeFileSync(source, original)
@@ -53,8 +60,8 @@ test('does not instrument test files', () => {
   assert.equal(fs.readFileSync(source, 'utf8'), original)
 })
 
-test('does not instrument minified third-party bundles in subfolders', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'api-portal-browser-coverage-'))
+test('does not instrument minified third-party bundles in subfolders', (t) => {
+  const root = temporaryRoot(t)
   const vendored = path.join(root, 'vendor', 'viewer.min.js')
   const own = path.join(root, 'vendor', 'viewer.js')
   const original = 'globalThis.viewer = true\n'
