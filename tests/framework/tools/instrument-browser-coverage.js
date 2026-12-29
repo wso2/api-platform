@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -24,12 +24,18 @@ const { createInstrumenter } = require('istanbul-lib-instrument')
 
 const sourceRoot = path.resolve(process.argv[2] || 'src/scripts')
 
+// Minified files are third-party bundles, not portal code. Instrumenting one makes it several times
+// larger and slows every page that loads it.
+function isPortalScript(name) {
+  return name.endsWith('.js') && !name.endsWith('.test.js') && !name.endsWith('.min.js')
+}
+
 function javascriptFiles(root) {
   const files = []
   for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
     const file = path.join(root, entry.name)
     if (entry.isDirectory()) files.push(...javascriptFiles(file))
-    else if (entry.isFile() && file.endsWith('.js') && !file.endsWith('.test.js')) files.push(file)
+    else if (entry.isFile() && isPortalScript(entry.name)) files.push(file)
   }
   return files.sort()
 }
