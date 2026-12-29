@@ -99,6 +99,7 @@ type stream struct {
 	address     string
 	name        string // empty until the first request identifies the replica
 	sentName    bool   // name is the one the replica sent, not its address
+	tookOver    bool   // a closed stream was dropped for this one; see dropReplacedLocked
 	component   Component
 	connectedAt time.Time
 	closedAt    time.Time // zero while connected
@@ -127,10 +128,12 @@ type resource struct {
 	named        bool
 	unsubscribed bool
 
-	outstanding bool      // the last response has not been answered
-	rejected    bool      // an update was rejected and none has been accepted since
-	behindSince time.Time // when the oldest update not yet accepted was sent; zero when in sync
-	warned      bool      // the current behind period has been logged
+	outstanding bool // the last response has not been answered
+	rejected    bool // an update was rejected and none has been accepted since
+	// behindSince is when the replica was sent the oldest update it has not accepted, or
+	// when it subscribed again if that was later; zero when in sync.
+	behindSince time.Time
+	warned      bool // the current behind period has been logged
 	timer       *time.Timer
 }
 
@@ -356,12 +359,17 @@ func (t *Tracker) warnIfBehind(s *stream, typeURL string, r *resource) {
 
 // dropReplacedLocked forgets the closed streams that s, on its first request for typeURL,
 // takes over from. The event gateway holds one stream per type, so the type must match.
+// The whole stream goes, with types s has not asked for yet: a replica subscribes to all it
+// uses as it connects, and one it no longer uses must not leave it disconnected.
 //
 // Replicas known only by address can share one, so there s stands for a single replica and
 // takes over from one closed stream, the latest: any others may be replicas still missing.
 // A different replica connecting from that address can't be told from the same one coming
 // back. The second is far more common, so that is what it is taken for.
 func (t *Tracker) dropReplacedLocked(s *stream, typeURL string) {
+	if s.tookOver {
+		return
+	}
 	var latest *stream
 	for key, old := range t.streams {
 		if !old.closed() || old.component != s.component || old.name != s.name {
@@ -378,6 +386,7 @@ func (t *Tracker) dropReplacedLocked(s *stream, typeURL string) {
 	}
 	if latest != nil {
 		delete(t.streams, latest.key)
+		s.tookOver = true
 	}
 }
 

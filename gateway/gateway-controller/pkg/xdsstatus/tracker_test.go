@@ -364,6 +364,45 @@ func TestReplicasSharingAnAddressDoNotReplaceEachOther(t *testing.T) {
 	assert.Equal(t, StateInSync, f.replica("127.0.0.6").State, "both are back")
 }
 
+// A Router asks for several types on its one stream; together they are still one replica.
+func TestReconnectWithSeveralTypesTakesOverFromOneReplica(t *testing.T) {
+	f := newFixture(t)
+	connect := func(id int64) {
+		f.open(ServerMain, id, "127.0.0.6")
+		f.Request(ServerMain, id, subscribe(node(""), clusters))
+		f.Request(ServerMain, id, subscribe(nil, routes, "shared"))
+	}
+	connect(0)
+	connect(1)
+	f.StreamClosed(ServerMain, 0)
+	f.StreamClosed(ServerMain, 1)
+	connect(2)
+	assert.Equal(t, StateDisconnected, f.replica("127.0.0.6").State, "two left and one came back")
+	connect(3)
+	assert.Equal(t, StateInSync, f.replica("127.0.0.6").State)
+}
+
+// A type that the replica no longer uses after reconnecting must not keep it disconnected.
+func TestReconnectWithFewerTypesIsInSync(t *testing.T) {
+	for _, oldClosesFirst := range []bool{true, false} {
+		f := newFixture(t)
+		f.open(ServerMain, 0, "10.0.0.1")
+		f.Request(ServerMain, 0, subscribe(node("pod-a"), clusters))
+		f.Request(ServerMain, 0, subscribe(nil, routes, "shared"))
+		if oldClosesFirst {
+			f.StreamClosed(ServerMain, 0)
+		}
+		f.open(ServerMain, 1, "10.0.0.1")
+		f.Request(ServerMain, 1, subscribe(node("pod-a"), clusters))
+		if !oldClosesFirst {
+			f.StreamClosed(ServerMain, 0)
+		}
+		r := f.replica("pod-a")
+		assert.Equal(t, StateInSync, r.State, "old closes first: %t", oldClosesFirst)
+		assert.Len(t, r.Resources, 1)
+	}
+}
+
 // Runtimes that predate replica names must not stay disconnected after a short network cut.
 func TestReplicaKnownByAddressReconnects(t *testing.T) {
 	f := newFixture(t)

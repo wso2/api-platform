@@ -480,7 +480,7 @@ components:
         behindSince:
           type: string
           format: date-time
-          description: When the oldest update the replica has not accepted was sent; present only while there is one
+          description: When the replica was sent the oldest update it has not accepted, or subscribed again to that resource type if that was later; present only while there is one
         connectedAt:
           type: string
           format: date-time
@@ -509,7 +509,7 @@ components:
         behindSince:
           type: string
           format: date-time
-          description: When the oldest update not accepted was sent; present only while there is one
+          description: When the replica was sent the oldest update it has not accepted, or subscribed again if that was later; present only while there is one
         sentVersion:
           type: string
         sentAt:

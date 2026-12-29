@@ -234,7 +234,7 @@ func initMetrics() {
 		prometheus.GaugeOpts{
 			Namespace: namespace,
 			Name:      "xds_replica_behind_since_timestamp_seconds",
-			Help:      "When the oldest configuration update a connected gateway replica has not accepted was sent, as a Unix timestamp; 0 when it has accepted everything",
+			Help:      "When a connected gateway replica was sent the oldest configuration update it has not accepted, or subscribed again if that was later, as a Unix timestamp; 0 when it has accepted everything",
 		},
 		[]string{"server", "replica", "type_url"},
 	)

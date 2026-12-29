@@ -68,7 +68,7 @@ The controller exposes this metric for each connected replica:
 gateway_controller_xds_replica_behind_since_timestamp_seconds{server, replica, type_url}
 ```
 
-The value is the time at which the oldest update the replica has not accepted was sent, or `0` when the replica is up to date. `server` is `main` for the router and `policy` for the policy engine. This expression fires when a replica has been behind for more than 5 minutes:
+The value is the time since which the replica has had an update waiting that it has not accepted, or `0` when the replica is up to date. `server` is `main` for the router and `policy` for the policy engine. This expression fires when a replica has been behind for more than 5 minutes:
 
 ```promql
 gateway_controller_xds_replica_behind_since_timestamp_seconds > 0
