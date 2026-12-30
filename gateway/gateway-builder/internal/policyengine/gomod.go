@@ -60,6 +60,7 @@ var runGoGet = func(ctx context.Context, dir, target string) (stderr []byte, err
 // UpdateGoMod updates go.mod for discovered policies:
 //   - gomodule entries: runs 'go get' to pin the real module at its resolved version
 //   - filePath entries: adds a replace directive pointing to the local path
+//   - packed policies: left to ReplacePatchedModules and RequirePatchedModules
 func UpdateGoMod(srcDir string, policies []*types.DiscoveredPolicy) error {
 	// Ensure srcDir is absolute
 	absSrcDir, err := filepath.Abs(srcDir)
@@ -128,7 +129,7 @@ func UpdateGoMod(srcDir string, policies []*types.DiscoveredPolicy) error {
 	}
 
 	for _, policy := range policies {
-		if !policy.IsFilePathEntry {
+		if !policy.IsFilePathEntry || policy.IsPacked {
 			continue
 		}
 

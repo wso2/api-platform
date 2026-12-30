@@ -193,13 +193,13 @@ func main() {
 
 	// Phase 3: Code Generation
 	slog.Info("Starting Phase 3: Code Generation", "phase", "generation")
-	if err := policyengine.DropPatchedReplaces(*policyEngineSrc, *patchedPoliciesPath); err != nil {
+	if err := policyengine.ReplacePatchedModules(*policyEngineSrc, policies, patched); err != nil {
 		errors.FatalError(err)
 	}
 	if err := policyengine.GenerateCode(*policyEngineSrc, policies, *outputDir); err != nil {
 		errors.FatalError(err)
 	}
-	if err := policyengine.ReplacePatchedModules(*policyEngineSrc, policies, patched); err != nil {
+	if err := policyengine.RequirePatchedModules(*policyEngineSrc, policies, patched); err != nil {
 		errors.FatalError(err)
 	}
 

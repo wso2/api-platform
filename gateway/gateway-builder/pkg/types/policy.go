@@ -38,6 +38,7 @@ type DiscoveredPolicy struct {
 	GoModulePath     string // The actual Go module path (from go.mod or gomodule field)
 	GoModuleVersion  string // Resolved version for gomodule entries (e.g., "v0.1.0")
 	IsFilePathEntry  bool   // True if from filePath manifest entry (needs replace directive)
+	IsPacked         bool   // True if packed with the builder (see discovery.LoadPatchedPolicies)
 
 	// Runtime is auto-detected: "go" or "python"
 	Runtime         string

@@ -19,109 +19,185 @@
 package policyengine
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/wso2/api-platform/gateway/gateway-builder/pkg/errors"
+	"github.com/wso2/api-platform/gateway/gateway-builder/pkg/goenv"
 	"github.com/wso2/api-platform/gateway/gateway-builder/pkg/types"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
 )
 
-// DropPatchedReplaces removes the replace directives that an earlier build of the same source left
-// in go.mod for packed policies. Without this the packed copy would still be compiled after the
-// build chose the public policy. listPath is the patched policies list; the packed policies are in
-// its folder.
-func DropPatchedReplaces(srcDir, listPath string) error {
-	if listPath == "" {
-		return nil
-	}
-	packedDir, err := filepath.Abs(filepath.Dir(listPath))
-	if err != nil {
-		return errors.NewGenerationError("failed to resolve the patched policies folder", err)
-	}
+// packedMark is the comment on the replace directives that the builder adds for packed policies.
+const packedMark = "// packed with the gateway builder"
+
+// runGoModTidy resolves the module graph, so that go.mod lists every module the build uses.
+var runGoModTidy = func(ctx context.Context, dir string) (stderr []byte, err error) {
+	cmd := exec.CommandContext(ctx, "go", "mod", "tidy")
+	cmd.Dir = dir
+	cmd.Env = goenv.WithToolchain(cmd.Environ())
+	var buf bytes.Buffer
+	cmd.Stderr = &buf
+	err = cmd.Run()
+	return buf.Bytes(), err
+}
+
+// ReplacePatchedModules lets the go command find the packed policies. It runs before the first
+// 'go get', because a public policy may require a version that only exists as a packed copy.
+//
+// Each replace directive covers the packed version only. It has no effect until the build selects
+// that version, so a newer version that any policy requires still wins.
+//
+// Directives left by an earlier build of the same source are removed first, also when no policy is
+// packed any more. A module that the operator replaces with a local copy is left alone.
+func ReplacePatchedModules(srcDir string, policies, patched []*types.DiscoveredPolicy) error {
 	modFile, err := readGoMod(srcDir)
 	if err != nil {
 		return err
 	}
 
-	dropped := false
+	changed := false
+	replaced := make(map[string]bool)
 	for _, r := range slices.Clone(modFile.Replace) {
-		target := r.New.Path
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(modFile.Syntax.Name), target)
-		}
-		if rel, err := filepath.Rel(packedDir, target); r.New.Version != "" || err != nil || !filepath.IsLocal(rel) {
+		old := r.Old // DropReplace clears r
+		if !slices.ContainsFunc(r.Syntax.Suffix, func(c modfile.Comment) bool { return c.Token == packedMark }) {
+			replaced[old.Path] = true
 			continue
 		}
-		old := r.Old // DropReplace clears r
 		if err := modFile.DropReplace(old.Path, old.Version); err != nil {
 			return errors.NewGenerationError(fmt.Sprintf("failed to drop the replace directive for %s", old.Path), err)
 		}
-		// go mod tidy gave the replaced module a placeholder version that cannot be downloaded.
+		// The requirement was for the packed version too. This build decides again.
 		if err := modFile.DropRequire(old.Path); err != nil {
 			return errors.NewGenerationError(fmt.Sprintf("failed to drop the requirement for %s", old.Path), err)
 		}
-		dropped = true
+		changed = true
 	}
-	if !dropped {
+	for _, p := range policies {
+		if p.IsFilePathEntry && !p.IsPacked {
+			replaced[p.GoModulePath] = true
+		}
+	}
+
+	for _, p := range patched {
+		if replaced[p.GoModulePath] {
+			continue
+		}
+		relativePath, err := filepath.Rel(filepath.Dir(modFile.Syntax.Name), p.Path)
+		if err != nil {
+			return errors.NewGenerationError(fmt.Sprintf("failed to get relative path for %s", p.Name), err)
+		}
+		if filepath.IsLocal(relativePath) {
+			relativePath = "./" + relativePath // go.mod reads a path without it as a module
+		}
+		if err := modFile.AddReplace(p.GoModulePath, p.Version, relativePath, ""); err != nil {
+			return errors.NewGenerationError(fmt.Sprintf("failed to add replace directive for %s", p.Name), err)
+		}
+		for _, r := range modFile.Replace {
+			if r.Old.Path == p.GoModulePath {
+				r.Syntax.Suffix = []modfile.Comment{{Token: packedMark, Suffix: true}}
+			}
+		}
+		changed = true
+	}
+	if !changed {
 		return nil
 	}
 	return writeGoMod(modFile)
 }
 
-// ReplacePatchedModules points go.mod at the packed copy of every patched policy that is not in
-// policies but may be pulled in by another policy. For the ones in policies, discovery already
-// chose between the packed copy and the public one.
+// RequirePatchedModules makes the build select the packed policies. It runs after 'go get':
+//   - a packed policy that discovery chose is required at its packed version
+//   - a packed policy that is not in policies, but that another policy pulls in, is raised to its
+//     packed version if the build would use an older one of the same major version
 //
-// A module is left alone when go.mod already replaces it, or already requires a newer version
-// or another major version than the packed one.
-func ReplacePatchedModules(srcDir string, policies, patched []*types.DiscoveredPolicy) error {
-	if len(patched) == 0 {
-		return nil
+// The go command picks the highest required version, so a newer one is never lowered.
+func RequirePatchedModules(srcDir string, policies, patched []*types.DiscoveredPolicy) error {
+	listed := make(map[string]bool)
+	for _, p := range policies {
+		listed[p.GoModulePath] = true
+	}
+	var chosen, indirect []*types.DiscoveredPolicy
+	for _, p := range patched {
+		switch {
+		case slices.Contains(policies, p):
+			chosen = append(chosen, p)
+		case !listed[p.GoModulePath]:
+			indirect = append(indirect, p)
+		}
+	}
+
+	if _, err := raiseRequirements(srcDir, chosen, false); err != nil || len(indirect) == 0 {
+		return err
+	}
+	// Raising one policy can pull in another, so resolve again until nothing changes. Every round
+	// raises at least one policy for good.
+	for raised := true; raised; {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		stderr, err := runGoModTidy(ctx, srcDir)
+		cancel()
+		if err != nil {
+			return errors.NewGenerationError(fmt.Sprintf("go mod tidy failed: %s", stderr), err)
+		}
+		if raised, err = raiseRequirements(srcDir, indirect, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// raiseRequirements raises the go.mod requirement of each policy to its own version and reports
+// whether it changed any. With onlyUsed, it skips policies that the build does not use or uses in
+// another major version.
+func raiseRequirements(srcDir string, policies []*types.DiscoveredPolicy, onlyUsed bool) (bool, error) {
+	if len(policies) == 0 {
+		return false, nil
 	}
 	modFile, err := readGoMod(srcDir)
 	if err != nil {
-		return err
-	}
-
-	decided := make(map[string]bool)
-	for _, p := range policies {
-		decided[p.GoModulePath] = true
-	}
-	for _, r := range modFile.Replace {
-		decided[r.Old.Path] = true
+		return false, err
 	}
 	required := make(map[string]string)
 	for _, r := range modFile.Require {
 		required[r.Mod.Path] = r.Mod.Version
 	}
 
-	for _, p := range patched {
-		if decided[p.GoModulePath] {
+	raised := false
+	for _, p := range policies {
+		v := required[p.GoModulePath]
+		if onlyUsed && (v == "" || semver.Major(v) != semver.Major(p.Version)) {
 			continue
 		}
-		if v := required[p.GoModulePath]; v != "" &&
-			(semver.Major(v) != semver.Major(p.Version) || semver.Compare(v, p.Version) > 0) {
-			slog.Warn("Patched policy not used: the build needs another version",
-				"name", p.Name, "required", v, "patched", p.Version, "phase", "generation")
+		// A replace directive without a version is the operator's own copy, which always wins.
+		if slices.ContainsFunc(modFile.Replace, func(r *modfile.Replace) bool { return r.Old.Path == p.GoModulePath && r.Old.Version == "" }) {
 			continue
 		}
-
-		relativePath, err := filepath.Rel(filepath.Dir(modFile.Syntax.Name), p.Path)
-		if err != nil {
-			return errors.NewGenerationError(fmt.Sprintf("failed to get relative path for %s", p.Name), err)
+		if diff := semver.Compare(v, p.Version); diff >= 0 {
+			if diff > 0 {
+				slog.Warn("Patched policy not used: the build needs a newer version",
+					"name", p.Name, "required", v, "patched", p.Version, "phase", "generation")
+			}
+			continue
 		}
-		if err := modFile.AddReplace(p.GoModulePath, "", relativePath, ""); err != nil {
-			return errors.NewGenerationError(fmt.Sprintf("failed to add replace directive for %s", p.Name), err)
+		if err := modFile.AddRequire(p.GoModulePath, p.Version); err != nil {
+			return false, errors.NewGenerationError(fmt.Sprintf("failed to require %s", p.Name), err)
 		}
-		slog.Info("Patched policy will be used if another policy pulls it in",
-			"name", p.Name, "version", p.Version, "phase", "generation")
+		slog.Info("Requiring the patched policy packed with the builder",
+			"name", p.Name, "required", v, "patched", p.Version, "phase", "generation")
+		raised = true
 	}
-	return writeGoMod(modFile)
+	if !raised {
+		return false, nil
+	}
+	return true, writeGoMod(modFile)
 }
 
 // readGoMod parses the go.mod in srcDir. The result carries its absolute path in Syntax.Name.

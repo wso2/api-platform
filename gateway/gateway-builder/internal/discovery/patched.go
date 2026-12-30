@@ -89,6 +89,7 @@ func LoadPatchedPolicies(listPath string) ([]*types.DiscoveredPolicy, error) {
 			return nil, errors.NewDiscoveryError(fmt.Sprintf("patched policy %s is listed twice", policy.GoModulePath), nil)
 		}
 		seen[policy.GoModulePath] = true
+		policy.IsPacked = true
 		patched = append(patched, policy)
 	}
 	return patched, nil

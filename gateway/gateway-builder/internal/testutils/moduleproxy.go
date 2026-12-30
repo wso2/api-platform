@@ -22,44 +22,32 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/zip"
 )
 
-// ServePublicPolicy makes the go command find only the given versions of the module
-// github.com/example/policies/<name>, from a local folder in place of the public repo. No network
-// is used, and the developer's own module cache is not touched.
-func ServePublicPolicy(t *testing.T, name string, versions ...string) {
+// ModuleProxy is a local folder that the go command uses in place of the public repo.
+type ModuleProxy struct {
+	dir string
+}
+
+// NewModuleProxy makes the go command find only the modules added to the returned proxy. No
+// network is used, and the developer's own module cache is not touched.
+func NewModuleProxy(t *testing.T) *ModuleProxy {
 	t.Helper()
-	modulePath := "github.com/example/policies/" + name
 	// Not t.TempDir: its path contains the test name, and a comma there would split GOPROXY.
-	proxy, err := os.MkdirTemp("", "public-policies-")
+	dir, err := os.MkdirTemp("", "public-policies-")
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(proxy) })
-	served := filepath.Join(proxy, modulePath, "@v")
-	CreateDir(t, served)
-	WriteFile(t, filepath.Join(served, "list"), strings.Join(versions, "\n")+"\n")
-
-	for _, version := range versions {
-		source := CreatePolicyWithDefinition(t, t.TempDir(), name, version)
-		goMod, err := os.ReadFile(filepath.Join(source, "go.mod"))
-		require.NoError(t, err)
-		WriteFile(t, filepath.Join(served, version+".mod"), string(goMod))
-		WriteFile(t, filepath.Join(served, version+".info"), fmt.Sprintf(`{"Version":%q}`, version))
-
-		archive, err := os.Create(filepath.Join(served, version+".zip"))
-		require.NoError(t, err)
-		require.NoError(t, zip.CreateFromDir(archive, module.Version{Path: modulePath, Version: version}, source))
-		require.NoError(t, archive.Close())
-	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 
 	for key, value := range map[string]string{
 		"GOENV":      "off", // ignore settings the developer saved with go env -w
-		"GOPROXY":    "file://" + filepath.ToSlash(proxy),
+		"GOWORK":     "off",
+		"GOPROXY":    "file://" + filepath.ToSlash(dir),
 		"GOPRIVATE":  "",
 		"GONOPROXY":  "",
 		"GOSUMDB":    "off",
@@ -67,5 +55,39 @@ func ServePublicPolicy(t *testing.T, name string, versions ...string) {
 		"GOFLAGS":    "-modcacherw", // lets the test remove the cache
 	} {
 		t.Setenv(key, value)
+	}
+	return &ModuleProxy{dir: dir}
+}
+
+// Add serves the module in sourceDir as the given version. Its path is the one in its go.mod.
+func (p *ModuleProxy) Add(t *testing.T, version, sourceDir string) {
+	t.Helper()
+	goMod, err := os.ReadFile(filepath.Join(sourceDir, "go.mod"))
+	require.NoError(t, err)
+	modulePath := modfile.ModulePath(goMod)
+	served := filepath.Join(p.dir, modulePath, "@v")
+	require.NoError(t, os.MkdirAll(served, 0750))
+
+	list, err := os.OpenFile(filepath.Join(served, "list"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	require.NoError(t, err)
+	_, err = fmt.Fprintln(list, version)
+	require.NoError(t, err)
+	require.NoError(t, list.Close())
+
+	WriteFile(t, filepath.Join(served, version+".mod"), string(goMod))
+	WriteFile(t, filepath.Join(served, version+".info"), fmt.Sprintf(`{"Version":%q}`, version))
+	archive, err := os.Create(filepath.Join(served, version+".zip"))
+	require.NoError(t, err)
+	require.NoError(t, zip.CreateFromDir(archive, module.Version{Path: modulePath, Version: version}, sourceDir))
+	require.NoError(t, archive.Close())
+}
+
+// ServePublicPolicy makes the go command find only the given versions of the module
+// github.com/example/policies/<name>.
+func ServePublicPolicy(t *testing.T, name string, versions ...string) {
+	t.Helper()
+	proxy := NewModuleProxy(t)
+	for _, version := range versions {
+		proxy.Add(t, version, CreatePolicyWithDefinition(t, t.TempDir(), name, version))
 	}
 }
