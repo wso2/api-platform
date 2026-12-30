@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -44,6 +44,7 @@ const (
 	DefaultSystemBuildLockFile = "system-build-lock.yaml"
 	DefaultOutputDir           = "output"
 	DefaultPolicyEngineSrc     = "/api-platform/gateway/gateway-runtime/policy-engine"
+	DefaultPatchedPolicies     = "/api-platform/gateway/gateway-builder/patched-policies/patched-policies.yaml"
 )
 
 // Version information (set via ldflags during build)
@@ -61,6 +62,7 @@ func main() {
 	buildFilePath := flag.String("build-file", DefaultBuildFile, "Path to build file")
 	systemBuildLockPath := flag.String("system-build-lock", DefaultSystemBuildLockFile, "Path to system build lock file")
 	policyEngineSrc := flag.String("policy-engine-src", DefaultPolicyEngineSrc, "Path to policy-engine runtime source directory")
+	patchedPoliciesPath := flag.String("patched-policies", DefaultPatchedPolicies, "Path to the list of patched policies packed with the builder; empty to turn them off")
 	outputDir := flag.String("out-dir", DefaultOutputDir, "Output directory for generated Dockerfiles and artifacts")
 
 	// Base image configuration
@@ -137,8 +139,15 @@ func main() {
 	// Phase 1: Discovery
 	slog.Info("Starting Phase 1: Discovery", "phase", "discovery")
 
+	// Patched policies packed with the builder are used until public has a newer version
+	patched, err := discovery.LoadPatchedPolicies(*patchedPoliciesPath)
+	if err != nil {
+		errors.FatalError(err)
+	}
+	slog.Info("Loaded patched policies", "count", len(patched), "phase", "discovery")
+
 	// Discover policies from build file
-	policies, err := discovery.DiscoverPoliciesFromBuildFile(*buildFilePath, "")
+	policies, err := discovery.DiscoverPoliciesFromBuildFile(*buildFilePath, "", patched...)
 	if err != nil {
 		errors.FatalError(err)
 	}
@@ -148,7 +157,7 @@ func main() {
 
 	// Discover system policies from system build lock if provided
 	if *systemBuildLockPath != "" {
-		systemPolicies, err := discovery.DiscoverPoliciesFromBuildFile(absSystemBuildLockPath, "")
+		systemPolicies, err := discovery.DiscoverPoliciesFromBuildFile(absSystemBuildLockPath, "", patched...)
 		if err != nil {
 			errors.FatalError(err)
 		}
@@ -184,7 +193,13 @@ func main() {
 
 	// Phase 3: Code Generation
 	slog.Info("Starting Phase 3: Code Generation", "phase", "generation")
+	if err := policyengine.DropPatchedReplaces(*policyEngineSrc, *patchedPoliciesPath); err != nil {
+		errors.FatalError(err)
+	}
 	if err := policyengine.GenerateCode(*policyEngineSrc, policies, *outputDir); err != nil {
+		errors.FatalError(err)
+	}
+	if err := policyengine.ReplacePatchedModules(*policyEngineSrc, policies, patched); err != nil {
 		errors.FatalError(err)
 	}
 

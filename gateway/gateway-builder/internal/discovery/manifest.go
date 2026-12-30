@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -152,8 +152,9 @@ func validateBuildFile(bf *types.BuildFile) error {
 	return nil
 }
 
-// DiscoverPoliciesFromBuildFile discovers policies declared in a build file
-func DiscoverPoliciesFromBuildFile(buildFilePath string, baseDir string) ([]*types.DiscoveredPolicy, error) {
+// DiscoverPoliciesFromBuildFile discovers policies declared in a build file. A gomodule entry uses
+// the packed copy from patched unless public has a newer matching version.
+func DiscoverPoliciesFromBuildFile(buildFilePath string, baseDir string, patched ...*types.DiscoveredPolicy) ([]*types.DiscoveredPolicy, error) {
 	absBuildFilePath, err := filepath.Abs(buildFilePath)
 	if err != nil {
 		return nil, errors.NewDiscoveryError(
@@ -194,7 +195,7 @@ func DiscoverPoliciesFromBuildFile(buildFilePath string, baseDir string) ([]*typ
 
 		// Handle Go module (explicit Go remote)
 		if entry.Gomodule != "" {
-			policy, err := discoverGoPolicy(entry, baseDir)
+			policy, err := discoverGomodulePolicy(entry, baseDir, patched)
 			if err != nil {
 				return nil, err
 			}
