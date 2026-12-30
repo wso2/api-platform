@@ -10,10 +10,11 @@ ap gateway image build \
   [--push] \
   [--no-cache] \
   [--platform <platform>] \
-  [--output-dir <output_dir>] \
+  [--output-dir <output-dir>] \
   [--netrc <file> | --git-credential <host>=<username>:<ENV_VAR> ...] \
   [--go-env <KEY>[=<VALUE>] ...] \
-  [--fetch-timeout <duration>]
+  [--fetch-timeout <duration>] \
+  [--container-engine <docker|podman|buildah>]
 ```
 
 ## Sample Command

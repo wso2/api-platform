@@ -814,7 +814,7 @@ The gateway version, the base images, and the policies come from `build.yaml`. T
 Behavior:
 
 - Builds `<repository>/<name>-gateway-runtime:<version>` and `<repository>/<name>-gateway-controller:<version>`, where `<version>` is `gateway.version` from `build.yaml`.
-- Writes `build-manifest.yaml` next to `build.yaml`, recording the resolved policy versions.
+- Writes `build-manifest.yaml` next to `build.yaml`, recording the resolved policy versions. If the file can't be written, the command prints a warning and the build still succeeds.
 
 Notes:
 
@@ -844,7 +844,7 @@ The build runs in two stages:
     `DOCKER_DEFAULT_PLATFORM` is a Docker setting. With Podman and Buildah, build on a machine or CI/CD agent of the target architecture.
 - **`--platform`:** doesn't change the architecture of `policy-engine`. Use it for the build machine's architecture, or with Docker together with `DOCKER_DEFAULT_PLATFORM` set to the same value. With `--platform`:
     - Docker builds with `docker buildx`, which the CLI requires. Podman and Buildah build a manifest list, push it, and then remove the local list and its images;
-    - the images are always pushed, even without `--push`, and aren't in the local image store, so log in to the registry first (`docker login`, `podman login` or `buildah login`) and set `--repository` to a repository you can push to;
+    - the images are always pushed, even without `--push`. Podman and Buildah don't keep them in the local image store, and with Docker it depends on the buildx driver, so don't rely on a local copy. Log in to the registry first (`docker login`, `podman login` or `buildah login`) and set `--repository` to a repository you can push to;
     - specify one platform per run. The gateway builder compiles one `policy-engine` binary, so a list such as `linux/amd64,linux/arm64` produces at least one image that fails to start. To build for both, run the command once per platform with a different `--name`.
 - **Check the result:** add `--output-dir <output-dir>`, then run `file <output-dir>/gateway-runtime/policy-engine`. It reports `x86-64` for `linux/amd64` and `ARM aarch64` for `linux/arm64`.
 
