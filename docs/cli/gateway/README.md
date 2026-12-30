@@ -778,15 +778,10 @@ ap gateway image build \
   [--name <gateway-name>] \
   [--path <gateway-project-dir>] \
   [--repository <image-repository>] \
-  [--version <gateway-version>] \
-  [--gateway-builder <gateway-builder-image>] \
-  [--gateway-controller-base-image <gateway-controller-base-image>] \
-  [--router-base-image <router-base-image>] \
   [--push] \
   [--no-cache] \
   [--platform <platform>] \
-  [--offline] \
-  [--output-dir <output_dir>] \
+  [--output-dir <output-dir>] \
   [--netrc <file> | --git-credential <host>=<username>:<ENV_VAR> ...] \
   [--go-env <KEY>[=<VALUE>] ...] \
   [--fetch-timeout <duration>] \
@@ -799,7 +794,61 @@ Example:
 ap gateway image build
 ```
 
-For more information about customizing gateway policies during a build, refer to [this document](../customizing-gateway-policies.md). For policies in private Go module repositories, see [Policies from Private Go Module Repositories](../customizing-gateway-policies.md#policies-from-private-go-module-repositories).
+The gateway version, the base images, and the policies come from `build.yaml`. The flags control the rest of the build:
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--name` | Name of the directory that contains `build.yaml` | Gateway name, used in the image names. |
+| `--path`, `-p` | Current directory | Directory that contains `build.yaml`. |
+| `--repository` | `ghcr.io/wso2/api-platform` | Repository for the built images. Set it to a repository you can push to when you use `--push` or `--platform`. |
+| `--push` | `false` | Pushes the images to the repository after the build. |
+| `--no-cache` | `false` | Builds the images without the container engine's build cache. |
+| `--platform` | _(none)_ | Builds the images for this platform, such as `linux/amd64`, and always pushes them. See [Target architecture](#target-architecture). |
+| `--output-dir` | _(none)_ | Copies the gateway builder output, including the compiled `policy-engine` binary, to this directory. |
+| `--container-engine` | `$AP_CONTAINER_ENGINE`, else `docker` | Container engine for the build: `docker`, `podman` or `buildah`. |
+| `--netrc` | _(none)_ | netrc file with credentials for private Go module hosts and proxies. Can't be combined with `--git-credential`. |
+| `--git-credential` | _(none)_ | Credentials for one private Go module host, as `<host>=<username>:<ENV_VAR>`. Repeat it for more hosts. |
+| `--go-env` | _(none)_ | Go module setting for the gateway builder, as `KEY=VALUE`, or `KEY` to copy it from your environment. Repeatable. |
+| `--fetch-timeout` | 5 minutes | How long to wait for each `gomodule` policy to download, for example `10m`. |
+
+Behavior:
+
+- Builds `<repository>/<name>-gateway-runtime:<version>` and `<repository>/<name>-gateway-controller:<version>`, where `<version>` is `gateway.version` from `build.yaml`.
+- Writes `build-manifest.yaml` next to `build.yaml`, recording the resolved policy versions.
+
+Notes:
+
+- `--platform` here is the target platform of the images. It is unrelated to the `--platform` flag of the other gateway commands, which selects an API Platform, and `image build` doesn't contact a gateway.
+- For policies in private Go module repositories, see [Policies from Private Go Module Repositories](../customizing-gateway-policies.md#policies-from-private-go-module-repositories).
+
+#### Target architecture
+
+The build runs in two stages:
+
+1. The CLI runs the gateway builder image as a container with the selected container engine. The gateway builder compiles the `policy-engine` binary with the policies in `build.yaml`, for the architecture that the container runs on.
+2. The CLI builds the gateway runtime and gateway controller images from the gateway builder output.
+
+`--platform` applies only to the second stage. The CLI doesn't pass a platform to the gateway builder, so the container engine runs it for the build machine's architecture. With Docker, `DOCKER_DEFAULT_PLATFORM` sets another platform. `policy-engine` is the only architecture-specific part of the build output. If its architecture doesn't match the image platform, the gateway runtime fails to start with `Exec format error`. The gateway builder, gateway runtime, and gateway controller images support `linux/amd64` and `linux/arm64`.
+
+- **Build for the build machine's architecture:** omit `--platform` and `DOCKER_DEFAULT_PLATFORM`. The images are in the container engine's local image store, and `--push` pushes them after the build. An AMD64 (x86-64) CI/CD agent therefore builds `linux/amd64` images; `uname -m` prints `x86_64` on AMD64 and `aarch64` on ARM64.
+- **Build for another architecture:** with Docker, set `DOCKER_DEFAULT_PLATFORM` to the target platform. Docker then runs the gateway builder and builds the images for that platform under emulation, which takes longer. Docker Desktop includes emulation; on Linux, install QEMU as described in [Docker multi-platform builds](https://docs.docker.com/build/building/multi-platform/). For example, on an Apple silicon Mac:
+
+    ```shell
+    DOCKER_DEFAULT_PLATFORM=linux/amd64 ap gateway image build \
+      --repository <image-repository> \
+      --push
+    ```
+
+    If the pipeline can run on agents of different architectures, set the variable on the build step. On an agent that already matches the target platform, it has no effect.
+
+    `DOCKER_DEFAULT_PLATFORM` is a Docker setting. With Podman and Buildah, build on a machine or CI/CD agent of the target architecture.
+- **`--platform`:** doesn't change the architecture of `policy-engine`. Use it for the build machine's architecture, or with Docker together with `DOCKER_DEFAULT_PLATFORM` set to the same value. With `--platform`:
+    - Docker builds with `docker buildx`, which the CLI requires. Podman and Buildah build a manifest list, push it, and then remove the local list and its images;
+    - the images are always pushed, even without `--push`, and aren't in the local image store, so log in to the registry first (`docker login`, `podman login` or `buildah login`) and set `--repository` to a repository you can push to;
+    - specify one platform per run. The gateway builder compiles one `policy-engine` binary, so a list such as `linux/amd64,linux/arm64` produces at least one image that fails to start. To build for both, run the command once per platform with a different `--name`.
+- **Check the result:** add `--output-dir <output-dir>`, then run `file <output-dir>/gateway-runtime/policy-engine`. It reports `x86-64` for `linux/amd64` and `ARM aarch64` for `linux/arm64`.
+
+For the `build.yaml` format and the policy types, see [Customizing the gateway by adding and removing policies](../customizing-gateway-policies.md).
 
 ## Related Commands
 

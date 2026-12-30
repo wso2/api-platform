@@ -70,11 +70,11 @@ Even an output directory is not explicitly specified, the built images are cache
 
 ### Non-Self-Explanatory Flags
 
-- `--name` (`-n`): Sets the gateway name. If not provided, the current directory name is used by default.
-- `--path`: Specifies the directory containing `build.yaml`. By default, this is the current working directory.
-- `push`: Pushes the built images to the image repository.
-- `no-cache`: Disables the container engine's build cache.
-- `--platform`: Specifies the target platform. By default, the host platform is used. With `--platform`, the images are always pushed: Docker uses `docker buildx`, and Podman and Buildah build a manifest list, push it, and then remove the local list and its images.
+- `--name`: Sets the gateway name. By default, the command uses the name of the directory that contains `build.yaml`.
+- `--path` (`-p`): Specifies the directory containing `build.yaml`. By default, this is the current working directory.
+- `--push`: Pushes the built images to the repository set by `--repository`.
+- `--no-cache`: Disables the container engine's build cache.
+- `--platform`: Builds the images for the given platform, such as `linux/amd64`, and always pushes them: Docker uses `docker buildx`, and Podman and Buildah build a manifest list, push it, and then remove the local list and its images. By default, the images match the build machine's architecture. `--platform` doesn't change the architecture of the compiled policy engine; to build for another architecture, see [Target architecture](gateway/README.md#target-architecture).
 - `--container-engine`: Selects the container engine: `docker` (default), `podman` or `buildah`. Can also be set with the `AP_CONTAINER_ENGINE` environment variable.
 - `--netrc`: A netrc file with credentials for private Go module hosts and proxies. See [Policies from Private Go Module Repositories](#policies-from-private-go-module-repositories).
 - `--git-credential`: A username and token for one private Go module host, as `<host>=<username>:<ENV_VAR>`. Repeat it for more hosts. Cannot be combined with `--netrc`.
