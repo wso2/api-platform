@@ -184,20 +184,27 @@ func TestPatchedModules_KeepsOperatorGoMod(t *testing.T) {
 	}
 }
 
-// The operator's own copy of a packed policy, listed in build.yaml with a filePath, always wins.
-func TestPatchedModules_OwnCopyWins(t *testing.T) {
+// The operator's own copy of a packed policy, listed in build.yaml with a filePath, wins, but only
+// while build.yaml lists it.
+func TestPatchedModules_OwnCopy(t *testing.T) {
 	proxy := testutils.NewModuleProxy(t)
 	proxy.Add(t, "v1.0.0", policySource(t, topModule, "v1.4.0"))
 	proxy.Add(t, "v1.4.0", policySource(t, sharedModule, ""))
 	packed := testutils.NewLocalDiscoveredPolicy("shared", packedShared, policySource(t, sharedModule, ""), sharedModule)
 	packed.IsPacked = true
-	policies := []*types.DiscoveredPolicy{
-		testutils.NewRemoteDiscoveredPolicy("top", "v1.0.0", topModule, "v1.0.0"),
-		testutils.NewLocalDiscoveredPolicy("shared", "v1.0.0", policySource(t, sharedModule, ""), sharedModule),
-	}
+	top := testutils.NewRemoteDiscoveredPolicy("top", "v1.0.0", topModule, "v1.0.0")
+	own := testutils.NewLocalDiscoveredPolicy("shared", "v1.0.0", policySource(t, sharedModule, ""), sharedModule)
+	public := testutils.NewRemoteDiscoveredPolicy("shared", "v1.4.0", sharedModule, "v1.4.0")
+	patched := []*types.DiscoveredPolicy{packed}
 	engine := t.TempDir()
 	testutils.WriteGoModWithVersion(t, engine, "example.com/engine", "1.26")
-	assert.Regexp(t, " own$", resolve(t, engine, policies, []*types.DiscoveredPolicy{packed}))
+	assert.Regexp(t, " own$", resolve(t, engine, []*types.DiscoveredPolicy{top, own}, patched))
+	assert.Equal(t, "v1.7.2 packed", resolve(t, engine, []*types.DiscoveredPolicy{top, packed}, patched), "then the packed copy")
+	assert.Regexp(t, " own$", resolve(t, engine, []*types.DiscoveredPolicy{top, own}, patched), "back to the own copy")
+	assert.Equal(t, "v1.4.0", resolve(t, engine, []*types.DiscoveredPolicy{top, public}, nil), "then the public one")
+	// Nothing else requires the module here, so go.mod held a placeholder version for the own copy.
+	assert.Regexp(t, " own$", resolve(t, engine, []*types.DiscoveredPolicy{own}, patched), "only the own copy")
+	assert.Equal(t, "v1.7.2 packed", resolve(t, engine, []*types.DiscoveredPolicy{packed}, patched), "only the packed copy")
 }
 
 // A cleanup must touch only the lines that the builder added.
@@ -226,7 +233,7 @@ replace example.com/own => ../own
 	packed.IsPacked = true
 
 	require.NoError(t, ReplacePatchedModules(dir, nil, []*types.DiscoveredPolicy{packed}))
-	assert.Equal(t, own+"\nreplace "+sharedModule+" v1.7.2 => ./packed/shared "+packedMark+"\n", read())
+	assert.Equal(t, own+"\nreplace "+sharedModule+" v1.7.2 => ./packed/shared "+builderMark+"\n", read())
 	require.NoError(t, ReplacePatchedModules(dir, nil, nil))
 	assert.Equal(t, own, read())
 }

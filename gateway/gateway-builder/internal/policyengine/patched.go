@@ -33,11 +33,13 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-builder/pkg/goenv"
 	"github.com/wso2/api-platform/gateway/gateway-builder/pkg/types"
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 )
 
-// packedMark is the comment on the replace directives that the builder adds for packed policies.
-const packedMark = "// packed with the gateway builder"
+// builderMark is the comment on the replace directives that the builder adds, for packed policies
+// and for filePath policies.
+const builderMark = "// added by the gateway builder"
 
 // runGoModTidy resolves the module graph, so that go.mod lists every module the build uses.
 var runGoModTidy = func(ctx context.Context, dir string) (stderr []byte, err error) {
@@ -56,8 +58,8 @@ var runGoModTidy = func(ctx context.Context, dir string) (stderr []byte, err err
 // Each replace directive covers the packed version only. It has no effect until the build selects
 // that version, so a newer version that any policy requires still wins.
 //
-// Directives left by an earlier build of the same source are removed first, also when no policy is
-// packed any more. A module that the operator replaces with a local copy is left alone.
+// Directives that an earlier build of the same source added are removed first, also when no policy
+// is packed any more. A module that the operator replaces with a local copy is left alone.
 func ReplacePatchedModules(srcDir string, policies, patched []*types.DiscoveredPolicy) error {
 	modFile, err := readGoMod(srcDir)
 	if err != nil {
@@ -69,15 +71,16 @@ func ReplacePatchedModules(srcDir string, policies, patched []*types.DiscoveredP
 	replaced := make(map[string]bool)
 	for _, r := range slices.Clone(modFile.Replace) {
 		old := r.Old // DropReplace clears r
-		if !slices.ContainsFunc(r.Syntax.Suffix, func(c modfile.Comment) bool { return c.Token == packedMark }) {
+		if !slices.ContainsFunc(r.Syntax.Suffix, func(c modfile.Comment) bool { return c.Token == builderMark }) {
 			replaced[old.Path] = true
 			continue
 		}
 		if err := modFile.DropReplace(old.Path, old.Version); err != nil {
 			return errors.NewGenerationError(fmt.Sprintf("failed to drop the replace directive for %s", old.Path), err)
 		}
-		// A requirement for the packed version came from that build too, so this one decides again.
-		if required[old.Path] == old.Version {
+		// A requirement for the packed version, or the placeholder that go adds for a local copy, came
+		// from that build too, so this one decides again.
+		if v := required[old.Path]; v == old.Version || module.IsZeroPseudoVersion(v) {
 			if err := modFile.DropRequire(old.Path); err != nil {
 				return errors.NewGenerationError(fmt.Sprintf("failed to drop the requirement for %s", old.Path), err)
 			}
@@ -104,11 +107,7 @@ func ReplacePatchedModules(srcDir string, policies, patched []*types.DiscoveredP
 		if err := modFile.AddReplace(p.GoModulePath, p.Version, relativePath, ""); err != nil {
 			return errors.NewGenerationError(fmt.Sprintf("failed to add replace directive for %s", p.Name), err)
 		}
-		for _, r := range modFile.Replace {
-			if r.Old.Path == p.GoModulePath {
-				r.Syntax.Suffix = []modfile.Comment{{Token: packedMark, Suffix: true}}
-			}
-		}
+		markReplaces(modFile, p.GoModulePath)
 		changed = true
 	}
 	if !changed {
@@ -203,6 +202,15 @@ func raiseRequirements(srcDir string, policies []*types.DiscoveredPolicy, onlyUs
 		return false, nil
 	}
 	return true, writeGoMod(modFile)
+}
+
+// markReplaces marks the replace directives of a module as added by the builder.
+func markReplaces(modFile *modfile.File, modulePath string) {
+	for _, r := range modFile.Replace {
+		if r.Old.Path == modulePath {
+			r.Syntax.Suffix = []modfile.Comment{{Token: builderMark, Suffix: true}}
+		}
+	}
 }
 
 // requiredVersions returns the required version of each module in go.mod.

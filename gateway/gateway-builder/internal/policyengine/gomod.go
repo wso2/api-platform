@@ -148,6 +148,7 @@ func UpdateGoMod(srcDir string, policies []*types.DiscoveredPolicy) error {
 				return fmt.Errorf("failed to add replace directive for %s: %w", policy.Name, err)
 			}
 		}
+		markReplaces(modFile, policy.GoModulePath)
 	}
 
 	// Format and write back
