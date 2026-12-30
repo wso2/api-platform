@@ -152,6 +152,38 @@ func TestPatchedModules_VersionInTheBuild(t *testing.T) {
 	}
 }
 
+// What the operator wrote in go.mod stays in effect, on the first build and on the next one.
+func TestPatchedModules_KeepsOperatorGoMod(t *testing.T) {
+	for name, tc := range map[string]struct {
+		goMod string // OWN stands for the folder of the operator's copy of shared
+		want  string
+	}{
+		"newer version required":           {"require " + sharedModule + " v1.8.0", "v1.8.0"},
+		"every version replaced":           {"replace " + sharedModule + " => OWN", "v1.4.0 own"},
+		"the version in use replaced":      {"replace " + sharedModule + " v1.4.0 => OWN", "v1.4.0 own"},
+		"the packed version replaced":      {"replace " + sharedModule + " v1.7.2 => OWN", "v1.7.2 own"},
+		"older version required, no other": {"require " + sharedModule + " v1.7.1", "v1.7.2 packed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			proxy := testutils.NewModuleProxy(t)
+			for _, version := range []string{"v1.4.0", "v1.7.1", "v1.8.0"} {
+				proxy.Add(t, version, policySource(t, sharedModule, ""))
+			}
+			proxy.Add(t, "v1.0.0", policySource(t, topModule, "v1.4.0"))
+			packed := testutils.NewLocalDiscoveredPolicy("shared", packedShared, policySource(t, sharedModule, ""), sharedModule)
+			packed.IsPacked = true
+			policies := []*types.DiscoveredPolicy{testutils.NewRemoteDiscoveredPolicy("top", "v1.0.0", topModule, "v1.0.0")}
+			patched := []*types.DiscoveredPolicy{packed}
+
+			engine := t.TempDir()
+			testutils.WriteFile(t, filepath.Join(engine, "go.mod"), "module example.com/engine\n\ngo 1.26\n\n"+
+				strings.ReplaceAll(tc.goMod, "OWN", policySource(t, sharedModule, ""))+"\n")
+			assert.Equal(t, tc.want, resolve(t, engine, policies, patched))
+			assert.Equal(t, tc.want, resolve(t, engine, policies, patched), "a second build of the same source")
+		})
+	}
+}
+
 // The operator's own copy of a packed policy, listed in build.yaml with a filePath, always wins.
 func TestPatchedModules_OwnCopyWins(t *testing.T) {
 	proxy := testutils.NewModuleProxy(t)

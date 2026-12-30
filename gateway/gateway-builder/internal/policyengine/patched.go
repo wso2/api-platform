@@ -64,6 +64,7 @@ func ReplacePatchedModules(srcDir string, policies, patched []*types.DiscoveredP
 		return err
 	}
 
+	required := requiredVersions(modFile)
 	changed := false
 	replaced := make(map[string]bool)
 	for _, r := range slices.Clone(modFile.Replace) {
@@ -75,9 +76,11 @@ func ReplacePatchedModules(srcDir string, policies, patched []*types.DiscoveredP
 		if err := modFile.DropReplace(old.Path, old.Version); err != nil {
 			return errors.NewGenerationError(fmt.Sprintf("failed to drop the replace directive for %s", old.Path), err)
 		}
-		// The requirement was for the packed version too. This build decides again.
-		if err := modFile.DropRequire(old.Path); err != nil {
-			return errors.NewGenerationError(fmt.Sprintf("failed to drop the requirement for %s", old.Path), err)
+		// A requirement for the packed version came from that build too, so this one decides again.
+		if required[old.Path] == old.Version {
+			if err := modFile.DropRequire(old.Path); err != nil {
+				return errors.NewGenerationError(fmt.Sprintf("failed to drop the requirement for %s", old.Path), err)
+			}
 		}
 		changed = true
 	}
@@ -165,10 +168,7 @@ func raiseRequirements(srcDir string, policies []*types.DiscoveredPolicy, onlyUs
 	if err != nil {
 		return false, err
 	}
-	required := make(map[string]string)
-	for _, r := range modFile.Require {
-		required[r.Mod.Path] = r.Mod.Version
-	}
+	required := requiredVersions(modFile)
 
 	raised := false
 	for _, p := range policies {
@@ -176,8 +176,13 @@ func raiseRequirements(srcDir string, policies []*types.DiscoveredPolicy, onlyUs
 		if onlyUsed && (v == "" || semver.Major(v) != semver.Major(p.Version)) {
 			continue
 		}
-		// A replace directive without a version is the operator's own copy, which always wins.
-		if slices.ContainsFunc(modFile.Replace, func(r *modfile.Replace) bool { return r.Old.Path == p.GoModulePath && r.Old.Version == "" }) {
+		// The operator replaces this module. Raising it could take their copy out of the build. A
+		// directive for the packed version, theirs or the builder's, needs the requirement instead.
+		if slices.ContainsFunc(modFile.Replace, func(r *modfile.Replace) bool {
+			return r.Old.Path == p.GoModulePath && r.Old.Version != p.Version
+		}) {
+			slog.Warn("Patched policy not used: go.mod replaces the module",
+				"name", p.Name, "patched", p.Version, "phase", "generation")
 			continue
 		}
 		if diff := semver.Compare(v, p.Version); diff >= 0 {
@@ -198,6 +203,15 @@ func raiseRequirements(srcDir string, policies []*types.DiscoveredPolicy, onlyUs
 		return false, nil
 	}
 	return true, writeGoMod(modFile)
+}
+
+// requiredVersions returns the required version of each module in go.mod.
+func requiredVersions(modFile *modfile.File) map[string]string {
+	required := make(map[string]string)
+	for _, r := range modFile.Require {
+		required[r.Mod.Path] = r.Mod.Version
+	}
+	return required
 }
 
 // readGoMod parses the go.mod in srcDir. The result carries its absolute path in Syntax.Name.
