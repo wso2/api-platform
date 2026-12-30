@@ -156,3 +156,12 @@ func readFile(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
+func TestValidateProjectDirectoryNameRejectsWindowsReservedNames(t *testing.T) {
+	reserved := []string{"CON", "con", "PRN", "AUX", "NUL", "COM1", "LPT1"}
+	for _, name := range reserved {
+		if _, err := validateProjectDirectoryName(name); err == nil {
+			t.Errorf("expected error for Windows reserved name %q, got nil", name)
+		}
+	}
+}

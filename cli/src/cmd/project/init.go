@@ -180,6 +180,25 @@ func validateProjectDirectoryName(name string) (string, error) {
 		return "", fmt.Errorf("display name cannot contain path separators")
 	}
 
+	if strings.ContainsAny(name, `<>:"|?*`) {
+		return "", fmt.Errorf("display name contains invalid characters")
+	}
+
+	if strings.HasSuffix(name, ".") {
+		return "", fmt.Errorf("display name cannot end with a dot")
+	}
+
+	base := strings.ToUpper(name)
+	if idx := strings.IndexByte(base, '.'); idx != -1 {
+		base = base[:idx]
+	}
+	switch base {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return "", fmt.Errorf("display name %q is a reserved Windows device name", name)
+	}
+
 	return name, nil
 }
 
