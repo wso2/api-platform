@@ -207,6 +207,23 @@ func TestPatchedModules_OwnCopy(t *testing.T) {
 	assert.Equal(t, "v1.7.2 packed", resolve(t, engine, []*types.DiscoveredPolicy{packed}, patched), "only the packed copy")
 }
 
+// A public policy may need a module that exists only as the operator's local copy.
+func TestUpdateGoMod_LocalCopyBeforeDownload(t *testing.T) {
+	proxy := testutils.NewModuleProxy(t)
+	proxy.Add(t, "v1.0.0", policySource(t, topModule, "v1.4.0"))
+	top := testutils.NewRemoteDiscoveredPolicy("top", "v1.0.0", topModule, "v1.0.0")
+	own := testutils.NewLocalDiscoveredPolicy("shared", "v1.0.0", policySource(t, sharedModule, ""), sharedModule)
+
+	engine := t.TempDir()
+	testutils.WriteGoModWithVersion(t, engine, "example.com/engine", "1.26")
+	assert.Regexp(t, " own$", resolve(t, engine, []*types.DiscoveredPolicy{top, own}, nil), "clean source")
+
+	engine = t.TempDir()
+	testutils.WriteGoModWithVersion(t, engine, "example.com/engine", "1.26")
+	assert.Regexp(t, " own$", resolve(t, engine, []*types.DiscoveredPolicy{own}, nil))
+	assert.Regexp(t, " own$", resolve(t, engine, []*types.DiscoveredPolicy{top, own}, nil), "public policy added later")
+}
+
 // A cleanup must touch only the lines that the builder added.
 func TestReplacePatchedModules_KeepsOtherReplaces(t *testing.T) {
 	const own = `module example.com/engine
