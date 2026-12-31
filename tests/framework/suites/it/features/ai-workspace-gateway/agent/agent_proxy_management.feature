@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 @agent-proxy @agent-proxy-management
 Feature: Agent proxies are authored and managed through the control plane
@@ -414,7 +412,9 @@ Feature: Agent proxies are authored and managed through the control plane
   Scenario: A handle is unique within the organization and a secret handle is never echoed
     Given I generate a unique resource name from "agent-dup" and store it as "agentHandle"
     And I generate a unique API context from "/agent-dup" and store it as "agentContext"
-    And I generate a unique resource name from "agent-missing-secret" and store it as "missingSecret"
+    And I generate a unique resource name from "agent-secret" and store it as "secretAgentHandle"
+    And I generate a unique API context from "/agent-secret" and store it as "secretAgentContext"
+    And I generate a unique resource name from "agent-gw-secret" and store it as "gatewayOnlySecret"
     And I create an Agent proxy via the control plane from "resources/templates/agent-proxy.yaml" with values:
       | id          | ${CTX:agentHandle}                               |
       | displayName | Duplicate Agent                                  |
@@ -434,16 +434,29 @@ Feature: Agent proxies are authored and managed through the control plane
     Then the response status code should be 409
     And the JSON response field "code" should be "AGENT_PROXY_EXISTS"
 
+    # The control plane does not hold this secret: it may have been added to the gateway itself.
     When I create an Agent proxy via the control plane from "resources/templates/agent-proxy.yaml" with values:
-      | displayName        | Secret Agent                                                                             |
-      | projectId          | ${CTX:projectHandle}                                                                     |
-      | context            | ${CTX:agentContext}                                                                      |
-      | upstreamUrl        | http://a2a-trip-planner:9099                                                             |
-      | upstream.main.auth | {"type":"api-key","header":"X-Upstream-Key","value":"{{ secret \"${CTX:missingSecret}\" }}"} |
-      | transports         | [{"protocolBinding":"JSONRPC","pathPrefix":"/"}]                                         |
+      | id                 | ${CTX:secretAgentHandle}                                                                         |
+      | displayName        | Secret Agent                                                                                     |
+      | projectId          | ${CTX:projectHandle}                                                                             |
+      | context            | ${CTX:secretAgentContext}                                                                        |
+      | upstreamUrl        | http://a2a-trip-planner:9099                                                                     |
+      | upstream.main.auth | {"type":"api-key","header":"X-Upstream-Key","value":"{{ secret \"${CTX:gatewayOnlySecret}\" }}"} |
+      | transports         | [{"protocolBinding":"JSONRPC","pathPrefix":"/"}]                                                 |
+    Then the response status code should be 201
+    And the response body should not contain "${CTX:gatewayOnlySecret}"
+
+    # A handle over 40 characters can never name a secret.
+    When I create an Agent proxy via the control plane from "resources/templates/agent-proxy.yaml" with values:
+      | displayName        | Long Secret Agent                                                                                                          |
+      | projectId          | ${CTX:projectHandle}                                                                                                       |
+      | context            | ${CTX:secretAgentContext}                                                                                                  |
+      | upstreamUrl        | http://a2a-trip-planner:9099                                                                                               |
+      | upstream.main.auth | {"type":"api-key","header":"X-Upstream-Key","value":"{{ secret \"agent-secret-handle-longer-than-forty-characters\" }}"} |
+      | transports         | [{"protocolBinding":"JSONRPC","pathPrefix":"/"}]                                                                           |
     Then the response status code should be 400
     And the JSON response field "code" should be "VALIDATION_FAILED"
-    And the response body should not contain "${CTX:missingSecret}"
+    And the response body should not contain "agent-secret-handle-longer-than-forty-characters"
 
     When I send a "PUT" request to the control plane at "/agent-proxies/no-such-agent-proxy" with body:
       """

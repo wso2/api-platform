@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 // End-to-end Agent proxy CRUD over the real route -> handler -> service ->
@@ -950,7 +951,7 @@ func TestAgentProxyHandler_HandleIsUniquePerOrganization(t *testing.T) {
 // Agent proxy but may not read this organization's secrets could enumerate them
 // one 400 at a time. The handle is the caller's own input, so nothing is lost by
 // refusing to repeat it.
-func TestAgentProxyHandler_UnresolvableSecretNeverEchoesTheHandle(t *testing.T) {
+func TestAgentProxyHandler_GatewayOnlySecretNeverEchoesTheHandle(t *testing.T) {
 	h, _ := setupAgentProxyEnv(t)
 
 	const handle = "no-such-upstream-secret"
@@ -973,11 +974,15 @@ func TestAgentProxyHandler_UnresolvableSecretNeverEchoesTheHandle(t *testing.T) 
 	  }
 	}`, agentProxyProject, handle)
 
+	// A handle that is not in the control plane is accepted: the gateway may hold
+	// that secret in its own local store. The response still never shows it.
 	rec := callAgentProxy(t, h, http.MethodPost, agentProxyBase, body)
-	assertAgentProxyError(t, rec, http.StatusBadRequest, "VALIDATION_FAILED")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body: %s", rec.Code, rec.Body.String())
+	}
 
 	if strings.Contains(rec.Body.String(), handle) {
-		t.Fatalf("the unresolved secret handle was echoed back to the caller: %s", rec.Body.String())
+		t.Fatalf("the secret handle was echoed back to the caller: %s", rec.Body.String())
 	}
 	// Not even a substring of it: a partial echo is still an oracle.
 	if strings.Contains(rec.Body.String(), "upstream-secret") {

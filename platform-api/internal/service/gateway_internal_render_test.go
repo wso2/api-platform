@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package service
@@ -50,6 +51,7 @@ const (
 	renderITOrg       = "org-render-it"
 	renderITSecret    = "render-it-key"
 	renderITPlaintext = `sk-live "quoted" #hash: value`
+	renderITRetired   = "render-it-retired"
 )
 
 // renderITEventAt is the deploy event's performedAt. The gateway echoes it in
@@ -101,6 +103,13 @@ func setupRenderITEnv(t *testing.T) *renderITEnv {
 	secretRepo := repository.NewSecretRepo(db)
 	secretSvc := NewSecretService(secretRepo, v, identity, nil)
 	createTestSecret(t, secretSvc, renderITOrg, renderITSecret, renderITPlaintext)
+	// A deprecated secret is the unresolvable case: it is in the control plane
+	// but must not be delivered. A handle that is not in the control plane at
+	// all is not unresolvable, since the gateway may hold it locally.
+	createTestSecret(t, secretSvc, renderITOrg, renderITRetired, "old-value")
+	_, err = db.Exec(`UPDATE secrets SET status = ? WHERE organization_uuid = ? AND handle = ?`,
+		model.SecretStatusDeprecated, renderITOrg, renderITRetired)
+	require.NoError(t, err)
 
 	deploymentRepo := repository.NewDeploymentRepo(db, repository.NewArtifactTableRegistry())
 	svc := NewGatewayInternalAPIService(nil, nil, nil, nil, nil, nil, nil, nil,
@@ -227,18 +236,18 @@ func TestGatewayInternal_Delivery_UnresolvableSecretRefusesTheSingleFetch(t *tes
 	for _, tc := range singleFetches {
 		t.Run(tc.kind, func(t *testing.T) {
 			artifactID := "art-render-3-" + strings.ReplaceAll(strings.ToLower(tc.kind), " ", "-")
-			deploymentID := env.deploy(t, artifactID, gatewayID, renderITContent("does-not-exist"))
+			deploymentID := env.deploy(t, artifactID, gatewayID, renderITContent(renderITRetired))
 
 			_, err := tc.fetch(env.svc, artifactID, renderITOrg, gatewayID)
 			require.Error(t, err)
 			assert.True(t, apperror.DeploymentSecretResolutionFailed.Is(err), "typed, so the handler can tell the gateway why: %v", err)
-			assert.Contains(t, err.Error(), "does-not-exist")
+			assert.Contains(t, err.Error(), renderITRetired)
 
 			status, desired, reason := env.status(t, deploymentID)
 			assert.Equal(t, string(model.DeploymentStatusFailed), status)
 			assert.Equal(t, string(model.DeploymentStatusDeployed), desired, "the next startup sync asks for it again")
 			assert.Equal(t, model.DeploymentErrorSecretResolutionFailed, reason)
-			assert.Equal(t, renderITContent("does-not-exist"), env.storedContent(t, deploymentID), "stored content is untouched")
+			assert.Equal(t, renderITContent(renderITRetired), env.storedContent(t, deploymentID), "stored content is untouched")
 
 			// The gateway acks the deploy event it was refused as failed with
 			// its generic code. The refusal re-stamped performed_at, so that
@@ -251,19 +260,50 @@ func TestGatewayInternal_Delivery_UnresolvableSecretRefusesTheSingleFetch(t *tes
 			assert.Equal(t, model.DeploymentErrorSecretResolutionFailed, reason)
 		})
 	}
+}
 
-	t.Run("deprecated secret", func(t *testing.T) {
-		createTestSecret(t, env.secrets, renderITOrg, "render-it-retired", "old-value")
-		_, err := env.db.Exec(`UPDATE secrets SET status = ? WHERE organization_uuid = ? AND handle = ?`,
-			model.SecretStatusDeprecated, renderITOrg, "render-it-retired")
+// A handle that is not in the control plane is delivered to an old gateway
+// as a placeholder, not refused: the secret may have been added to the
+// gateway itself through its REST API. 1.1.0 resolves it from its own store.
+func TestGatewayInternal_Delivery_GatewayOnlySecretKeepsPlaceholder(t *testing.T) {
+	env := setupRenderITEnv(t)
+
+	for _, version := range []string{"1.0.0", "1.1.0"} {
+		t.Run("gateway "+version, func(t *testing.T) {
+			gatewayID := env.gateways[version]
+			artifactID := "art-render-gw-only-" + version
+			deploymentID := env.deploy(t, artifactID, gatewayID, renderITContent("gateway-only"))
+
+			out, err := env.svc.GetActiveDeploymentByGateway(artifactID, renderITOrg, gatewayID)
+			require.NoError(t, err)
+			assert.Equal(t, `{{ secret "gateway-only" }}`, paramValue(t, []byte(out[artifactID])))
+
+			status, _, reason := env.status(t, deploymentID)
+			assert.Equal(t, "DEPLOYING", status, "the deployment is not refused")
+			assert.Empty(t, reason)
+		})
+	}
+
+	t.Run("mixed with a control plane secret", func(t *testing.T) {
+		gatewayID := env.gateways["1.1.0"]
+		content := []byte("apiVersion: gateway.api-platform.wso2.com/v1\nkind: RestApi\nmetadata:\n  name: demo\nspec:\n  displayName: Demo\n  policies:\n    - name: basic-auth\n      version: v1\n      params:\n        username: '{{ secret \"" + renderITSecret + "\" }}'\n        password: '{{ secret \"gateway-only\" }}'\n")
+		id := env.deploy(t, "art-render-gw-only-mixed", gatewayID, content)
+
+		batch, err := env.svc.GetDeploymentContentBatch(renderITOrg, gatewayID, []string{id})
 		require.NoError(t, err)
-		deploymentID := env.deploy(t, "art-render-3-deprecated", gatewayID, renderITContent("render-it-retired"))
-
-		_, err = env.svc.GetActiveDeploymentByGateway("art-render-3-deprecated", renderITOrg, gatewayID)
-		require.Error(t, err)
-		assert.True(t, apperror.DeploymentSecretResolutionFailed.Is(err), "%v", err)
-		_, _, reason := env.status(t, deploymentID)
-		assert.Equal(t, model.DeploymentErrorSecretResolutionFailed, reason)
+		require.Contains(t, batch, id)
+		var doc struct {
+			Spec struct {
+				Policies []struct {
+					Params map[string]string `yaml:"params"`
+				} `yaml:"policies"`
+			} `yaml:"spec"`
+		}
+		require.NoError(t, yaml.Unmarshal(batch[id].Content, &doc))
+		require.Len(t, doc.Spec.Policies, 1)
+		params := doc.Spec.Policies[0].Params
+		assert.Equal(t, renderITPlaintext, params["username"], "the control plane secret is inlined")
+		assert.Equal(t, `{{ secret "gateway-only" }}`, params["password"], "the gateway-only one is left for the gateway")
 	})
 }
 
@@ -271,7 +311,7 @@ func TestGatewayInternal_Delivery_BatchSkipsOnlyTheFailingDeployment(t *testing.
 	env := setupRenderITEnv(t)
 	gatewayID := env.gateways["1.1.0"]
 	good := env.deploy(t, "art-render-4a", gatewayID, renderITContent(renderITSecret))
-	bad := env.deploy(t, "art-render-4b", gatewayID, renderITContent("does-not-exist"))
+	bad := env.deploy(t, "art-render-4b", gatewayID, renderITContent(renderITRetired))
 
 	batch, err := env.svc.GetDeploymentContentBatch(renderITOrg, gatewayID, []string{good, bad})
 	require.NoError(t, err)
@@ -288,7 +328,7 @@ func TestGatewayInternal_Delivery_BatchSkipsOnlyTheFailingDeployment(t *testing.
 	assert.Equal(t, string(model.DeploymentStatusFailed), status)
 	assert.Equal(t, string(model.DeploymentStatusDeployed), desired)
 	assert.Equal(t, model.DeploymentErrorSecretResolutionFailed, reason)
-	assert.Equal(t, renderITContent("does-not-exist"), env.storedContent(t, bad))
+	assert.Equal(t, renderITContent(renderITRetired), env.storedContent(t, bad))
 	status, _, reason = env.status(t, good)
 	assert.Equal(t, "DEPLOYING", status)
 	assert.Empty(t, reason)
@@ -379,7 +419,7 @@ func TestGatewayInternal_Delivery_RepositoryFailureIsNotRecorded(t *testing.T) {
 func TestGatewayInternal_Delivery_RefusalLeavesANewerDeploymentAlone(t *testing.T) {
 	env := setupRenderITEnv(t)
 	gatewayID := env.gateways["1.1.0"]
-	old := env.deploy(t, "art-render-9", gatewayID, renderITContent("does-not-exist"))
+	old := env.deploy(t, "art-render-9", gatewayID, renderITContent(renderITRetired))
 	_, err := env.db.Exec(`INSERT INTO deployments (uuid, display_name, artifact_uuid, organization_uuid, gateway_uuid, content, metadata, created_by)
 		VALUES ('dep-render-9-newer', 'dep', 'art-render-9', ?, ?, ?, '{}', 'tester')`, renderITOrg, gatewayID, renderITContent(renderITSecret))
 	require.NoError(t, err)
@@ -451,7 +491,7 @@ func TestGatewayInternal_Delivery_RepositoryBackedKinds(t *testing.T) {
 			assert.Equal(t, renderITPlaintext, paramValue(t, []byte(out[ok])))
 
 			bad := "art-render-11-" + k.kind
-			deploymentID := env.deploy(t, bad, gatewayID, renderITContent("does-not-exist"))
+			deploymentID := env.deploy(t, bad, gatewayID, renderITContent(renderITRetired))
 			_, err = k.fetch(env.svc, bad, renderITOrg, gatewayID)
 			assert.True(t, apperror.DeploymentSecretResolutionFailed.Is(err), "%v", err)
 			_, _, reason := env.status(t, deploymentID)
@@ -474,7 +514,7 @@ func (failingStatusRepo) FailCurrentDeployment(string, string, string, string, s
 func TestGatewayInternal_Delivery_StatusWriteFailureStillRefuses(t *testing.T) {
 	env := setupRenderITEnv(t)
 	gatewayID := env.gateways["1.1.0"]
-	deploymentID := env.deploy(t, "art-render-12", gatewayID, renderITContent("does-not-exist"))
+	deploymentID := env.deploy(t, "art-render-12", gatewayID, renderITContent(renderITRetired))
 	env.svc.deploymentRepo = failingStatusRepo{env.svc.deploymentRepo}
 
 	_, err := env.svc.GetActiveDeploymentByGateway("art-render-12", renderITOrg, gatewayID)

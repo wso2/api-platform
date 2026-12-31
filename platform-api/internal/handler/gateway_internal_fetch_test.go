@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package handler
@@ -26,6 +27,7 @@ import (
 
 	"github.com/wso2/api-platform/platform-api/config"
 	"github.com/wso2/api-platform/platform-api/internal/database"
+	"github.com/wso2/api-platform/platform-api/internal/dto"
 	"github.com/wso2/api-platform/platform-api/internal/model"
 	"github.com/wso2/api-platform/platform-api/internal/repository"
 	"github.com/wso2/api-platform/platform-api/internal/service"
@@ -50,6 +52,21 @@ func insertDeployment(t *testing.T, db *database.DB, orgID, artifactUUID, gatewa
 	}
 }
 
+// retiredSecret stores a deprecated secret and returns its handle. A deprecated
+// secret is the unresolvable case: a handle that is not in the control plane at
+// all is delivered as a placeholder, since the gateway may hold it locally.
+func retiredSecret(t *testing.T, env *gatewaySecretTestEnv, handle string) string {
+	t.Helper()
+	if _, err := env.svc.Create(env.orgID, "tester", &dto.CreateSecretRequest{Handle: handle, Value: "old-value"}); err != nil {
+		t.Fatalf("create secret: %v", err)
+	}
+	if _, err := env.db.Exec(`UPDATE secrets SET status = ? WHERE organization_uuid = ? AND handle = ?`,
+		model.SecretStatusDeprecated, env.orgID, handle); err != nil {
+		t.Fatalf("deprecate secret: %v", err)
+	}
+	return handle
+}
+
 func providerContent(handle string) []byte {
 	return []byte("apiVersion: gateway.api-platform.wso2.com/v1\nkind: LlmProvider\nspec:\n  upstream:\n    main:\n      auth:\n        value: '{{ secret \"" + handle + "\" }}'\n")
 }
@@ -59,7 +76,7 @@ func TestGatewayInternalFetch_UnresolvableSecretIsRefusedWith422(t *testing.T) {
 	defer cleanup()
 	const artifactID = "art-fetch-001"
 	insertArtifact(t, env.db, env.orgID, artifactID, artifactID)
-	insertDeployment(t, env.db, env.orgID, artifactID, env.gatewayID, "dep-fetch-001", providerContent("gone-handle"))
+	insertDeployment(t, env.db, env.orgID, artifactID, env.gatewayID, "dep-fetch-001", providerContent(retiredSecret(t, env, "gone-handle")))
 
 	w := doGWRequest(env.router, http.MethodGet, "/api/internal/v1/llm-providers/"+artifactID, env.plainToken)
 	if w.Code != http.StatusUnprocessableEntity {
@@ -165,16 +182,39 @@ func doFetch(router http.Handler, path, apiKey string) *httptest.ResponseRecorde
 	return w
 }
 
+// A handle that is not in the control plane is delivered as a placeholder, not
+// refused: the secret may have been added to the gateway through its REST API.
+func TestGatewayInternalFetch_GatewayOnlySecretIsDelivered(t *testing.T) {
+	env, cleanup := setupGatewaySecretTestEnv(t)
+	defer cleanup()
+	const artifactID = "art-fetch-gw-only"
+	insertArtifact(t, env.db, env.orgID, artifactID, artifactID)
+	insertDeployment(t, env.db, env.orgID, artifactID, env.gatewayID, "dep-fetch-gw-only", providerContent("gateway-only"))
+
+	w := doGWRequest(env.router, http.MethodGet, "/api/internal/v1/llm-providers/"+artifactID, env.plainToken)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body %s", w.Code, w.Body.String())
+	}
+	var status string
+	if err := env.db.QueryRow(`SELECT status FROM deployment_status WHERE deployment_uuid = 'dep-fetch-gw-only'`).Scan(&status); err != nil {
+		t.Fatalf("read status: %v", err)
+	}
+	if status != "DEPLOYING" {
+		t.Errorf("status = %q, want DEPLOYING (not refused)", status)
+	}
+}
+
 // Every kind refuses an unresolvable secret with the same 422.
 func TestGatewayInternalFetch_EveryKindRefusesUnresolvableSecret(t *testing.T) {
 	env, cleanup := setupGatewaySecretTestEnv(t)
 	defer cleanup()
 	router := allKindsRouter(env)
+	retired := retiredSecret(t, env, "gone-handle")
 	for i, rt := range fetchRoutes {
 		t.Run(rt.kind, func(t *testing.T) {
 			id := "art-kind-" + string(rune('a'+i))
 			insertArtifact(t, env.db, env.orgID, id, id)
-			insertDeployment(t, env.db, env.orgID, id, env.gatewayID, "dep-"+id, providerContent("gone-handle"))
+			insertDeployment(t, env.db, env.orgID, id, env.gatewayID, "dep-"+id, providerContent(retired))
 			w := doFetch(router, rt.path+id, env.plainToken)
 			if w.Code != http.StatusUnprocessableEntity {
 				t.Fatalf("status = %d, want 422; body %s", w.Code, w.Body.String())

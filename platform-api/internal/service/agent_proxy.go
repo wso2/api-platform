@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -14,7 +14,6 @@
  * KIND, either express or implied.  See the License for the
  * specific language governing permissions and limitations
  * under the License.
- *
  */
 
 package service
@@ -590,6 +589,11 @@ func (s *AgentProxyService) resolveStoredAgentCardAuth(orgUUID string, auth *mod
 		}
 		decrypted, err := s.secretService.Decrypt(orgUUID, handle)
 		if err != nil {
+			// Not in the control plane: it may have been added to the gateway itself,
+			// which resolves it there. The control plane cannot read it.
+			if apperror.SecretNotFound.Is(err) {
+				return "", "", apperror.SecretNotInControlPlane.New()
+			}
 			return "", "", apperror.Internal.Wrap(err).
 				WithLogMessage("failed to resolve stored Agent proxy upstream auth secret")
 		}

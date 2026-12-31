@@ -250,6 +250,11 @@ var (
 	SecretNotFound = def(CodeSecretNotFound, http.StatusNotFound, "The specified secret could not be found.")
 	SecretExists   = def(CodeSecretExists, http.StatusConflict, "A secret with this name already exists.")
 	SecretInUse    = def(CodeSecretInUse, http.StatusConflict, "The secret is in use and cannot be deleted.")
+	// SecretNotInControlPlane names no handle: the caller already knows what it
+	// stored. It does not claim the secret is on the gateway, since a mistyped
+	// handle reaches it too.
+	SecretNotInControlPlane = def(CodeSecretNotInControlPlane, http.StatusUnprocessableEntity,
+		"The upstream credential references a secret that is not in the control plane, so it cannot be used here.")
 )
 
 // Webhook secret entries.

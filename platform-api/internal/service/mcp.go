@@ -650,6 +650,11 @@ func (s *MCPProxyService) FetchServerInfo(orgUUID string, req *api.MCPServerInfo
 			if handle := extractSecretHandle(storedValue); handle != "" {
 				decrypted, err := s.secretService.Decrypt(orgUUID, handle)
 				if err != nil {
+					// Not in the control plane: it may have been added to the gateway
+					// itself, which resolves it there. The control plane cannot read it.
+					if apperror.SecretNotFound.Is(err) {
+						return nil, apperror.SecretNotInControlPlane.New()
+					}
 					// Generic client-facing error (apperror.Internal's fixed message) with the
 					// handle and cause confined to the internal-only log line — never echo a
 					// secret handle back to the caller, per error-handling.md.
