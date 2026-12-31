@@ -79,6 +79,7 @@
                 // "-build-file", "${workspaceFolder}/gateway/sample-policies/build.yaml",
                 "-system-build-lock", "${workspaceFolder}/gateway/system-policies/system-build-lock.yaml",
                 "-policy-engine-src", "${workspaceFolder}/gateway/gateway-runtime/policy-engine",
+                "-patched-policies", "${workspaceFolder}/gateway/gateway-builder/patched-policies/patched-policies.yaml",
                 "-out-dir", "${workspaceFolder}/gateway/gateway-builder/target/output",
                 "-log-level", "debug",
             ],

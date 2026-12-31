@@ -1,7 +1,6 @@
-# --------------------------------------------------------------------
-# Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -14,7 +13,6 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-# --------------------------------------------------------------------
 
 # Gateway Builder Image
 FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm AS builder
@@ -103,6 +101,9 @@ COPY --from=httpkit . /api-platform/httpkit
 COPY --from=sdk-core . /api-platform/sdk/core
 COPY --from=sdk-python . /api-platform/sdk-python
 COPY --from=target LICENSE /app/LICENSE
+
+# Patched policies, used until public has a newer version
+COPY patched-policies /api-platform/gateway/gateway-builder/patched-policies
 
 # Set working directory
 WORKDIR /workspace

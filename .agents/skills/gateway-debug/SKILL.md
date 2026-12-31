@@ -196,6 +196,7 @@ go run ./cmd/builder \
   -build-file        ../build.yaml \
   -system-build-lock ../system-policies/system-build-lock.yaml \
   -policy-engine-src ../gateway-runtime/policy-engine \
+  -patched-policies  ./patched-policies/patched-policies.yaml \
   -out-dir           ./target/output \
   -log-level         info
 ```

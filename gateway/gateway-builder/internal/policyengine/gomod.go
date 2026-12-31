@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -58,8 +58,9 @@ var runGoGet = func(ctx context.Context, dir, target string) (stderr []byte, err
 }
 
 // UpdateGoMod updates go.mod for discovered policies:
-//   - gomodule entries: runs 'go get' to pin the real module at its resolved version
 //   - filePath entries: adds a replace directive pointing to the local path
+//   - gomodule entries: runs 'go get' to pin the real module at its resolved version
+//   - packed policies: left to ReplacePatchedModules and RequirePatchedModules
 func UpdateGoMod(srcDir string, policies []*types.DiscoveredPolicy) error {
 	// Ensure srcDir is absolute
 	absSrcDir, err := filepath.Abs(srcDir)
@@ -70,7 +71,52 @@ func UpdateGoMod(srcDir string, policies []*types.DiscoveredPolicy) error {
 
 	goModPath := filepath.Join(srcDir, "go.mod")
 
-	// First pass: run 'go get' for all gomodule (remote) entries
+	// First pass: add replace directives for filePath (local) entries, because a gomodule entry may
+	// need a module that exists only as a local copy
+	data, err := os.ReadFile(goModPath)
+	if err != nil {
+		return fmt.Errorf("failed to read go.mod: %w", err)
+	}
+
+	modFile, err := modfile.Parse(goModPath, data, nil)
+	if err != nil {
+		return fmt.Errorf("failed to parse go.mod: %w", err)
+	}
+
+	for _, policy := range policies {
+		if !policy.IsFilePathEntry || policy.IsPacked {
+			continue
+		}
+
+		relativePath, err := filepath.Rel(srcDir, policy.Path)
+		if err != nil {
+			return fmt.Errorf("failed to get relative path for %s: %w", policy.Name, err)
+		}
+
+		slog.Debug("adding replace directive for local policy",
+			"policy", policy.Name,
+			"modulePath", policy.GoModulePath,
+			"relativePath", relativePath)
+
+		if err := modFile.AddReplace(policy.GoModulePath, "", relativePath, ""); err != nil {
+			if !strings.Contains(err.Error(), "already") {
+				return fmt.Errorf("failed to add replace directive for %s: %w", policy.Name, err)
+			}
+		}
+		markReplaces(modFile, policy.GoModulePath)
+	}
+
+	// Format and write back
+	formattedData, err := modFile.Format()
+	if err != nil {
+		return fmt.Errorf("failed to format go.mod: %w", err)
+	}
+
+	if err := os.WriteFile(goModPath, formattedData, 0600); err != nil {
+		return fmt.Errorf("failed to write go.mod: %w", err)
+	}
+
+	// Second pass: run 'go get' for all gomodule (remote) entries
 	for _, policy := range policies {
 		if policy.IsFilePathEntry {
 			continue
@@ -113,50 +159,6 @@ func UpdateGoMod(srcDir string, policies []*types.DiscoveredPolicy) error {
 		if lastErr != nil {
 			return fmt.Errorf("go get failed for %s in %s after %d attempts: %w; stderr: %s", target, srcDir, goGetMaxAttempts, lastErr, lastStderr)
 		}
-	}
-
-	// Second pass: add replace directives for filePath (local) entries
-	// Re-read go.mod after 'go get' may have modified it
-	data, err := os.ReadFile(goModPath)
-	if err != nil {
-		return fmt.Errorf("failed to read go.mod: %w", err)
-	}
-
-	modFile, err := modfile.Parse(goModPath, data, nil)
-	if err != nil {
-		return fmt.Errorf("failed to parse go.mod: %w", err)
-	}
-
-	for _, policy := range policies {
-		if !policy.IsFilePathEntry {
-			continue
-		}
-
-		relativePath, err := filepath.Rel(srcDir, policy.Path)
-		if err != nil {
-			return fmt.Errorf("failed to get relative path for %s: %w", policy.Name, err)
-		}
-
-		slog.Debug("adding replace directive for local policy",
-			"policy", policy.Name,
-			"modulePath", policy.GoModulePath,
-			"relativePath", relativePath)
-
-		if err := modFile.AddReplace(policy.GoModulePath, "", relativePath, ""); err != nil {
-			if !strings.Contains(err.Error(), "already") {
-				return fmt.Errorf("failed to add replace directive for %s: %w", policy.Name, err)
-			}
-		}
-	}
-
-	// Format and write back
-	formattedData, err := modFile.Format()
-	if err != nil {
-		return fmt.Errorf("failed to format go.mod: %w", err)
-	}
-
-	if err := os.WriteFile(goModPath, formattedData, 0600); err != nil {
-		return fmt.Errorf("failed to write go.mod: %w", err)
 	}
 
 	return nil
