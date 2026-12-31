@@ -99,7 +99,7 @@ Start port-forwarding:
 ```sh
 kubectl port-forward $(kubectl get pods -l app.kubernetes.io/component=controller -o jsonpath='{.items[0].metadata.name}') 9090:9090 &
 kubectl port-forward $(kubectl get pods -l app.kubernetes.io/component=router -o jsonpath='{.items[0].metadata.name}') \
-  8081:8080 8444:8443 9901:9901 &
+  8081:8080 8444:8443 &
 ```
 
 ---

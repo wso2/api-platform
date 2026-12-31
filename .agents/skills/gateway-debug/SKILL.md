@@ -88,8 +88,9 @@ curl -s http://localhost:9094/api/admin/v0.9/xds_sync_status    | jq .
 curl -s http://localhost:9002/config_dump                       | jq .
 
 # Envoy — live listeners/routes/clusters + per-endpoint health
-curl -s http://localhost:9901/config_dump                       | jq .
-curl -s http://localhost:9901/clusters
+# (its admin interface is a unix socket inside the container; no credential needed)
+docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump | jq .
+docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/clusters
 ```
 
 > **Admin port** for the controller is `9092` everywhere except the *dev*
@@ -173,7 +174,6 @@ Make **two** changes to the `gateway-runtime` service block:
          - "8080:8080"   # HTTP ingress — keep
          - "8443:8443"   # HTTPS ingress — keep
          - "8081:8081"   # xDS-managed listener — keep
-         - "9901:9901"   # Envoy admin — keep
          # - "9002:9002"   # PE Admin   — COMMENTED OUT
          # - "9003:9003"   # PE Metrics — COMMENTED OUT
    ```
@@ -245,8 +245,12 @@ fetches itself (such as a JWKS URL), publish the port (`docker run … -p 3001:3
 
 Envoy will sit waiting for xDS from `host.docker.internal:18000` (controller)
 and ext_proc on `host.docker.internal:9001` (policy engine). Until you launch
-those in Step 3, `curl http://localhost:9901/ready` returns 503 — that's
-expected and clears once Step 3 brings both up.
+those in Step 3, the readiness check below returns 503 — that's expected and clears
+once Step 3 brings both up:
+```bash
+docker compose exec -T gateway-runtime curl -s -o /dev/null -w '%{http_code}\n' \
+  --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/ready
+```
 
 ## Step 3: Launch the chosen component under `dlv`
 
@@ -343,8 +347,10 @@ curl -s -o /dev/null -w "controller mgmt:  HTTP %{http_code}\n" -u admin:admin \
 if [ "$MODE" = "B" ]; then
   curl -s -o /dev/null -w "policy-engine:    HTTP %{http_code}\n" \
     http://localhost:9002/config_dump
-  curl -s -o /dev/null -w "envoy /ready:     HTTP %{http_code}\n" \
-    http://localhost:9901/ready
+  # run from the directory of the compose file that started gateway-runtime
+  (cd "$(git rev-parse --show-toplevel)/gateway" && docker compose exec -T gateway-runtime \
+    curl -s -o /dev/null -w "envoy /ready:     HTTP %{http_code}\n" \
+    --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/ready)
 fi
 ```
 
@@ -535,8 +541,8 @@ even attach `dlv`.
 curl -s http://localhost:9092/api/admin/v0.9/config_dump      | jq .   # controller (local mode)
 curl -s http://localhost:9092/api/admin/v0.9/xds_sync_status  | jq .   # has the push gone out?
 curl -s http://localhost:9002/config_dump                     | jq .   # policy engine
-curl -s http://localhost:9901/config_dump                     | jq .   # envoy router
-curl -s http://localhost:9901/clusters                                  # per-endpoint health
+docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump | jq .   # envoy router
+docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/clusters   # per-endpoint health
 ```
 
 `xds_sync_status` returns a tiny `{component, policy_chain_version, timestamp}`

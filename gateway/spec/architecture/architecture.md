@@ -156,7 +156,7 @@ A single OCI image that bundles three processes managed by a shared entrypoint:
 graph LR
     subgraph Container["Gateway Runtime Container"]
         Entry["entrypoint<br/>(process manager)"]
-        Router["Envoy<br/>:8080 / :8443 / :9901"]
+        Router["Envoy<br/>:8080 / :8443"]
         PE["Policy Engine (Go)<br/>ext_proc :9001"]
         PyExec["Python Executor<br/>(only if Python policies exist)"]
         UDS1[/"policy-engine.sock"/]

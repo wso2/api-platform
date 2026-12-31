@@ -693,7 +693,7 @@ gateway:
             policyEngineAdmin: 9002
             policyEngineMetrics: 9003
           # Publish the runtime admin/debug ports on the Service. Off by default.
-          # routerAdmin (Envoy admin) has mutating endpoints — leave OFF unless trusted.
+          # routerAdmin (Envoy admin): keep OFF and use kubectl port-forward to the runtime pod instead.
           expose:
             routerAdmin: false
             policyEngineAdmin: false

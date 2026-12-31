@@ -1340,14 +1340,14 @@ gateway:
       # Publish the runtime admin/debug ports on the Service. Off by default — these serve
       # config_dump and health; keep them pod-internal unless needed. Probes are unaffected.
       # This is independent of, and in addition to, the process-level defaults: Envoy's
-      # admin interface itself is off unless deployment.env.routerAdminEnabled=true (and
-      # even then binds loopback-only), and policy-engine's /config_dump route is off
+      # admin interface has no port unless deployment.env.routerAdminEnabled=true (and
+      # even then binds loopback-only unless ROUTER_ADMIN_HOST is set), and policy-engine's /config_dump route is off
       # unless gateway.config.policy_engine.admin.config_dump.enabled=true. Leave both
       # OFF here regardless of those flags — this toggle controls k8s Service/network
       # reachability, not the admin interface's own enablement.
       expose:
-        # Router (Envoy) admin: exposes MUTATING endpoints (/quitquitquit, /healthcheck/fail,
-        # /runtime_modify) — leave OFF unless you fully trust in-cluster network access.
+        # Router (Envoy) admin: config_dump and stats over plain HTTP. Keep this OFF and use
+        # kubectl port-forward instead (see deployment.env.routerAdminEnabled).
         routerAdmin: false
         # Policy-engine admin: config_dump + health.
         policyEngineAdmin: false
@@ -1399,15 +1399,22 @@ gateway:
         moesifKeySecretRef:
           name: ""
           key: moesif-key
-        # Router (Envoy) admin interface (config_dump, stats, /runtime_modify, etc.).
-        # Off by default — it isn't even present in the static Envoy bootstrap unless
-        # this is true, and is bound to loopback-only when enabled, so it's never
-        # reachable outside the pod's network namespace either way. Enabling it also
-        # restores graceful-drain-on-SIGTERM (see docker-entrypoint.sh). It does not affect
-        # the Kubernetes probes, which use the gateway health routes; only the legacy mode
-        # of the compose health-check script falls back to a raw TCP check instead of
-        # Envoy's own /ready when this is off. See also gateway.gatewayRuntime.service.expose.routerAdmin
-        # to control whether the port is published on the k8s Service (separate concern).
+        # Expose the Router (Envoy) admin interface (config_dump, stats, ...) on port 9901.
+        # Off by default: the interface is then only a unix socket inside the container,
+        # which is all the graceful drain on SIGTERM and the health-check script need. The
+        # Kubernetes probes use the gateway health routes and do not depend on it either.
+        # When true, a credential is REQUIRED or the runtime refuses to start, unless
+        # authentication is turned off (see below). Supply it through extraEnv, for example:
+        #   extraEnv:
+        #     - name: ROUTER_ADMIN_USERNAME
+        #       value: admin
+        #     - name: ROUTER_ADMIN_PASSWORD
+        #       valueFrom:
+        #         secretKeyRef: { name: router-admin, key: password }
+        # To serve it without authentication instead, set ROUTER_ADMIN_AUTH_ENABLED to "false"
+        # in extraEnv. Every caller that can reach the port is then accepted.
+        # The listener binds loopback inside the pod. Reach it with kubectl port-forward to the
+        # runtime pod; do not publish it on a Service.
         routerAdminEnabled: false
       extraEnv: []
       # extraEnvFrom:

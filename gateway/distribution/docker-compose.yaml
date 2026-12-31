@@ -55,7 +55,6 @@ services:
       - "8080:8080"   # HTTP ingress
       - "8443:8443"   # HTTPS ingress
       - "8081:8081"   # xDS-managed API listener
-      - "9901:9901"   # Envoy admin
       # Policy Engine
       - "9002:9002"   # Admin API
       - "9003:9003"   # Metrics
@@ -65,9 +64,6 @@ services:
         format: raw
     environment:
       - GATEWAY_CONTROLLER_HOST=gateway-controller
-      # Envoy admin is disabled by default in the image; enabled here for local
-      # dev convenience since the port is already mapped to the host above.
-      - ROUTER_ADMIN_ENABLED=true
     volumes:
       - ./configs/config.toml:/etc/policy-engine/config.toml:ro
       - ./configs/llm-pricing/model_prices.json:/etc/policy-engine/llm-pricing/model_prices.json:ro

@@ -9,7 +9,7 @@ For end-user documentation, see [docs/gateway/](../docs/gateway/).
 | Component | Technology | Ports |
 |-----------|------------|-------|
 | **Gateway-Controller** | Go, Gin, oapi-codegen, bbolt, go-control-plane | 9090 (REST), 18000 (xDS) |
-| **Router** | Envoy Proxy 1.35.3 | 8080 (HTTP), 8443 (HTTPS), 9901 (Admin) |
+| **Router** | Envoy Proxy 1.35.3 | 8080 (HTTP), 8443 (HTTPS) |
 | **Policy Engine** | Go, gRPC, ext_proc, xDS, CEL | 9002 (Admin) |
 | **Policy Builder** | Go, Docker | Build-time only |
 
@@ -140,6 +140,34 @@ for the full set of tokens and configuration options.
 | Variable | Description |
 |----------|-------------|
 | `GATEWAY_CONTROLLER_HOST` | Gateway-Controller hostname (default: `gateway-controller`). The well-known xDS ports (18000 for Router, 18001 for Policy Engine) are derived automatically. |
+
+See the [Gateway Runtime README](gateway-runtime/README.md#environment-variables) for the rest.
+
+### Router admin interface
+
+The Router's (Envoy) admin interface is not exposed on a port by default, and needs no credential.
+Read it over its unix socket inside the container:
+
+```bash
+docker compose exec gateway-runtime \
+  curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump
+```
+
+To serve it on `http://localhost:9901`, and to include the Router's own metrics in Prometheus, choose
+a password and add the override file:
+
+```bash
+export ROUTER_ADMIN_PASSWORD='<password>'
+docker compose -f docker-compose.yaml -f docker-compose.router-admin.yaml --profile metrics up
+curl -u "admin:$ROUTER_ADMIN_PASSWORD" http://localhost:9901/stats/prometheus
+```
+
+For a local stack only, you can serve it without authentication instead. The password is then ignored,
+but must not be empty:
+
+```bash
+export ROUTER_ADMIN_AUTH_ENABLED=false ROUTER_ADMIN_PASSWORD=unused
+```
 
 ## Component Documentation
 

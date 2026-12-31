@@ -214,7 +214,7 @@ curl -X POST http://localhost:9090/api/management/v0.9/rest-apis \
   -d @examples/test-api.yaml
 
 # 3. Verify Router received configuration
-curl http://localhost:9901/config_dump | jq '.configs'
+docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump | jq '.configs'
 
 # 4. Test API through Router
 curl http://localhost:8081/<context-path>
@@ -390,7 +390,6 @@ docker run -d \
 docker run -d \
   --name gateway-router \
   -p 8081:8081 \
-  -p 9901:9901 \
   --link gateway-controller:xds-server \
   gateway-router:latest
 ```
@@ -409,7 +408,7 @@ See `impls/kubernetes-deployment.md` for Kubernetes manifests and deployment gui
 curl http://localhost:9092/api/admin/v0.9/health
 
 # Check Router admin interface
-curl http://localhost:9901/config_dump
+docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump
 
 # View Controller logs (debug mode)
 docker compose exec gateway-controller sh
@@ -430,7 +429,7 @@ curl -X POST http://localhost:9090/api/management/v0.9/rest-apis \
 **Issue: Router returning 404 for configured routes**
 ```bash
 # Verify configuration was applied
-curl http://localhost:9901/config_dump | jq '.configs[2].dynamic_active_clusters'
+docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump | jq '.configs[2].dynamic_active_clusters'
 
 # Check access logs
 docker compose logs router | grep "404"
@@ -461,11 +460,11 @@ docker compose logs gateway-controller | grep "config_diff"
 curl http://localhost:9092/api/admin/v0.9/health
 
 # Router admin interface
-curl http://localhost:9901/ready
-curl http://localhost:9901/stats
+docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/ready
+docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/stats
 
 # xDS connection status
-curl http://localhost:9901/config_dump | jq '.configs[0].dynamic_active_clusters'
+docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump | jq '.configs[0].dynamic_active_clusters'
 ```
 
 ## Performance Optimization

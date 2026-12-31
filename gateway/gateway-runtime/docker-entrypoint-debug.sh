@@ -95,19 +95,30 @@ export APIP_GW_POLICY_ENGINE_METRICS_ENABLED="${APIP_GW_POLICY_ENGINE_METRICS_EN
 export APIP_GW_ROUTER_RE2_MAX_PROGRAM_SIZE="${APIP_GW_ROUTER_RE2_MAX_PROGRAM_SIZE:-400}"
 
 # Router (Envoy) admin interface configuration (see docker-entrypoint.sh for details).
-# Disabled by default — not defined in the static envoy-bootstrap.yaml at all. Set
-# ROUTER_ADMIN_ENABLED=true to inject it at startup, bound to ROUTER_ADMIN_HOST (loopback
-# by default).
+# The admin interface always binds the unix socket below and never a port.
+# ROUTER_ADMIN_ENABLED=true adds an authenticated front listener that forwards to it.
+export ROUTER_ADMIN_SOCKET_PATH="${ROUTER_ADMIN_SOCKET_PATH:-/var/run/api-platform/envoy-admin.sock}"
 export ROUTER_ADMIN_ENABLED="${ROUTER_ADMIN_ENABLED:-false}"
 export ROUTER_ADMIN_HOST="${ROUTER_ADMIN_HOST:-127.0.0.1}"
 export ROUTER_ADMIN_PORT="${ROUTER_ADMIN_PORT:-9901}"
+export ROUTER_ADMIN_HTPASSWD_FILE="${ROUTER_ADMIN_HTPASSWD_FILE:-}"
+export ROUTER_ADMIN_USERNAME="${ROUTER_ADMIN_USERNAME:-}"
+export ROUTER_ADMIN_PASSWORD="${ROUTER_ADMIN_PASSWORD:-}"
+export ROUTER_ADMIN_AUTH_ENABLED="${ROUTER_ADMIN_AUTH_ENABLED:-true}"
 
 # Graceful shutdown configuration (see docker-entrypoint.sh for details).
 # On SIGTERM the Router (Envoy) is drained before processes are terminated so in-flight
 # requests finish and keep-alive connections close cleanly instead of being reset.
-# Requires ROUTER_ADMIN_ENABLED=true — skipped otherwise.
-# Keep ROUTER_DRAIN_TIME_SECONDS < the pod terminationGracePeriodSeconds; 0 disables it.
-export ROUTER_DRAIN_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS:-15}"
+# Keep ROUTER_DRAIN_TIME_SECONDS under the stop timeout the container runtime applies
+# (10s for `docker stop`, terminationGracePeriodSeconds in Kubernetes) or the container is
+# SIGKILLed mid-drain; raise it only together with that timeout. 0 disables draining.
+export ROUTER_DRAIN_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS:-5}"
+case "${ROUTER_DRAIN_TIME_SECONDS}" in
+    *[!0-9]*)
+        log "WARN: ROUTER_DRAIN_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_TIME_SECONDS}'; using 5"
+        ROUTER_DRAIN_TIME_SECONDS=5
+        ;;
+esac
 
 # Derive Router (Envoy) xDS config — used by envsubst on config-override.yaml
 export XDS_SERVER_HOST="${GATEWAY_CONTROLLER_HOST}"
@@ -150,10 +161,11 @@ log "  Router Concurrency: ${ROUTER_CONCURRENCY}"
 log "  Router RE2 Max Program Size: ${APIP_GW_ROUTER_RE2_MAX_PROGRAM_SIZE}"
 log "  Router xDS Keepalive: ping ${XDS_KEEPALIVE_INTERVAL_SECONDS}s/${XDS_KEEPALIVE_TIMEOUT_SECONDS}s, tcp ${XDS_TCP_KEEPALIVE_TIME_SECONDS}s/${XDS_TCP_KEEPALIVE_INTERVAL_SECONDS}s x${XDS_TCP_KEEPALIVE_PROBES}"
 log "  Policy Engine Metrics: ${APIP_GW_POLICY_ENGINE_METRICS_ENABLED}"
+log "  Router Admin: ${ROUTER_ADMIN_SOCKET_PATH}"
 if [ "${ROUTER_ADMIN_ENABLED}" = "true" ]; then
-    log "  Router Admin: enabled on ${ROUTER_ADMIN_HOST}:${ROUTER_ADMIN_PORT}"
+    log "  Router Admin Listener: ${ROUTER_ADMIN_HOST}:${ROUTER_ADMIN_PORT}"
 else
-    log "  Router Admin: disabled (set ROUTER_ADMIN_ENABLED=true to enable)"
+    log "  Router Admin Listener: none (set ROUTER_ADMIN_ENABLED=true to expose it)"
 fi
 [[ ${#ROUTER_ARGS[@]} -gt 0 ]] && log "  Router extra args: ${ROUTER_ARGS[*]}"
 [[ ${#PE_ARGS[@]} -gt 0 ]] && log "  Policy Engine extra args: ${PE_ARGS[*]}"
@@ -161,20 +173,187 @@ fi
 # Cleanup stale socket from previous runs
 rm -f "${POLICY_ENGINE_SOCKET}"
 
+# Render a value as a double-quoted YAML string, so spaces, '#', quotes, backslashes and line
+# breaks in a configured path reach Envoy unchanged.
+yaml_string() {
+    local value="$1"
+    value="${value//\\/\\\\}"
+    value="${value//\"/\\\"}"
+    value="${value//$'\n'/\\n}"
+    value="${value//$'\r'/\\r}"
+    printf '"%s"' "${value}"
+}
+
+# Build the front listener that exposes the admin interface on the network, and the cluster
+# that carries it to the admin unix socket. config-override.yaml holds a slot for each; both
+# render empty unless ROUTER_ADMIN_ENABLED=true, so by default no admin listener exists.
+# Each slot is substituted on a line of its own, so the YAML below carries the indentation
+# it needs to sit in config-override.yaml's static_resources.
+ROUTER_ADMIN_LISTENER="    []"
+ROUTER_ADMIN_CLUSTER=""
+
+if [ "${ROUTER_ADMIN_ENABLED}" = "true" ]; then
+    # Exactly one credential source, checked in order of preference. Each provides the htpasswd
+    # file for the basic_auth http filter that runs ahead of the router filter on this listener;
+    # without one the filter renders as a blank line, which YAML ignores.
+    ADMIN_AUTH_FILTER=""
+    ADMIN_USERS_FILE=""
+    if [ "${ROUTER_ADMIN_AUTH_ENABLED}" = "false" ]; then
+        log "WARN: Router admin listener on ${ROUTER_ADMIN_HOST}:${ROUTER_ADMIN_PORT} accepts every caller (ROUTER_ADMIN_AUTH_ENABLED=false)"
+    elif [ -n "${ROUTER_ADMIN_HTPASSWD_FILE}" ]; then
+        if [ ! -r "${ROUTER_ADMIN_HTPASSWD_FILE}" ]; then
+            log "FATAL: ROUTER_ADMIN_HTPASSWD_FILE '${ROUTER_ADMIN_HTPASSWD_FILE}' is not readable"
+            exit 1
+        fi
+        ADMIN_USERS_FILE="${ROUTER_ADMIN_HTPASSWD_FILE}"
+    elif [ -n "${ROUTER_ADMIN_USERNAME}" ] && [ -n "${ROUTER_ADMIN_PASSWORD}" ]; then
+        # The username goes into an htpasswd line, where ':' separates the fields.
+        case "${ROUTER_ADMIN_USERNAME}" in
+            *[!A-Za-z0-9._-]*)
+                log "FATAL: ROUTER_ADMIN_USERNAME may contain only letters, digits, dot, underscore and hyphen"
+                exit 1
+                ;;
+        esac
+        # Prometheus trims whitespace around the contents of a password_file, so such a
+        # password would work for curl but not for the scrape. It trims Unicode whitespace
+        # too, which perl recognizes whatever the container's locale is.
+        if ! perl -e 'my $p = $ENV{ROUTER_ADMIN_PASSWORD}; utf8::decode($p); exit($p =~ /^\s|\s\z/u ? 1 : 0)'; then
+            log "FATAL: ROUTER_ADMIN_PASSWORD must not start or end with whitespace"
+            exit 1
+        fi
+        # Hashed here so the plaintext password is never written anywhere.
+        ADMIN_PASSWORD_SHA="$(printf '%s' "${ROUTER_ADMIN_PASSWORD}" | openssl sha1 -binary | openssl base64 -A)"
+        if [ -z "${ADMIN_PASSWORD_SHA}" ]; then
+            log "FATAL: could not hash ROUTER_ADMIN_PASSWORD"
+            exit 1
+        fi
+        # Written next to the admin socket, readable only by the container user: the generated
+        # config is passed to Envoy as an argument, which would show the hash in its command line.
+        ADMIN_USERS_FILE="$(dirname "${ROUTER_ADMIN_SOCKET_PATH}")/router-admin.htpasswd"
+        # noclobber (set -C) makes the write fail, rather than follow it, if a symlink appears here.
+        rm -f "${ADMIN_USERS_FILE}"
+        if ! (umask 077 && set -C && printf '%s:{SHA}%s\n' "${ROUTER_ADMIN_USERNAME}" "${ADMIN_PASSWORD_SHA}" > "${ADMIN_USERS_FILE}"); then
+            log "FATAL: could not write '${ADMIN_USERS_FILE}'"
+            exit 1
+        fi
+        unset ADMIN_PASSWORD_SHA
+    else
+        log "FATAL: ROUTER_ADMIN_ENABLED=true requires credentials for the admin listener."
+        log "       Set ROUTER_ADMIN_HTPASSWD_FILE, or ROUTER_ADMIN_USERNAME and ROUTER_ADMIN_PASSWORD."
+        log "       Or set ROUTER_ADMIN_AUTH_ENABLED=false to serve it without authentication."
+        exit 1
+    fi
+    if [ -n "${ADMIN_USERS_FILE}" ]; then
+        ADMIN_AUTH_FILTER=$(cat <<YAML
+                  - name: envoy.filters.http.basic_auth
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.basic_auth.v3.BasicAuth
+                      users:
+                        filename: $(yaml_string "${ADMIN_USERS_FILE}")
+YAML
+)
+    fi
+    unset ADMIN_USERS_FILE
+
+    ROUTER_ADMIN_LISTENER=$(cat <<YAML
+    - name: admin_listener
+      address:
+        socket_address:
+          address: $(yaml_string "${ROUTER_ADMIN_HOST}")
+          port_value: ${ROUTER_ADMIN_PORT}
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: admin_proxy
+                # Canonicalize the path before it is routed, so the path this listener
+                # matches on is the path the admin interface receives.
+                normalize_path: true
+                merge_slashes: true
+                path_with_escaped_slashes_action: REJECT_REQUEST
+                route_config:
+                  name: admin_route
+                  virtual_hosts:
+                    - name: admin
+                      domains: ["*"]
+                      routes:
+                        # The shutdown handler drains over the admin socket; this listener
+                        # serves the read-only views.
+                        - match:
+                            prefix: "/drain_listeners"
+                          direct_response:
+                            status: 403
+                        - match:
+                            prefix: "/"
+                          route:
+                            cluster: admin_cluster
+                http_filters:
+${ADMIN_AUTH_FILTER}
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+YAML
+)
+    ROUTER_ADMIN_CLUSTER=$(cat <<YAML
+    - name: admin_cluster
+      type: STATIC
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: admin_cluster
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    pipe:
+                      path: $(yaml_string "${ROUTER_ADMIN_SOCKET_PATH}")
+YAML
+)
+    unset ADMIN_AUTH_FILTER
+fi
+export ROUTER_ADMIN_LISTENER ROUTER_ADMIN_CLUSTER
+# Only the hash is needed from here on, so the processes started below do not inherit this.
+unset ROUTER_ADMIN_PASSWORD
+
 # Generate Envoy config override by substituting environment variables
 CONFIG_OVERRIDE=$(envsubst < /etc/envoy/config-override.yaml)
 
-# The admin interface has no entry in the static bootstrap at all, so it only exists when
-# explicitly opted into here — bound to ROUTER_ADMIN_HOST (loopback by default), never 0.0.0.0.
-if [ "${ROUTER_ADMIN_ENABLED}" = "true" ]; then
-    CONFIG_OVERRIDE="${CONFIG_OVERRIDE}
+# The admin interface has no entry in the static bootstrap (envoy-bootstrap.yaml) at all, so
+# it is added here, always on its unix socket and never on a port. mode 384 is 0600, so only
+# the container user can open it, and nothing outside this container can reach it at all;
+# anything arriving from the network comes through the authenticated front listener above.
+#
+# allow_paths keeps that socket to the endpoints this image actually needs — the health
+# check, the shutdown drain, and the read-only views used for debugging. Everything else is
+# refused with 403 by the admin interface itself, so it is refused on the front listener too.
+# This sets which endpoints are served; it is not a process isolation boundary.
+#
+# Entries are matched against the path INCLUDING its query string, which is why the
+# read-only views are prefixes — an exact "/clusters" would reject "/clusters?format=json".
+# Two of them cannot be: "/runtime" exact, because a prefix also admits /runtime_modify;
+# and "/stats" exact plus "/stats?" and "/stats/prometheus" prefixes, because a bare
+# "/stats" prefix also admits the mutating /stats/recentlookups/{clear,enable,disable}.
+rm -f "${ROUTER_ADMIN_SOCKET_PATH}"
+CONFIG_OVERRIDE="${CONFIG_OVERRIDE}
 admin:
   address:
-    socket_address:
-      address: ${ROUTER_ADMIN_HOST}
-      port_value: ${ROUTER_ADMIN_PORT}
+    pipe:
+      path: $(yaml_string "${ROUTER_ADMIN_SOCKET_PATH}")
+      mode: 384
+  allow_paths:
+    - exact: \"/ready\"
+    - exact: \"/runtime\"
+    - exact: \"/stats\"
+    - prefix: \"/stats?\"
+    - prefix: \"/stats/prometheus\"
+    - prefix: \"/clusters\"
+    - prefix: \"/listeners\"
+    - prefix: \"/server_info\"
+    - prefix: \"/certs\"
+    - prefix: \"/memory\"
+    - prefix: \"/config_dump\"
+    - prefix: \"/drain_listeners\"
 "
-fi
 
 # Track child PIDs
 PE_PID=""
@@ -182,18 +361,25 @@ ENVOY_PID=""
 
 # Gracefully drain the Router (Envoy) listeners via its admin API so in-flight requests
 # complete and keep-alive connections close cleanly (Connection: close) rather than being
-# reset. No curl/wget in the image, so use a bash /dev/tcp socket. Best-effort.
+# reset. Best-effort: never blocks shutdown if the admin interface is unreachable.
 drain_router() {
-    local host="${ROUTER_ADMIN_HOST}" port="${ROUTER_ADMIN_PORT}"
-    if ! { exec 3<>"/dev/tcp/${host}/${port}"; } 2>/dev/null; then
-        log "  WARN: Router admin ${host}:${port} unreachable; skipping graceful drain"
+    # Always over the admin unix socket, whether or not the front listener exists: the
+    # drain is local to this container and never needs the network. bash cannot open a
+    # unix socket, so this goes through the small perl client shipped alongside this
+    # script.
+    local status
+    if ! status="$(/usr/local/bin/admin-request.pl \
+            "${ROUTER_ADMIN_SOCKET_PATH}" POST "/drain_listeners?graceful" 3 2>/dev/null)"; then
+        log "  WARN: Router admin socket ${ROUTER_ADMIN_SOCKET_PATH} unreachable; skipping graceful drain"
         return 1
     fi
-    printf 'POST /drain_listeners?graceful HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n' "$host" >&3 2>/dev/null || true
-    while IFS= read -r -t 3 -u 3 _line 2>/dev/null; do :; done
-    exec 3<&- 3>&- 2>/dev/null || true
+    if [ "${status}" != "200" ]; then
+        log "  WARN: Router drain request returned HTTP ${status}; skipping graceful drain"
+        return 1
+    fi
     return 0
 }
+
 
 # SIGTERM a tracked process and wait for it to fully exit before returning.
 stop_proc() {
@@ -213,10 +399,9 @@ shutdown() {
 
     # Drain the Router first so in-flight requests finish and keep-alive connections are
     # closed cleanly — prevents client-visible connection resets during rolling restarts.
-    # Requires ROUTER_ADMIN_ENABLED=true; skipped otherwise since draining needs an admin call.
-    if [ "${ROUTER_ADMIN_ENABLED}" != "true" ]; then
-        log "Router admin disabled (ROUTER_ADMIN_ENABLED=false); skipping graceful drain"
-    elif [ -n "$ENVOY_PID" ] && kill -0 "$ENVOY_PID" 2>/dev/null \
+    # drain_router goes over the admin unix socket, which is always present, and gives
+    # up quickly if it cannot be reached.
+    if [ -n "$ENVOY_PID" ] && kill -0 "$ENVOY_PID" 2>/dev/null \
        && [ "${ROUTER_DRAIN_TIME_SECONDS}" -gt 0 ] 2>/dev/null; then
         log "Draining Router (Envoy); waiting up to ${ROUTER_DRAIN_TIME_SECONDS}s for in-flight requests..."
         if drain_router; then
