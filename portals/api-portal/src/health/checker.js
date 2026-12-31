@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -100,8 +100,11 @@ class HealthChecker {
      * finishes. Runs never overlap, so a dependency that hangs delays the next run
      * instead of stacking more of them up behind it. The timer does not hold the
      * process open. Calling it again while started does nothing.
+     *
+     * Resolves once the first run has finished, so a caller can wait until there is a
+     * result to serve.
      */
-    start(intervalMs) {
+    async start(intervalMs) {
         if (this.refresh) return;
         this.refresh = {
             intervalMs,
@@ -114,6 +117,7 @@ class HealthChecker {
             pendingSinceMs: this.now(),
         };
         this.refreshNow();
+        await this.refresh.running;
     }
 
     /**

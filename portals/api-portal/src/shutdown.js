@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -37,8 +37,9 @@ const errorCode = (err) => err?.code || err?.name || 'unknown';
  * signal while a shutdown is running is logged and otherwise ignored.
  *
  * `getServer` returns the HTTP(S) server, or nothing when the process is stopped
- * before it listens. Any of the background services may be missing (design mode has
- * none of them); the steps for those are skipped.
+ * before it listens. Startup asks the handler's isShuttingDown() before it listens, as a
+ * server created after step 1 would not be closed. Any of the background services may be
+ * missing (design mode has none of them); the steps for those are skipped.
  */
 function createShutdown({
     getServer = () => null,
@@ -78,7 +79,7 @@ function createShutdown({
         if (db) await db.close();
     }
 
-    return function shutdown(signal) {
+    function shutdown(signal) {
         if (shuttingDown) {
             logger.info('Shutdown already in progress', { signal });
             return Promise.resolve();
@@ -106,7 +107,10 @@ function createShutdown({
             logger.error('Graceful shutdown failed', { error: errorCode(err) });
             exit(1);
         });
-    };
+    }
+    /** Whether a shutdown has begun. */
+    shutdown.isShuttingDown = () => shuttingDown;
+    return shutdown;
 }
 
 module.exports = { createShutdown, FORCE_EXIT_AFTER_MS };

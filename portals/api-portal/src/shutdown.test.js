@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (http://www.wso2.com) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -107,6 +107,14 @@ test('nothing is stopped before the server has closed', async () => {
     release('server');
     await done;
     assert.equal(events.at(-1), 'exit:0');
+});
+
+test('isShuttingDown tells whether a shutdown has begun', async () => {
+    const { shutdown } = setup();
+    assert.equal(shutdown.isShuttingDown(), false);
+    const done = shutdown('SIGTERM');
+    assert.equal(shutdown.isShuttingDown(), true);
+    await done;
 });
 
 test('a second signal during shutdown runs nothing again', async () => {

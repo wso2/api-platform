@@ -213,7 +213,14 @@ async function startServer() {
         await subscriptionDao.checkSubscriptionColumns();
         await seedDefaultOrg();
         await logMultiOrganizationMode();
+        // Not while the modules load: that blocks the event loop, so on a slow machine the
+        // first check would time out although the database answered. Waiting for its result
+        // gives the first probe an answer.
+        await app.healthChecker.start(config.health.cacheTtlMs);
     }
+
+    // A signal can arrive while the steps above are waiting.
+    if (gracefulShutdown.isShuttingDown()) return;
 
     if (!useHttps) {
         server = http.createServer(app).listen(PORT, '0.0.0.0', onListening);

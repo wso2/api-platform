@@ -15,7 +15,6 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-/* eslint-disable no-undef */
 const logger = require('../config/logger');
 const { renderTemplate, renderTemplateFromAPI, pageErrorStatus } = require('../utils/util');
 const { config } = require('../config/configLoader');
@@ -65,7 +64,7 @@ const loadOrgContentFromAPI = async (req, res, next) => {
                 isAdmin: req.user.isAdmin && !req.foreignOrgSession,
             }
         }
-        templateContent = {
+        const templateContent = {
             baseUrl: constants.ROUTE.BASE_PATH + '/' + orgName + constants.ROUTE.VIEWS_PATH + req.params.viewName,
             profile: req.isAuthenticated() ? profile : null,
         };

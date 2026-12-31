@@ -142,6 +142,8 @@ Available Handlebars variables:
 | `{{apiMetadata.type}}` | API type (`REST`, `SOAP`, `MCP`, `WS`, `WEBSUB`, `GRAPHQL`) |
 | `{{apiMetadata.apiImageMetadata.<tag>}}` | URL of an image uploaded with the given tag name |
 
+The template can use expressions, block helpers such as `{{#if}}`, `{{#each}}` and `{{#unless}}`, and the portal's helpers. Inline partials and decorators are not supported. When a template cannot be rendered, the page opens without this content and the portal logs a warning.
+
 ### Markdown (`.md`)
 
 For simpler landing pages, a Markdown file works without any templating:
