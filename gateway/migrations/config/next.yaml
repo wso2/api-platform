@@ -184,13 +184,16 @@ spec:
             small probe a minute and stays open on the way until
             router.upstream.connection_pool.idle_timeout closes it, so it also holds its NAT
             entry for that long. A connection whose peer stops answering is closed after
-            about 90 seconds, also while a request waits on it. On a route whose timeout is
-            longer or off, as it is by default for MCP proxies and streaming agent
-            operations, that request now ends in a 503, or in a cut stream if the response
-            has already started. Beforehand it waited for that longer timeout, or for the
-            route idle timeout (5 minutes by default) where the route timeout is off. On a
-            path that discards the probes, this applies to every call that is silent for
-            longer than about 90 seconds; turn keepalive off there.
+            about 90 seconds, also while a request that the backend has received waits for
+            its response. On a route whose timeout is longer or off, as it is by default for
+            MCP proxies and streaming agent operations, that request now ends in a 503, or
+            in a cut stream if the response has already started. Beforehand it waited for
+            that longer timeout, or for the route idle timeout (5 minutes by default) where
+            the route timeout is off. The 90 seconds are not a limit for every request: no
+            probes are sent while request data is still unacknowledged, so a request sent to
+            a peer that is already gone waits for the route timeout as before. On a path
+            that discards the probes, every call that is silent for longer than about 90
+            seconds is cut; turn keepalive off there.
 
       # A gateway that does nothing behaves exactly as before.
       compatible:
