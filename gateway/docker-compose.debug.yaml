@@ -61,6 +61,8 @@ services:
       - "127.0.0.1:9002:9002"   # Admin API
       - "9003:9003"   # Metrics
       - "127.0.0.1:2346:2346"   # dlv remote debug port
+    # The controller's /xds_sync_status names this replica by its hostname, here the container
+    # ID. Set GATEWAY_REPLICA_NAME in the environment for a readable name.
     env_file:
       - path: api-platform.env
         required: true

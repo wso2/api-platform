@@ -1,9 +1,9 @@
 #!/bin/bash
 
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -81,6 +81,16 @@ export ROUTER_XDS_PORT="${ROUTER_XDS_PORT:-18000}"
 export POLICY_ENGINE_XDS_PORT="${POLICY_ENGINE_XDS_PORT:-18001}"
 export LOG_LEVEL="${LOG_LEVEL:-info}"
 
+# Name of this gateway replica, sent to the controller by both the Router and the Policy
+# Engine so it can say which replica is running old configuration. Defaults to the
+# hostname, which is the pod name on Kubernetes. It only labels the replica: a name the
+# controller would not accept is dropped, and the replica shows up by its IP address.
+export GATEWAY_REPLICA_NAME="${GATEWAY_REPLICA_NAME:-$(hostname)}"
+if [ "${#GATEWAY_REPLICA_NAME}" -gt 253 ] || ! [[ "${GATEWAY_REPLICA_NAME}" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$ ]]; then
+    log "WARN: GATEWAY_REPLICA_NAME is not a valid name (letters, digits, '.', '_' and '-', up to 253 characters); the controller will show this replica by its address"
+    GATEWAY_REPLICA_NAME=""
+fi
+
 # Performance tuning configuration
 # GOMAXPROCS limits Go's CPU usage - set to leave cores for Envoy (default: 2)
 # ROUTER_CONCURRENCY sets Envoy's worker thread count (default: auto-detect, 0 means use all cores)
@@ -141,6 +151,7 @@ POLICY_ENGINE_SOCKET="/var/run/api-platform/policy-engine.sock"
 
 log "Starting Gateway Runtime (DEBUG mode — dlv on port 2346)"
 log "  Gateway Controller: ${GATEWAY_CONTROLLER_HOST}"
+log "  Replica Name: ${GATEWAY_REPLICA_NAME}"
 log "  Router xDS: ${GATEWAY_CONTROLLER_HOST}:${ROUTER_XDS_PORT}"
 log "  Policy Engine xDS: ${PE_XDS_SERVER}"
 log "  Log Level: ${LOG_LEVEL}"

@@ -40,6 +40,8 @@ func Register(sc *godog.ScenarioContext, base Base, topo *runtime.Topology, funn
 	sc.Step(`^I start the gateway service "([^"]*)"$`, s.startService)
 	sc.Step(`^I restart the "([^"]*)" service$`, s.restartService)
 	sc.Step(`^I wait for the gateway controller health endpoint$`, s.waitForController)
+	sc.Step(`^the gateway controller should report the router and policy engine of the gateway replica in sync under one name$`,
+		g.replicaInSync)
 	sc.Step(`^the response should indicate healthy status$`, s.responseIndicatesHealthy)
 	sc.Step(`^the health check should report service "([^"]*)" as unhealthy$`, s.serviceUnhealthy)
 	sc.Step(`^all services should report healthy status$`, s.allServicesHealthy)

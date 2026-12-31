@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -226,7 +226,7 @@ func TestClient_SendDiscoveryRequestForType_PolicyChain(t *testing.T) {
 	client.mu.Unlock()
 
 	// Send request for PolicyChain type
-	err = client.sendDiscoveryRequestForType(PolicyChainTypeURL, "1.0", "nonce-456")
+	err = client.sendDiscoveryRequestForType(PolicyChainTypeURL, "1.0", "nonce-456", false)
 	require.NoError(t, err)
 
 	assert.Len(t, mockStream.sentRequests, 1)
@@ -253,7 +253,7 @@ func TestClient_SendDiscoveryRequestForType_APIKey(t *testing.T) {
 	client.stream = mockStream
 	client.mu.Unlock()
 
-	err = client.sendDiscoveryRequestForType(APIKeyStateTypeURL, "2.0", "nonce-789")
+	err = client.sendDiscoveryRequestForType(APIKeyStateTypeURL, "2.0", "nonce-789", false)
 	require.NoError(t, err)
 
 	assert.Len(t, mockStream.sentRequests, 1)
@@ -279,7 +279,7 @@ func TestClient_SendDiscoveryRequestForType_LazyResource(t *testing.T) {
 	client.stream = mockStream
 	client.mu.Unlock()
 
-	err = client.sendDiscoveryRequestForType(LazyResourceTypeURL, "3.0", "nonce-abc")
+	err = client.sendDiscoveryRequestForType(LazyResourceTypeURL, "3.0", "nonce-abc", false)
 	require.NoError(t, err)
 
 	assert.Len(t, mockStream.sentRequests, 1)
@@ -298,7 +298,7 @@ func TestClient_SendDiscoveryRequestForType_NoStream(t *testing.T) {
 	require.NoError(t, err)
 
 	// No stream set
-	err = client.sendDiscoveryRequestForType(PolicyChainTypeURL, "1.0", "nonce")
+	err = client.sendDiscoveryRequestForType(PolicyChainTypeURL, "1.0", "nonce", false)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "stream is not available")
 }

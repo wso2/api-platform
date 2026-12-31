@@ -50,6 +50,22 @@ const (
 	Unhealthy HealthResponseStatus = "unhealthy"
 )
 
+// Defines values for XDSReplicaState.
+const (
+	Behind       XDSReplicaState = "behind"
+	Disconnected XDSReplicaState = "disconnected"
+	InSync       XDSReplicaState = "in_sync"
+	Rejected     XDSReplicaState = "rejected"
+	Updating     XDSReplicaState = "updating"
+)
+
+// Defines values for XDSReplicaStatusComponent.
+const (
+	EventGateway XDSReplicaStatusComponent = "event-gateway"
+	PolicyEngine XDSReplicaStatusComponent = "policy-engine"
+	Router       XDSReplicaStatusComponent = "router"
+)
+
 // CertificateResponse defines model for CertificateResponse.
 type CertificateResponse struct {
 	Count    *int       `json:"count,omitempty" yaml:"count,omitempty"`
@@ -190,13 +206,85 @@ type UnauthorizedResponse struct {
 	Message string `json:"message" yaml:"message"`
 }
 
+// XDSReplicaResourceStatus State of one xDS resource type on a replica. A version and its time are present once the
+// event has happened on the current connection.
+type XDSReplicaResourceStatus struct {
+	AcceptedAt      *time.Time `json:"acceptedAt,omitempty" yaml:"acceptedAt,omitempty"`
+	AcceptedVersion *string    `json:"acceptedVersion,omitempty" yaml:"acceptedVersion,omitempty"`
+
+	// BehindSince When the replica was sent the oldest update it has not accepted, or subscribed again if that was later; present only while there is one
+	BehindSince *time.Time `json:"behindSince,omitempty" yaml:"behindSince,omitempty"`
+
+	// LastError Reason the replica gave for the latest rejection
+	LastError  *string    `json:"lastError,omitempty" yaml:"lastError,omitempty"`
+	RejectedAt *time.Time `json:"rejectedAt,omitempty" yaml:"rejectedAt,omitempty"`
+
+	// RejectedVersion Latest version the replica rejected
+	RejectedVersion *string    `json:"rejectedVersion,omitempty" yaml:"rejectedVersion,omitempty"`
+	SentAt          *time.Time `json:"sentAt,omitempty" yaml:"sentAt,omitempty"`
+	SentVersion     *string    `json:"sentVersion,omitempty" yaml:"sentVersion,omitempty"`
+
+	// State - `in_sync`: accepted everything it was sent
+	// - `updating`: has not answered an update sent less than 30 seconds ago
+	// - `behind`: has not answered an update for 30 seconds or longer
+	// - `rejected`: rejected an update and keeps its old configuration
+	// - `disconnected`: lost its connection to this controller; it may still be serving its old configuration
+	State   XDSReplicaState `json:"state" yaml:"state"`
+	TypeUrl string          `json:"typeUrl" yaml:"typeUrl"`
+}
+
+// XDSReplicaState - `in_sync`: accepted everything it was sent
+// - `updating`: has not answered an update sent less than 30 seconds ago
+// - `behind`: has not answered an update for 30 seconds or longer
+// - `rejected`: rejected an update and keeps its old configuration
+// - `disconnected`: lost its connection to this controller; it may still be serving its old configuration
+type XDSReplicaState string
+
+// XDSReplicaStatus defines model for XDSReplicaStatus.
+type XDSReplicaStatus struct {
+	// Address IP address the replica connected from
+	Address string `json:"address" yaml:"address"`
+
+	// BehindSince When the replica was sent the oldest update it has not accepted, or subscribed again to that resource type if that was later; present only while there is one
+	BehindSince *time.Time `json:"behindSince,omitempty" yaml:"behindSince,omitempty"`
+
+	// Component The process of the replica that holds the connection
+	Component   XDSReplicaStatusComponent `json:"component" yaml:"component"`
+	ConnectedAt time.Time                 `json:"connectedAt" yaml:"connectedAt"`
+
+	// DisconnectedAt Present only when disconnected
+	DisconnectedAt *time.Time `json:"disconnectedAt,omitempty" yaml:"disconnectedAt,omitempty"`
+
+	// Name Name of the gateway replica (the pod name on Kubernetes), or its IP address when it does not send a name
+	Name string `json:"name" yaml:"name"`
+
+	// Resources State of each xDS resource type the replica uses
+	Resources []XDSReplicaResourceStatus `json:"resources" yaml:"resources"`
+
+	// State - `in_sync`: accepted everything it was sent
+	// - `updating`: has not answered an update sent less than 30 seconds ago
+	// - `behind`: has not answered an update for 30 seconds or longer
+	// - `rejected`: rejected an update and keeps its old configuration
+	// - `disconnected`: lost its connection to this controller; it may still be serving its old configuration
+	State XDSReplicaState `json:"state" yaml:"state"`
+}
+
+// XDSReplicaStatusComponent The process of the replica that holds the connection
+type XDSReplicaStatusComponent string
+
 // XDSSyncStatusResponse defines model for XDSSyncStatusResponse.
 type XDSSyncStatusResponse struct {
 	Component *string `json:"component,omitempty" yaml:"component,omitempty"`
 
+	// Controller Hostname of the controller that answered
+	Controller *string `json:"controller,omitempty" yaml:"controller,omitempty"`
+
 	// PolicyChainVersion Latest policy chain version published by the controller
-	PolicyChainVersion *string    `json:"policy_chain_version,omitempty" yaml:"policy_chain_version,omitempty"`
-	Timestamp          *time.Time `json:"timestamp,omitempty" yaml:"timestamp,omitempty"`
+	PolicyChainVersion *string `json:"policy_chain_version,omitempty" yaml:"policy_chain_version,omitempty"`
+
+	// Replicas Gateway replicas connected to this controller, or disconnected in the last 15 minutes, up to the latest 100 closed connections
+	Replicas  *[]XDSReplicaStatus `json:"replicas,omitempty" yaml:"replicas,omitempty"`
+	Timestamp *time.Time          `json:"timestamp,omitempty" yaml:"timestamp,omitempty"`
 }
 
 // ServerInterface represents all server handlers.
@@ -423,48 +511,62 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 // Base64 encoded, gzipped, json marshaled Swagger object
 var swaggerSpec = []string{
 
-	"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",
-	"PIRpKAAA",
+	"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",
 }
 
 // GetSwagger returns the content of the embedded swagger specification file

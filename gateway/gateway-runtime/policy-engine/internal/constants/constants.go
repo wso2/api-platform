@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -83,6 +83,12 @@ const (
 	// NodeMetaSupportedResolvers is the Node.Metadata key carrying the sorted list
 	// of operation resolvers registered in this runtime.
 	NodeMetaSupportedResolvers = "supported_resolvers"
+	// NodeMetaReplicaName is the Node.Metadata key carrying the name of this gateway
+	// replica, which the Router in the same container sends too. The control plane uses
+	// it to say which replica is running old configuration.
+	NodeMetaReplicaName = "replica_name"
+	// ReplicaNameEnv names this gateway replica. docker-entrypoint.sh sets it.
+	ReplicaNameEnv = "GATEWAY_REPLICA_NAME"
 
 	// Tracing Span Names
 	SpanExternalProcessingProcess = "external_processing.process"

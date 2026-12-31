@@ -1,3 +1,19 @@
+# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
 # Scenario list: Health and readiness endpoints (HEALTH).
 #
 # The liveness and readiness endpoints of the gateway controller, gateway runtime, Platform API and
@@ -409,3 +425,14 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/core/health_endpoints.feature
           scenario: "The management API has no unprefixed <path> health path"
+  - id: HEALTH-037
+    title: Read the gateway controller sync status with a gateway runtime connected; it lists the replica's router and policy engine under the replica's name, both in sync.
+    priority: P1
+    ui:
+      status: exempt
+      reason: The sync status is an admin endpoint for operators; no UI shows or calls it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/core/health_endpoints.feature
+          scenario: "The controller names the gateway replica and reports it in sync"

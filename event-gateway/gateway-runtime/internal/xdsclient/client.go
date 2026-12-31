@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -23,13 +23,17 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
 )
 
 const (
@@ -56,6 +60,7 @@ type ResourceHandler func(ctx context.Context, resources []*discoveryv3.Resource
 type Client struct {
 	serverAddr string
 	nodeID     string
+	replica    string // name of this gateway replica, sent in the node metadata
 	typeURL    string
 	handler    ResourceHandler
 
@@ -82,6 +87,7 @@ func NewClient(serverAddr, nodeID, typeURL string, handler ResourceHandler) *Cli
 	return &Client{
 		serverAddr: serverAddr,
 		nodeID:     nodeID,
+		replica:    replicaName(),
 		typeURL:    typeURL,
 		handler:    handler,
 		ctx:        ctx,
@@ -189,14 +195,31 @@ func (c *Client) connectAndRun() error {
 		"type_url", c.typeURL)
 
 	// Send initial subscription for the configured resource type.
-	if err := c.sendRequest("", ""); err != nil {
+	if err := c.sendRequest("", "", false); err != nil {
 		return fmt.Errorf("failed to send initial request: %w", err)
 	}
 
 	return c.processStream(stream)
 }
 
-func (c *Client) sendRequest(versionInfo, nonce string) error {
+// replicaName returns the name of this gateway replica: GATEWAY_REPLICA_NAME, or else the
+// hostname, which is the pod name on Kubernetes. The controller uses it to say which
+// replica is running old configuration.
+func replicaName() string {
+	if name := os.Getenv("GATEWAY_REPLICA_NAME"); name != "" {
+		return name
+	}
+	name, err := os.Hostname()
+	if err != nil {
+		slog.Warn("Failed to read the hostname; the controller will show this replica by its address", "error", err)
+		return ""
+	}
+	return name
+}
+
+// sendRequest subscribes, or answers the response with this nonce. rejected says that the
+// response was not applied (a NACK).
+func (c *Client) sendRequest(versionInfo, nonce string, rejected bool) error {
 	c.mu.RLock()
 	stream := c.stream
 	c.mu.RUnlock()
@@ -212,7 +235,13 @@ func (c *Client) sendRequest(versionInfo, nonce string) error {
 		Node: &corev3.Node{
 			Id:      c.nodeID,
 			Cluster: defaultCluster,
+			Metadata: &structpb.Struct{Fields: map[string]*structpb.Value{
+				"replica_name": structpb.NewStringValue(c.replica),
+			}},
 		},
+	}
+	if rejected {
+		req.ErrorDetail = status.New(codes.InvalidArgument, "the event gateway could not apply the update; see its log for the reason").Proto()
 	}
 
 	return stream.Send(req)
@@ -252,7 +281,7 @@ func (c *Client) processStream(stream discoveryv3.AggregatedDiscoveryService_Str
 			c.mu.RLock()
 			curVersion := c.version
 			c.mu.RUnlock()
-			if sendErr := c.sendRequest(curVersion, resp.Nonce); sendErr != nil {
+			if sendErr := c.sendRequest(curVersion, resp.Nonce, true); sendErr != nil {
 				return fmt.Errorf("failed to send NACK: %w", sendErr)
 			}
 			continue
@@ -263,7 +292,7 @@ func (c *Client) processStream(stream discoveryv3.AggregatedDiscoveryService_Str
 		c.version = resp.VersionInfo
 		c.mu.Unlock()
 
-		if err := c.sendRequest(resp.VersionInfo, resp.Nonce); err != nil {
+		if err := c.sendRequest(resp.VersionInfo, resp.Nonce, false); err != nil {
 			return fmt.Errorf("failed to send ACK: %w", err)
 		}
 

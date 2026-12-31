@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -51,6 +51,7 @@ var (
 	XDSClientsConnected      GaugeVec
 	XDSStreamRequestsTotal   CounterVec
 	XDSSnapshotAckTotal      CounterVec
+	XDSReplicaBehindSince    GaugeVec
 	XDSStreamDurationSeconds HistogramVec
 
 	DatabaseOperationsTotal          CounterVec
@@ -227,6 +228,15 @@ func initMetrics() {
 			Help:      "Total number of xDS snapshot ACK/NACK",
 		},
 		[]string{"server", "node_id", "status"},
+	)
+
+	XDSReplicaBehindSince = newGaugeVec(
+		prometheus.GaugeOpts{
+			Namespace: namespace,
+			Name:      "xds_replica_behind_since_timestamp_seconds",
+			Help:      "When a connected gateway replica was sent the oldest configuration update it has not accepted, or subscribed again if that was later, as a Unix timestamp; 0 when it has accepted everything",
+		},
+		[]string{"server", "replica", "type_url"},
 	)
 
 	XDSStreamDurationSeconds = newHistogramVec(
@@ -714,6 +724,7 @@ func initRegistry() {
 	registerGaugeVec(XDSClientsConnected)
 	registerCounterVec(XDSStreamRequestsTotal)
 	registerCounterVec(XDSSnapshotAckTotal)
+	registerGaugeVec(XDSReplicaBehindSince)
 	registerHistogramVec(XDSStreamDurationSeconds)
 
 	registerCounterVec(DatabaseOperationsTotal)

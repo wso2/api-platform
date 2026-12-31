@@ -33,6 +33,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/lazyresourcexds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/subscriptionxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/tlsauth"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/xdsstatus"
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	discoverygrpc "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
@@ -80,6 +81,7 @@ type Server struct {
 	onFirstConnect           chan struct{}
 	counterStore             counters.Store
 	counterObserver          counters.Observer
+	tracker                  *xdsstatus.Tracker
 	logger                   *slog.Logger
 }
 
@@ -107,6 +109,14 @@ func WithMTLS(tlsConfig *tls.Config, allowedIdentities []string) ServerOption {
 			tlsConfig:         tlsConfig,
 			allowedIdentities: tlsauth.AllowedSet(allowedIdentities),
 		}
+	}
+}
+
+// WithReplicaTracker records which configuration each connected policy engine and event
+// gateway accepted.
+func WithReplicaTracker(tracker *xdsstatus.Tracker) ServerOption {
+	return func(s *Server) {
+		s.tracker = tracker
 	}
 }
 
@@ -193,6 +203,7 @@ func NewServer(snapshotManager *SnapshotManager, apiKeySnapshotMgr *apikeyxds.AP
 		onFirstConnect:    s.onFirstConnect,
 		pendingNonces:     make(map[int64]string),
 		allowedIdentities: allowedIdentities,
+		tracker:           s.tracker,
 	}
 	xdsServer := server.NewServer(context.Background(), combinedCache, callbacks)
 
@@ -247,6 +258,7 @@ type serverCallbacks struct {
 	firstConnectOnce  sync.Once
 	pendingNonces     map[int64]string // stream_id -> last sent nonce
 	allowedIdentities map[string]bool  // nil when mTLS is not configured -- no identity check performed
+	tracker           *xdsstatus.Tracker
 }
 
 // OnStreamOpen is called when a new stream is opened
@@ -259,6 +271,7 @@ func (cb *serverCallbacks) OnStreamOpen(ctx context.Context, streamID int64, typ
 			return err
 		}
 	}
+	cb.tracker.StreamOpened(ctx, xdsstatus.ServerPolicy, streamID)
 	cb.logger.Info("Policy xDS stream opened",
 		slog.Int64("stream_id", streamID),
 		slog.String("type_url", typeURL))
@@ -270,10 +283,12 @@ func (cb *serverCallbacks) OnStreamClosed(streamID int64, node *core.Node) {
 	cb.logger.Info("Policy xDS stream closed",
 		slog.Int64("stream_id", streamID),
 		slog.String("node_id", node.GetId()))
+	cb.tracker.StreamClosed(xdsstatus.ServerPolicy, streamID)
 
 	cb.activeStreamsMu.Lock()
 	defer cb.activeStreamsMu.Unlock()
 	delete(cb.activeStreams, streamID)
+	delete(cb.pendingNonces, streamID)
 }
 
 // OnStreamRequest is called when a discovery request is received
@@ -283,6 +298,7 @@ func (cb *serverCallbacks) OnStreamRequest(streamID int64, req *discoverygrpc.Di
 		slog.String("type_url", req.GetTypeUrl()),
 		slog.String("version", req.GetVersionInfo()),
 		slog.Any("resource_names", req.GetResourceNames()))
+	cb.tracker.Request(xdsstatus.ServerPolicy, streamID, req)
 
 	cb.activeStreamsMu.Lock()
 	defer cb.activeStreamsMu.Unlock()
@@ -312,6 +328,7 @@ func (cb *serverCallbacks) OnStreamResponse(ctx context.Context, streamID int64,
 	}
 	cb.pendingNonces[streamID] = resp.GetNonce()
 	cb.activeStreamsMu.Unlock()
+	cb.tracker.Response(xdsstatus.ServerPolicy, streamID, resp)
 
 	cb.logger.Info("Policy xDS stream response",
 		slog.Int64("stream_id", streamID),
