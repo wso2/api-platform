@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -775,8 +775,39 @@ type RouterHealthConfig struct {
 
 // RouterUpstream holds upstream-side configuration (TLS and timeouts for Envoy upstream).
 type RouterUpstream struct {
-	TLS      UpstreamTLS      `koanf:"tls"`
-	Timeouts UpstreamTimeouts `koanf:"timeouts"`
+	TLS            UpstreamTLS            `koanf:"tls"`
+	Timeouts       UpstreamTimeouts       `koanf:"timeouts"`
+	TCPKeepalive   UpstreamTCPKeepalive   `koanf:"tcp_keepalive"`
+	ConnectionPool UpstreamConnectionPool `koanf:"connection_pool"`
+}
+
+// UpstreamTCPKeepalive configures the TCP keepalive probes Envoy sends on its
+// connections to backends, so that a NAT, firewall or TCP load balancer on the way does
+// not drop a quiet connection that is still in the pool.
+type UpstreamTCPKeepalive struct {
+	// migrate:next added/breaking
+	//   New and on by default; false keeps the old behaviour (no probes).
+	Enabled bool `koanf:"enabled"`
+	// Time is how long a connection is quiet before the first probe. Whole seconds.
+	//
+	// migrate:next added/breaking
+	Time time.Duration `koanf:"time"`
+	// Interval is the gap between unanswered probes. Whole seconds.
+	//
+	// migrate:next added/breaking
+	Interval time.Duration `koanf:"interval"`
+	// Probes is how many unanswered probes close the connection.
+	//
+	// migrate:next added/breaking
+	Probes int `koanf:"probes"`
+}
+
+// UpstreamConnectionPool configures the pool of connections Envoy keeps to a backend.
+type UpstreamConnectionPool struct {
+	// IdleTimeout closes a backend connection that has carried no request for this long.
+	//
+	// migrate:next added/compatible
+	IdleTimeout time.Duration `koanf:"idle_timeout"`
 }
 
 // UpstreamTLS holds TLS configuration for upstream connections.
@@ -1725,6 +1756,15 @@ func defaultConfig() *Config {
 					RouteIdleTimeoutMs: 300000,
 					ConnectTimeoutMs:   5000,
 				},
+				TCPKeepalive: UpstreamTCPKeepalive{
+					Enabled:  true,
+					Time:     60 * time.Second,
+					Interval: 10 * time.Second,
+					Probes:   3,
+				},
+				ConnectionPool: UpstreamConnectionPool{
+					IdleTimeout: time.Hour,
+				},
 			},
 			PolicyEngine: PolicyEngineConfig{
 				Mode:                   "uds",           // UDS mode by default
@@ -2248,6 +2288,11 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	// Validate the keepalive and pool settings of backend connections
+	if err := c.validateUpstreamConnectionConfig(); err != nil {
+		return err
+	}
+
 	// Validate policy engine configuration
 	if err := c.validatePolicyEngineConfig(); err != nil {
 		return err
@@ -2696,6 +2741,37 @@ func (c *Config) validateTimeoutConfig() error {
 		}
 	}
 
+	return nil
+}
+
+// validateUpstreamConnectionConfig validates router.upstream.tcp_keepalive and
+// router.upstream.connection_pool. Envoy does not check the keepalive values: Linux refuses
+// one out of range when the socket is set up, and every new backend connection then fails.
+func (c *Config) validateUpstreamConnectionConfig() error {
+	if keepalive := c.Router.Upstream.TCPKeepalive; keepalive.Enabled {
+		const maxTime = constants.MaxTCPKeepaliveSeconds * time.Second
+		for _, setting := range []struct {
+			key   string
+			value time.Duration
+		}{
+			{"time", keepalive.Time},
+			{"interval", keepalive.Interval},
+		} {
+			if setting.value < time.Second || setting.value > maxTime || setting.value%time.Second != 0 {
+				return fmt.Errorf("router.upstream.tcp_keepalive.%s must be a whole number of seconds from 1s to %ds, got: %s",
+					setting.key, constants.MaxTCPKeepaliveSeconds, setting.value)
+			}
+		}
+		if keepalive.Probes < 1 || keepalive.Probes > constants.MaxTCPKeepaliveProbes {
+			return fmt.Errorf("router.upstream.tcp_keepalive.probes must be from 1 to %d, got: %d",
+				constants.MaxTCPKeepaliveProbes, keepalive.Probes)
+		}
+	}
+
+	maxIdle := time.Duration(constants.MaxReasonableConnectionTimeoutMs) * time.Millisecond
+	if idle := c.Router.Upstream.ConnectionPool.IdleTimeout; idle < time.Second || idle > maxIdle {
+		return fmt.Errorf("router.upstream.connection_pool.idle_timeout must be from 1s to 24h, got: %s (it cannot be disabled)", idle)
+	}
 	return nil
 }
 

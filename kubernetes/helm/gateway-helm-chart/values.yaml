@@ -518,6 +518,24 @@ gateway:
           route_idle_timeout_ms: 300000
           connect_timeout_ms: 5000
 
+        # TCP keepalive on connections to backends, so that a NAT, firewall or TCP load
+        # balancer on the way does not drop a quiet one. enabled: false sends no probes.
+        tcp_keepalive:
+          enabled: true
+          # Quiet time before the first probe, in whole seconds. Keep it at or below half of
+          # the shortest idle timeout on the way.
+          time: "60s"
+          # Gap between unanswered probes, in whole seconds
+          interval: "10s"
+          # Unanswered probes before the connection is closed
+          probes: 3
+
+        # Pool of connections kept open to each backend
+        connection_pool:
+          # Close a connection that has carried no request for this long ("1s" to "24h").
+          # Keep it below the idle timeout of an HTTP load balancer, proxy or backend.
+          idle_timeout: "1h"
+
       # HTTP Connection Manager (downstream) configuration: server-header, path handling, and timeouts
       http_listener:
         # Server header handling: APPEND_IF_ABSENT | OVERWRITE | PASS_THROUGH

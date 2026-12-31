@@ -685,6 +685,22 @@ route_timeout_ms = 60000
 route_idle_timeout_ms = 300000
 connect_timeout_ms = 5000
 
+[router.upstream.tcp_keepalive]
+# TCP keepalive on backend connections: first probe after "time" without traffic, then one
+# every "interval"; the connection is closed after "probes" go unanswered. Whole seconds.
+# Keep "time" at or below half of the idle timeout of any NAT, firewall or TCP load balancer
+# on the way. An HTTP proxy or load balancer ignores probes: use connection_pool for those.
+enabled = true
+time = "60s"
+interval = "10s"
+probes = 3
+
+[router.upstream.connection_pool]
+# Close a backend connection that has carried no request for this long, from "1s" to "24h".
+# Keep it below the idle timeout of an HTTP load balancer, proxy or backend. "0s" is not
+# accepted, unlike in router.http_listener.timeouts.
+idle_timeout = "1h"
+
 [router.http_listener]
 server_header_transformation = "OVERWRITE"
 server_header_value = "WSO2 API Platform"

@@ -1,0 +1,39 @@
+# Scenario list: Upstream Connections (UPCONN).
+#
+# The router keeps connections to backends open and reuses them. A NAT, firewall or load
+# balancer on the way can drop a quiet one, and a request sent on it then hangs until the route
+# timeout. TCP keepalive (router.upstream.tcp_keepalive, on by default) and the pool idle timeout
+# (router.upstream.connection_pool.idle_timeout) prevent that.
+#
+# One entry per scenario, kept by hand. A scenario that automates an entry carries its ID
+# as a tag. Each layer (ui, it) records how it covers the ID:
+#   automated    the refs assert the expected result and run in CI
+#   known-issue  the refs assert it but carry @known-issue until `issue` is fixed
+#   exempt       the layer deliberately does not test the ID, for `reason`
+#   planned      not automated in this layer yet
+# Refs are feature paths relative to tests/framework plus the exact scenario name.
+code: UPCONN
+title: Upstream Connections
+scenarios:
+  - id: UPCONN-001
+    title: "With no keepalive settings in the gateway configuration, deploy a REST API and read the router's configuration; the API's backend cluster has TCP keepalive with time 60, interval 10 and 3 probes."
+    priority: P0
+    ui:
+      status: exempt
+      reason: "The router's connections to backends are set in the gateway configuration file; the console has no control for them."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/routes/upstream_connection.feature
+          scenario: "Backend connections use TCP keepalive by default"
+  - id: UPCONN-002
+    title: "With a pool idle timeout of 2s, call a REST API and leave its backend connection idle; the router closes the connection itself, and the next call gets 200."
+    priority: P1
+    ui:
+      status: exempt
+      reason: "The router's connections to backends are set in the gateway configuration file; the console has no control for them."
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/routes/upstream_connection.feature
+          scenario: "The router closes a backend connection that stays idle for the pool idle timeout"

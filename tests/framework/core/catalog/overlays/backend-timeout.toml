@@ -1,2 +1,5 @@
 [router.http_listener.timeouts]
 request_headers_timeout = "5s"
+
+[router.upstream.connection_pool]
+idle_timeout = "2s"

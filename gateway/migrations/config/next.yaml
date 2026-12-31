@@ -145,6 +145,56 @@ spec:
             the policy engine is unavailable, where they failed before. Attaching a
             policy to a route sends it back through the engine.
 
+        - keys:
+            - key: router.upstream.tcp_keepalive.enabled
+              type: boolean
+              default: true
+            - key: router.upstream.tcp_keepalive.time
+              type: duration
+              default: '"60s"'
+            - key: router.upstream.tcp_keepalive.interval
+              type: duration
+              default: '"10s"'
+            - key: router.upstream.tcp_keepalive.probes
+              type: int
+              default: 3
+          action: |
+            set - enabled = false keeps the previous behaviour. Left on, the router sends
+            TCP keepalive probes on its connections to backends. If a NAT, firewall or TCP
+            load balancer on the way drops idle connections after less than 120s, leave it
+            on and set time to at most half of that timeout. For an HTTP load balancer or
+            proxy, set router.upstream.connection_pool.idle_timeout below its idle timeout
+            instead: probes do not reset that one.
+
+              [router.upstream.tcp_keepalive]
+              enabled = false
+
+            Helm: gateway.config.router.upstream.tcp_keepalive.enabled, and not the block
+            above in gateway.config_toml as well: a second copy of the table stops the
+            controller. A gateway chart that does not render this table ignores the value
+            without an error. This happens with the Kubernetes gateway operator when its
+            gateway.helm.chartVersion is older than the gateway image it deploys. Use
+            gateway.config_toml there, and remove the block when you move to a chart that
+            renders it.
+          detail: >
+            New and on by default. Beforehand the router sent no probes, so a connection
+            that a NAT, firewall or load balancer had dropped stayed in the pool, and the
+            next request on it waited for the route timeout and got a 504, or got a 503 at
+            once where the device answers with a reset. Now an idle connection carries one
+            small probe a minute and stays open on the way until
+            router.upstream.connection_pool.idle_timeout closes it, so it also holds its NAT
+            entry for that long. A connection whose peer stops answering is closed after
+            about 90 seconds, also while a request that the backend has received waits for
+            its response. On a route whose timeout is longer or off, as it is by default for
+            MCP proxies and streaming agent operations, that request now ends in a 503, or
+            in a cut stream if the response has already started. Beforehand it waited for
+            that longer timeout, or for the route idle timeout (5 minutes by default) where
+            the route timeout is off. The 90 seconds are not a limit for every request: no
+            probes are sent while request data is still unacknowledged, so a request sent to
+            a peer that is already gone waits for the route timeout as before. On a path
+            that discards the probes, every call that is silent for longer than about 90
+            seconds is cut; turn keepalive off there.
+
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:
@@ -185,6 +235,18 @@ spec:
               default: false
           action: >
             none - false is the existing behaviour: paths match case-sensitively.
+        - keys:
+            - key: router.upstream.connection_pool.idle_timeout
+              type: duration
+              default: '"1h"'
+          action: |
+            none - "1h" is the idle timeout already in use for pooled backend connections;
+            it is now settable, from "1s" to "24h".
+
+            Helm: gateway.config.router.upstream.connection_pool.idle_timeout. A gateway
+            chart that does not render [router.upstream.connection_pool] ignores this value
+            without an error. Put the table in gateway.config_toml there, and remove it when
+            you move to a chart that renders it.
         - keys:
             - key: policy_engine.xds.keepalive_time
               type: duration
