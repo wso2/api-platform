@@ -19,6 +19,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,6 +126,8 @@ func TestConfig_ValidateUpstreamDNS(t *testing.T) {
 		{"TTL lower bound too short", func(d *UpstreamDNS) { d.RespectTTL, d.MinTTLRefreshRateMs = true, 500 }, "min_ttl_refresh_rate_ms must be between"},
 		{"TTL lower bound without TTL", func(d *UpstreamDNS) { d.MinTTLRefreshRateMs = 5000 }, "needs respect_ttl"},
 		{"no socket limit", func(d *UpstreamDNS) { d.Resolver.MaxQueriesPerSocket = 0 }, ""},
+		{"largest socket limit", func(d *UpstreamDNS) { d.Resolver.MaxQueriesPerSocket = math.MaxInt32 }, ""},
+		{"socket limit too large", func(d *UpstreamDNS) { d.Resolver.MaxQueriesPerSocket = math.MaxInt32 + 1 }, "max_queries_per_socket must not exceed"},
 		{"servers", func(d *UpstreamDNS) {
 			d.Resolver.Servers = []string{"10.0.0.10", "10.0.0.11:5353", "fd00::1", "[fd00::1]:53"}
 		}, ""},

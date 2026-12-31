@@ -20,6 +20,7 @@ package config
 
 import (
 	"fmt"
+	"math"
 	"net/netip"
 	"slices"
 	"strings"
@@ -88,6 +89,12 @@ func (d UpstreamDNS) validate() error {
 		return fmt.Errorf("%smin_ttl_refresh_rate_ms needs respect_ttl = true", prefix)
 	}
 
+	// Envoy's DNS client reads the limit as a signed 32-bit number and ignores a negative
+	// one, so a larger value would silently mean "no limit".
+	if d.Resolver.MaxQueriesPerSocket > math.MaxInt32 {
+		return fmt.Errorf("%sresolver.max_queries_per_socket must not exceed %d, got: %d",
+			prefix, math.MaxInt32, d.Resolver.MaxQueriesPerSocket)
+	}
 	if _, err := d.Resolver.ServerAddresses(); err != nil {
 		return fmt.Errorf("%sresolver.servers: %w", prefix, err)
 	}

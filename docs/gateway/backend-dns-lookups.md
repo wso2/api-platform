@@ -29,7 +29,7 @@ With the Helm chart, set the same keys under `gateway.config.router.upstream.dns
 
 | Setting | When to change it |
 |---|---|
-| `lookup_family` | Set `V4_ONLY` when all your backends have IPv4 addresses. A failed IPv4 lookup then can't make the Router drop a working backend. A backend that has only IPv6 addresses stops working with this value. |
+| `lookup_family` | Set `V4_ONLY` when all your backends have IPv4 addresses. The Router then keeps the known addresses of a backend when its IPv4 lookup fails. It still drops them when the DNS server answers that the name does not exist or has no IPv4 records. A backend that has only IPv6 addresses stops working with this value. |
 | `refresh_rate_ms` | Raise it to send fewer DNS queries. The Router then takes up to this long to notice that a backend's address changed. |
 | `failure_refresh_rate_ms`, `failure_refresh_max_ms` | Set them to retry failed lookups at a different pace. The interval grows from the first value up to the second. If the second is `0`, the limit is 10 times the first. |
 | `jitter_ms` | Set it when many lookups at the same moment are a problem for your DNS server. It raises the Router's CPU use slightly. |
@@ -40,7 +40,7 @@ With the Helm chart, set the same keys under `gateway.config.router.upstream.dns
 | `resolver.enable_search_domains` | Set it to `false` only if every backend uses a full host name. Short Kubernetes names such as `my-service` stop resolving. |
 | `resolver.max_queries_per_socket` | Limits how many lookups use the same UDP source port, so the Router moves on from a port whose traffic is being dropped. `0` removes the limit. |
 
-Each interval must be between `1000` and `3600000` milliseconds, or `0` where that is the default. `jitter_ms` can be any value up to `3600000`. The gateway controller refuses to start if a value is not valid, and names the setting in the error.
+Each interval must be between `1000` and `3600000` milliseconds, or `0` where that is the default. `jitter_ms` can be any value up to `3600000`, and `resolver.max_queries_per_socket` any value up to `2147483647`. The gateway controller refuses to start if a value is not valid, and names the setting in the error.
 
 ## Reduce DNS queries on Kubernetes
 

@@ -145,6 +145,25 @@ spec:
             the policy engine is unavailable, where they failed before. Attaching a
             policy to a route sends it back through the engine.
 
+        - keys:
+            - key: router.upstream.dns.resolver.max_queries_per_socket
+              type: int
+              default: 100
+          action: |
+            set - 0 keeps the previous behaviour, with no limit. Left at 100, the Router
+            opens a new UDP socket, and so uses a new source port, after 100 DNS lookups.
+
+              [router.upstream.dns.resolver]
+              max_queries_per_socket = 0
+
+            Helm: max_queries_per_socket under gateway.config.router.upstream.dns.resolver.
+          detail: >
+            New and limited by default. Backends resolve to the same addresses as before,
+            and most deployments see no difference. What changes is that the source port of
+            the Router's DNS queries changes more often, which matters only where a firewall
+            or network policy tracks those ports. The limit is there because a busy gateway
+            could otherwise keep using a source port whose DNS traffic was being dropped.
+
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:
@@ -220,19 +239,6 @@ spec:
             none - the defaults are how the Router already looked up backend host names.
 
             Helm: the same keys under gateway.config.router.upstream.dns.
-        - keys:
-            - key: router.upstream.dns.resolver.max_queries_per_socket
-              type: int
-              default: 100
-          action: |
-            none - the Router now opens a new UDP socket after 100 DNS lookups instead of
-            using one for as long as it is busy. Backends resolve to the same addresses;
-            only the source port of the DNS queries changes more often. To go back:
-
-              [router.upstream.dns.resolver]
-              max_queries_per_socket = 0
-
-            Helm: max_queries_per_socket under gateway.config.router.upstream.dns.resolver.
         - keys:
             - key: policy_engine.xds.keepalive_time
               type: duration

@@ -777,20 +777,20 @@ type RouterHealthConfig struct {
 type RouterUpstream struct {
 	TLS      UpstreamTLS      `koanf:"tls"`
 	Timeouts UpstreamTimeouts `koanf:"timeouts"`
-	DNS      UpstreamDNS      `koanf:"dns"`
+	// migrate:next added/compatible
+	//   New [router.upstream.dns] keys. The defaults are how the Router already looked up
+	//   backend host names, except resolver.max_queries_per_socket (see its own note).
+	DNS UpstreamDNS `koanf:"dns"`
 }
 
 // UpstreamDNS configures how the Router looks up backend host names. It covers the
 // clusters built for API upstreams only, not the gateway's own (policy engine, access
 // log, tracing, xDS). See upstream_dns.go for the accepted values.
-//
-// migrate:next added/compatible
-//
-//	Every key keeps the previous behaviour except resolver.max_queries_per_socket.
 type UpstreamDNS struct {
 	// LookupFamily selects the IP versions to look up: V4_PREFERRED, V4_ONLY, V6_ONLY,
 	// AUTO or ALL. With V4_PREFERRED an IPv4 lookup that fails is followed by an IPv6 one,
-	// and "no IPv6 records" then removes the backend's known addresses. V4_ONLY keeps them.
+	// and "no IPv6 records" then removes the backend's known addresses. V4_ONLY keeps them
+	// when the lookup fails, but not when the answer is that the name does not exist.
 	LookupFamily string `koanf:"lookup_family"`
 	// RefreshRateMs is the time between lookups of a backend.
 	RefreshRateMs uint32 `koanf:"refresh_rate_ms"`
@@ -823,6 +823,9 @@ type UpstreamDNSResolver struct {
 	// MaxQueriesPerSocket is how many UDP lookups share one socket, and so one source port,
 	// before a new one is opened. Without a limit a busy gateway can keep using a port whose
 	// traffic is being dropped. 0 means no limit.
+	//
+	// migrate:next added/breaking
+	//   There was no limit before. 0 restores that.
 	MaxQueriesPerSocket uint32 `koanf:"max_queries_per_socket"`
 }
 
