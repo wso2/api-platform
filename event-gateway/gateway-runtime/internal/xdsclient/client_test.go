@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	discoveryv3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
@@ -83,7 +84,7 @@ func TestAnswersNameTheReplicaAndSayWhenAnUpdateWasRejected(t *testing.T) {
 	if rejected.VersionInfo != "1" || rejected.ResponseNonce != "2" || rejected.ErrorDetail == nil {
 		t.Fatalf("rejection = %v", rejected)
 	}
-	if msg := rejected.ErrorDetail.Message; msg == "" || msg == "bad value s3cret" {
+	if msg := rejected.ErrorDetail.Message; msg == "" || strings.Contains(msg, "s3cret") {
 		t.Errorf("rejection message = %q, want a generic one", msg)
 	}
 }

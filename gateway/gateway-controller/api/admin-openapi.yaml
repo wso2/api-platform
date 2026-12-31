@@ -157,7 +157,9 @@ paths:
         whether each gateway replica runs the configuration this controller sent it.
 
         The replicas are only those connected to the controller that answers, and those
-        disconnected from it in the last 15 minutes. With several controllers, ask each one: a
+        disconnected from it in the last 15 minutes. Only the latest 100 closed connections are
+        kept, so when many replicas disconnect at once the oldest leave the list earlier. With
+        several controllers, ask each one: a
         replica's router and policy engine can be connected to different controllers, and
         versions are numbered by each controller on its own.
       operationId: getXDSSyncStatus
@@ -446,7 +448,7 @@ components:
           description: Hostname of the controller that answered
         replicas:
           type: array
-          description: Gateway replicas connected to this controller, or disconnected in the last 15 minutes
+          description: Gateway replicas connected to this controller, or disconnected in the last 15 minutes, up to the latest 100 closed connections
           items:
             $ref: "#/components/schemas/XDSReplicaStatus"
 

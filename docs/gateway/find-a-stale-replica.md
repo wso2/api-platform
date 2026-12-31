@@ -58,7 +58,9 @@ A replica has one entry for its router and one for its policy engine, with the s
 | `rejected` | The replica rejected an update. For that resource type it keeps its old configuration until it accepts a later update; other types still update. | Read `lastError`, or the replica's log for a policy engine. Fix or remove the API that causes it. |
 | `disconnected` | The replica lost its connection to this controller. If it is still running, it keeps serving its old configuration. | Check whether the replica still exists. If it does, check the network between it and the controller. |
 
-A disconnected replica stays in the list for 15 minutes, or until it connects again. After a rollout or a scale-down, the replicas that were removed are therefore listed as `disconnected` for that long.
+A disconnected replica stays in the list for up to 15 minutes, or until it connects again. After a rollout or a scale-down, the replicas that were removed are therefore listed as `disconnected` for that long.
+
+The controller keeps the latest 100 closed connections, and a replica has one for its router and one for its policy engine. When more than about 50 replicas disconnect within 15 minutes, the oldest ones leave the list early. A replica that is no longer listed has therefore not necessarily recovered.
 
 ## Get an alert
 
