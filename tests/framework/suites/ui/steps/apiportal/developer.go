@@ -932,23 +932,40 @@ func (u *Steps) keysOverviewListsKey(ctx context.Context) error {
 	return u.expect.Locator(row.Locator(".ak-row-revoke")).ToBeEnabled()
 }
 
-// revokeAPIKey revokes the key from the API Keys page through its confirmation dialog.
+// revokeAPIKey revokes the key from the API Keys page through its confirmation dialog. It waits
+// for the portal to confirm the revocation and for the page to reload itself afterwards, so that a
+// later step neither reads the key before it is revoked nor has its navigation interrupted.
 func (u *Steps) revokeAPIKey(ctx context.Context) error {
 	name, err := contextString(ctx, keyAPIKeyName)
 	if err != nil {
 		return err
 	}
-	page, _, err := u.openAPIKeysPage(ctx)
+	page, api, err := u.openAPIKeysPage(ctx)
 	if err != nil {
 		return err
 	}
 	if err := apiKeyRow(page, "#api-keys-table", name).Locator(".btn-revoke-key").Click(); err != nil {
-		return fmt.Errorf("revoking the key: %w", err)
+		return fmt.Errorf("opening the revoke dialog: %w", err)
 	}
 	if err := u.expect.Locator(page.Locator("#ak-revoke-name")).ToHaveText(name); err != nil {
 		return err
 	}
-	return page.Locator("#ak-revoke-confirm").Click()
+	path := portalPath("/apis/" + regexp.QuoteMeta(api.ID) + "/api-keys/revoke")
+	if _, err := page.ExpectNavigation(func() error {
+		response, err := page.ExpectResponse(func(r playwright.Response) bool {
+			return r.Request().Method() == http.MethodPost && path.MatchString(r.URL())
+		}, func() error { return page.Locator("#ak-revoke-confirm").Click() })
+		if err != nil {
+			return fmt.Errorf("waiting for the revoke request: %w", err)
+		}
+		if !response.Ok() {
+			return fmt.Errorf("%s answered %d", response.URL(), response.Status())
+		}
+		return nil
+	}, playwright.PageExpectNavigationOptions{WaitUntil: playwright.WaitUntilStateDomcontentloaded}); err != nil {
+		return fmt.Errorf("revoking API key %q: %w", name, err)
+	}
+	return nil
 }
 
 // apiKeyRevoked checks the revoked key's row and deregisters it from cleanup.
