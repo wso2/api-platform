@@ -145,6 +145,25 @@ spec:
             the policy engine is unavailable, where they failed before. Attaching a
             policy to a route sends it back through the engine.
 
+        - keys:
+            - key: router.upstream.dns.resolver.max_queries_per_socket
+              type: int
+              default: 100
+          action: |
+            set - 0 keeps the previous behaviour, with no limit. Left at 100, the Router
+            opens a new UDP socket, and so uses a new source port, after 100 DNS lookups.
+
+              [router.upstream.dns.resolver]
+              max_queries_per_socket = 0
+
+            Helm: max_queries_per_socket under gateway.config.router.upstream.dns.resolver.
+          detail: >
+            New and limited by default. Backends resolve to the same addresses as before,
+            and most deployments see no difference. What changes is that the source port of
+            the Router's DNS queries changes more often, which matters only where a firewall
+            or network policy tracks those ports. The limit is there because a busy gateway
+            could otherwise keep using a source port whose DNS traffic was being dropped.
+
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:
@@ -185,6 +204,41 @@ spec:
               default: false
           action: >
             none - false is the existing behaviour: paths match case-sensitively.
+        - keys:
+            - key: router.upstream.dns.lookup_family
+              type: string
+              default: '"V4_PREFERRED"'
+            - key: router.upstream.dns.refresh_rate_ms
+              type: int
+              default: 5000
+            - key: router.upstream.dns.failure_refresh_rate_ms
+              type: int
+              default: 0
+            - key: router.upstream.dns.failure_refresh_max_ms
+              type: int
+              default: 0
+            - key: router.upstream.dns.jitter_ms
+              type: int
+              default: 0
+            - key: router.upstream.dns.respect_ttl
+              type: boolean
+              default: false
+            - key: router.upstream.dns.min_ttl_refresh_rate_ms
+              type: int
+              default: 0
+            - key: router.upstream.dns.resolver.servers
+              type: list
+              default: '[]'
+            - key: router.upstream.dns.resolver.use_tcp
+              type: boolean
+              default: false
+            - key: router.upstream.dns.resolver.enable_search_domains
+              type: boolean
+              default: true
+          action: |
+            none - the defaults are how the Router already looked up backend host names.
+
+            Helm: the same keys under gateway.config.router.upstream.dns.
         - keys:
             - key: policy_engine.xds.keepalive_time
               type: duration
