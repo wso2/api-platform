@@ -14,11 +14,13 @@ xDS is itself a security control plane, not just config distribution: a spoofed 
 4. **The Envoy admin interface must never be reachable over the network by default, and never unauthenticated when it is.** It exposes full runtime config, TLS material, and endpoints that stop the process, so the static/bootstrap config ships with no `admin:` block at all — what the interface binds is decided by the entrypoint, never baked into the shipped bootstrap. Two bindings are permitted, and only these two:
 
    * **A unix domain socket, by default.** `admin.address.pipe` with `mode: 384` (0600), owned by the container user. This is the default posture: it is not a port, nothing outside the container can reach it in any configuration, and it is what the container's own health check and its graceful drain on SIGTERM use — both run inside the container, so neither needs a credential. The socket is permitted on by default precisely because it removes the network from the question; the earlier "no admin block at all" wording predates it and is satisfied in substance by a binding that no peer can address.
-   * **A TCP listener, only on an explicit opt-in** (a `ROUTER_ADMIN_ENABLED`-style flag consumed by the entrypoint). It must not move the admin interface onto the port; it must be an ordinary HTTP listener that authenticates the caller and forwards to the socket above. Bind it to `ROUTER_ADMIN_HOST`, defaulting to `127.0.0.1`; it may be widened (e.g. `0.0.0.0` in docker-compose/IT environments where the admin API must be reachable from another container) when the deployment's own network boundary — a docker-compose network, pod network namespace, or `NetworkPolicy` — already restricts who can reach it, and that widening is never a substitute for the opt-in.
+   * **A TCP listener, only on an explicit opt-in** (a `ROUTER_ADMIN_ENABLED`-style flag consumed by the entrypoint). It must not move the admin interface onto the port; it must be an ordinary HTTP listener that authenticates the caller and forwards to the socket above. Bind it to `ROUTER_ADMIN_HOST`, defaulting to `127.0.0.1`; it may be widened (e.g. `0.0.0.0` in docker-compose/IT environments where the admin API must be reachable from another container) when the deployment's own network boundary — a docker-compose network, pod network namespace, or `NetworkPolicy` — already restricts who can reach it, and that widening is never a substitute for the opt-in. The listener serves plain HTTP: once widened beyond loopback, expose it only on a trusted, isolated network or through an encrypted channel.
+
+     The listener is for reading. It must refuse `/drain_listeners` with a `direct_response` 403 ahead of its catch-all route; the shutdown drain calls the socket directly and does not need the route.
 
    **Authenticate that listener with the native `envoy.filters.http.basic_auth` filter**, credentials from an htpasswd file where possible so none passes through the environment. Starting it with no credential configured must be a startup failure, not an open endpoint; authentication is on by default, and an explicit `ROUTER_ADMIN_AUTH_ENABLED=false`-style opt-out may waive it for a local development stack, and must log that it did. Never put a credential, even hashed, in the generated config: it is passed to Envoy with `--config-yaml`, so it would show in the process's command line.
 
-   **Restrict the admin interface itself with `admin.allow_paths`,** not only the listener in front of it. Every process in the gateway-runtime container runs as the same user — the policy engine and the python executor running policy code included — so any of them can open the socket. Allowlist the health, drain and read-only views the image needs and nothing else; `POST /quitquitquit` would otherwise let in-container code stop the router. Note that `allow_paths` entries are matched against the path, so `/runtime` must be `exact` — a `prefix` there also admits `/runtime_modify`. Where `/runtime_modify` is reachable at all, point `flags_path` at a read-only mount so it is inert.
+   **Restrict the admin interface itself with `admin.allow_paths`,** not only the listener in front of it. Allowlist the health, drain and read-only views the image needs and nothing else, so endpoints such as `/quitquitquit` and `/logging` are refused on the socket and the listener alike. This sets which endpoints are served; it is not a process isolation boundary, which requires separate container users. Note that `allow_paths` entries are matched against the path, so `/runtime` must be `exact` — a `prefix` there also admits `/runtime_modify`. Where `/runtime_modify` is reachable at all, point `flags_path` at a read-only mount so it is inert.
 
    **Never provision a `Service`/`Ingress`/`NodePort` exposing the admin port** — true whether or not the TCP listener is currently enabled, and true regardless of `ROUTER_ADMIN_HOST`. Don't treat a `NetworkPolicy` as a substitute; it is defense-in-depth on top of, not instead of, the Service never publishing the port.
 
@@ -87,7 +89,12 @@ admin:
     - exact: "/stats"            # a "/stats" prefix would also admit the mutating
     - prefix: "/stats?"          #   /stats/recentlookups/{clear,enable,disable}
     - prefix: "/stats/prometheus"
-    - prefix: "/config_dump"     # prefixes, because entries match the query string too
+    - prefix: "/clusters"        # prefixes, because entries match the query string too
+    - prefix: "/listeners"
+    - prefix: "/server_info"
+    - prefix: "/certs"
+    - prefix: "/memory"
+    - prefix: "/config_dump"
     - prefix: "/drain_listeners"
 ```
 
@@ -136,6 +143,9 @@ if [ "${ROUTER_ADMIN_ENABLED}" = "true" ]; then
                     - name: admin
                       domains: [\"*\"]
                       routes:
+                        # Read-only from the network: the shutdown drain uses the socket.
+                        - match: {prefix: \"/drain_listeners\"}
+                          direct_response: {status: 403}
                         - match: {prefix: \"/\"}
                           route: {cluster: admin_cluster}
                 http_filters:${ADMIN_AUTH_FILTER}
@@ -174,8 +184,8 @@ layered_runtime:
 > * Does a stream callback only log the peer without an accept/reject decision against an identity allowlist?
 > * Is any private key composed as `inline_bytes` inside an xDS resource, instead of an SDS secret reference?
 > * Does the shipped bootstrap carry an `admin:` block, or does the default binding use anything other than a `mode: 384` unix socket?
-> * Does the opt-in move the admin interface onto a TCP port instead of adding an authenticating listener that forwards to that socket — and can that listener start with no credential configured?
-> * Does the admin interface omit `admin.allow_paths`, leaving `/quitquitquit` reachable by any process in the container? Entries match the path *including* its query string, so check two traps: `/runtime` by `prefix` also admits `/runtime_modify`, and `/stats` by `prefix` also admits the mutating `/stats/recentlookups/{clear,enable,disable}`.
+> * Does the opt-in move the admin interface onto a TCP port instead of adding an authenticating listener that forwards to that socket — can that listener start with no credential configured, and does it forward `/drain_listeners` instead of refusing it?
+> * Does the admin interface omit `admin.allow_paths`, leaving `/quitquitquit` served to every caller of the socket? Entries match the path *including* its query string, so check two traps: `/runtime` by `prefix` also admits `/runtime_modify`, and `/stats` by `prefix` also admits the mutating `/stats/recentlookups/{clear,enable,disable}`.
 > * Does a `Service`/`Ingress`/`NodePort` publish the admin port, regardless of whether the interface is currently enabled?
 > * Does an xDS gRPC server construction omit `MaxRecvMsgSize`/`MaxSendMsgSize`/`MaxConcurrentStreams`?
 > * Does the xDS translator generate an HCM without `NormalizePath`/`MergeSlashes`/`PathWithEscapedSlashesAction` set, on every listener type?

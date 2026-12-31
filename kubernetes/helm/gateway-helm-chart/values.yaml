@@ -1346,10 +1346,8 @@ gateway:
       # OFF here regardless of those flags — this toggle controls k8s Service/network
       # reachability, not the admin interface's own enablement.
       expose:
-        # Router (Envoy) admin: config_dump, stats and /drain_listeners, behind basic auth
-        # unless ROUTER_ADMIN_AUTH_ENABLED=false.
-        # Leave OFF unless needed. Also requires routerAdminEnabled=true and
-        # ROUTER_ADMIN_HOST=0.0.0.0 (see deployment.env.routerAdminEnabled).
+        # Router (Envoy) admin: config_dump and stats over plain HTTP. Keep this OFF and use
+        # kubectl port-forward instead (see deployment.env.routerAdminEnabled).
         routerAdmin: false
         # Policy-engine admin: config_dump + health.
         policyEngineAdmin: false
@@ -1415,8 +1413,8 @@ gateway:
         #         secretKeyRef: { name: router-admin, key: password }
         # To serve it without authentication instead, set ROUTER_ADMIN_AUTH_ENABLED to "false"
         # in extraEnv. Every caller that can reach the port is then accepted.
-        # The listener binds loopback inside the pod, enough for kubectl port-forward. To
-        # publish it with service.expose.routerAdmin, also set ROUTER_ADMIN_HOST=0.0.0.0.
+        # The listener binds loopback inside the pod. Reach it with kubectl port-forward to the
+        # runtime pod; do not publish it on a Service.
         routerAdminEnabled: false
       extraEnv: []
       # extraEnvFrom:

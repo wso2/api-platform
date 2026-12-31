@@ -17,11 +17,11 @@
 # --------------------------------------------------------------------
 
 # The admin interface (config_dump, stats, /runtime_modify, etc.) is intentionally
-# NOT defined here. It is disabled by default and, when enabled via
-# ROUTER_ADMIN_ENABLED, injected at startup by docker-entrypoint.sh through
-# `envoy --config-yaml`, bound to loopback only. See docker-entrypoint.sh for
-# the injected block and health-check.sh for how liveness/readiness are
-# checked without depending on the admin interface.
+# NOT defined here. docker-entrypoint.sh injects it at startup through
+# `envoy --config-yaml`, always on a unix socket inside the container and never on
+# a port; health-check.sh and the shutdown drain use that socket.
+# ROUTER_ADMIN_ENABLED=true adds a separate listener that forwards to it. See
+# docker-entrypoint.sh for both.
 
 node:
   cluster: gateway-cluster

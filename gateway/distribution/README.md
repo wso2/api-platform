@@ -276,11 +276,11 @@ docker compose -f docker-compose.yaml -f docker-compose.router-admin.yaml --prof
 
 This also serves the Envoy admin console on `http://localhost:9901` (user `admin`), on this host only.
 
-For a local stack only, you can serve it without authentication instead. Leave the password empty
-and run the same command:
+For a local stack only, you can serve it without authentication instead. The password is then ignored,
+but must not be empty. Run the same command after:
 
 ```bash
-export ROUTER_ADMIN_AUTH_ENABLED=false ROUTER_ADMIN_PASSWORD=
+export ROUTER_ADMIN_AUTH_ENABLED=false ROUTER_ADMIN_PASSWORD=unused
 ```
 
 Multiple profiles can be combined:

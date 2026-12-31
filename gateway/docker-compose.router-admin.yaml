@@ -10,9 +10,11 @@
 #
 #   curl -u "admin:$ROUTER_ADMIN_PASSWORD" http://localhost:9901/stats/prometheus
 #
-# Or serve it without authentication, for a local stack only. The password is then left empty:
+# Or serve it without authentication, for a local stack only. The password is then ignored, but
+# it must not be empty: some Compose versions do not create an empty secret, and Prometheus
+# cannot scrape the Router without that file.
 #
-#   export ROUTER_ADMIN_AUTH_ENABLED=false ROUTER_ADMIN_PASSWORD=
+#   export ROUTER_ADMIN_AUTH_ENABLED=false ROUTER_ADMIN_PASSWORD=unused
 services:
   gateway-runtime:
     ports:
@@ -23,7 +25,7 @@ services:
       - ROUTER_ADMIN_AUTH_ENABLED=${ROUTER_ADMIN_AUTH_ENABLED:-true}
       # Must match basic_auth.username in observability/prometheus/router-scrape.yml.
       - ROUTER_ADMIN_USERNAME=admin
-      - ROUTER_ADMIN_PASSWORD=${ROUTER_ADMIN_PASSWORD?export ROUTER_ADMIN_PASSWORD to expose the Router admin interface}
+      - ROUTER_ADMIN_PASSWORD=${ROUTER_ADMIN_PASSWORD:?export a non-empty ROUTER_ADMIN_PASSWORD to expose the Router admin interface}
 
   prometheus:
     volumes:

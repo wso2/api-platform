@@ -125,12 +125,12 @@ Configuration is via environment variables. The `docker-entrypoint.sh` script ap
 | `ROUTER_CONCURRENCY` | `0` (auto) | Envoy worker threads. Unset or `0` means one per available CPU (the cgroup CPU limit when one is set) |
 | `GOMAXPROCS` | half the available CPUs, minimum 2 | Max Go CPU cores for the Policy Engine |
 | `ROUTER_ADMIN_SOCKET_PATH` | `/var/run/api-platform/envoy-admin.sock` | Unix socket of the Router admin interface, inside the container |
-| `ROUTER_ADMIN_ENABLED` | `false` | Expose the Router admin interface on a port, over plain HTTP, with basic auth unless `ROUTER_ADMIN_AUTH_ENABLED=false`. See [Router admin interface](#router-admin-interface) |
+| `ROUTER_ADMIN_ENABLED` | `false` | Expose the read-only views of the Router admin interface on a port, over plain HTTP, with basic auth unless `ROUTER_ADMIN_AUTH_ENABLED=false`. See [Router admin interface](#router-admin-interface) |
 | `ROUTER_ADMIN_HOST` / `ROUTER_ADMIN_PORT` | `127.0.0.1` / `9901` | Address of that listener |
 | `ROUTER_ADMIN_HTPASSWD_FILE` | — | htpasswd file (`{SHA}` entries) for that listener. Preferred over the two below |
 | `ROUTER_ADMIN_USERNAME` / `ROUTER_ADMIN_PASSWORD` | — | Credential for that listener, when no htpasswd file is given. The username may contain only letters, digits, `.`, `_` and `-`, and the password must not start or end with whitespace; otherwise the container exits at startup |
 | `ROUTER_ADMIN_AUTH_ENABLED` | `true` | `false` serves that listener without authentication, and no credential is needed. For local and test stacks only |
-| `ROUTER_DRAIN_TIME_SECONDS` | `5` | How long shutdown waits for in-flight requests; `0` skips the drain. The container's stop timeout (Docker 10 s, Kubernetes 30 s by default) must cover this plus up to 3 s for the drain request and the time the processes take to exit |
+| `ROUTER_DRAIN_TIME_SECONDS` | `5` | How long shutdown waits for in-flight requests, in whole seconds; `0` skips the drain, and any other value that is not a whole number falls back to `5` with a warning. The container's stop timeout (Docker 10 s, Kubernetes 30 s by default) must cover this plus up to 3 s for the drain request and the time the processes take to exit |
 | `PYTHON_POLICY_WORKERS` | `4` | Python Executor gRPC worker pool size |
 | `PYTHON_POLICY_MAX_CONCURRENT` | `100` | Max concurrent Python policy executions |
 | `PYTHON_POLICY_TIMEOUT` | `30` | Python policy execution timeout (seconds) |
@@ -178,8 +178,8 @@ docker compose exec gateway-runtime \
 Only the read-only views (`/config_dump`, `/clusters`, `/listeners`, `/stats`, `/stats/prometheus`,
 `/server_info`, `/certs`, `/memory`, `/runtime`), `/ready` and `/drain_listeners` are served.
 Anything else, such as `/quitquitquit`, `/logging` or `/runtime_modify`, returns `403`.
-`/drain_listeners` is an action, not a view: a `POST` to it drains the Router, so a credential for
-the listener below is not read-only.
+`/drain_listeners` is an action, used by the shutdown drain, and works only over the socket: the
+listener below returns `403` for it, so a credential for that listener is read-only.
 
 Set `ROUTER_ADMIN_ENABLED=true` only to reach it from outside the container, for example to scrape
 Envoy's metrics with Prometheus. A credential is then required: the runtime refuses to start

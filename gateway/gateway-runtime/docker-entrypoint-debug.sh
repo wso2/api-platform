@@ -113,6 +113,12 @@ export ROUTER_ADMIN_AUTH_ENABLED="${ROUTER_ADMIN_AUTH_ENABLED:-true}"
 # (10s for `docker stop`, terminationGracePeriodSeconds in Kubernetes) or the container is
 # SIGKILLed mid-drain; raise it only together with that timeout. 0 disables draining.
 export ROUTER_DRAIN_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS:-5}"
+case "${ROUTER_DRAIN_TIME_SECONDS}" in
+    *[!0-9]*)
+        log "WARN: ROUTER_DRAIN_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_TIME_SECONDS}'; using 5"
+        ROUTER_DRAIN_TIME_SECONDS=5
+        ;;
+esac
 
 # Derive Router (Envoy) xDS config — used by envsubst on config-override.yaml
 export XDS_SERVER_HOST="${GATEWAY_CONTROLLER_HOST}"
@@ -272,6 +278,12 @@ YAML
                     - name: admin
                       domains: ["*"]
                       routes:
+                        # The shutdown handler drains over the admin socket; this listener
+                        # serves the read-only views.
+                        - match:
+                            prefix: "/drain_listeners"
+                          direct_response:
+                            status: 403
                         - match:
                             prefix: "/"
                           route:
@@ -314,9 +326,7 @@ CONFIG_OVERRIDE=$(envsubst < /etc/envoy/config-override.yaml)
 # allow_paths keeps that socket to the endpoints this image actually needs — the health
 # check, the shutdown drain, and the read-only views used for debugging. Everything else is
 # refused with 403 by the admin interface itself, so it is refused on the front listener too.
-# This matters because every process in the container runs as the same user, including the
-# python executor running policy code: without it, any of them could stop the router with
-# POST /quitquitquit.
+# This sets which endpoints are served; it is not a process isolation boundary.
 #
 # Entries are matched against the path INCLUDING its query string, which is why the
 # read-only views are prefixes — an exact "/clusters" would reject "/clusters?format=json".

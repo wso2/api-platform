@@ -162,10 +162,11 @@ docker compose -f docker-compose.yaml -f docker-compose.router-admin.yaml --prof
 curl -u "admin:$ROUTER_ADMIN_PASSWORD" http://localhost:9901/stats/prometheus
 ```
 
-For a local stack only, you can serve it without authentication instead. Leave the password empty:
+For a local stack only, you can serve it without authentication instead. The password is then ignored,
+but must not be empty:
 
 ```bash
-export ROUTER_ADMIN_AUTH_ENABLED=false ROUTER_ADMIN_PASSWORD=
+export ROUTER_ADMIN_AUTH_ENABLED=false ROUTER_ADMIN_PASSWORD=unused
 ```
 
 ## Component Documentation
