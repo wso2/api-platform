@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	commonconstants "github.com/wso2/api-platform/common/constants"
 	"github.com/wso2/api-platform/gateway/common/counterstore"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
+	"gopkg.in/yaml.v3"
 )
 
 // validConfig returns a valid configuration for testing
@@ -3203,4 +3205,125 @@ func TestLoadConfig_PolicyEngineEmptyChainBypass(t *testing.T) {
 			assert.Equal(t, tt.want, cfg.Router.PolicyEngine.EnableEmptyChainBypass)
 		})
 	}
+}
+
+// The operators are spelled out because deployments copy them into their own configuration, where a
+// renamed key would go unnoticed.
+const responseOriginOperator = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:"
+
+// The default access logs say who decided a response in fields of their own. The ones that were there
+// keep their values and, in the text line, their positions.
+func TestDefaultConfig_AccessLogsNameWhoDecidedTheResponse(t *testing.T) {
+	logs := defaultConfig().Router.AccessLogs
+	assert.Equal(t, "%RESPONSE_CODE_DETAILS%", logs.JSONFields["respCdDtl"], "Envoy's own account")
+	assert.Equal(t, responseOriginOperator+"detail)%", logs.JSONFields["gwDtl"])
+	assert.Equal(t, responseOriginOperator+"policy)%", logs.JSONFields["pol"])
+	assert.Equal(t, responseOriginOperator+"policyPhase)%", logs.JSONFields["polPh"])
+	assert.Equal(t, responseOriginOperator+"originalStatus)%", logs.JSONFields["origCd"])
+
+	assert.Contains(t, logs.TextFormat, "%RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS% %CONNECTION_TERMINATION_DETAILS%")
+	assert.True(t, strings.HasSuffix(logs.TextFormat, ` "%UPSTREAM_HOST%" `+responseOriginOperator+"detail)%\n"), logs.TextFormat)
+	assert.Equal(t, 1, strings.Count(logs.TextFormat, "response_origin"))
+}
+
+// The template documents the defaults, so the two must agree.
+func TestLoadConfig_AccessLogsTemplateMatchesTheDefaults(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "configs", "config-template.toml"))
+	require.NoError(t, err)
+	_, section, found := strings.Cut(string(raw), "\n[router.access_logs]\n")
+	require.True(t, found)
+	section, _, found = strings.Cut(section, "\n[router.downstream_tls]")
+	require.True(t, found)
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte("[router.access_logs]\n"+section), 0o600))
+
+	cfg, err := LoadConfig(configPath)
+	require.NoError(t, err)
+	defaults := defaultConfig().Router.AccessLogs
+	assert.Equal(t, defaults.JSONFields, cfg.Router.AccessLogs.JSONFields)
+	for field := range defaults.JSONFields { // the load above fills in a field the template lacks
+		if field != "component" { // left out on purpose: it marks the router's lines
+			assert.Contains(t, section, "\n"+field+" = ")
+		}
+	}
+	assert.Equal(t, strings.TrimSpace(strings.TrimPrefix(defaults.TextFormat, routerLogComponentTag)),
+		strings.TrimSpace(cfg.Router.AccessLogs.TextFormat))
+}
+
+// The Helm chart and the operator carry their own copies of the default formats. A JSON field they
+// leave out falls back to the default, so the ones they set must equal it.
+func TestDefaultConfig_AccessLogCopiesMatch(t *testing.T) {
+	kubernetes := filepath.Join("..", "..", "..", "..", "kubernetes")
+	defaults := defaultConfig().Router.AccessLogs
+	originFields := []string{"gwDtl", "pol", "polPh", "origCd"}
+
+	for _, file := range []string{
+		"helm/gateway-helm-chart/values.yaml",
+		"gateway-operator/config/gateway_values.yaml",
+	} {
+		t.Run(file, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(kubernetes, file))
+			require.NoError(t, err)
+			var values struct {
+				Gateway struct {
+					Config struct {
+						Router struct {
+							AccessLogs struct {
+								JSONFields map[string]string `yaml:"json_fields"`
+								TextFormat string            `yaml:"text_format"`
+							} `yaml:"access_logs"`
+						} `yaml:"router"`
+					} `yaml:"config"`
+				} `yaml:"gateway"`
+			}
+			require.NoError(t, yaml.Unmarshal(raw, &values))
+			logs := values.Gateway.Config.Router.AccessLogs
+			for _, field := range originFields {
+				assert.Contains(t, logs.JSONFields, field)
+			}
+			for field, operator := range logs.JSONFields {
+				assert.Equal(t, defaults.JSONFields[field], operator, field)
+			}
+			assert.Equal(t, strings.TrimSpace(strings.TrimPrefix(defaults.TextFormat, routerLogComponentTag)),
+				strings.TrimSpace(logs.TextFormat))
+		})
+	}
+
+	// These hold a whole configuration as one string. Their text line is the default one without the
+	// detailed durations.
+	line := strings.Replace(strings.TrimPrefix(defaults.TextFormat, routerLogComponentTag),
+		"%REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% ", "", 1)
+	for file, hasJSONFields := range map[string]bool{
+		"gateway-operator/config/samples/api_v1_apigateway.yaml":                                 true,
+		"gateway-operator/config/samples/gateway-custom-config.yaml":                             false,
+		"gateway-operator/internal/controller/resources/api-platform-gateway-k8s-manifests.yaml": true,
+	} {
+		t.Run(file, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(kubernetes, file))
+			require.NoError(t, err)
+			assert.Contains(t, string(raw), line)
+			if !hasJSONFields {
+				return
+			}
+			for _, field := range append([]string{"respCdDtl"}, originFields...) {
+				assert.Regexp(t, `(?m)^\s+`+field+`: ["']`+regexp.QuoteMeta(defaults.JSONFields[field])+`["']$`, string(raw))
+			}
+		})
+	}
+}
+
+// A deployment with its own json_fields gets the new fields and keeps what it set.
+func TestLoadConfig_OwnJSONFieldsMergeWithTheDefaults(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+[router.access_logs]
+format = "json"
+json_fields = { ua = "hidden", mine = "x" }
+`), 0o600))
+	cfg, err := LoadConfig(configPath)
+	require.NoError(t, err)
+	fields := cfg.Router.AccessLogs.JSONFields
+	assert.Equal(t, "hidden", fields["ua"])
+	assert.Equal(t, "x", fields["mine"])
+	assert.Equal(t, responseOriginOperator+"detail)%", fields["gwDtl"])
 }

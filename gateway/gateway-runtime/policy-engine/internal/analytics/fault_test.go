@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package analytics
@@ -26,10 +27,13 @@ import (
 	v3 "github.com/envoyproxy/go-control-plane/envoy/data/accesslog/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/structpb"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
+	"github.com/wso2/api-platform/gateway/common/responseorigin"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/dto"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 )
 
 // faultEntry builds a minimal access-log entry: the flags Envoy set, plus the
@@ -347,4 +351,26 @@ func TestPrepareAnalyticEvent_WritesFaultClassification(t *testing.T) {
 		assert.True(t, event.Target.ResponseCacheHit)
 		assert.Empty(t, event.ErrorType, "a cache hit is not a fault")
 	})
+}
+
+// The policy engine says who decided a response in metadata of its own, beside analytics_data, for
+// the router's access log. An event must not change because of it.
+func TestPrepareAnalyticEvent_IgnoresTheResponseOrigin(t *testing.T) {
+	event := func(origin *structpb.Struct) *dto.Event {
+		entry := createLogEntryWithMetadataValues(nil)
+		if origin != nil {
+			entry.CommonProperties.Metadata.FilterMetadata[constants.ExtProcFilterName].
+				Fields[responseorigin.MetadataKey] = structpb.NewStructValue(origin)
+		}
+		entry.CommonProperties.ResponseFlags = &v3.ResponseFlags{}
+		entry.Response = &v3.HTTPResponseProperties{ResponseCode: wrapperspb.UInt32(401)}
+		return NewAnalytics(&config.Config{}).prepareAnalyticEvent(entry)
+	}
+	origin, err := structpb.NewStruct(map[string]any{
+		responseorigin.FieldDetail:         "policy_response{api-key-auth}",
+		responseorigin.FieldPolicy:         "api-key-auth",
+		responseorigin.FieldOriginalStatus: 200,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, event(nil), event(origin))
 }

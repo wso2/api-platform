@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -412,6 +412,13 @@ type generatedResponse struct {
 	outcome tracing.HTTPOutcome
 }
 
+// setGenerated records that the engine itself produced resp: on ec for the span's outcome (see
+// resolveTerminalOutcome), and on resp for the router's access log.
+func (ec *PolicyExecutionContext) setGenerated(resp *extprocv3.ProcessingResponse, outcome tracing.HTTPOutcome) {
+	ec.generated = generatedResponse{resp: resp, outcome: outcome}
+	gatewayErrorOrigin(outcome.Reason, ec.originalResponseStatus()).stamp(resp)
+}
+
 // newPolicyExecutionContext creates a new execution context for a request
 func newPolicyExecutionContext(
 	server *ExternalProcessorServer,
@@ -571,14 +578,11 @@ func (ec *PolicyExecutionContext) engineError(
 
 	// Tag this response as engine-generated so the span carries the reason and the same
 	// correlation id the client and the log see.
-	ec.generated = generatedResponse{
-		resp: resp,
-		outcome: tracing.HTTPOutcome{
-			StatusCode: imm.StatusCode,
-			Reason:     f.reason,
-			ErrorID:    f.errorID,
-		},
-	}
+	ec.setGenerated(resp, tracing.HTTPOutcome{
+		StatusCode: imm.StatusCode,
+		Reason:     f.reason,
+		ErrorID:    f.errorID,
+	})
 	return resp
 }
 
@@ -635,14 +639,11 @@ func (ec *PolicyExecutionContext) rejectUnsupportedEncoding(
 		},
 	}
 
-	ec.generated = generatedResponse{
-		resp: resp,
-		outcome: tracing.HTTPOutcome{
-			StatusCode: httpStatus,
-			Reason:     constants.TerminalReasonUnsupportedEncoding,
-			ErrorID:    errorID,
-		},
-	}
+	ec.setGenerated(resp, tracing.HTTPOutcome{
+		StatusCode: httpStatus,
+		Reason:     constants.TerminalReasonUnsupportedEncoding,
+		ErrorID:    errorID,
+	})
 	return resp
 }
 
@@ -720,14 +721,11 @@ func (ec *PolicyExecutionContext) rejectUndecodableBody(
 		},
 	}
 
-	ec.generated = generatedResponse{
-		resp: resp,
-		outcome: tracing.HTTPOutcome{
-			StatusCode: httpStatus,
-			Reason:     constants.TerminalReasonUnsupportedEncoding,
-			ErrorID:    errorID,
-		},
-	}
+	ec.setGenerated(resp, tracing.HTTPOutcome{
+		StatusCode: httpStatus,
+		Reason:     constants.TerminalReasonUnsupportedEncoding,
+		ErrorID:    errorID,
+	})
 	return resp
 }
 

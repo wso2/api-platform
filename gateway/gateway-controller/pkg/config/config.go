@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -39,6 +39,7 @@ import (
 	"github.com/wso2/api-platform/common/configinterpolate"
 	commonconstants "github.com/wso2/api-platform/common/constants"
 	"github.com/wso2/api-platform/gateway/common/counterstore"
+	"github.com/wso2/api-platform/gateway/common/responseorigin"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine/funcs"
@@ -1411,6 +1412,12 @@ func defaultGRPCEventServerConfig() GRPCEventServerConfig {
 // container's shared stdout.
 const routerLogComponentTag = "[rtr] "
 
+// accessLogResponseOrigin is the access-log operator for one field of the policy engine's account
+// of who decided a response. It is empty when neither a policy nor the engine did.
+func accessLogResponseOrigin(field string) string {
+	return "%DYNAMIC_METADATA(" + constants.ExtProcMetadataNamespace + ":" + responseorigin.MetadataKey + ":" + field + ")%"
+}
+
 // textAccessLogStartsWithComponentTag reports whether a text access-log format
 // opens with routerLogComponentTag. A deployer-supplied text_format replaces the
 // default outright, so the tag can go missing without anything else noticing.
@@ -1663,6 +1670,10 @@ func defaultConfig() *Config {
 					"upProto":    "%UPSTREAM_PROTOCOL%",
 					"upPath":     "%REQ(:PATH)%",
 					"respCdDtl":  "%RESPONSE_CODE_DETAILS%",
+					"gwDtl":      accessLogResponseOrigin(responseorigin.FieldDetail),
+					"pol":        accessLogResponseOrigin(responseorigin.FieldPolicy),
+					"polPh":      accessLogResponseOrigin(responseorigin.FieldPolicyPhase),
+					"origCd":     accessLogResponseOrigin(responseorigin.FieldOriginalStatus),
 					"connTrmDtl": "%CONNECTION_TERMINATION_DETAILS%",
 					"reqTxDur":   "%REQUEST_TX_DURATION%",
 					"respTxDur":  "%RESPONSE_TX_DURATION%",
@@ -1682,7 +1693,7 @@ func defaultConfig() *Config {
 					"%CONNECTION_TERMINATION_DETAILS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% " +
 					"%REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% " +
 					"\"%REQ(X-FORWARDED-FOR)%\" \"%REQ(USER-AGENT)%\" \"%REQ(X-REQUEST-ID)%\" " +
-					"\"%REQ(:AUTHORITY)%\" \"%UPSTREAM_HOST%\"\n",
+					"\"%REQ(:AUTHORITY)%\" \"%UPSTREAM_HOST%\" " + accessLogResponseOrigin(responseorigin.FieldDetail) + "\n",
 			},
 			ListenerPort: 8080,
 			HTTPSEnabled: true,

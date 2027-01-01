@@ -185,8 +185,9 @@ policy", not as missing data.
 `PolicyPhase` completes that sentence: *which policy, which version, doing what.* It is the phase the
 named policy was executing in, and it follows `Policy` exactly — **empty whenever `Policy` is**, for
 the same reason. A router failure or an engine error names no policy, so there is no policy phase to
-name; a failure raised mid-stream names neither, because once chunks are flowing the engine no longer
-knows which entry interrupted them. The values come from `policy.PolicyPhase*` in the SDK, which are
+name; a failure raised mid-stream names neither, because the fault context does not carry the policy that
+interrupted the stream. The [router access log](access-logs.md) names it when the policy ended the
+stream as a failure, and the gateway log names it when the policy crashed. The values come from `policy.PolicyPhase*` in the SDK, which are
 the same strings the Python SDK's `ExecutionPhase` carries.
 
 There is deliberately **no `Trigger` field**, and `PolicyPhase` is not one in disguise.
@@ -1063,8 +1064,8 @@ gateway does not guess.
 ## Limitations
 
 - **A request that matches no API is not covered.** The gateway answers unmatched paths before any
-  API is identified, so there is no API — and therefore no fault policies — to select. Use
-  gateway-level access logs for those.
+  API is identified, so there is no API — and therefore no fault policies — to select. Use the
+  [router access logs](access-logs.md) for those.
 - **A streamed response can be observed but not changed.** See
   [Failures during a streamed response](#failures-during-a-streamed-response).
 - **A router too old to report response provenance reports `Source: unknown`.** The gateway
@@ -1086,6 +1087,13 @@ gateway does not guess.
   status at or above 400 reaches the chain, including the backend's own, and an entry that should
   see only gateway failures must say so with an execution condition — see
   [Which failures reach the chain](#which-failures-reach-the-chain-and-how-each-says-where-it-came-from).
+
+---
+
+## What the router access log records about a failure
+
+The router access log names the policy that rejected a request or a response, with or without
+fault policies, analytics or traffic logging. See [Router access logs](access-logs.md).
 
 ---
 

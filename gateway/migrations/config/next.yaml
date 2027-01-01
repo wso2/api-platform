@@ -405,6 +405,54 @@ spec:
 
             Helm: template under gateway.config.traffic_logging.
 
+        - keys:
+            - key: router.access_logs.json_fields.gwDtl
+              type: string
+              default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail)%"'
+            - key: router.access_logs.json_fields.pol
+              type: string
+              default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policy)%"'
+            - key: router.access_logs.json_fields.polPh
+              type: string
+              default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policyPhase)%"'
+            - key: router.access_logs.json_fields.origCd
+              type: string
+              default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:originalStatus)%"'
+          action: |
+            none - new fields in the default JSON access log, and you get them even with
+            your own json_fields. No existing field changes. gwDtl says who decided the
+            response when a policy or the gateway did, such as
+            policy_response{api-key-auth} or gateway_error{payload_too_large}. pol,
+            polPh and origCd give the policy, its phase and the status the backend
+            or the router had sent. Each is null when it does not apply.
+
+    # Keys that kept their name; the shipped default moved. Carries `was`.
+    redefaulted:
+
+      # Upgrade without acting and the gateway behaves differently,
+      # or refuses to start.
+      breaking:
+        - keys:
+            - key: router.access_logs.text_format
+              type: string
+              was: "'... \"%UPSTREAM_HOST%\"'"
+              default: "'... \"%UPSTREAM_HOST%\" %DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail)%'"
+          action: |
+            set - only if something reads the text line to its end. The line has one more
+            value after the backend's address: who decided the response, such as
+            policy_response{api-key-auth}, or - when neither a policy nor the gateway did.
+            Every field before it keeps its place and its value. To leave the line as it
+            was, copy text_format from config-template.toml and delete its last value. If
+            your config.toml had no text_format, also start the line with "[rtr] ", which
+            the built-in default adds.
+
+            Helm: gateway.config.router.access_logs.text_format
+          detail: >
+            A config that sets text_format, as one copied from the template does, keeps
+            its line. The shipped config.toml does not set it and logs in text, so its
+            lines get the new value. A parser that expects the line to end at the
+            backend's address then stops matching.
+
     # Keys that moved to a new name.
     renamed:
 
