@@ -61,7 +61,7 @@ Resolution semantics:
 
 ### `ap gateway apply`
 
-Creates or updates a gateway resource (REST API, GraphQL API, MCP proxy, LLM provider, LLM proxy, budget) from a YAML or JSON file. The command reads `kind` and `metadata.name` from the file, checks whether the resource already exists, and then creates (`POST`) or updates (`PUT`) it.
+Creates or updates a gateway resource (REST API, GraphQL API, MCP proxy, LLM provider, LLM proxy, budget, Backend) from a YAML or JSON file. The command reads `kind` and `metadata.name` from the file, checks whether the resource already exists, and then creates (`POST`) or updates (`PUT`) it.
 
 ```shell
 ap gateway apply --file <path> [--platform <platform>] [--gateway <display-name>]
@@ -77,7 +77,7 @@ ap gateway apply -f mcp-proxy.yaml --platform eu --gateway prod
 
 Notes:
 
-- Supported kinds: `RestApi`, `Mcp`, `LlmProvider`, `LlmProxy`, `GraphQLApi`, and `Budget`.
+- Supported kinds: `RestApi`, `Mcp`, `LlmProvider`, `LlmProxy`, `GraphQLApi`, `Budget`, and `Backend` (a gateway-wide Backend, sent to `/backends`).
 - JSON input is converted to YAML before being sent.
 - Ready-to-use sample CRs live in [`gateway/examples`](../../../gateway/examples): [`sample-echo-api.yaml`](../../../gateway/examples/sample-echo-api.yaml) and [`petstore-api.yaml`](../../../gateway/examples/petstore-api.yaml) (`RestApi`), [`mcp-proxy.yaml`](../../../gateway/examples/mcp-proxy.yaml) (`Mcp`), [`countries-graphql-api.yaml`](../../../gateway/examples/countries-graphql-api.yaml) and [`blog-graphql-api.yaml`](../../../gateway/examples/blog-graphql-api.yaml) (`GraphQLApi`), and [`budget.yaml`](../../../gateway/examples/budget.yaml) (`Budget`).
 

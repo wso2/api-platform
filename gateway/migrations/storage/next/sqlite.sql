@@ -52,3 +52,17 @@ CREATE TABLE IF NOT EXISTS budgets (
     PRIMARY KEY (gateway_id, uuid),
     UNIQUE (gateway_id, handle)
 );
+
+-- Global Backends: gateway-wide backends that APIs route to. Each row has an artifacts row.
+-- configuration is the Backend kind as JSON.
+CREATE TABLE IF NOT EXISTS backends (
+    uuid VARCHAR(40) NOT NULL,
+    gateway_id VARCHAR(64) NOT NULL,
+    handle VARCHAR(40) NOT NULL,
+    configuration BLOB NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (gateway_id, uuid),
+    UNIQUE(gateway_id, handle),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES artifacts(gateway_id, uuid) ON DELETE CASCADE
+);

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -77,6 +77,16 @@ func SetPostRenderCheck(check PostRenderCheck) {
 	postRenderCheck.Store(&check)
 }
 
+// RunPostRenderCheck runs the installed post-render check on a configuration that is stored
+// without rendering, such as a gateway-wide Backend, so the same access control applies to it.
+// It returns nil when no check is installed.
+func RunPostRenderCheck(kind string, cfg any) error {
+	if check := postRenderCheck.Load(); check != nil {
+		return (*check)(kind, cfg)
+	}
+	return nil
+}
+
 // RenderSpec renders template expressions in the spec of a StoredConfig.
 // It renders cfg.Configuration in place, leaving cfg.SourceConfiguration untouched (as stored in DB).
 // cfg.SensitiveValues is populated with tracked resolved secret values for redaction.
@@ -124,6 +134,26 @@ func RenderString(value string, secretResolver funcs.SecretResolver, logger *slo
 		return "", &RenderError{Cause: err}
 	}
 	return string(rendered), nil
+}
+
+// RenderSpecForReading renders the templates in cfg's spec as RenderSpec does, without running
+// the post-render check. It is for reading what a stored configuration renders to, such as the
+// names it refers to, not for deploying it: the check resolves every upstream host, which a read
+// of every deployed configuration must not repeat, and a configuration the check would refuse
+// today can still be deployed from an earlier rendering.
+//
+// Returns *RenderError if rendering fails (e.g. missing secret, malformed template).
+func RenderSpecForReading(cfg *models.StoredConfig, secretResolver funcs.SecretResolver, logger *slog.Logger) error {
+	if cfg.Configuration == nil {
+		return nil
+	}
+	renderResult, err := renderSpec(cfg.Configuration, secretResolver, logger)
+	if err != nil {
+		return &RenderError{Cause: fmt.Errorf("failed to render config %q (kind=%s): %w", cfg.Handle, cfg.Kind, err)}
+	}
+	cfg.Configuration = renderResult.Config
+	cfg.SensitiveValues = renderResult.Tracker.Values()
+	return nil
 }
 
 // renderSpec renders Go template expressions in the "spec" portion of a parsed

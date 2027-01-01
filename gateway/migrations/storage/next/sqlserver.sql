@@ -56,3 +56,20 @@ CREATE TABLE dbo.budgets (
     PRIMARY KEY (gateway_id, uuid),
     UNIQUE (gateway_id, handle)
 );
+
+-- Global Backends: gateway-wide backends that APIs route to. Each row has an artifacts row.
+-- configuration is the Backend kind as JSON.
+-- uuid and gateway_id keep dbo.artifacts' NVARCHAR(64): SQL Server requires a foreign key's
+-- columns to have the same type and length as the columns they reference.
+IF OBJECT_ID(N'dbo.backends', N'U') IS NULL
+CREATE TABLE dbo.backends (
+    uuid NVARCHAR(64) NOT NULL,
+    gateway_id NVARCHAR(64) NOT NULL,
+    handle VARCHAR(40) NOT NULL,
+    configuration VARBINARY(MAX) NOT NULL,
+    created_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    updated_at DATETIME2(7) NOT NULL DEFAULT SYSUTCDATETIME(),
+    PRIMARY KEY (gateway_id, uuid),
+    UNIQUE(gateway_id, handle),
+    FOREIGN KEY(gateway_id, uuid) REFERENCES dbo.artifacts(gateway_id, uuid) ON DELETE CASCADE
+);
