@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
@@ -243,6 +244,15 @@ func (s *SecretService) Resolve(handle string) (string, error) {
 		return "", err
 	}
 	return secret.Value, nil
+}
+
+// ResolveWithRevision reads the value and modification time from one row.
+func (s *SecretService) ResolveWithRevision(handle string) (string, string, error) {
+	secret, err := s.Get(handle, "")
+	if err != nil {
+		return "", "", err
+	}
+	return secret.Value, secret.UpdatedAt.UTC().Format(time.RFC3339Nano), nil
 }
 
 // UpdateSecret updates an existing secret with re-encryption using current primary key
