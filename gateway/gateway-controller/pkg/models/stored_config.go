@@ -44,6 +44,7 @@ const (
 	KindBudget              ArtifactKind = "Budget"
 	KindModel               ArtifactKind = "Model"
 	KindModelEndpoint       ArtifactKind = "ModelEndpoint"
+	KindSecret              ArtifactKind = "Secret"
 )
 
 // DesiredState represents the intended deployment state of an API configuration.

@@ -514,6 +514,7 @@ func (s *MCPDeploymentService) DeleteMCPProxy(handle, correlationID, actor strin
 	}
 	s.publishMCPProxyEvent("DELETE", cfg.UUID, correlationID, logger)
 	s.auditService.Record("DELETE", cfg.UUID, cfg.Handle, "mcp_proxy", audit.OutcomeSucceeded, actor, correlationID)
+	s.pushArtifactUndeploy(cfg, logger)
 	return cfg, nil
 }
 
@@ -579,4 +580,23 @@ func (s *MCPDeploymentService) pushDeployableArtifact(result *APIDeploymentResul
 func (s *MCPDeploymentService) canPushToControlPlane() bool {
 	return s.deploymentPushEnabled && s.controlPlaneClient != nil &&
 		s.controlPlaneClient.IsConnected() && !s.controlPlaneClient.IsOnPrem()
+}
+
+// pushArtifactUndeploy tells the control plane a gateway-originated MCP proxy was
+// deleted from this gateway. The control plane keeps the artifact and marks it
+// undeployed (it can be re-deployed later).
+func (s *MCPDeploymentService) pushArtifactUndeploy(cfg *models.StoredConfig, log *slog.Logger) {
+	if cfg == nil || cfg.Origin != models.OriginGatewayAPI || !s.canPushToControlPlane() {
+		return
+	}
+	undeploy := *cfg
+	undeploy.DesiredState = models.StateUndeployed
+	pusher := s.controlPlaneClient
+	pusher.SubmitArtifactPush(func() {
+		uc := undeploy
+		if err := pusher.PushArtifact(uc.UUID, &uc, uc.DeploymentID); err != nil {
+			log.Error("Failed to push artifact undeploy to control plane",
+				slog.String("artifact_id", uc.UUID), slog.Any("error", err))
+		}
+	})
 }

@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/url"
 	"reflect"
 	"regexp"
 	"sort"
@@ -265,6 +266,20 @@ type Controller struct {
 	Audit        AuditConfig        `koanf:"audit"`
 }
 
+// MCPServerConfig configures an MCP endpoint (management or admin).
+type MCPServerConfig struct {
+	Enabled bool `koanf:"enabled"`
+
+	// MaxRequestBytes bounds the JSON-RPC body the authorization gate buffers
+	MaxRequestBytes int64 `koanf:"max_request_bytes"`
+
+	// AdvertisedScopes lists the local role names to advertise as scopes_supported
+	// in the RFC 9728 metadata, after mapping through auth.idp.role_mapping.
+	// Empty advertises every role the endpoint accepts.
+
+	AdvertisedScopes []string `koanf:"advertised_scopes"`
+}
+
 // BudgetsConfig is the [ai_cost.budgets] section. Enabled turns budgets on: the AI cost system
 // policy on LLM routes, the gateway's budget API, budgets from the control plane, and
 // spend reports to it. Off by default, so a gateway that does not use budgets runs exactly
@@ -384,11 +399,13 @@ type TracingConfig struct {
 
 // ServerConfig holds server-related configuration
 type ServerConfig struct {
-	APIPort                         int           `koanf:"api_port"`
-	XDSPort                         int           `koanf:"xds_port"`
-	ShutdownTimeout                 time.Duration `koanf:"shutdown_timeout"`
-	GatewayID                       string        `koanf:"gateway_id"`
-	SkipInvalidDeploymentsOnStartup bool          `koanf:"skip_invalid_deployments_on_startup"`
+	APIPort                         int             `koanf:"api_port"`
+	XDSPort                         int             `koanf:"xds_port"`
+	ShutdownTimeout                 time.Duration   `koanf:"shutdown_timeout"`
+	GatewayID                       string          `koanf:"gateway_id"`
+	SkipInvalidDeploymentsOnStartup bool            `koanf:"skip_invalid_deployments_on_startup"`
+	ExternalBaseURL                 string          `koanf:"external_base_url"`
+	MCPServer                       MCPServerConfig `koanf:"mcp_server"`
 
 	// TLS serves the REST management API over TLS on TLS.Port instead of
 	// plaintext on APIPort: when enabled, the plaintext listener is not
@@ -487,6 +504,23 @@ type AdminServerConfig struct {
 	AllowedIPs []string         `koanf:"allowed_ips"`
 	Pprof      PprofConfig      `koanf:"pprof"`
 	ConfigDump ConfigDumpConfig `koanf:"config_dump"`
+
+	// ExternalBaseURL is the public origin clients reach the ADMIN port on.
+	//
+	// Deliberately separate from controller.server.external_base_url: that
+	// value names the management port (9090), while this server listens on
+	// 9092 and is commonly published on a different host port again
+	// (gateway/docker-compose.yaml maps 9094 -> 9092). Deriving one from the
+	// other would produce a canonical resource URI that clients cannot reach
+	// and cannot bind a token to, so it is required rather than defaulted.
+	ExternalBaseURL string `koanf:"external_base_url"`
+
+	// MCPServer is the administrative MCP endpoint, served at
+	// <external_base_url>/api/admin/v1/mcp. It reuses MCPServerConfig, but its
+	// advertised_scopes are validated against the ADMIN baseline roles, which
+	// are not the management ones — do not copy the value from
+	// [controller.server.mcp_server] here
+	MCPServer MCPServerConfig `koanf:"mcp_server"`
 }
 
 // ConfigDumpConfig gates the /config_dump endpoint served on the admin HTTP
@@ -1444,6 +1478,7 @@ func defaultConfig() *Config {
 				ShutdownTimeout:                 15 * time.Second,
 				GatewayID:                       constants.PlatformGatewayId,
 				SkipInvalidDeploymentsOnStartup: false,
+				ExternalBaseURL:                 "",
 				ReadTimeout:                     30 * time.Second,
 				ReadHeaderTimeout:               30 * time.Second,
 				WriteTimeout:                    60 * time.Second,
@@ -2304,6 +2339,14 @@ func (c *Config) Validate() error {
 		return err
 	}
 
+	if err := c.validateMCPServerConfig(); err != nil {
+		return err
+	}
+
+	if err := c.validateAdminMCPServerConfig(); err != nil {
+		return err
+	}
+
 	return nil
 }
 
@@ -2953,6 +2996,83 @@ func (c *Config) validateCollectorConfig() error {
 	if c.IsCollectorEnabled() {
 		if err := validateGRPCEventServerConfig(c.Collector.Server); err != nil {
 			return err
+		}
+	}
+	return nil
+
+}
+
+// validateMCPServerConfig validates the management MCP endpoint configuration
+func (c *Config) validateMCPServerConfig() error {
+	if !c.Controller.Server.MCPServer.Enabled {
+		return nil
+	}
+	base := strings.TrimSpace(c.Controller.Server.ExternalBaseURL)
+	if base == "" {
+		return fmt.Errorf("controller.server.mcp_server.enabled=true requires controller.server.external_base_url " +
+			"(the public origin clients reach this controller on) — it is the canonical resource URI " +
+			"MCP clients bind their tokens to and the base of the RFC 9728 metadata document")
+	}
+	u, err := url.Parse(base)
+	// The MCP endpoint is served over HTTP(S), and main.go appends paths to this
+	// value, so a query would end up in the middle of the published URLs.
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("controller.server.external_base_url must be an absolute URL using http or https, " +
+			"with no query or fragment")
+	}
+	if c.Controller.Auth.IDP.Enabled && len(c.Controller.Auth.IDP.Audience) == 0 {
+		return fmt.Errorf("controller.server.mcp_server.enabled=true with auth.idp.enabled=true requires " +
+			"auth.idp.audience — the MCP specification requires a resource server to verify a token " +
+			"was issued for it; without it any token from this issuer is accepted")
+	}
+	if c.Controller.Server.MCPServer.MaxRequestBytes < 0 {
+		return fmt.Errorf("controller.server.mcp_server.max_request_bytes must not be negative")
+	}
+	for _, s := range c.Controller.Server.MCPServer.AdvertisedScopes {
+		if strings.TrimSpace(s) == "" {
+			return fmt.Errorf("controller.server.mcp_server.advertised_scopes must not contain an empty entry")
+		}
+	}
+	return nil
+}
+
+// validateAdminMCPServerConfig validates the admin MCP endpoint configuration
+func (c *Config) validateAdminMCPServerConfig() error {
+	admin := &c.Controller.AdminServer
+	if !admin.MCPServer.Enabled {
+		return nil
+	}
+	if !admin.Enabled {
+		return fmt.Errorf("controller.admin_server.mcp_server.enabled=true requires " +
+			"controller.admin_server.enabled=true — the admin MCP endpoint is served only on the admin port")
+	}
+	base := strings.TrimSpace(admin.ExternalBaseURL)
+	if base == "" {
+		return fmt.Errorf("controller.admin_server.mcp_server.enabled=true requires " +
+			"controller.admin_server.external_base_url (the public origin clients reach the ADMIN port on) — " +
+			"it is the canonical resource URI MCP clients bind their tokens to and the base of the RFC 9728 " +
+			"metadata document. It is NOT controller.server.external_base_url, which names the management port")
+	}
+	u, err := url.Parse(base)
+	// As for the management endpoint: HTTP(S) only, and no query in a value that
+	// main.go appends paths to.
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("controller.admin_server.external_base_url must be an absolute URL using http or https, " +
+			"with no query or fragment")
+	}
+	if c.Controller.Auth.IDP.Enabled && len(c.Controller.Auth.IDP.Audience) == 0 {
+		return fmt.Errorf("controller.admin_server.mcp_server.enabled=true with auth.idp.enabled=true requires " +
+			"auth.idp.audience — the MCP specification requires a resource server to verify a token " +
+			"was issued for it; without it any token from this issuer is accepted")
+	}
+	if admin.MCPServer.MaxRequestBytes < 0 {
+		return fmt.Errorf("controller.admin_server.mcp_server.max_request_bytes must not be negative")
+	}
+	for _, s := range admin.MCPServer.AdvertisedScopes {
+		if strings.TrimSpace(s) == "" {
+			return fmt.Errorf("controller.admin_server.mcp_server.advertised_scopes must not contain an empty entry")
 		}
 	}
 	return nil
