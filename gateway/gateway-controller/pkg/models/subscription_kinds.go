@@ -24,7 +24,7 @@ import (
 
 // TakesSubscriptions reports whether artifacts of the kind can be subscribed to.
 func TakesSubscriptions(kind string) bool {
-	return kind == KindRestApi || kind == KindMcp
+	return kind == KindRestApi || kind == KindMcp || kind == KindAgent
 }
 
 // SubscriptionPlanNames returns the plans the artifact offers; nil means any active plan.
@@ -49,6 +49,16 @@ func SubscriptionPlanNames(cfg *StoredConfig) []string {
 		case api.MCPProxyConfiguration:
 			plans = c.Spec.SubscriptionPlans
 		case *api.MCPProxyConfiguration:
+			if c != nil {
+				plans = c.Spec.SubscriptionPlans
+			}
+		}
+	case KindAgent:
+		// An Agent is stored with the same configuration in both fields; read the parsed one.
+		switch c := cfg.Configuration.(type) {
+		case api.AgentConfiguration:
+			plans = c.Spec.SubscriptionPlans
+		case *api.AgentConfiguration:
 			if c != nil {
 				plans = c.Spec.SubscriptionPlans
 			}
