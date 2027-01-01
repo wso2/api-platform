@@ -98,6 +98,10 @@ gateway:
           respTxDur: "%RESPONSE_TX_DURATION%"
           reqDur: "%REQUEST_DURATION%"
           respDur: "%RESPONSE_DURATION%"
+          polReqHUs: "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:request_header_latency_us)%"
+          polReqBUs: "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:request_body_total_latency_us)%"
+          polRespHUs: "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:response_header_latency_us)%"
+          polRespBUs: "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:response_body_total_latency_us)%"
         text_format: |
           [%START_TIME%] "%REQ(:METHOD)% %REQ(X-ENVOY-ORIGINAL-PATH?:PATH)% %PROTOCOL%" %REQ(:PATH)% %UPSTREAM_PROTOCOL% %RESPONSE_CODE% %RESPONSE_FLAGS% %RESPONSE_CODE_DETAILS% %CONNECTION_TERMINATION_DETAILS% %BYTES_RECEIVED% %BYTES_SENT% %DURATION% %REQUEST_TX_DURATION% %RESPONSE_TX_DURATION% %REQUEST_DURATION% %RESPONSE_DURATION% "%REQ(X-FORWARDED-FOR)%" "%REQ(USER-AGENT)%" "%REQ(X-REQUEST-ID)%" "%REQ(:AUTHORITY)%" "%UPSTREAM_HOST%"
       downstream_tls:

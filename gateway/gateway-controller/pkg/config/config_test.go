@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -20,6 +20,7 @@ package config
 
 import (
 	"crypto/tls"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -3202,5 +3203,56 @@ func TestLoadConfig_PolicyEngineEmptyChainBypass(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, cfg.Router.PolicyEngine.EnableEmptyChainBypass)
 		})
+	}
+}
+
+// policyTimeFields are spelled out because deployments copy them into their own configuration,
+// where a renamed key would go unnoticed.
+var policyTimeFields = map[string]string{
+	"polReqHUs":  "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:request_header_latency_us)%",
+	"polReqBUs":  "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:request_body_total_latency_us)%",
+	"polRespHUs": "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:response_header_latency_us)%",
+	"polRespBUs": "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:response_body_total_latency_us)%",
+}
+
+// The default JSON access log has the time spent in policies. The text line does not: a new column
+// would move the ones after it for anything that parses the line.
+func TestDefaultConfig_JSONAccessLogHasPolicyTimes(t *testing.T) {
+	logs := defaultConfig().Router.AccessLogs
+	for field, operator := range policyTimeFields {
+		assert.Equal(t, operator, logs.JSONFields[field], field)
+	}
+	assert.NotContains(t, logs.TextFormat, "FILTER_STATE")
+}
+
+// A deployment with its own json_fields gets the policy times and keeps what it set.
+func TestLoadConfig_PolicyTimesMergeWithOwnJSONFields(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, os.WriteFile(configPath, []byte(`
+[router.access_logs]
+format = "json"
+json_fields = { polReqHUs = "-", mine = "%PROTOCOL%" }
+`), 0o600))
+	cfg, err := LoadConfig(configPath)
+	require.NoError(t, err)
+	fields := cfg.Router.AccessLogs.JSONFields
+	assert.Equal(t, "-", fields["polReqHUs"])
+	assert.Equal(t, "%PROTOCOL%", fields["mine"])
+	assert.Equal(t, policyTimeFields["polRespBUs"], fields["polRespBUs"])
+}
+
+// The config template, the Helm chart and the operator carry their own copies of the JSON fields.
+func TestDefaultConfig_PolicyTimeCopiesMatch(t *testing.T) {
+	root := filepath.Join("..", "..", "..", "..")
+	for file, format := range map[string]string{
+		"gateway/configs/config-template.toml":                   "\n%s = %q\n",
+		"kubernetes/helm/gateway-helm-chart/values.yaml":         "\n          %s: %q\n",
+		"kubernetes/gateway-operator/config/gateway_values.yaml": "\n          %s: %q\n",
+	} {
+		raw, err := os.ReadFile(filepath.Join(root, file))
+		require.NoError(t, err)
+		for field, operator := range policyTimeFields {
+			assert.Contains(t, string(raw), fmt.Sprintf(format, field, operator), file)
+		}
 	}
 }

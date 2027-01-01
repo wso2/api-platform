@@ -620,6 +620,12 @@ reqTxDur = "%REQUEST_TX_DURATION%"
 respTxDur = "%RESPONSE_TX_DURATION%"
 reqDur = "%REQUEST_DURATION%"
 respDur = "%RESPONSE_DURATION%"
+# Time spent in policies, in microseconds (the durations above are in milliseconds): request
+# headers, request body, response headers, response body. null when that step did not run.
+polReqHUs = "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:request_header_latency_us)%"
+polReqBUs = "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:request_body_total_latency_us)%"
+polRespHUs = "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:response_header_latency_us)%"
+polRespBUs = "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:response_body_total_latency_us)%"
 # TLS of the caller's connection and of the backend handshake
 sni = "%REQUESTED_SERVER_NAME%"
 tlsVer = "%DOWNSTREAM_TLS_VERSION%"

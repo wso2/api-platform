@@ -461,6 +461,11 @@ gateway:
           respTxDur: "%RESPONSE_TX_DURATION%"
           reqDur: "%REQUEST_DURATION%"
           respDur: "%RESPONSE_DURATION%"
+          # Time spent in policies, in microseconds: request headers and body, response headers and body
+          polReqHUs: "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:request_header_latency_us)%"
+          polReqBUs: "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:request_body_total_latency_us)%"
+          polRespHUs: "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:response_header_latency_us)%"
+          polRespBUs: "%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:response_body_total_latency_us)%"
 
         # Text format template - used when format is "text"
         # Uses Envoy command operators: https://www.envoyproxy.io/docs/envoy/latest/configuration/observability/access_log/usage

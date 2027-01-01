@@ -1,4 +1,4 @@
-# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+# Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
 #
 # Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
@@ -384,6 +384,11 @@ blocks:
         tags: "gateway-version>1.2.0"
         features:
           - features/gateway/mtls/observability.feature
+      # Shares this block for its JSON access log, and needs nothing from its certificates.
+      - name: router-access-log-policy-time
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/observability/router_access_log_policy_time.feature
       - name: mtls-default-identity-on
         tags: "gateway-version>1.2.0"
         features:
