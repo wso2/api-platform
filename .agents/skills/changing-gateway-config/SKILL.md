@@ -198,7 +198,7 @@ paste. It **opens with one of four words** - `none`, `set`, `delete`,
 never under-state: "nothing to do *unless* you run SQL Server" is `set`, not
 `none`.
 
-After the verb, write it the way you would tell a colleague. Indent a TOML
+After the verb, write formally - see **Tone** below. Indent a TOML
 block two spaces, then name the Helm route on one line. A `delete` names what
 to remove rather than what to paste; where the verb says everything, the verb
 is the whole field.
@@ -211,6 +211,27 @@ a snippet that will not render.
 
 `detail` stays a separate field: `action` is what to do, `detail` is why it
 matters, and a `breaking` entry still requires one.
+
+**Tone: `action` and `detail` are printed to customers, word for word.** The
+upgrade report shows them under "Recommended action" and "Impact". Write them
+as product documentation:
+
+- State facts and instructions: "Set this key to `true` if ...", not "you
+  probably want ...".
+- No idioms, humour, asides or opinions.
+- Name the effect, not a figure of speech: "metrics collection stops without
+  an error", not "the scrape just goes quiet".
+- Use full sentences after the verb and its dash. Address the reader as "you".
+- No internal context: no PR numbers, code symbols, or how the team got here.
+
+| Instead of | Write |
+|---|---|
+| `none - and do not follow this one.` | `none - your configured value is retained. Adopting the new default is not recommended, because it disables certificate verification.` |
+| `the key is a blunt fallback` | `Use this key only if the upstream URLs cannot be updated.` |
+| `nothing fails loudly` | `The gateway does not report an error.` |
+
+This applies to new entries. A released changelog is frozen, so do not reword
+one to match.
 
 **Keep version numbers out of `detail`.** `spec.release` and `spec.previous` already
 carry them, and these files get concatenated into one report spanning several

@@ -53,7 +53,7 @@ if [ -z "$raw" ]; then
   echo "usage: $(basename "$0") <version>" >&2
   exit 1
 fi
-release="${raw#gateway/}"; release="${release#v}"
+release="${raw#gateway/}"; release="${release#ai-gateway/}"; release="${release#stsrelease-}"; release="${release#v}"
 case "$release" in
   ""|*/*|*" "*) echo "error: bad release name '$raw' -> '$release'" >&2; exit 1 ;;
 esac
@@ -67,7 +67,11 @@ if [ ! -f "$next" ]; then
 fi
 # Indent-agnostic: the entries sit under spec.changes.<section>, and counting
 # them must not break if that envelope gains another level.
-entries=$(grep -cE '^[[:space:]]+- (key|keys|renames):' "$next" || true)
+# Every entry names at least one key - as key:, or as a from:/to: pair -
+# whatever order its other fields are written in. Counting "- keys:" would
+# miss the documented retype form, which opens with "- type:", and this count
+# decides whether next.yaml is treated as empty.
+entries=$(grep -cE '^[[:space:]]*-?[[:space:]]*(key|from):[[:space:]]*[^[:space:]]' "$next" || true)
 
 if [ -e "$target" ]; then
   # Already promoted. A rerun is a normal thing to want: the commit can land
