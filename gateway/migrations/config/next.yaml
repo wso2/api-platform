@@ -145,6 +145,45 @@ spec:
             the policy engine is unavailable, where they failed before. Attaching a
             policy to a route sends it back through the engine.
 
+        - keys:
+            - key: controller.vault.resolvers
+              type: list
+              default: '[]'
+            - key: controller.vault.startup_wait
+              type: duration
+              default: '"60s"'
+          action: |
+            set - to enable OpenBao KV v2 references in the core gateway, and to
+            migrate existing vault:// or kv:// handles before upgrading. Give the
+            resolver a read-only token scoped to its assigned KV paths.
+
+              [[controller.vault.resolvers]]
+              name = "customer"
+              type = "openbao"
+              address = "https://openbao.example:8200"
+
+              [controller.vault.resolvers.auth]
+              token_file = "/var/run/secrets/openbao/token"
+
+            Helm: supply only the vault TOML fragment through gateway.config_toml and
+            mount the token file in the controller.
+          detail: >-
+            Before upgrading, check Platform API secret IDs for the prefixes
+            "vault://" and "kv://". These now select an external resolver even if
+            the resolver list is empty. An old handle with either prefix could
+            select a different credential or leave a route unavailable. For each
+            match, provision the credential under an ordinary handle, update the
+            affected references and deploy them on the old gateway. Verify each
+            gateway and check revisions intended for rollback before retiring the
+            old handle. Do not put secret values in artifacts. The gateway never
+            falls back to a local value on an external read failure.
+
+            Ordinary handles keep using the encrypted database. External values
+            are read at render time and only the reference is stored. Use a
+            reachable active or forwarding endpoint because the gateway refuses
+            redirects. Set startup_wait to zero to defer external secret reads
+            until after startup.
+
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:
