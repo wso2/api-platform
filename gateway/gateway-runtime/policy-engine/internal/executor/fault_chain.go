@@ -25,7 +25,6 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
@@ -68,17 +67,8 @@ func (c *ChainExecutor) ExecuteFaultPolicy(
 ) (FaultPolicyResult, error) {
 	startTime := time.Now()
 
-	_, span := c.tracer.Start(ctx, fmt.Sprintf(constants.SpanPolicyResponseFormat, spec.Name),
-		trace.WithSpanKind(trace.SpanKindInternal))
+	_, span := c.startPolicySpan(ctx, constants.SpanPolicyResponseFormat, spec)
 	defer span.End()
-
-	if span.IsRecording() {
-		span.SetAttributes(
-			attribute.String(constants.AttrPolicyName, spec.Name),
-			attribute.String(constants.AttrPolicyVersion, spec.Version),
-			attribute.Bool(constants.AttrPolicyEnabled, spec.Enabled),
-		)
-	}
 
 	ep, ok := pol.(policy.FaultPolicy)
 	if !ok {
