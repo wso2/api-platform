@@ -409,21 +409,21 @@ spec:
             - key: router.access_logs.json_fields.gwDtl
               type: string
               default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail)%"'
-            - key: router.access_logs.json_fields.plcy
+            - key: router.access_logs.json_fields.pol
               type: string
               default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policy)%"'
-            - key: router.access_logs.json_fields.plcyPhase
+            - key: router.access_logs.json_fields.polPh
               type: string
               default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policyPhase)%"'
-            - key: router.access_logs.json_fields.origRespCd
+            - key: router.access_logs.json_fields.origCd
               type: string
               default: '"%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:originalStatus)%"'
           action: |
             none - new fields in the default JSON access log, and you get them even with
             your own json_fields. No existing field changes. gwDtl says who decided the
             response when a policy or the gateway did, such as
-            policy_response{api-key-auth} or gateway_error{payload_too_large}. plcy,
-            plcyPhase and origRespCd give the policy, its phase and the status the backend
+            policy_response{api-key-auth} or gateway_error{payload_too_large}. pol,
+            polPh and origCd give the policy, its phase and the status the backend
             or the router had sent. Each is null when it does not apply.
 
     # Keys that kept their name; the shipped default moved. Carries `was`.

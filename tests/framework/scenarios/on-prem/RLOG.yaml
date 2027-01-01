@@ -29,7 +29,7 @@ code: RLOG
 title: Router Access Log
 scenarios:
   - id: RLOG-001
-    title: "Send a request without credentials to an operation that requires an API key; 401, and the JSON access log line has policy_response with the policy's name in gwDtl, the phase in plcyPhase, and no backend."
+    title: "Send a request without credentials to an operation that requires an API key; 401, and the JSON access log line has policy_response with the policy's name in gwDtl, the phase in polPh, and no backend."
     priority: P0
     ui:
       status: exempt

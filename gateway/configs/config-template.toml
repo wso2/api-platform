@@ -618,9 +618,9 @@ respCdDtl = "%RESPONSE_CODE_DETAILS%"
 # Who decided the response, when a policy or the gateway did: policy_response{...} or gateway_error{...}
 gwDtl = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:detail)%"
 # The policy that did, its phase, and the status the backend or the router had sent before that
-plcy = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policy)%"
-plcyPhase = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policyPhase)%"
-origRespCd = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:originalStatus)%"
+pol = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policy)%"
+polPh = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:policyPhase)%"
+origCd = "%DYNAMIC_METADATA(api_platform.policy_engine.envoy.filters.http.ext_proc:response_origin:originalStatus)%"
 connTrmDtl = "%CONNECTION_TERMINATION_DETAILS%"
 reqTxDur = "%REQUEST_TX_DURATION%"
 respTxDur = "%RESPONSE_TX_DURATION%"

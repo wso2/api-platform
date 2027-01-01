@@ -46,9 +46,9 @@ Feature: Router access log names who returned a response
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/secured" with:
       | "respCdDtl":""                          |
       | "gwDtl":"policy_response{api-key-auth}" |
-      | "plcy":"api-key-auth"                   |
-      | "plcyPhase":"request_headers"           |
-      | "origRespCd":null                       |
+      | "pol":"api-key-auth"                    |
+      | "polPh":"request_headers"               |
+      | "origCd":null                           |
       | "upHost":null                           |
 
   @RLOG-002
@@ -71,9 +71,9 @@ Feature: Router access log names who returned a response
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything" with:
       | "respCdDtl":"via_upstream" |
       | "gwDtl":null               |
-      | "plcy":null                |
-      | "plcyPhase":null           |
-      | "origRespCd":null          |
+      | "pol":null                 |
+      | "polPh":null               |
+      | "origCd":null              |
     When I send a "GET" request to "${CTX:apiContext}/json" until status 422
     And I send a "GET" request to "${CTX:apiContext}/json"
     Then the response status code should be 422
@@ -81,9 +81,9 @@ Feature: Router access log names who returned a response
       | "respCd":422                                    |
       | "respCdDtl":"via_upstream"                      |
       | "gwDtl":"policy_response{word-count-guardrail}" |
-      | "plcy":"word-count-guardrail"                   |
-      | "plcyPhase":"response_body"                     |
-      | "origRespCd":200                                |
+      | "pol":"word-count-guardrail"                    |
+      | "polPh":"response_body"                         |
+      | "origCd":200                                    |
       | not "upHost":null                               |
 
   @RLOG-003
@@ -106,8 +106,8 @@ Feature: Router access log names who returned a response
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/mock" with:
       | "respCdDtl":""                     |
       | "gwDtl":"policy_response{respond}" |
-      | "plcy":"respond"                   |
-      | "origRespCd":null                  |
+      | "pol":"respond"                    |
+      | "origCd":null                      |
       | "upHost":null                      |
 
   @RLOG-004
@@ -131,9 +131,9 @@ Feature: Router access log names who returned a response
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/status/500" with:
       | "respCdDtl":"via_upstream" |
       | "gwDtl":null               |
-      | "plcy":null                |
-      | "plcyPhase":null           |
-      | "origRespCd":null          |
+      | "pol":null                 |
+      | "polPh":null               |
+      | "origCd":null              |
     # Its own path, because the line of the request before can still arrive after this one is sent.
     When I set header "X-Testbench-Interceptor-Response-Reply" to "<reply>"
     And I send a "GET" request to "${CTX:apiContext}/status/500?reply=<status>"
@@ -142,8 +142,8 @@ Feature: Router access log names who returned a response
       | "respCd":<status>                              |
       | "respCdDtl":"via_upstream"                     |
       | "gwDtl":"policy_response{interceptor-service}" |
-      | "plcy":"interceptor-service"                   |
-      | "origRespCd":500                               |
+      | "pol":"interceptor-service"                    |
+      | "origCd":500                                   |
 
     # Each reply is base64 of {"responseCode":<status>}.
     Examples:
@@ -180,9 +180,9 @@ Feature: Router access log names who returned a response
       | "respCd":200                                           |
       | "respCdDtl":"via_upstream"                             |
       | "gwDtl":"policy_response{word-count-guardrail\|fault}" |
-      | "plcy":"word-count-guardrail"                          |
-      | "plcyPhase":"response_body_stream"                     |
-      | "origRespCd":200                                       |
+      | "pol":"word-count-guardrail"                           |
+      | "polPh":"response_body_stream"                         |
+      | "origCd":200                                           |
 
   @RLOG-006
   Scenario: A request the gateway itself refuses carries the gateway's reason and no policy
@@ -210,9 +210,9 @@ Feature: Router access log names who returned a response
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything" with:
       | "respCdDtl":"via_upstream" |
       | "gwDtl":null               |
-      | "plcy":null                |
-      | "plcyPhase":null           |
-      | "origRespCd":null          |
+      | "pol":null                 |
+      | "polPh":null               |
+      | "origCd":null              |
     # Its own path, because the line of the request before can still arrive after this one is sent.
     When I set header "Content-Encoding" to "gzip"
     And I send a "POST" request to "${CTX:apiContext}/anything?encoded=gzip" with body:
@@ -223,9 +223,9 @@ Feature: Router access log names who returned a response
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything?encoded=gzip" with:
       | "respCdDtl":""                                |
       | "gwDtl":"gateway_error{unsupported_encoding}" |
-      | "plcy":null                                   |
-      | "plcyPhase":null                              |
-      | "origRespCd":null                             |
+      | "pol":null                                    |
+      | "polPh":null                                  |
+      | "origCd":null                                 |
 
   @RLOG-007
   Scenario: A failure to reach the backend stays the router's
@@ -247,9 +247,9 @@ Feature: Router access log names who returned a response
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything" with:
       | "respCdDtl":"upstream_reset_before_response_started{ |
       | "gwDtl":null                                         |
-      | "plcy":null                                          |
-      | "plcyPhase":null                                     |
-      | "origRespCd":null                                    |
+      | "pol":null                                           |
+      | "polPh":null                                         |
+      | "origCd":null                                        |
 
   @RLOG-008
   Scenario Outline: A fault policy that reshapes a rejection does not hide the policy that rejected
@@ -273,8 +273,8 @@ Feature: Router access log names who returned a response
       | "respCd":<status>                     |
       | "respCdDtl":"via_upstream"            |
       | "gwDtl":"policy_response{<labelled>}" |
-      | "plcy":"word-count-guardrail"         |
-      | "origRespCd":200                      |
+      | "pol":"word-count-guardrail"          |
+      | "origCd":200                          |
 
     # The status hides the rejection only in the second case, so only that one is marked.
     Examples:

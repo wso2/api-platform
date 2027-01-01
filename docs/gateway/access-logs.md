@@ -17,8 +17,8 @@ Start with `gwDtl`, the gateway's own details. It has a value when a policy or t
 
 | `gwDtl` | Who decided the response | Where to look first |
 |---|---|---|
-| `policy_response{<policy>}` | The named policy | `respCd`. Below 400, this is a normal answer, such as a cached response, a CORS preflight or a redirect. At 400 or above, look at the named policy, or at `origRespCd` if that is 400 or above |
-| `policy_response{<policy>\|fault}` | The named policy. It declared a failure, but the client got a status below 400 | The named policy, or `origRespCd` if that is 400 or above |
+| `policy_response{<policy>}` | The named policy | `respCd`. Below 400, this is a normal answer, such as a cached response, a CORS preflight or a redirect. At 400 or above, look at the named policy, or at `origCd` if that is 400 or above |
+| `policy_response{<policy>\|fault}` | The named policy. It declared a failure, but the client got a status below 400 | The named policy, or `origCd` if that is 400 or above |
 | `gateway_error{<reason>}` | The gateway refused the request, or failed | The reason, then the gateway log |
 | `null` | The backend or the router | `respCdDtl`, as shown in the next table |
 
@@ -43,13 +43,13 @@ The JSON format has these fields as well:
 
 | Field | What it holds |
 |---|---|
-| `plcy` | The policy that decided the response |
-| `plcyPhase` | The phase it ran in: `request_headers`, `request_body`, `response_headers`, `response_body`, or `response_body_stream` when it cut a streamed response |
-| `origRespCd` | The status the backend or the router sent, when the gateway then decided the response. It can equal `respCd` |
+| `pol` | The policy that decided the response |
+| `polPh` | The phase it ran in: `request_headers`, `request_body`, `response_headers`, `response_body`, or `response_body_stream` when it cut a streamed response |
+| `origCd` | The status the backend or the router sent, when the gateway then decided the response. It can equal `respCd` |
 
 They are `null` when they don't apply. An ordinary backend response has none of them.
 
-When a policy returned an error, `origRespCd` separates two cases that look alike:
+When a policy returned an error, `origCd` separates two cases that look alike:
 
 - **Below 400:** the backend was fine, and the policy turned its response into an error.
 - **400 or above:** the backend, or the router trying to reach it, had already failed before the policy ran. When it was the router, `respFlg` usually shows the connection failure, for example `UF`.
@@ -63,9 +63,9 @@ A response guardrail rejects a successful backend response. The client gets a 42
   "respCd": 422,
   "respCdDtl": "via_upstream",
   "gwDtl": "policy_response{word-count-guardrail}",
-  "plcy": "word-count-guardrail",
-  "plcyPhase": "response_body",
-  "origRespCd": 200,
+  "pol": "word-count-guardrail",
+  "polPh": "response_body",
+  "origCd": 200,
   "upHost": "10.0.0.7:9080"
 }
 ```
@@ -82,7 +82,7 @@ The log names the policy that decided the response:
 
 [Traffic logs and analytics](fault-policies.md#what-analytics-records-about-a-failure) can name another policy for the same request. They name the first one that set a status of 400 or above or declared a failure.
 
-An empty `plcy` means that no policy decided the response. It doesn't mean that no policy ran, or that what a policy did was right. For what each policy did, use traces: the `wso2.policy.action` attribute of a policy's span is `allow`, `modify` or `deny`. The span of a policy under `faultPolicies` doesn't have it.
+An empty `pol` means that no policy decided the response. It doesn't mean that no policy ran, or that what a policy did was right. For what each policy did, use traces: the `wso2.policy.action` attribute of a policy's span is `allow`, `modify` or `deny`. The span of a policy under `faultPolicies` doesn't have it.
 
 A custom policy must set a status, or declare the failure with `IsFault`, for its error to be named. One that only writes an error into the body looks like any other edit. One that sends the error with a status below 400 must declare it, or the line looks like a normal answer. See [Fault policies](fault-policies.md).
 
