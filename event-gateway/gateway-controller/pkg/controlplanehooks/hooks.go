@@ -19,6 +19,7 @@
 package controlplanehooks
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"time"
@@ -101,7 +102,7 @@ func (Hooks) HandleWebSubAPIDeployed(c *controlplane.Client, event map[string]an
 	}
 	// Reuse the existing local UUID for a bottom-up (DP->CP) synced API so the
 	// control-plane deploy is an in-place update.
-	result, err := c.APIUtilsService().CreateAPIFromYAML(yamlData, c.ResolveLocalArtifactID(apiID), deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID, c.DeploymentService())
+	result, err := c.APIUtilsService().CreateAPIFromYAML(context.Background(), yamlData, c.ResolveLocalArtifactID(apiID), deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID, c.DeploymentService())
 	if err != nil {
 		logger.Error("Failed to create WebSub API from YAML",
 			slog.String("api_id", apiID),
@@ -353,7 +354,7 @@ func (Hooks) HandleWebBrokerAPIDeployed(c *controlplane.Client, event map[string
 	}
 	// Reuse the existing local UUID for a bottom-up (DP->CP) synced API so the
 	// control-plane deploy is an in-place update.
-	result, err := c.APIUtilsService().CreateAPIFromYAML(yamlData, c.ResolveLocalArtifactID(apiID), deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID, c.DeploymentService())
+	result, err := c.APIUtilsService().CreateAPIFromYAML(context.Background(), yamlData, c.ResolveLocalArtifactID(apiID), deployedEvent.Payload.DeploymentID, &performedAt, deployedEvent.CorrelationID, c.DeploymentService())
 	if err != nil {
 		logger.Error("Failed to create WebBroker API from YAML",
 			slog.String("api_id", apiID),

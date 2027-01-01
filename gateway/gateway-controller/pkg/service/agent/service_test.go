@@ -19,6 +19,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -504,7 +505,7 @@ func TestCreateFromYAML_PinsDeploymentIdentity(t *testing.T) {
 	const deploymentID = "dep-42"
 	deployedAt := time.Now().Truncate(time.Millisecond)
 
-	result, err := h.service.CreateFromYAML(agentYAML(agentYAMLOpts{}), artifactID,
+	result, err := h.service.CreateFromYAML(context.Background(), agentYAML(agentYAMLOpts{}), artifactID,
 		deploymentID, &deployedAt, "corr-1", discardLogger())
 	require.NoError(t, err)
 
@@ -537,7 +538,7 @@ func TestCreateFromYAML_RequiresDeploymentIdentity(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, nil)
 
-			_, err := h.service.CreateFromYAML(agentYAML(agentYAMLOpts{}), "",
+			_, err := h.service.CreateFromYAML(context.Background(), agentYAML(agentYAMLOpts{}), "",
 				tc.deploymentID, tc.deployedAt, "corr-1", discardLogger())
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "deploymentID and deployedAt")

@@ -51,6 +51,8 @@ const (
 	EventTypeModel EventType = "MODEL"
 	// EventTypeModelEndpoint represents a ModelEndpoint change event.
 	EventTypeModelEndpoint EventType = "MODEL_ENDPOINT"
+	// EventTypeSecret carries a local secret handle after a committed write.
+	EventTypeSecret EventType = "SECRET"
 	// EventTypeWebhookSecret represents a webhook HMAC secret lifecycle event
 	EventTypeWebhookSecret EventType = "WEBHOOK_SECRET"
 	// EventTypeBudget represents a budget change event

@@ -135,3 +135,19 @@ func TestBroadcastAgentEvents(t *testing.T) {
 		})
 	}
 }
+
+func TestBroadcastDeploymentCarriesConfiguredAcknowledgementDeadline(t *testing.T) {
+	hub := &recordingEventHub{}
+	service := NewGatewayEventsService(hub, nil, slog.Default()).WithDeploymentAckTimeout(20 * time.Second)
+	performedAt := time.Date(2026, 9, 24, 10, 0, 0, 123_000_000, time.UTC)
+	require.NoError(t, service.BroadcastAgentDeploymentEvent("gateway", &model.AgentDeploymentEvent{
+		ProxyId: "artifact", DeploymentID: "deployment", PerformedAt: performedAt,
+	}))
+	require.Len(t, hub.published, 1)
+
+	var message struct {
+		AckDeadline time.Time `json:"ackDeadline"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(hub.published[0].EventData), &message))
+	assert.Equal(t, performedAt.Add(20*time.Second), message.AckDeadline)
+}

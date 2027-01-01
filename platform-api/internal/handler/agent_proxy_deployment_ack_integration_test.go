@@ -305,3 +305,27 @@ func TestAgentProxyDeploymentAck_RejectsUnknownActionAndStatus(t *testing.T) {
 	}
 	env.assertState(t, deploymentID, "DEPLOYING", nil)
 }
+
+// With several gateway replicas, one can report a deployment failed after
+// another committed it. The failure must not replace the success.
+func TestAgentProxyDeploymentAck_FailureDoesNotReplaceSuccess(t *testing.T) {
+	t.Run("deploy", func(t *testing.T) {
+		env := setupAgentAckEnv(t)
+		deploymentID := env.deploy(t, env.gateway)
+		token := env.performedAt(t, env.gatewayUUID)
+		env.apply(t, env.gatewayAck(deploymentID, "deploy", "success", "", token))
+		env.apply(t, env.gatewayAck(deploymentID, "deploy", "failed", model.DeploymentErrorAgentRenderFailed, token))
+		env.assertState(t, deploymentID, "DEPLOYED", nil)
+	})
+	t.Run("undeploy", func(t *testing.T) {
+		env := setupAgentAckEnv(t)
+		deploymentID := env.deploy(t, env.gateway)
+		env.apply(t, env.gatewayAck(deploymentID, "deploy", "success", "", env.performedAt(t, env.gatewayUUID)))
+		decodeAgentProxyJSON(t, callAgentProxy(t, env.handler, http.MethodPost,
+			env.deploymentsPath()+"/"+deploymentID+"/undeploy?gatewayId="+env.gateway, ""), http.StatusAccepted)
+		token := env.performedAt(t, env.gatewayUUID)
+		env.apply(t, env.gatewayAck(deploymentID, "undeploy", "success", "", token))
+		env.apply(t, env.gatewayAck(deploymentID, "undeploy", "failed", model.DeploymentErrorIDMismatch, token))
+		env.assertState(t, deploymentID, "UNDEPLOYED", nil)
+	})
+}

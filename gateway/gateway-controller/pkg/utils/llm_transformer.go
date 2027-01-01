@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -136,8 +137,19 @@ func loopbackUpstreamDefinition(name, providerContext string, listenerPort int) 
 	return def
 }
 
+// ErrLLMDependencyRead marks a failed storage read during LLM hydration.
+var ErrLLMDependencyRead = errors.New("LLM dependency read failed")
+
+func llmDependencyReadError(err error) error {
+	if err == nil || storage.IsNotFoundError(err) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrLLMDependencyRead, err)
+}
+
 func (t *LLMProviderTransformer) getTemplateByHandle(handle string) (*models.StoredLLMProviderTemplate, error) {
-	return t.db.GetLLMProviderTemplateByHandle(handle)
+	template, err := t.db.GetLLMProviderTemplateByHandle(handle)
+	return template, llmDependencyReadError(err)
 }
 
 func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration,
@@ -155,7 +167,7 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 	// Step 1: Retrieve and validate provider reference
 	provider, err := t.db.GetConfigByKindAndHandle(string(api.LLMProviderConfigurationKindLlmProvider), primary.Id)
 	if err != nil {
-		return nil, fmt.Errorf("failed to look up provider '%s': %w", primary.Id, err)
+		return nil, fmt.Errorf("failed to look up provider '%s': %w", primary.Id, llmDependencyReadError(err))
 	}
 	if provider == nil {
 		return nil, fmt.Errorf("failed to retrieve provider by id '%s'", primary.Id)
@@ -247,7 +259,7 @@ func (t *LLMProviderTransformer) transformProxy(proxy *api.LLMProxyConfiguration
 
 			addCfg, err := t.db.GetConfigByKindAndHandle(string(api.LLMProviderConfigurationKindLlmProvider), ap.Id)
 			if err != nil {
-				return nil, fmt.Errorf("failed to look up additional provider '%s': %w", ap.Id, err)
+				return nil, fmt.Errorf("failed to look up additional provider '%s': %w", ap.Id, llmDependencyReadError(err))
 			}
 			if addCfg == nil {
 				return nil, fmt.Errorf("additional provider '%s' not found", ap.Id)
