@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -22,9 +22,11 @@ package backend
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +36,27 @@ import (
 
 // Port is the container port. Features address http://testbench:3000.
 const Port = 3000
+
+// responseHeaderParam lets tests choose headers for the reply, each written Name:Value, as in
+// ?responseHeader=X-Backend-Marker:sent. Repeat it to send more headers. A badly written or
+// refused header gets a 400.
+const responseHeaderParam = "responseHeader"
+
+// ownedResponseHeaders are headers a test cannot choose, because the testbench or the HTTP layer
+// controls them.
+var ownedResponseHeaders = map[string]bool{
+	"Content-Type":            true,
+	"Content-Length":          true,
+	"Content-Encoding":        true,
+	"Transfer-Encoding":       true,
+	"Connection":              true,
+	"Keep-Alive":              true,
+	"Proxy-Connection":        true,
+	"Te":                      true,
+	"Trailer":                 true,
+	"Upgrade":                 true,
+	testbench.RequestIDHeader: true,
+}
 
 // Service implements the stateless backend test service.
 type Service struct{}
@@ -71,8 +94,72 @@ func (s *Service) Handler() http.Handler {
 	return testbench.NormalizeMethod(mux)
 }
 
+// requestedResponseHeaders reads the responseHeader parameters of a request. It returns an
+// error naming the first bad entry.
+func requestedResponseHeaders(rawQuery string) (http.Header, error) {
+	// ParseQuery leaves out an entry it cannot read. Report that only when the request uses
+	// responseHeader; a malformed query is otherwise accepted.
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil && strings.Contains(rawQuery, responseHeaderParam+"=") {
+		return nil, fmt.Errorf("%s: %w", responseHeaderParam, err)
+	}
+
+	headers := make(http.Header)
+	for _, entry := range query[responseHeaderParam] {
+		name, value, ok := strings.Cut(entry, ":")
+		// Trim only spaces and tabs: TrimSpace would also drop a line break, hiding a bad entry.
+		name, value = strings.Trim(name, " \t"), strings.Trim(value, " \t")
+		if !ok || name == "" {
+			return nil, fmt.Errorf("%s %q must be Name:Value", responseHeaderParam, entry)
+		}
+		if !validHeaderName(name) {
+			return nil, fmt.Errorf("%s %q has an invalid header name", responseHeaderParam, entry)
+		}
+		if !validHeaderValue(value) {
+			return nil, fmt.Errorf("%s %q has a control character in its value", responseHeaderParam, entry)
+		}
+		canonical := http.CanonicalHeaderKey(name)
+		if ownedResponseHeaders[canonical] {
+			return nil, fmt.Errorf("%s cannot set %s", responseHeaderParam, canonical)
+		}
+		headers.Add(canonical, value)
+	}
+	return headers, nil
+}
+
+// validHeaderName reports whether name holds only the characters RFC 9110 allows in a field
+// name: letters, digits and some punctuation.
+func validHeaderName(name string) bool {
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		isLetter := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+		isDigit := b >= '0' && b <= '9'
+		if !isLetter && !isDigit && strings.IndexByte("!#$%&'*+-.^_`|~", b) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// validHeaderValue reports whether value holds no control character other than a tab, as
+// RFC 9110 requires of a field value.
+func validHeaderValue(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if b := value[i]; (b < ' ' && b != '\t') || b == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // reflect returns the incoming request as JSON for arbitrary upstream paths.
 func (s *Service) reflect(w http.ResponseWriter, r *http.Request) {
+	responseHeaders, err := requestedResponseHeaders(r.URL.RawQuery)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	body, err := io.ReadAll(r.Body)
 	defer func() { _ = r.Body.Close() }()
 	if err != nil {
@@ -113,6 +200,12 @@ func (s *Service) reflect(w http.ResponseWriter, r *http.Request) {
 		// Lets a test tie a response header to the request that produced it.
 		if id := r.Header.Get("X-Correlation-Id"); id != "" {
 			w.Header().Set("X-Correlation-Response", id)
+		}
+	}
+
+	for name, values := range responseHeaders {
+		for _, value := range values {
+			w.Header().Add(name, value)
 		}
 	}
 
