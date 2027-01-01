@@ -111,6 +111,8 @@ type StoredConfig struct {
 	CPSyncInfo          string       `json:"cpSyncInfo,omitempty"`   // failure detail when CPSyncStatus=failed
 	CPArtifactID        string       `json:"-"`                      // APIM/CP UUID for bottom-up synced artifacts; populated after successful sync
 
+	SecretRevisions map[string]string `json:"-"` // in-memory dependency keys and revisions only
+
 	// Agent holds the persisted state that only an Agent artifact has. Nil for
 	// every other kind, and for an Agent that has none of it.
 	//

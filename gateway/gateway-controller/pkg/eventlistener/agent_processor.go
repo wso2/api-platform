@@ -25,7 +25,6 @@ import (
 	api "github.com/wso2/api-platform/gateway/gateway-controller/pkg/api/management"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
-	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/templateengine"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/upstreamguard"
 )
 
@@ -61,6 +60,9 @@ func (l *EventListener) handleAgentCreateOrUpdate(event eventhub.Event) {
 
 	storedConfig, err := l.db.GetConfig(entityID)
 	if err != nil {
+		if l.retryIfLoadFailed(event, err) {
+			return
+		}
 		l.logger.Error("Failed to fetch Agent configuration from database",
 			slog.String("agent_id", entityID),
 			slog.Any("error", err))
@@ -85,7 +87,7 @@ func (l *EventListener) handleAgentCreateOrUpdate(event eventhub.Event) {
 	// above already populates both Configuration and SourceConfiguration (see
 	// unmarshalSourceConfig). Only rendering stands between the row and the
 	// stores.
-	if err := templateengine.RenderSpec(storedConfig, l.secretResolver, l.logger); err != nil {
+	if err := l.renderReplica(storedConfig); err != nil {
 		if upstreamguard.IsArtifactRefusal(err) {
 			l.logger.Warn("Undeploying Agent: refused by the gateway configuration",
 				slog.String("agent_id", entityID),
@@ -93,6 +95,9 @@ func (l *EventListener) handleAgentCreateOrUpdate(event eventhub.Event) {
 				slog.String("event_id", event.EventID))
 			storedConfig.DesiredState = models.StateUndeployed
 			l.handleAgentUndeployed(storedConfig, event)
+			return
+		}
+		if l.retryIfUnavailable(event, err) {
 			return
 		}
 		l.logger.Error("Failed to render config templates for Agent",
@@ -119,6 +124,7 @@ func (l *EventListener) handleAgentCreateOrUpdate(event eventhub.Event) {
 	l.updateSnapshot(entityID, event.EventID, "Failed to update xDS snapshot after Agent replica sync")
 	l.updatePoliciesForAPI(storedConfig, event.EventID)
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed Agent create/update event",
 		slog.String("agent_id", entityID),
 		slog.String("event_id", event.EventID))
@@ -154,6 +160,7 @@ func (l *EventListener) handleAgentUndeployed(storedConfig *models.StoredConfig,
 		}
 	}
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed Agent undeployment event",
 		slog.String("agent_id", entityID),
 		slog.String("event_id", event.EventID))
@@ -214,6 +221,7 @@ func (l *EventListener) handleAgentDelete(event eventhub.Event) {
 		}
 	}
 
+	l.clearRetry(event)
 	l.logger.Info("Successfully processed Agent delete event",
 		slog.String("agent_id", entityID),
 		slog.String("event_id", event.EventID))
