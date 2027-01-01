@@ -243,6 +243,11 @@ type AnalyticsPolicy struct {
 	// synchronization to read them.
 	requestBodyMode  policy.BodyProcessingMode
 	responseBodyMode policy.BodyProcessingMode
+	// responseHeaderOptional is true only for REST routes where neither response headers
+	// nor response body capture is enabled. When true, the kernel may skip Envoy's
+	// response_headers round-trip if no other policy in the chain needs it, invoking
+	// CollectPostRequestAnalytics after the final request phase instead.
+	responseHeaderOptional bool
 }
 
 type McpRequestAnalyticsProperties struct {
@@ -456,7 +461,56 @@ func GetPolicy(
 	params map[string]interface{},
 ) (policy.Policy, error) {
 	reqMode, respMode := computeBodyModes(params)
-	return &AnalyticsPolicy{requestBodyMode: reqMode, responseBodyMode: respMode}, nil
+	return &AnalyticsPolicy{
+		requestBodyMode:        reqMode,
+		responseBodyMode:       respMode,
+		responseHeaderOptional: computeResponseHeaderOptional(params),
+	}, nil
+}
+
+// computeResponseHeaderOptional reports whether this AnalyticsPolicy instance can defer
+// its shared-context analytics emission to CollectPostRequestAnalytics so the kernel may
+// skip Envoy's response_headers callback when no other policy in the chain needs it.
+//
+// Fails closed (false) whenever api_kind is not RestApi, or either response_headers or
+// response_body is missing or true. Mode().ResponseHeaderMode intentionally remains
+// HeaderModeProcess so mixed chains still execute OnResponseHeaders normally.
+func computeResponseHeaderOptional(params map[string]interface{}) bool {
+	kind, ok := params["api_kind"].(string)
+	if !ok || kind != string(policy.APIKindRestApi) {
+		return false
+	}
+	if _, hasRespHeaders := params["response_headers"]; !hasRespHeaders {
+		return false
+	}
+	if _, hasRespBody := params["response_body"]; !hasRespBody {
+		return false
+	}
+	_, sendRespHeaders := getHeaderFlags(params)
+	_, sendRespBody := getPayloadFlags(params)
+	return !sendRespHeaders && !sendRespBody
+}
+
+// CanSkipResponseHeaders reports whether this policy instance allows the kernel to skip
+// Envoy's response_headers round-trip when no other policy in the chain requires it.
+func (a *AnalyticsPolicy) CanSkipResponseHeaders() bool {
+	return a.responseHeaderOptional
+}
+
+// CollectPostRequestAnalytics emits the shared-context analytics fields that
+// OnResponseHeaders would normally record after request-phase policies have run
+// (auth context, subscription fields, generic SharedContext.Metadata, and model facts).
+// Used only when the kernel skips Envoy's response_headers round-trip.
+func (a *AnalyticsPolicy) CollectPostRequestAnalytics(shared *policy.SharedContext) map[string]any {
+	if shared == nil || (shared.AuthContext == nil && len(shared.Metadata) == 0) {
+		return nil
+	}
+	analyticsMetadata := make(map[string]any)
+	populateSharedContextAnalytics(analyticsMetadata, shared)
+	if len(analyticsMetadata) == 0 {
+		return nil
+	}
+	return analyticsMetadata
 }
 
 // GetPolicyV2 is an alias for GetPolicy, provided for compatibility with the
@@ -735,17 +789,18 @@ func populateGenericMetadata(analyticsMetadata map[string]any, sharedMetadata ma
 	analyticsMetadata[GenericMetadataKey] = string(data)
 }
 
-// OnResponseHeaders collects analytics data available at the response-headers phase.
-// Auth context and response headers are already populated here, so we emit them early
-// rather than waiting for the body phase (which may not be reached for header-only responses).
-func (a *AnalyticsPolicy) OnResponseHeaders(_ context.Context, respCtx *policy.ResponseHeaderContext, params map[string]interface{}) policy.ResponseHeaderAction {
-	slog.Debug("Analytics system policy: OnResponseHeaders called")
-	analyticsMetadata := make(map[string]any)
-
-	populateAuthAnalyticsMetadata(analyticsMetadata, respCtx.SharedContext.AuthContext)
+// populateSharedContextAnalytics extracts analytics fields derived solely from
+// SharedContext (auth context, subscription fields, generic Metadata, and model facts).
+// Shared by OnResponseHeaders and CollectPostRequestAnalytics so the skipped and
+// non-skipped paths cannot drift.
+func populateSharedContextAnalytics(analyticsMetadata map[string]any, shared *policy.SharedContext) {
+	if shared == nil {
+		return
+	}
+	populateAuthAnalyticsMetadata(analyticsMetadata, shared.AuthContext)
 
 	// Subscription and monetization fields are written to SharedContext.Metadata by subscription-validation policy
-	if md := respCtx.SharedContext.Metadata; md != nil {
+	if md := shared.Metadata; md != nil {
 		if v, ok := md[BillingCustomerIDMetadataKey].(string); ok && v != "" {
 			analyticsMetadata[BillingCustomerIDMetadataKey] = v
 		}
@@ -760,10 +815,20 @@ func (a *AnalyticsPolicy) OnResponseHeaders(_ context.Context, respCtx *policy.R
 		}
 	}
 
-	populateGenericMetadata(analyticsMetadata, respCtx.SharedContext.Metadata)
+	populateGenericMetadata(analyticsMetadata, shared.Metadata)
 
 	// The model gateway's facts, on the one route that records them. See model_facts.go.
-	populateModelAnalyticsMetadata(analyticsMetadata, respCtx.SharedContext.Metadata)
+	populateModelAnalyticsMetadata(analyticsMetadata, shared.Metadata)
+}
+
+// OnResponseHeaders collects analytics data available at the response-headers phase.
+// Auth context and response headers are already populated here, so we emit them early
+// rather than waiting for the body phase (which may not be reached for header-only responses).
+func (a *AnalyticsPolicy) OnResponseHeaders(_ context.Context, respCtx *policy.ResponseHeaderContext, params map[string]interface{}) policy.ResponseHeaderAction {
+	slog.Debug("Analytics system policy: OnResponseHeaders called")
+	analyticsMetadata := make(map[string]any)
+
+	populateSharedContextAnalytics(analyticsMetadata, respCtx.SharedContext)
 
 	// Capture the response content type for all API kinds. The Envoy access log does
 	// not carry response headers (no additional_response_headers_to_log is configured,
