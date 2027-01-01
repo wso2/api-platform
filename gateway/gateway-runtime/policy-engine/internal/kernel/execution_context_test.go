@@ -1797,3 +1797,82 @@ func TestStreamingResponse_ChunkIndexAdvancesPerDelivery(t *testing.T) {
 			i, rec.seen[i], i-1, rec.seen[i-1])
 	}
 }
+
+func TestCloneHeadersIsolation(t *testing.T) {
+	original := policy.NewHeaders(map[string][]string{
+		"X-One": {"1"}, "x-two": {"2"}, "X-Multi": {"a", "b"}, "empty": nil,
+	})
+	snapshot := cloneHeaders(original)
+	a, b := original.UnsafeInternalValues(), snapshot.UnsafeInternalValues()
+	if len(b) != 4 || b["x-one"][0] != "1" || b["x-two"][0] != "2" || len(b["x-multi"]) != 2 || !snapshot.Has("empty") {
+		t.Fatalf("unexpected snapshot: %v", b)
+	}
+	// Verify singleton isolation in both directions before any append reallocates.
+	for _, tc := range []struct {
+		name  string
+		value string
+	}{
+		{"x-one", "1"},
+		{"x-two", "2"},
+	} {
+		a[tc.name][0] = "live-mutated"
+		if b[tc.name][0] != tc.value {
+			t.Fatalf("snapshot %s aliases live value after live write", tc.name)
+		}
+		a[tc.name][0] = tc.value
+
+		b[tc.name][0] = "snap-mutated"
+		if a[tc.name][0] != tc.value {
+			t.Fatalf("live %s aliases snapshot value after snapshot write", tc.name)
+		}
+		b[tc.name][0] = tc.value
+	}
+	for _, name := range []string{"x-one", "x-two"} {
+		if cap(b[name]) != 1 {
+			t.Fatalf("unbounded %s", name)
+		}
+		b[name] = append(b[name], "more")
+	}
+	a["x-multi"][0] = "changed"
+	a["x-one"][0] = "changed"
+	delete(a, "x-two")
+	b["x-multi"][1] = "changed"
+	if b["x-multi"][0] != "a" || a["x-multi"][1] != "b" || b["x-one"][0] != "1" || b["x-two"][0] != "2" {
+		t.Fatal("header snapshot aliases live values")
+	}
+	if len(cloneHeaders(nil).GetAll()) != 0 {
+		t.Fatal("nil input must produce empty headers")
+	}
+}
+
+func BenchmarkCloneHeaders(b *testing.B) {
+	cases := []struct {
+		name       string
+		n          int
+		multiEvery int
+	}{
+		{"Small5", 5, 0},
+		{"Typical12", 12, 0},
+		{"Large25", 25, 0},
+		{"Multi12", 12, 3},
+		{"Multi25", 25, 4},
+	}
+	for _, tc := range cases {
+		m := make(map[string][]string, tc.n)
+		for i := 0; i < tc.n; i++ {
+			k := fmt.Sprintf("x-bench-header-%02d", i)
+			if tc.multiEvery > 0 && i%tc.multiEvery == 0 {
+				m[k] = []string{"val-a", "val-b", "val-c"}
+			} else {
+				m[k] = []string{"value-1234567890"}
+			}
+		}
+		h := policy.NewHeaders(m)
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				_ = cloneHeaders(h)
+			}
+		})
+	}
+}
