@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -511,7 +511,7 @@ func (a *A2ASystemPolicy) OnRequestBody(
 		// authorized. An earlier policy that already rejected the request
 		// short-circuited before this ran, so its own response stands.
 		slog.Debug("A2A system policy: protected Agent Card requested without an authenticated context",
-			"api_id", apiID, "path", reqCtx.Path)
+			"api_id", apiID, "path", pathForLog(reqCtx.Path))
 		return unauthorizedResponse()
 	}
 
@@ -625,7 +625,7 @@ func jsonRPCCardResponse(reqCtx *policy.RequestContext, content string) policy.R
 		// JSON-RPC 2.0 restricts an id to a string, a number, or null. Anything
 		// else is malformed, and answering it would mean inventing an id.
 		slog.Debug("A2A system policy: protected Agent Card request carries an unusable JSON-RPC id",
-			"api_id", reqCtx.APIId, "path", reqCtx.Path)
+			"api_id", reqCtx.APIId, "path", pathForLog(reqCtx.Path))
 		return badRequestResponse()
 	}
 
@@ -835,6 +835,12 @@ func unavailableResponse() policy.ImmediateResponse {
 		Headers:    map[string]string{"content-type": contentTypeJSON},
 		Body:       []byte(`{"error":"unavailable","message":"The Agent Card could not be served."}`),
 	}
+}
+
+// pathForLog drops the query string, where a client can put a credential.
+func pathForLog(path string) string {
+	path, _, _ = strings.Cut(path, "?")
+	return path
 }
 
 // unauthorizedResponse is the single answer to every authentication failure on a

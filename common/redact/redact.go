@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -20,10 +20,15 @@ package redact
 
 import (
 	"encoding/json"
+	"net/url"
 	"strings"
 )
 
 const RedactedPlaceholder = "***REDACTED***"
+
+// MaskedPlaceholder stands for a value that is hidden because of where it is, whether or not it is
+// a known secret.
+const MaskedPlaceholder = "***"
 
 // Redact replaces every occurrence of each sensitive value in the serialized
 // string with RedactedPlaceholder. This is value-based redaction: any substring
@@ -59,4 +64,21 @@ func RedactJSON(serialized string, sensitiveValues []string) string {
 		expanded = append(expanded, secret)
 	}
 	return Redact(serialized, expanded)
+}
+
+// URL returns raw without its user info, fragment and query values, the parts that can hold a
+// credential. What is not a URL with a host is masked whole.
+func URL(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return MaskedPlaceholder
+	}
+	u.User, u.Fragment, u.RawFragment = nil, "", ""
+	if u.RawQuery != "" {
+		u.RawQuery = MaskedPlaceholder
+	}
+	return u.String()
 }

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -28,6 +28,7 @@ import (
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
 	policyv1alpha "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
+	"github.com/wso2/api-platform/sdk/core/utils"
 )
 
 // ConfigResolver resolves ${...} CEL expressions from a configuration map
@@ -113,7 +114,7 @@ func (r *ConfigResolver) resolveValue(value interface{}, logResolveFailures bool
 			slog.Debug("Config reference resolved",
 				"reference", strValue,
 				"celExpression", celExpr,
-				"resolvedValue", resolved,
+				"resolvedValue", utils.MaskedParams(resolved),
 				"phase", "runtime")
 
 			return resolved, nil
@@ -156,7 +157,7 @@ func (r *ConfigResolver) resolveValue(value interface{}, logResolveFailures bool
 		slog.Debug("Config reference in template resolved",
 			"placeholder", placeholder,
 			"celExpression", celExpr,
-			"resolvedValue", resolved,
+			"resolvedValue", utils.MaskedParams(resolved),
 			"phase", "runtime")
 	}
 
@@ -167,7 +168,6 @@ func (r *ConfigResolver) resolveValue(value interface{}, logResolveFailures bool
 
 	slog.Debug("Template resolution complete",
 		"original", strValue,
-		"resolved", result,
 		"phase", "runtime")
 
 	return result, nil

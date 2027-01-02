@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package analytics
@@ -39,6 +40,7 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
+	"github.com/wso2/api-platform/sdk/core/utils"
 )
 
 const lazyResourceTypeLLMProviderTemplate = "LlmProviderTemplate"
@@ -352,14 +354,17 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	typedValuePairsFromMetadata := make(map[string]interface{})
 	var correlationToken, traceID, spanID string
 
-	// Structured arguments only: slog formats them (including the prototext of the
-	// metadata struct below) only when debug logging is enabled.
-	slog.Debug("Log entry", "logEntry", logEntry)
+	// The entry and its metadata hold the request's URL, headers and captured payloads, so the
+	// log names the request and the metadata keys, never the values.
+	slog.Debug("Log entry",
+		"requestID", logEntry.GetRequest().GetRequestId(),
+		"route", logEntry.GetCommonProperties().GetRouteName(),
+		"status", logEntry.GetResponse().GetResponseCode().GetValue())
 	if logEntry.CommonProperties != nil && logEntry.CommonProperties.Metadata != nil && logEntry.CommonProperties.Metadata.FilterMetadata != nil {
 		slog.Debug("Proceeding to filtering metadata")
 		if sv, exists := logEntry.CommonProperties.Metadata.FilterMetadata[constants.ExtProcFilterName]; exists {
 			if sv.Fields != nil {
-				slog.Debug("Filter metadata", "metadata", sv)
+				slog.Debug("Filter metadata", "metadata", utils.MaskedParams(sv.Fields))
 				for key, value := range sv.Fields {
 					if value != nil {
 						if key == "analytics_data" {
@@ -414,7 +419,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	storedPayload, storeHit := c.lookupCorrelationPayload(correlationToken)
 
 	event := &dto.Event{}
-	slog.Debug("Analytics metadata", "values", keyValuePairsFromMetadata)
+	slog.Debug("Analytics metadata", "values", utils.MaskedParams(keyValuePairsFromMetadata))
 
 	// Prepare extended API
 	extendedAPI := dto.ExtendedAPI{}
@@ -571,7 +576,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	// Set user ID from metadata if available (for analytics/Moesif integration)
 	if userID, exists := keyValuePairsFromMetadata[UserIDMetadataKey]; exists && userID != "" {
 		event.Properties[UserIDMetadataKey] = userID
-		slog.Debug("Analytics: User ID set from metadata", "userID", userID)
+		slog.Debug("Analytics: User ID set from metadata")
 	}
 
 	// Flag the internal loopback provider hop of an LLM proxy call — the duplicate of the

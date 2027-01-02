@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -120,4 +120,21 @@ func TestRedactJSON_PlainSecretAndEmpty(t *testing.T) {
 	assert.NotContains(t, result, "sk-plain-123")
 	assert.Contains(t, result, RedactedPlaceholder)
 	assert.Equal(t, input, RedactJSON(input, nil))
+}
+
+func TestURL(t *testing.T) {
+	tests := map[string]string{
+		"":                                 "",
+		"https://api.example.com":          "https://api.example.com",
+		"http://10.0.0.1:8080/v1/orders":   "http://10.0.0.1:8080/v1/orders",
+		"https://user:pw@example.com/a":    "https://example.com/a",
+		"https://example.com/a?key=s3cret": "https://example.com/a?***",
+		"https://example.com/a#s3cret":     "https://example.com/a",
+		"user:s3cret@example.com":          "***", // parses as the scheme "user", without a host
+		"/only/a/path?key=s3cret":          "***",
+		"https://exa mple.com/%zz":         "***",
+	}
+	for raw, want := range tests {
+		assert.Equal(t, want, URL(raw), raw)
+	}
 }

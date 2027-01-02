@@ -1,25 +1,28 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package publishers
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"os"
 	"sync"
@@ -1114,4 +1117,26 @@ func TestPublish_NoCompanyWithoutBillingCustomer(t *testing.T) {
 		require.NotNil(t, published.UserId)
 		assert.Equal(t, "anonymous", *published.UserId)
 	}
+}
+
+// The debug level can be switched on in a running engine: the publisher sends the headers it was
+// configured to send, but their values stay out of the log.
+func TestPublish_LogsNoHeaderValues(t *testing.T) {
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	moesif := createTestMoesifWithoutAPI()
+	event := createBaseEvent()
+	event.Properties["requestHeaders"] = `{"Authorization":"Bearer s3cret"}`
+	event.Properties["responseHeaders"] = `{"Set-Cookie":"session=s3cret"}`
+	event.Properties[userIDPropertyKey] = "s3cret-user"
+	moesif.Publish(event)
+
+	assert.Len(t, moesif.events, 1)
+	assert.Equal(t, "Bearer s3cret", moesif.events[0].Request.Headers.(map[string]interface{})["Authorization"])
+	assert.Contains(t, log.String(), "Authorization")
+	assert.Contains(t, log.String(), "Set-Cookie")
+	assert.NotContains(t, log.String(), "s3cret")
 }
