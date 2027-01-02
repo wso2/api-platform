@@ -250,6 +250,8 @@ jwt.ParseWithClaims(tokenStr, claims, keyFunc,
 
 Admin/debug/metrics endpoints (config dumps, runtime state) must sit behind the same auth/authz stack as management APIs (GO-AUTH-007) — an IP allowlist is defense-in-depth only, must never default to `["*"]`, and a wildcard must require an explicit off-by-default opt-in. IP checks are also routinely defeated inside a cluster (pod-to-pod traffic, a compromised sidecar).
 
+One exception: a debug API that is served only on a unix socket the process creates with mode `0600` (GO-AUTH-018), and on no port. Opening the socket already takes the right to run code as the gateway's own user, so the file permission is the access control (`gateway/common/debugapi`). Serving the same handlers on a TCP listener brings this rule back in full.
+
 ```go
 // BAD: default allow-all IP list, no authentication at all
 AllowedIPs: []string{"*"} // functionally unauthenticated from day one
@@ -496,7 +498,7 @@ func (h *Handler) GetArtifactCredentials(w http.ResponseWriter, r *http.Request)
 > * GO-AUTH-010: Is every redirect target validated by parsed-URL exact-host allowlist, never a substring/prefix check?
 > * GO-AUTH-011: Does startup validation check the *effective* authenticator count, not just top-level enabled flags?
 > * GO-AUTH-012: Does every JWT verification call enforce `aud`/`iss` via parser options, with audience required at startup?
-> * GO-AUTH-013: Is an admin/debug/metrics endpoint gated by real auth, with `AllowedIPs` defaulting away from `["*"]`?
+> * GO-AUTH-013: Is an admin/debug/metrics endpoint gated by real auth, with `AllowedIPs` defaulting away from `["*"]`, or else served only on an owner-only (`0600`) unix socket?
 > * GO-AUTH-014: Does any shipped config set a functional default credential instead of zero users or a generated-and-hashed one?
 > * GO-AUTH-015: Is a cross-cutting invariant (e.g. immutable mode) enforced in the service/data layer, not only in one router's middleware?
 > * GO-AUTH-016: Is a peer-asserted identity/config value compared against local expectation, with mismatch degrading the connection (never `os.Exit`)?

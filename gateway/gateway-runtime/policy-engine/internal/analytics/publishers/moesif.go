@@ -1,18 +1,19 @@
 /*
- *  Copyright (c) 2025, WSO2 LLC. (http://www.wso2.org) All Rights Reserved.
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  Licensed under the Apache License, Version 2.0 (the "License");
- *  you may not use this file except in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing, software
- *  distributed under the License is distributed on an "AS IS" BASIS,
- *  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
- *  See the License for the specific language governing permissions and
- *  limitations under the License.
- *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package publishers
@@ -31,6 +32,7 @@ import (
 	hdrs "github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/headers"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
+	"github.com/wso2/api-platform/sdk/core/utils"
 )
 
 const (
@@ -215,7 +217,7 @@ func (m *Moesif) Publish(event *dto.Event) {
 	// map[string]interface{}, so the flattened map is copied in.
 	headers := map[string]interface{}{}
 	if h := hdrs.Flatten(event.Properties[dto.PropKeyRequestHeaders]); len(h) > 0 {
-		slog.Debug("Request headers (PUBLISHER): ", "requestHeaders", h)
+		slog.Debug("Request headers (PUBLISHER): ", "requestHeaders", utils.MaskedParams(h))
 		for k, v := range h {
 			headers[k] = v
 		}
@@ -223,7 +225,7 @@ func (m *Moesif) Publish(event *dto.Event) {
 
 	rspHeaders := map[string]interface{}{}
 	if h := hdrs.Flatten(event.Properties[dto.PropKeyResponseHeaders]); len(h) > 0 {
-		slog.Debug("Response headers (PUBLISHER): ", "responseHeaders", h)
+		slog.Debug("Response headers (PUBLISHER): ", "responseHeaders", utils.MaskedParams(h))
 		for k, v := range h {
 			rspHeaders[k] = v
 		}
@@ -490,7 +492,7 @@ func (m *Moesif) Publish(event *dto.Event) {
 	if userIDVal, ok := event.Properties[userIDPropertyKey]; ok {
 		if uid, ok := userIDVal.(string); ok && uid != "" {
 			userID = uid
-			slog.Debug("Moesif: Using authenticated user ID", "userID", userID)
+			slog.Debug("Moesif: Using authenticated user ID")
 		}
 	}
 

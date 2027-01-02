@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -62,6 +62,9 @@ const (
 
 	// Policy Engine Socket Path (matches gateway-controller constant)
 	DefaultPolicyEngineSocketPath = "/var/run/api-platform/policy-engine.sock"
+
+	// DefaultDebugSocketPath is where the debug API listens (see gateway/common/debugapi)
+	DefaultDebugSocketPath = "/var/run/api-platform/policy-engine-debug.sock"
 
 	// Gateway Analytics Socket Path (matches gateway-controller constant)
 	DefaultALSSocketPath = "/var/run/api-platform/gateway-analytics.sock"

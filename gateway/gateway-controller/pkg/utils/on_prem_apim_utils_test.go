@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -260,4 +260,37 @@ func TestExportAPIAsZip_InvalidConfiguration(t *testing.T) {
 
 	assert.Nil(t, buf)
 	assert.Error(t, err, "should return error for unsupported configuration type")
+}
+
+// The debug level can be switched on in a running controller, and a token endpoint's answer holds
+// credentials even when it cannot be used.
+func TestGetAccessToken_LogsNoResponseBody(t *testing.T) {
+	var log bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	for name, answer := range map[string]struct {
+		status int
+		body   string
+	}{
+		"refused":         {http.StatusUnauthorized, `{"error_description":"s3cret"}`},
+		"does not decode": {http.StatusOK, `{"access_token":"s3cret","expires_in":"s3cret"}`},
+		"no access token": {http.StatusOK, `{"refresh_token":"s3cret"}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			log.Reset()
+			endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(answer.status)
+				_, _ = w.Write([]byte(answer.body))
+			}))
+			defer endpoint.Close()
+
+			service := NewAPIMTokenService(APIMConfig{TokenURL: endpoint.URL, ClientID: "id", ClientSecret: "client"}, endpoint.Client())
+			_, err := service.getAccessToken()
+			require.Error(t, err)
+			assert.Contains(t, log.String(), "body_bytes")
+			assert.NotContains(t, log.String(), "s3cret")
+		})
+	}
 }

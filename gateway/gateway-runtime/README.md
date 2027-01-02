@@ -121,7 +121,7 @@ Configuration is via environment variables. The `docker-entrypoint.sh` script ap
 | `GATEWAY_CONTROLLER_HOST` | `gateway-controller` | Hostname of the Gateway Controller for xDS |
 | `ROUTER_XDS_PORT` | `18000` | xDS port on the Gateway Controller for the Router |
 | `POLICY_ENGINE_XDS_PORT` | `18001` | xDS port on the Gateway Controller for the Policy Engine |
-| `LOG_LEVEL` | `info` | Log level: `debug`, `info`, `warn`, `error` |
+| `LOG_LEVEL` | `info` | Level the Router and the Python Executor start with: `debug`, `info`, `warn`, `error`. The Policy Engine uses `policy_engine.logging.level` in `config.toml` |
 | `ROUTER_CONCURRENCY` | `0` (auto) | Envoy worker threads. Unset or `0` means one per available CPU (the cgroup CPU limit when one is set) |
 | `GOMAXPROCS` | half the available CPUs, minimum 2 | Max Go CPU cores for the Policy Engine |
 | `ROUTER_ADMIN_SOCKET_PATH` | `/var/run/api-platform/envoy-admin.sock` | Unix socket of the Router admin interface, inside the container |
@@ -163,6 +163,18 @@ docker run gateway-runtime --py.workers 8
 | `8443` | HTTPS (API traffic) |
 | `9901` | Envoy admin interface — only when `ROUTER_ADMIN_ENABLED=true` |
 | `9002` | Policy Engine metrics |
+
+### Unix sockets
+
+All of them are in `/var/run/api-platform/` and can only be reached from inside the container.
+
+| Socket | Served by | Used for |
+|---|---|---|
+| `policy-engine.sock` | Policy Engine | ext_proc calls from the Router |
+| `gateway-analytics.sock` | Policy Engine | Access logs from the Router, when analytics or traffic logging is on |
+| `policy-engine-debug.sock` | Policy Engine | Debug API: log level, profiles, config dump. Only the container user can open it. See [Troubleshoot a running gateway](../../docs/gateway/troubleshoot-a-running-gateway.md) |
+| `envoy-admin.sock` | Router | Router admin interface, below. Only the container user can open it |
+| `python-executor.sock` | Python Executor | Python policy calls from the Policy Engine |
 
 ### Router admin interface
 
@@ -225,4 +237,10 @@ All policies must be compiled into the runtime via the Gateway Builder. See the 
 
 ## Logging
 
-Both the Router and Policy Engine emit structured logs. Set `LOG_LEVEL=debug` to see full request details, policy chain execution, and xDS snapshot updates.
+| Process | Level it starts with | Change it while it runs |
+|---|---|---|
+| Policy Engine | `policy_engine.logging.level` in `config.toml` | `/app/policy-engine debug log-level set debug --for 15m` |
+| Router | `LOG_LEVEL` | Set `LOG_LEVEL` and restart the container |
+| Python Executor | `LOG_LEVEL` | Not possible; restart the container |
+
+[Troubleshoot a running gateway](../../docs/gateway/troubleshoot-a-running-gateway.md) shows how.

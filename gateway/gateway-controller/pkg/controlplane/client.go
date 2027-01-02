@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -28,6 +28,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -1514,19 +1515,6 @@ func (c *Client) waitForDisconnection() {
 	}
 }
 
-// redactSensitiveEventPayload returns a redaction message for event types that contain sensitive data.
-// Used for logging so raw subscription tokens and API keys are never written to logs.
-func redactSensitiveEventPayload(eventType string) string {
-	switch eventType {
-	case "subscription.created", "subscription.updated", "subscription.deleted":
-		return "[REDACTED - contains sensitive subscription token]"
-	case "apikey.created", "apikey.updated", "apikey.revoked":
-		return "[REDACTED - contains sensitive API key data]"
-	default:
-		return "[REDACTED]"
-	}
-}
-
 // handleMessage processes incoming WebSocket messages
 func (c *Client) handleMessage(messageType int, message []byte) {
 	// Log the message type
@@ -1560,28 +1548,19 @@ func (c *Client) handleMessage(messageType int, message []byte) {
 		return
 	}
 
-	// Log only the event type and correlation ID at INFO; the payload goes to DEBUG
-	// (and is never logged for events with sensitive data).
+	// Log only the event type and correlation ID at INFO. DEBUG adds the payload's field names, not
+	// its values: an event, also one this gateway does not know, can carry a credential.
 	correlationID, _ := event["correlationId"].(string)
 	c.logger.Info("Received WebSocket event",
 		slog.String("type", eventType),
 		slog.String("correlation_id", correlationID),
 	)
-	isSensitiveEvent := eventType == "apikey.created" || eventType == "apikey.updated" || eventType == "apikey.revoked" ||
-		eventType == "subscription.created" || eventType == "subscription.updated" || eventType == "subscription.deleted"
-	if isSensitiveEvent {
-		c.logger.Debug("WebSocket event payload",
-			slog.String("type", eventType),
-			slog.String("correlation_id", correlationID),
-			slog.String("payload", redactSensitiveEventPayload(eventType)),
-		)
-	} else {
-		c.logger.Debug("WebSocket event payload",
-			slog.String("type", eventType),
-			slog.String("correlation_id", correlationID),
-			slog.String("payload", string(message)),
-		)
-	}
+	payload, _ := event["payload"].(map[string]interface{})
+	c.logger.Debug("WebSocket event payload",
+		slog.String("type", eventType),
+		slog.String("correlation_id", correlationID),
+		slog.Any("payload_fields", slices.Sorted(maps.Keys(payload))),
+	)
 
 	// Handle specific event types
 	switch eventType {

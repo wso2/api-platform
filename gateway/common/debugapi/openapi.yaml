@@ -1,0 +1,309 @@
+# Copyright (c) 2027, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+openapi: 3.0.3
+info:
+  title: Gateway Debug API
+  version: 1.0.0
+  description: |
+    Looks inside a running gateway process without restarting it. The policy engine and the
+    gateway controller serve the same API, each on its own unix socket:
+
+    - Policy engine: `/var/run/api-platform/policy-engine-debug.sock`
+    - Gateway controller: `/var/run/api-platform/controller-debug.sock`
+
+    There is no TCP port. The socket can be opened only by the user the process runs as (mode
+    `0600`), and that file permission is the access control, so the API has no login and no
+    scopes. Reach it from inside the container, with the command built into the gateway:
+
+        kubectl exec <pod> -- /app/policy-engine debug log-level get
+
+    or with any HTTP client that can use a unix socket:
+
+        curl --unix-socket /var/run/api-platform/policy-engine-debug.sock \
+          http://localhost/api/debug/v1/log-level
+  contact:
+    name: WSO2 API Platform Team
+servers:
+  - url: http://localhost/api/debug/v1
+    description: Over the unix socket. The host name is a placeholder.
+security: []
+tags:
+  - name: Log level
+    description: The level the process logs at
+  - name: Diagnostics
+    description: Profiles and the loaded configuration
+
+paths:
+  /log-level:
+    get:
+      operationId: getLogLevel
+      summary: Get the log level
+      description: Returns the level the process logs at now, the configured level and when an override ends.
+      tags: [Log level]
+      responses:
+        "200":
+          $ref: "#/components/responses/LogLevel"
+
+  /log-level/override:
+    post:
+      operationId: overrideLogLevel
+      summary: Override the log level for a limited time
+      description: |
+        Changes the log level at once, for every later log line. When the time is up the process
+        goes back to the configured level by itself. A new override replaces the active one. The
+        override lives in memory, so a restart ends it too.
+
+        The level can only be more detailed than the configured one, or the same, so an override
+        never hides a line the configuration asks for. The configured level itself ends an active
+        override, like a reset. Every change is written to the log.
+      tags: [Log level]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LogLevelOverride"
+      responses:
+        "200":
+          $ref: "#/components/responses/LogLevel"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /log-level/reset:
+    post:
+      operationId: resetLogLevel
+      summary: Go back to the configured log level
+      description: Ends an active override now. Without one it changes nothing.
+      tags: [Log level]
+      responses:
+        "200":
+          $ref: "#/components/responses/LogLevel"
+
+  /profiles/{profileType}:
+    get:
+      operationId: getProfile
+      summary: Take a profile of the process
+      description: |
+        Returns a profile of the Go process in the format `go tool pprof` reads. `heap` and
+        `goroutine` are snapshots. `cpu`, `block` and `mutex` are recorded while the request
+        waits; for `block` and `mutex` the sampling is switched on only for that time.
+
+        One profile is taken at a time. A profile holds function names and numbers, never
+        request data.
+      tags: [Diagnostics]
+      parameters:
+        - $ref: "#/components/parameters/profileType"
+        - $ref: "#/components/parameters/seconds"
+      responses:
+        "200":
+          description: The profile, gzip-compressed
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+  /config-dump:
+    get:
+      operationId: getConfigDump
+      summary: Get the loaded configuration
+      description: |
+        Returns the configuration the process works with: the policy chains and routes of the
+        policy engine, or the artifacts and policy definitions of the controller. The content is
+        the same as the `/config_dump` of the admin API, which has to be enabled at startup.
+
+        Values that can hold a credential, such as policy parameters, are masked unless
+        `showValues` is true. Values that come from a secret are redacted in both cases.
+      tags: [Diagnostics]
+      parameters:
+        - $ref: "#/components/parameters/showValues"
+      responses:
+        "200":
+          description: The loaded configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "500":
+          $ref: "#/components/responses/InternalServerError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+
+components:
+  parameters:
+    profileType:
+      name: profileType
+      in: path
+      required: true
+      description: What to profile
+      schema:
+        type: string
+        enum:
+          - heap
+          - goroutine
+          - cpu
+          - block
+          - mutex
+      example: heap
+    seconds:
+      name: seconds
+      in: query
+      description: How long to record. Applies to `cpu`, `block` and `mutex` only.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 120
+        default: 30
+    showValues:
+      name: showValues
+      in: query
+      description: Show the values that are masked by default
+      schema:
+        type: boolean
+        default: false
+
+  schemas:
+    LogLevelName:
+      type: string
+      enum: [debug, info, warn, error]
+
+    LogLevelOverride:
+      type: object
+      required: [level]
+      additionalProperties: false
+      properties:
+        level:
+          $ref: "#/components/schemas/LogLevelName"
+        duration:
+          type: string
+          description: How long the override lasts, as a Go duration from 1s to 1h
+          default: 15m
+          example: 15m
+
+    LogLevelStatus:
+      type: object
+      required: [level, configuredLevel]
+      properties:
+        level:
+          $ref: "#/components/schemas/LogLevelName"
+        configuredLevel:
+          $ref: "#/components/schemas/LogLevelName"
+        expiresAt:
+          type: string
+          format: date-time
+          description: When the override ends. Absent while the configured level applies.
+
+    Error:
+      type: object
+      required: [status, code, message]
+      properties:
+        status:
+          type: string
+          enum: [error]
+        code:
+          type: string
+          description: Stable code to branch on
+        message:
+          type: string
+        errors:
+          type: array
+          description: The fields that are not valid
+          items:
+            $ref: "#/components/schemas/FieldError"
+
+    FieldError:
+      type: object
+      required: [field, message]
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+
+  responses:
+    LogLevel:
+      description: The log level after the call
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/LogLevelStatus"
+          example:
+            level: debug
+            configuredLevel: info
+            expiresAt: "2027-01-01T16:20:00Z"
+    BadRequest:
+      description: The request is not valid, and nothing was changed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            status: error
+            code: VALIDATION_FAILED
+            message: The log level was not changed.
+            errors:
+              - field: level
+                message: must be at least as detailed as the configured level, info
+    NotFound:
+      description: There is no such profile type
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            status: error
+            code: NOT_FOUND
+            message: There is no such profile type. Use heap, goroutine, cpu, block or mutex.
+    Conflict:
+      description: Another profile is being taken
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            status: error
+            code: CONFLICT
+            message: Another profile is being taken. Try again when it is done.
+    InternalServerError:
+      description: The dump could not be built; the log has the reason
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            status: error
+            code: INTERNAL_ERROR
+            message: The config dump failed. The log has the reason.
+    ServiceUnavailable:
+      description: The process is still starting
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            status: error
+            code: SERVICE_UNAVAILABLE
+            message: The configuration is not loaded yet. Try again when the process has started.

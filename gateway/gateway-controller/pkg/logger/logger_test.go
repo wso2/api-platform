@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -20,6 +20,7 @@ package logger
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"strings"
 	"testing"
@@ -156,5 +157,17 @@ func TestXDSLoggerAllLevels(t *testing.T) {
 				t.Errorf("Expected log level %s not found in output: %s", tt.expect, buf.String())
 			}
 		})
+	}
+}
+
+func TestNewLogger_LevelerReplacesLevel(t *testing.T) {
+	var level slog.LevelVar
+	logger := NewLogger(Config{Level: "error", Leveler: &level})
+	if !logger.Enabled(context.Background(), slog.LevelInfo) || logger.Enabled(context.Background(), slog.LevelDebug) {
+		t.Error("the logger does not use the Leveler")
+	}
+	level.Set(slog.LevelDebug)
+	if !logger.Enabled(context.Background(), slog.LevelDebug) {
+		t.Error("the logger does not follow the Leveler")
 	}
 }

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -27,13 +27,18 @@ import (
 
 // Config holds logger configuration
 type Config struct {
-	Level  string // "debug", "info", "warn", "error"
-	Format string // "json" (default) or "text"
+	Level string // "debug", "info", "warn", "error"
+	// Leveler is used instead of Level when it is set, for a level that changes at runtime.
+	Leveler slog.Leveler
+	Format  string // "json" (default) or "text"
 }
 
 // NewLogger creates a new slog logger with configurable log level and format
 func NewLogger(cfg Config) *slog.Logger {
-	level := ParseLevel(cfg.Level)
+	var level slog.Leveler = ParseLevel(cfg.Level)
+	if cfg.Leveler != nil {
+		level = cfg.Leveler
+	}
 
 	opts := &slog.HandlerOptions{
 		Level:     level,

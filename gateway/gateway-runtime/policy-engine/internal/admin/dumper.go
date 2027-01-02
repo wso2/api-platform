@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -22,9 +22,11 @@ import (
 	"time"
 
 	"github.com/wso2/api-platform/common/chainkey"
+	"github.com/wso2/api-platform/common/redact"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/kernel"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
+	"github.com/wso2/api-platform/sdk/core/utils"
 )
 
 // DumpConfig dumps the current policy engine configuration.
@@ -42,6 +44,48 @@ func DumpConfig(routes map[string]*registry.PolicyChain, k *kernel.Kernel, reg *
 			PolicyChainVersion: policyChainVersion,
 		},
 	}
+}
+
+// maskValues masks what an API developer or an operator can put a credential in: policy
+// parameters, conditions, the resources policies load, and upstream URLs. Names, keys and list
+// lengths stay, so the dump still shows what is configured. It works on copies: the dump shares
+// its maps with the running engine.
+func (d *ConfigDumpResponse) maskValues() {
+	for i := range d.PolicyChains.PolicyChains {
+		for j := range d.PolicyChains.PolicyChains[i].Policies {
+			spec := &d.PolicyChains.PolicyChains[i].Policies[j]
+			spec.Parameters = maskedCopy(spec.Parameters)
+			if spec.ExecutionCondition != nil {
+				masked := utils.MaskedLogValue
+				spec.ExecutionCondition = &masked
+			}
+		}
+	}
+	for i := range d.RouteMetadata.Routes {
+		route := &d.RouteMetadata.Routes[i]
+		if route.UpstreamDefinitionURLs != nil {
+			urls := make(map[string]string, len(route.UpstreamDefinitionURLs))
+			for name, raw := range route.UpstreamDefinitionURLs {
+				urls[name] = redact.URL(raw)
+			}
+			route.UpstreamDefinitionURLs = urls
+		}
+		if route.DefaultUpstream != nil {
+			upstream := *route.DefaultUpstream
+			upstream.URL = redact.URL(upstream.URL)
+			route.DefaultUpstream = &upstream
+		}
+	}
+	for _, resources := range d.LazyResources.ResourcesByType {
+		for i := range resources {
+			resources[i].Resource = maskedCopy(resources[i].Resource)
+		}
+	}
+}
+
+func maskedCopy(values map[string]interface{}) map[string]interface{} {
+	masked, _ := utils.MaskLogValue(values).(map[string]interface{})
+	return masked
 }
 
 // dumpPolicyRegistry creates a dump of the policy registry

@@ -1,5 +1,10 @@
 # Gateway Debug Guide
 
+> [!NOTE]
+> This guide is for stepping through the gateway's code. To change the log level, take a profile or read the
+> loaded configuration of a gateway that is already running, see
+> [Troubleshoot a running gateway](../docs/gateway/troubleshoot-a-running-gateway.md).
+
 Three debug options are available:
 
 | Option | What runs locally | Best for |

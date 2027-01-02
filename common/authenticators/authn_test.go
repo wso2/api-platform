@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -18,6 +18,7 @@
 package authenticators
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"net/http"
@@ -175,4 +176,26 @@ func TestAuthMiddleware_NilBasicAuth_NilJWTConfig_AllowsAllRequests(t *testing.T
 	assert.Equal(t, http.StatusOK, rr.Code)
 	assert.True(t, gotSkip)
 	assert.True(t, gotCtx.Authenticated)
+}
+
+// The gateway-controller's debug level can be switched on while it runs. Who the caller is stays
+// out of the log, and so do the token's claims, which are in the same result.
+func TestAuthMiddleware_LogsNoIdentity(t *testing.T) {
+	var log bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	mw, err := AuthMiddleware(models.AuthConfig{BasicAuth: &models.BasicAuth{
+		Enabled: true,
+		Users:   []models.User{{Username: "jane", Password: "s3cret", Roles: []string{"admin"}}},
+	}}, logger)
+	assert.NoError(t, err)
+
+	req := httptest.NewRequest("GET", "/api/test", nil)
+	req.SetBasicAuth("jane", "s3cret")
+	rr := httptest.NewRecorder()
+	mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })).ServeHTTP(rr, req)
+
+	assert.Equal(t, http.StatusOK, rr.Code)
+	assert.Contains(t, log.String(), "Authentication result")
+	assert.NotContains(t, log.String(), "jane")
+	assert.NotContains(t, log.String(), "s3cret")
 }

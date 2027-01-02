@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -167,7 +167,11 @@ func AuthMiddleware(config models.AuthConfig, logger *slog.Logger) (func(http.Ha
 				httputil.WriteError(w, http.StatusUnauthorized, "authentication_failed", "authentication failed")
 				return
 			}
-			logger.Debug("Authentication result", slog.Any("result", result))
+			logger.Debug("Authentication result",
+				slog.String("authenticator", selectedAuth.Name()),
+				slog.Bool("success", result.Success),
+				slog.Int("claim_count", len(result.Claims)),
+			)
 			logger.Debug("Authentication roles", slog.Any("roles", result.Roles))
 
 			claims := result.Claims

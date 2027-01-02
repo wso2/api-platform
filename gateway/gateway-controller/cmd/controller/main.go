@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -34,6 +34,7 @@ import (
 	"github.com/wso2/api-platform/common/eventhub"
 	"github.com/wso2/api-platform/common/webhooksecret"
 	"github.com/wso2/api-platform/gateway/common/counterstore"
+	"github.com/wso2/api-platform/gateway/common/debugapi"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/apikeyxds"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/encryption/aesgcm"
@@ -132,6 +133,10 @@ func (s *stringSliceFlag) Set(value string) error {
 }
 
 func main() {
+	if isDebugCommand() {
+		os.Exit(runDebugCommand())
+	}
+
 	// Parse command-line flags. -config is repeatable: files are merged in the
 	// order given with last-wins precedence (a key set in a later file overrides
 	// the same key from an earlier file).
@@ -159,11 +164,18 @@ func main() {
 	metrics.SetEnabled(cfg.Controller.Metrics.Enabled)
 	metrics.Init() // Initialize metrics immediately so they're available throughout the codebase
 
-	// Initialize logger with config
+	// Initialize logger with config. The level lives outside the logger, so that the debug
+	// socket can change it while the controller runs.
+	logLevel := debugapi.NewLogLevel(logger.ParseLevel(cfg.Controller.Logging.Level))
 	log := logger.NewLogger(logger.Config{
-		Level:  cfg.Controller.Logging.Level,
-		Format: cfg.Controller.Logging.Format,
+		Leveler: logLevel,
+		Format:  cfg.Controller.Logging.Format,
 	})
+	// Code that logs through the slog package follows the same level and format. So do messages
+	// of the standard log package, such as net/http's errors: they have no level, and count as
+	// errors, so that no configured level hides them.
+	slog.SetLogLoggerLevel(slog.LevelError)
+	slog.SetDefault(log)
 
 	log.Info("Starting Gateway-Controller",
 		slog.String("version", version.Version),
@@ -176,6 +188,10 @@ func main() {
 		slog.Bool("control_plane_token_configured", cfg.Controller.ControlPlane.Token != ""),
 		slog.Bool("skip_invalid_deployments_on_startup", cfg.Controller.Server.SkipInvalidDeploymentsOnStartup),
 	)
+
+	// Started early and closed last, so it also answers while a start or a shutdown hangs.
+	debugServer := startDebugServer(cfg, logLevel, constants.DefaultDebugSocketPath)
+	defer debugServer.Close()
 
 	// Install the {{ env }} access policy for artifact specs before anything
 	// renders an artifact (startup bootstrap, REST handlers, control-plane events).
@@ -996,6 +1012,7 @@ func main() {
 	if controllerAdminServer != nil {
 		controllerAdminServer.SetAPIServer(apiServer)
 	}
+	debugServer.SetConfigDump(apiServer.DebugConfigDump)
 
 	// Start metrics server if enabled
 	var metricsServer *metrics.Server

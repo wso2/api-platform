@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -249,6 +249,7 @@ type GRPCEventServerConfig struct {
 type Controller struct {
 	Server       ServerConfig       `koanf:"server"`
 	AdminServer  AdminServerConfig  `koanf:"admin_server"`
+	DebugSocket  DebugSocketConfig  `koanf:"debug_socket"`
 	Storage      StorageConfig      `koanf:"storage"`
 	Logging      LoggingConfig      `koanf:"logging"`
 	Health       HealthConfig       `koanf:"health"`
@@ -493,6 +494,15 @@ type AdminServerConfig struct {
 // server. Disabled by default — /health and other admin routes are unaffected
 // by this flag; when disabled, /config_dump returns 404 rather than a payload.
 type ConfigDumpConfig struct {
+	Enabled bool `koanf:"enabled"`
+}
+
+// DebugSocketConfig is [controller.debug_socket]: the debug API (log level, profiles, config
+// dump) on a unix socket that only the controller's own user can open. On by default (see
+// defaultConfig); it opens no port.
+type DebugSocketConfig struct {
+	// migrate:next added/breaking
+	//   New. On by default: one more unix socket inside the container, no port and no route.
 	Enabled bool `koanf:"enabled"`
 }
 
@@ -1482,6 +1492,7 @@ func defaultConfig() *Config {
 					Enabled: false,
 				},
 			},
+			DebugSocket: DebugSocketConfig{Enabled: true},
 			PolicyServer: PolicyServerConfig{
 				Port: 18001,
 				TLS: XDSServerTLSConfig{

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -152,7 +152,7 @@ func TestSetupLogger_DebugLevel(t *testing.T) {
 		},
 	}
 
-	logger := setupLogger(cfg)
+	logger := setupLogger(cfg, configuredLogLevel(cfg))
 
 	require.NotNil(t, logger)
 	assert.True(t, logger.Enabled(context.Background(), slog.LevelDebug))
@@ -168,7 +168,7 @@ func TestSetupLogger_InfoLevel(t *testing.T) {
 		},
 	}
 
-	logger := setupLogger(cfg)
+	logger := setupLogger(cfg, configuredLogLevel(cfg))
 
 	require.NotNil(t, logger)
 	assert.True(t, logger.Enabled(context.Background(), slog.LevelInfo))
@@ -185,7 +185,7 @@ func TestSetupLogger_WarnLevel(t *testing.T) {
 		},
 	}
 
-	logger := setupLogger(cfg)
+	logger := setupLogger(cfg, configuredLogLevel(cfg))
 
 	require.NotNil(t, logger)
 	assert.True(t, logger.Enabled(context.Background(), slog.LevelWarn))
@@ -202,7 +202,7 @@ func TestSetupLogger_ErrorLevel(t *testing.T) {
 		},
 	}
 
-	logger := setupLogger(cfg)
+	logger := setupLogger(cfg, configuredLogLevel(cfg))
 
 	require.NotNil(t, logger)
 	assert.True(t, logger.Enabled(context.Background(), slog.LevelError))
@@ -219,7 +219,7 @@ func TestSetupLogger_DefaultLevel(t *testing.T) {
 		},
 	}
 
-	logger := setupLogger(cfg)
+	logger := setupLogger(cfg, configuredLogLevel(cfg))
 
 	require.NotNil(t, logger)
 	// Should default to Info level
@@ -236,7 +236,7 @@ func TestSetupLogger_JSONFormat(t *testing.T) {
 		},
 	}
 
-	logger := setupLogger(cfg)
+	logger := setupLogger(cfg, configuredLogLevel(cfg))
 
 	require.NotNil(t, logger)
 	// Logger should be created successfully with JSON format
@@ -253,7 +253,7 @@ func TestSetupLogger_TextFormat(t *testing.T) {
 		},
 	}
 
-	logger := setupLogger(cfg)
+	logger := setupLogger(cfg, configuredLogLevel(cfg))
 
 	require.NotNil(t, logger)
 	// Logger should be created successfully with text format
@@ -443,7 +443,7 @@ func TestSetupLogger_TextFormatIsComponentTagged(t *testing.T) {
 	}
 
 	out := captureStdout(t, func() {
-		setupLogger(cfg).Info("hello")
+		setupLogger(cfg, configuredLogLevel(cfg)).Info("hello")
 	})
 
 	assert.True(t, strings.HasPrefix(out, "[pol] "), "text log line must be [pol]-tagged, got: %q", out)
@@ -458,7 +458,7 @@ func TestSetupLogger_JSONFormatCarriesComponentField(t *testing.T) {
 	}
 
 	out := captureStdout(t, func() {
-		setupLogger(cfg).Info("hello")
+		setupLogger(cfg, configuredLogLevel(cfg)).Info("hello")
 	})
 
 	assert.False(t, strings.HasPrefix(out, "[pol] "), "JSON log line must not be text-prefixed, got: %q", out)
@@ -489,7 +489,7 @@ func TestSetupLogger_ErrorRecordsCarryTraceIDs(t *testing.T) {
 			}
 
 			out := captureStdout(t, func() {
-				setupLogger(cfg).ErrorContext(ctx, "boom")
+				setupLogger(cfg, configuredLogLevel(cfg)).ErrorContext(ctx, "boom")
 			})
 
 			assert.Contains(t, out, traceID.String())

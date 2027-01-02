@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -979,5 +979,25 @@ func TestPolicyRemovalInControlPlane(t *testing.T) {
 				t.Errorf("IsPolicyNotFoundError() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// An event can carry a credential, also one of a type this gateway does not know, so the log
+// names the payload's fields and never their values.
+func TestHandleMessage_LogsNoPayloadValues(t *testing.T) {
+	var log bytes.Buffer
+	client := createTestClient(t)
+	client.logger = slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	client.handleMessage(1, // websocket.TextMessage
+		[]byte(`{"type":"something.new","correlationId":"c-1","payload":{"credential":"s3cret","apiId":"a-1"}}`))
+
+	for _, readable := range []string{"something.new", "c-1", "apiId", "credential"} {
+		if !strings.Contains(log.String(), readable) {
+			t.Errorf("the log does not name %q:\n%s", readable, log.String())
+		}
+	}
+	if strings.Contains(log.String(), "s3cret") {
+		t.Errorf("the log shows a payload value:\n%s", log.String())
 	}
 }

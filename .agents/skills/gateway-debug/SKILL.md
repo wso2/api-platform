@@ -81,22 +81,20 @@ Then:
 
 ```bash
 # Controller — what it decided to deploy (APIs, routes, clusters, policy chains)
-curl -s http://localhost:9094/api/admin/v0.9/config_dump        | jq .   # 9094 in docker-compose; 9092 when running locally
-curl -s http://localhost:9094/api/admin/v0.9/xds_sync_status    | jq .
+docker compose exec -T gateway-controller /app/controller debug config dump | jq .
 
 # Policy-engine — what it received from controller via xDS
-curl -s http://localhost:9002/config_dump                       | jq .
+docker compose exec -T gateway-runtime /app/policy-engine debug config dump | jq .
+
+# More detail in the log of the running containers, for 15 minutes (nothing restarts)
+docker compose exec -T gateway-controller /app/controller debug log-level set debug --for 15m
+docker compose exec -T gateway-runtime /app/policy-engine debug log-level set debug --for 15m
 
 # Envoy — live listeners/routes/clusters + per-endpoint health
 # (its admin interface is a unix socket inside the container; no credential needed)
 docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump | jq .
 docker compose exec -T gateway-runtime curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/clusters
 ```
-
-> **Admin port** for the controller is `9092` everywhere except the *dev*
-> docker-compose (`<REPO_ROOT>/gateway/docker-compose.yaml`), which remaps it
-> to `9094`. The local dlv-driven controller (Step 3a) binds the native `9092`.
-> Pick the port that matches the mode you're in.
 
 Rule of thumb:
 

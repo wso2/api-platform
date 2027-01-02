@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -260,7 +260,7 @@ func (s *APIMTokenService) generateOAuth2Token() (string, int, error) {
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		slog.Default().Debug("token endpoint non-200 response",
 			slog.Int("status", resp.StatusCode),
-			slog.String("body", string(bodyBytes)),
+			slog.Int("body_bytes", len(bodyBytes)),
 		)
 		return "", 0, fmt.Errorf("token endpoint returned unexpected status %d", resp.StatusCode)
 	}
@@ -274,8 +274,8 @@ func (s *APIMTokenService) generateOAuth2Token() (string, int, error) {
 	var tokenResp TokenResponse
 	if err := json.Unmarshal(bodyBytes, &tokenResp); err != nil {
 		slog.Default().Debug("failed to parse token response",
-			slog.Any("error", err),
-			slog.String("body", string(bodyBytes)),
+			slog.Any("error", DecodeFailure(err)),
+			slog.Int("body_bytes", len(bodyBytes)),
 		)
 		return "", 0, fmt.Errorf("failed to parse token response: %w", err)
 	}
@@ -283,7 +283,7 @@ func (s *APIMTokenService) generateOAuth2Token() (string, int, error) {
 	accessToken := tokenResp.GetAccessToken()
 	if accessToken == "" {
 		slog.Default().Debug("access token not found in token response",
-			slog.String("body", string(bodyBytes)),
+			slog.Int("body_bytes", len(bodyBytes)),
 		)
 		return "", 0, fmt.Errorf("access token not found in token endpoint response")
 	}
@@ -481,7 +481,7 @@ func (s *APIUtilsService) generateOAuth2Token() (string, int, error) {
 		bodyBytes, _ := io.ReadAll(resp.Body)
 		slog.Default().Debug("token endpoint non-200 response",
 			slog.Int("status", resp.StatusCode),
-			slog.String("body", string(bodyBytes)),
+			slog.Int("body_bytes", len(bodyBytes)),
 		)
 		return "", 0, fmt.Errorf("token endpoint returned unexpected status %d", resp.StatusCode)
 	}
@@ -495,8 +495,8 @@ func (s *APIUtilsService) generateOAuth2Token() (string, int, error) {
 	var tokenResp TokenResponse
 	if err := json.Unmarshal(bodyBytes, &tokenResp); err != nil {
 		slog.Default().Debug("failed to parse token response",
-			slog.Any("error", err),
-			slog.String("body", string(bodyBytes)),
+			slog.Any("error", DecodeFailure(err)),
+			slog.Int("body_bytes", len(bodyBytes)),
 		)
 		return "", 0, fmt.Errorf("failed to parse token response: %w", err)
 	}
@@ -504,7 +504,7 @@ func (s *APIUtilsService) generateOAuth2Token() (string, int, error) {
 	accessToken := tokenResp.GetAccessToken()
 	if accessToken == "" {
 		slog.Default().Debug("access token not found in token response",
-			slog.String("body", string(bodyBytes)),
+			slog.Int("body_bytes", len(bodyBytes)),
 		)
 		return "", 0, fmt.Errorf("access token not found in token endpoint response")
 	}

@@ -1,3 +1,19 @@
+# Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
 # =============================================================================
 # CONTROLLER CONFIGURATION
 # =============================================================================
@@ -141,6 +157,13 @@ enabled = false
 block_profile_rate = 0
 # runtime.SetMutexProfileFraction arg (0 = mutex profiling off; e.g. 5 samples 1/5 contentions)
 mutex_profile_fraction = 0
+
+[controller.debug_socket]
+# Unix socket inside the container that serves the debug API: the log level of the
+# running process, Go profiles and the config dump. It opens no port, and only the
+# gateway's own user can open it. Use it with "/app/controller debug ..." in the
+# container. false = the socket is not created.
+enabled = true
 
 [controller.policy_server]
 # Policy xDS gRPC port for policy distribution
@@ -873,6 +896,13 @@ enabled = false
 block_profile_rate = 0
 # runtime.SetMutexProfileFraction arg (0 = mutex profiling off; e.g. 5 samples 1/5 contentions)
 mutex_profile_fraction = 0
+
+[policy_engine.debug_socket]
+# Unix socket inside the container that serves the debug API: the log level of the
+# running process, Go profiles and the config dump. It opens no port, and only the
+# gateway's own user can open it. Use it with "/app/policy-engine debug ..." in the
+# container. false = the socket is not created.
+enabled = true
 
 [policy_engine.config_mode]
 mode = "xds"

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -67,26 +67,38 @@ func (h *ConfigDumpHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Obtain a consistent snapshot of routes and sensitive values in one lock acquisition so
-	// the redaction list always matches the routes shown in the dump (same xDS generation).
-	routes, rawSecrets := h.kernel.DumpRoutesAndSensitiveValues()
-
-	dump := DumpConfig(routes, h.kernel, h.registry, h.getPolicyChainVersion())
-
-	jsonBytes, err := json.Marshal(dump)
+	dump, err := h.JSON(true)
 	if err != nil {
 		http.Error(w, "Failed to marshal config dump", http.StatusInternalServerError)
 		return
 	}
 
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(dump)
+}
+
+// JSON returns the config dump. Values resolved from a secret are always redacted. Unless
+// showValues is set, the other values that can hold a credential are masked as well.
+func (h *ConfigDumpHandler) JSON(showValues bool) ([]byte, error) {
+	// Obtain a consistent snapshot of routes and sensitive values in one lock acquisition so
+	// the redaction list always matches the routes shown in the dump (same xDS generation).
+	routes, rawSecrets := h.kernel.DumpRoutesAndSensitiveValues()
+
+	dump := DumpConfig(routes, h.kernel, h.registry, h.getPolicyChainVersion())
+	if !showValues {
+		dump.maskValues()
+	}
+
+	jsonBytes, err := json.Marshal(dump)
+	if err != nil {
+		return nil, err
+	}
+
 	// Redact resolved secret values so plaintext secrets never appear in the dump.
 	// RedactJSON also masks the JSON-escaped form json.Marshal emits for secrets
 	// containing characters such as `"`, `\`, `&`, `<` or `>`.
-	redacted := redact.RedactJSON(string(jsonBytes), rawSecrets)
-
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(redacted))
+	return []byte(redact.RedactJSON(string(jsonBytes), rawSecrets)), nil
 }
 
 func (h *ConfigDumpHandler) getPolicyChainVersion() string {

@@ -1,3 +1,19 @@
+# Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
 # Stage 1: Build the Go application
 # Using Debian-based image for better cross-compilation support
 FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm AS builder
@@ -100,7 +116,7 @@ COPY --from=target LICENSE /app/LICENSE
 COPY lua /app/lua
 COPY default-llm-provider-templates /app/default-llm-provider-templates
 
-RUN mkdir -p /app/data
+RUN mkdir -p /app/data /var/run/api-platform
 
 EXPOSE 2345 9090 18000
 
@@ -135,15 +151,15 @@ COPY --from=target LICENSE /app/LICENSE
 COPY lua /app/lua
 COPY default-llm-provider-templates /app/default-llm-provider-templates
 
-RUN mkdir -p /app/data && \
+RUN mkdir -p /app/data /var/run/api-platform && \
     if [ "$ENABLE_COVERAGE" = "true" ]; then mkdir -p /coverage; fi
 
 # Writable paths are owned by the root group with group perms matching the owner,
 # so OpenShift's arbitrary UID (always in GID 0) can write to them.
 RUN groupadd -r -g 10001 wso2 && \
     useradd -r -u 10001 -g wso2 -s /usr/sbin/nologin -c "WSO2 Application User" wso2 && \
-    chown -R wso2:0 /app/data && \
-    chmod -R 775 /app/data && \
+    chown -R wso2:0 /app/data /var/run/api-platform && \
+    chmod -R 775 /app/data /var/run/api-platform && \
     if [ "$ENABLE_COVERAGE" = "true" ]; then \
         chown -R wso2:0 /coverage && \
         chmod -R 775 /coverage; \
