@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -57,6 +57,7 @@ func (g *Gateway) registerMTLSObservabilitySteps(sc *godog.ScenarioContext) {
 	sc.Step(`^the "([^"]*)" access log `+sinceLatestPhrase+` should show a line for API context "([^"]*)" with:$`, g.accessLogShowsLineForAPIContext)
 	sc.Step(`^the "([^"]*)" log `+sinceLatestPhrase+` should contain "(.*)"$`, g.logSinceLatestRequestContains)
 	sc.Step(`^the "([^"]*)" log `+sinceLatestPhrase+` should contain:$`, g.logSinceLatestRequestContainsDocString)
+	sc.Step(`^the "([^"]*)" log `+sinceLatestPhrase+` should not contain "([^"]*)"$`, g.logSinceLatestRequestOmits)
 	sc.Step(`^the latest analytics event for path "([^"]*)" should have the user id of fixture "([^"]*)"$`, g.analyticsUserIDOfFixture)
 	sc.Step(`^the latest analytics event for path "([^"]*)" should not have metadata field "([^"]*)"$`, g.analyticsMetadataFieldAbsent)
 	sc.Step(`^the response should contain metric "([^"]*)" with labels (\{.*\}) and value (\S+)$`, g.metricSampleHasValue)
@@ -189,6 +190,23 @@ func (g *Gateway) logSinceLatestRequestContains(ctx context.Context, service, te
 			}
 			return nil
 		})
+}
+
+// logSinceLatestRequestOmits checks that the service has not logged the text since the latest
+// request. It does not wait, so a scenario first waits for a line that the service logs later.
+func (g *Gateway) logSinceLatestRequestOmits(ctx context.Context, service, text string) error {
+	unwanted, err := expandLogMarker(ctx, text)
+	if err != nil {
+		return err
+	}
+	logs, err := g.logSinceLatestRequest(ctx, service)
+	if err != nil {
+		return err
+	}
+	if logsHaveMarker(logs, unwanted) {
+		return fmt.Errorf("the %q log has %q since the latest request: %s", service, unwanted, truncateLog(logs))
+	}
+	return nil
 }
 
 // numberPlaceholder stands for any JSON number in the text of a doc string log step, for a value

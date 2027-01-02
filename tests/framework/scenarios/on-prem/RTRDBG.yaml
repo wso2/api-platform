@@ -1,0 +1,105 @@
+# Copyright (c) 2027, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Scenario list: Router Debug Command (RTRDBG).
+#
+# One entry per scenario, kept by hand. A scenario that automates an entry carries its ID
+# as a tag. Each layer (ui, it) records how it covers the ID:
+#   automated    the refs assert the expected result and run in CI
+#   known-issue  the refs assert it but carry @known-issue until `issue` is fixed
+#   exempt       the layer deliberately does not test the ID, for `reason`
+#   planned      not automated in this layer yet
+# Refs are feature paths relative to tests/framework plus the exact scenario name.
+code: RTRDBG
+title: Router Debug Command
+scenarios:
+  - id: RTRDBG-001
+    title: "Set the Router's log level to debug with envoy-debug, call an API with a credential in a header, reset the level and call the API again; the log has debug lines for the first call and none for the second, never shows the credential, and the Router does not restart."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The command runs only inside the gateway-runtime container; no portal uses it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_debug.feature
+          scenario: "The Router logs more detail until the level is reset"
+  - id: RTRDBG-002
+    title: "Set a logger that prints request headers to debug with envoy-debug; it is refused, and with --allow-sensitive it is accepted and the log shows the headers of a request."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The command runs only inside the gateway-runtime container; no portal uses it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_debug.feature
+          scenario: "A logger that prints request headers has to be allowed"
+  - id: RTRDBG-003
+    title: "Set the Router's log level to debug for a few seconds with envoy-debug; it goes back to the level the Router started with by itself."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The command runs only inside the gateway-runtime container; no portal uses it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_debug.feature
+          scenario: "A changed log level ends by itself"
+  - id: RTRDBG-004
+    title: "Set an unknown log level, a duration above one hour, or the level the Router started with using envoy-debug; each is refused with the reason and the level stays as it was."
+    priority: P1
+    ui:
+      status: exempt
+      reason: The command runs only inside the gateway-runtime container; no portal uses it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_debug.feature
+          scenario: "A log level that cannot be used changes nothing"
+  - id: RTRDBG-005
+    title: "Get the heap dump and the peak heap dump of a running Router with envoy-debug; each is a complete gzip file."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The command runs only inside the gateway-runtime container; no portal uses it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_debug.feature
+          scenario: "Heap dumps come from the running Router"
+  - id: RTRDBG-006
+    title: "Ask the Router's admin port for the log level, a heap dump and a peak heap dump; each is refused with 403, while the port still serves its read-only views."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The admin port is not part of any portal journey.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_debug.feature
+          scenario: "The admin port refuses what is for the socket only"
+  - id: RTRDBG-007
+    title: "Print the Router's configuration with envoy-debug after deploying an API whose route matches on a header value; the dump has the route and masks the value, and shows it with --show-values."
+    priority: P0
+    ui:
+      status: exempt
+      reason: The command runs only inside the gateway-runtime container; no portal uses it.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/observability/router_debug.feature
+          scenario: "The config dump masks a header value a route matches on"
