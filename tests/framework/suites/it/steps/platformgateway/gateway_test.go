@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -1644,6 +1644,23 @@ func TestObservabilityHelpers(t *testing.T) {
 	require.Equal(t, "fail", outcome(err))
 	_, err = observeLogLineWith(`{"api":{"context":"/actx"},"properties":{"authSubject":"alice"}}`, `"context":"/actx"`, "/actx", notEmpty)
 	require.NoError(t, err)
+
+	var numberTable godog.Table
+	require.NoError(t, json.Unmarshal([]byte(`{"rows":[{"cells":[{"value":"number in \"took\""}]}]}`), &numberTable))
+	number, err := accessLogExpectations(context.Background(), &numberTable)
+	require.NoError(t, err)
+	for value, want := range map[string]string{
+		`"907"`: "pass", `907`: "pass", `"0"`: "pass",
+		`null`: "fail", `""`: "fail", `"-"`: "fail", `"-5"`: "fail", `"9ms"`: "fail", `1.5`: "fail",
+	} {
+		_, err = observeLogLineWith(`{"path":"/timed","took":`+value+`}`, `"path":"/timed"`, "/timed", number)
+		if want == "pass" {
+			require.NoError(t, err, value)
+			continue
+		}
+		require.Equal(t, want, outcome(err), value)
+		require.ErrorContains(t, err, `a number in "took"`)
+	}
 
 	require.NoError(t, observeCounterGrowth("policy_executions_total", `{status="denied"}`, 1, 2, 1))
 	require.Equal(t, "tolerated", outcome(observeCounterGrowth("policy_executions_total", `{status="denied"}`, 1, 1, 1)))

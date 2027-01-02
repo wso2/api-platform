@@ -405,6 +405,26 @@ spec:
 
             Helm: template under gateway.config.traffic_logging.
 
+        - keys:
+            - key: router.access_logs.json_fields.polReqHUs
+              type: string
+              default: '"%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:request_header_latency_us)%"'
+            - key: router.access_logs.json_fields.polReqBUs
+              type: string
+              default: '"%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:request_body_total_latency_us)%"'
+            - key: router.access_logs.json_fields.polRespHUs
+              type: string
+              default: '"%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:response_header_latency_us)%"'
+            - key: router.access_logs.json_fields.polRespBUs
+              type: string
+              default: '"%FILTER_STATE(api_platform.policy_engine.envoy.filters.http.ext_proc:FIELD:response_body_total_latency_us)%"'
+          action: |
+            none - four new fields in the default JSON access log: the time spent in
+            policies for the request headers, request body, response headers and response
+            body. They are in microseconds, while the other durations are in milliseconds,
+            and null when that step did not run. You get them even with your own
+            json_fields. No existing field changes, and the text format stays as it was.
+
     # Keys that moved to a new name.
     renamed:
 

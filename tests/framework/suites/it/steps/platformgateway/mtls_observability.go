@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -229,11 +229,15 @@ type logExpectation struct {
 	shownIn  func(line string) bool
 }
 
-var thumbprintRow = regexp.MustCompile(`^thumbprint of "([^"]+)"$`)
+var (
+	thumbprintRow = regexp.MustCompile(`^thumbprint of "([^"]+)"$`)
+	numberRow     = regexp.MustCompile(`^number in "([^"]+)"$`)
+)
 
 // accessLogExpectations reads the one-column table of an access log step. A row is a literal
-// substring, or `thumbprint of "<fixture>"`, matched case-insensitively because Envoy's
-// fingerprint case is not part of its contract.
+// substring, `thumbprint of "<fixture>"`, matched case-insensitively because Envoy's
+// fingerprint case is not part of its contract, or `number in "<field>"`, a whole number with or
+// without quotes, for a measurement whose value cannot be known beforehand.
 func accessLogExpectations(ctx context.Context, table *godog.Table) ([]logExpectation, error) {
 	if table == nil || len(table.Rows) == 0 {
 		return nil, fmt.Errorf("an access log step needs a table of what the line shows")
@@ -257,6 +261,11 @@ func accessLogExpectations(ctx context.Context, table *godog.Table) ([]logExpect
 				describe: fmt.Sprintf("the thumbprint of %q (%s)", m[1], fixture.Thumbprint),
 				shownIn:  func(line string) bool { return strings.Contains(strings.ToLower(line), thumbprint) },
 			})
+			continue
+		}
+		if m := numberRow.FindStringSubmatch(cell); m != nil {
+			number := regexp.MustCompile(`"` + regexp.QuoteMeta(m[1]) + `":(?:"[0-9]+"|[0-9]+)[,}]`)
+			out = append(out, logExpectation{describe: fmt.Sprintf("a number in %q", m[1]), shownIn: number.MatchString})
 			continue
 		}
 		// A "not " row is shown when the line lacks the text after it.

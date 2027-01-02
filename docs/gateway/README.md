@@ -137,4 +137,5 @@ When an upstream service streams its response, the gateway relays it to the clie
 | [Agent governance](agent-governance/index.md) | Expose, secure, and govern A2A agents |
 | [Agent configuration reference](reference/agent-configuration.md) | Every field of the `Agent` artifact and its deploy-time rules |
 | [Mutual TLS](mutual-tls/index.md) | Authenticate clients by certificate and connect to backends with mutual TLS |
+| [Request timing](request-timing.md) | Find out whether a policy or the backend made a request slow |
 | [Gateway REST APIs](../rest-apis/gateway/README.md) | Gateway-Controller management API reference |

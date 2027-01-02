@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -1411,6 +1411,13 @@ func defaultGRPCEventServerConfig() GRPCEventServerConfig {
 // container's shared stdout.
 const routerLogComponentTag = "[rtr] "
 
+// accessLogPolicyTime is the access-log operator for one of the times Envoy's ext_proc filter
+// measures: microseconds from sending a step to the policy engine until its reply. It is null when
+// the step did not run.
+func accessLogPolicyTime(field string) string {
+	return "%FILTER_STATE(" + constants.ExtProcFilterName + ":FIELD:" + field + ")%"
+}
+
 // textAccessLogStartsWithComponentTag reports whether a text access-log format
 // opens with routerLogComponentTag. A deployer-supplied text_format replaces the
 // default outright, so the tag can go missing without anything else noticing.
@@ -1668,6 +1675,12 @@ func defaultConfig() *Config {
 					"respTxDur":  "%RESPONSE_TX_DURATION%",
 					"reqDur":     "%REQUEST_DURATION%",
 					"respDur":    "%RESPONSE_DURATION%",
+					// Headers and body are separate steps: a policy that reads the body, such as
+					// a guardrail, spends its time in the body step.
+					"polReqHUs":  accessLogPolicyTime("request_header_latency_us"),
+					"polReqBUs":  accessLogPolicyTime("request_body_total_latency_us"),
+					"polRespHUs": accessLogPolicyTime("response_header_latency_us"),
+					"polRespBUs": accessLogPolicyTime("response_body_total_latency_us"),
 					"sni":        "%REQUESTED_SERVER_NAME%",
 					"tlsVer":     "%DOWNSTREAM_TLS_VERSION%",
 					"peerSubj":   "%DOWNSTREAM_PEER_SUBJECT%",
