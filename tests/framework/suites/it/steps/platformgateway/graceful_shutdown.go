@@ -148,6 +148,14 @@ func (g *Gateway) stopDuringRequest(ctx context.Context, stop serviceStopper, se
 	}
 	defer func() { _ = kept.conn.Close() }()
 
+	// The runners of the block take turns, so no one else sends requests. Starting from none makes
+	// the one seen below this step's own.
+	err = retry.Await(ctx, retry.Options{Fast: true, Interval: retry.FastInterval}, g.backendRequests,
+		func(running int) bool { return running == 0 }, "waiting for earlier backend requests to end")
+	if err != nil {
+		return err
+	}
+
 	type outcome struct {
 		resp *httpx.Response
 		err  error

@@ -2763,6 +2763,7 @@ func TestStopDuringRequestPublishesTheAnswerOfTheRunningRequest(t *testing.T) {
 	var running atomic.Bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/fast" {
+			require.False(t, running.Load(), "the request is sent only once no earlier one is running")
 			running.Store(true)
 			<-release
 		}
@@ -2783,6 +2784,9 @@ func TestStopDuringRequestPublishesTheAnswerOfTheRunningRequest(t *testing.T) {
 	require.ErrorContains(t, g.stopDuringRequest(ctx, stop, "gateway-runtime", "/fast", "public.example"), "ended before the stop")
 	require.Zero(t, stops)
 
+	running.Store(true)
+	earlierEnded := time.AfterFunc(300*time.Millisecond, func() { running.Store(false) })
+	t.Cleanup(func() { earlierEnded.Stop() })
 	require.NoError(t, g.stopDuringRequest(ctx, stop, "gateway-runtime", "/slow", "public.example"))
 	require.Equal(t, 1, stops)
 	published, err := httpx.Published(ctx)
@@ -2804,6 +2808,7 @@ func TestStopDuringRequestReportsARequestCutByTheStop(t *testing.T) {
 	require.ErrorContains(t, g.stopDuringRequest(ctx, func(context.Context, string) error {
 		return errors.New("docker is gone")
 	}, "gateway-runtime", "/slow", "public.example"), "docker is gone")
+	running.Store(false)
 	require.ErrorContains(t, g.stopDuringRequest(ctx, func(context.Context, string) error {
 		server.CloseClientConnections()
 		return nil
