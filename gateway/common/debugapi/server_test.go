@@ -159,6 +159,31 @@ func TestStartKeepsTheSocketOfARunningProcess(t *testing.T) {
 	}
 }
 
+func TestOnlyOneOfManyStartsGetsTheSocket(t *testing.T) {
+	path := filepath.Join(socketDir(t), "debug.sock")
+	for range 20 {
+		servers := make(chan *Server)
+		for range 8 {
+			go func() {
+				s, _ := Start(Config{SocketPath: path, LogLevel: NewLogLevel(slog.LevelInfo)})
+				servers <- s
+			}()
+		}
+		var started []*Server
+		for range 8 {
+			if s := <-servers; s != nil {
+				started = append(started, s)
+			}
+		}
+		if len(started) != 1 {
+			t.Errorf("%d processes got the socket, want 1", len(started))
+		}
+		for _, s := range started {
+			s.Close()
+		}
+	}
+}
+
 func TestStartFailsWithoutADirectory(t *testing.T) {
 	s, err := Start(Config{SocketPath: filepath.Join(socketDir(t), "missing", "debug.sock"), LogLevel: NewLogLevel(slog.LevelInfo)})
 	if err == nil {

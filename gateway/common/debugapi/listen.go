@@ -24,6 +24,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -34,6 +35,17 @@ import (
 // process-wide umask is left alone. Moving it also replaces the socket a killed process left, but
 // not one that a running process still serves.
 func listenPrivate(path string) (net.Listener, error) {
+	// Processes that start at the same time take turns, so that none replaces the socket another
+	// has just put in place. Closing the directory ends the lock.
+	parent, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	if err := syscall.Flock(int(parent.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, err
+	}
+
 	info, err := os.Lstat(path)
 	switch {
 	case err == nil && info.Mode().Type() != fs.ModeSocket:
