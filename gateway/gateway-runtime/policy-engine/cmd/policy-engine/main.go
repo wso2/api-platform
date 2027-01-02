@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -40,6 +40,7 @@ import (
 	"google.golang.org/grpc/credentials"
 
 	"github.com/wso2/api-platform/gateway/common/counterstore"
+	"github.com/wso2/api-platform/gateway/common/debugapi"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/admin"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/correlation"
@@ -104,6 +105,9 @@ func (alwaysHealthyProvider) IsHealthy() bool {
 }
 
 func main() {
+	if isDebugCommand() {
+		os.Exit(runDebugCommand())
+	}
 	flag.Parse()
 
 	// Validate that at least one config file is provided
@@ -128,8 +132,10 @@ func main() {
 	// Apply flag overrides
 	applyFlagOverrides(cfg)
 
-	// Set up structured logging based on configuration
-	logger := setupLogger(cfg)
+	// Set up structured logging based on configuration. The level lives outside the logger, so
+	// that the debug socket can change it while the engine runs.
+	logLevel := debugapi.NewLogLevel(configuredLogLevel(cfg))
+	logger := setupLogger(cfg, logLevel)
 	slog.SetDefault(logger)
 	ctx := context.Background()
 
@@ -157,6 +163,10 @@ func main() {
 			"server_mode", serverMode,
 			"extproc_port", cfg.PolicyEngine.Server.ExtProcPort)
 	}
+
+	// Started early and closed last, so it also answers while a start or a shutdown hangs.
+	debugServer := startDebugServer(cfg, logLevel, constants.DefaultDebugSocketPath)
+	defer debugServer.Close()
 
 	// Initialize tracing (if enabled in config)
 	tracingShutdown, err := tracing.InitTracer(cfg)
@@ -290,6 +300,8 @@ func main() {
 		slog.ErrorContext(ctx, "Invalid config mode", "mode", cfg.PolicyEngine.ConfigMode.Mode)
 		os.Exit(1)
 	}
+
+	debugServer.SetConfigDump(admin.NewConfigDumpHandler(k, reg, xdsSyncStatusProvider).JSON)
 
 	// The ext_proc↔ALS correlation store (see internal/analytics/correlation) is
 	// only used while the collector is active, and only when the ext_proc and ALS
@@ -488,22 +500,22 @@ func applyFlagOverrides(cfg *config.Config) {
 	}
 }
 
-// setupLogger creates a logger based on configuration
-func setupLogger(cfg *config.Config) *slog.Logger {
-	var level slog.Level
+// configuredLogLevel returns the level set in the configuration.
+func configuredLogLevel(cfg *config.Config) slog.Level {
 	switch cfg.PolicyEngine.Logging.Level {
 	case "debug":
-		level = slog.LevelDebug
-	case "info":
-		level = slog.LevelInfo
+		return slog.LevelDebug
 	case "warn":
-		level = slog.LevelWarn
+		return slog.LevelWarn
 	case "error":
-		level = slog.LevelError
+		return slog.LevelError
 	default:
-		level = slog.LevelInfo
+		return slog.LevelInfo
 	}
+}
 
+// setupLogger creates a logger that logs at level, in the configured format.
+func setupLogger(cfg *config.Config, level slog.Leveler) *slog.Logger {
 	opts := &slog.HandlerOptions{Level: level}
 
 	// Tagging is per logger, never process-wide on stdout: the traffic-log

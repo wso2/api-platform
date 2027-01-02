@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -614,6 +614,7 @@ type MoesifPublisherConfig struct {
 type PolicyEngine struct {
 	Server         ServerConfig         `koanf:"server"`
 	Admin          AdminConfig          `koanf:"admin"`
+	DebugSocket    DebugSocketConfig    `koanf:"debug_socket"`
 	Metrics        MetricsConfig        `koanf:"metrics"`
 	ConfigMode     ConfigModeConfig     `koanf:"config_mode"`
 	XDS            XDSConfig            `koanf:"xds"`
@@ -1065,6 +1066,13 @@ type ConfigDumpConfig struct {
 	Enabled bool `koanf:"enabled"`
 }
 
+// DebugSocketConfig is [policy_engine.debug_socket]: the debug API (log level, profiles, config
+// dump) on a unix socket that only the engine's own user can open. On by default (see
+// defaultConfig); it opens no port.
+type DebugSocketConfig struct {
+	Enabled bool `koanf:"enabled"`
+}
+
 // PprofConfig gates the Go runtime profiling endpoints (net/http/pprof) served on
 // the admin HTTP server. Disabled by default; when disabled the /debug/pprof/*
 // routes are not registered at all (they return 404, not 403).
@@ -1442,6 +1450,7 @@ func defaultConfig() *Config {
 					EcdhCurves:             "X25519MLKEM768,X25519,P-256",
 				},
 			},
+			DebugSocket: DebugSocketConfig{Enabled: true},
 			Metrics: MetricsConfig{
 				Enabled: false,
 				Port:    9003,

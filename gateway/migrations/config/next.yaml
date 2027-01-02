@@ -405,6 +405,28 @@ spec:
 
             Helm: template under gateway.config.traffic_logging.
 
+        - keys:
+            - key: controller.debug_socket.enabled
+              type: boolean
+              default: true
+            - key: policy_engine.debug_socket.enabled
+              type: boolean
+              default: true
+          action: |
+            none - each process now also opens a unix socket inside its own container, for
+            changing the log level, taking profiles and reading the loaded configuration
+            without a restart. It opens no port, only the gateway's own user can open it, and
+            if it cannot be created the gateway logs that and carries on. To leave it out:
+
+              [controller.debug_socket]
+              enabled = false
+
+              [policy_engine.debug_socket]
+              enabled = false
+
+            Helm: gateway.config.controller.debug_socket.enabled and
+            gateway.config.policy_engine.debug_socket.enabled
+
     # Keys that moved to a new name.
     renamed:
 

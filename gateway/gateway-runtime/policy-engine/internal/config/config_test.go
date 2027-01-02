@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -2977,4 +2977,30 @@ enable_openai_format = false
 
 	assert.False(t, cfg.PolicyEngine.LLMErrors.EnableOpenAIFormat,
 		"policy_engine.llm_errors.enable_openai_format = false must reach the engine")
+}
+
+// policy_engine.debug_socket.enabled defaults to true, so it must read true both when the key is
+// missing and when its table is present but empty, and false only when an operator sets it so.
+func TestLoad_DebugSocket(t *testing.T) {
+	tests := []struct {
+		name     string
+		contents string
+		want     bool
+	}{
+		{name: "key missing", contents: "", want: true},
+		{name: "empty debug_socket table", contents: "[policy_engine.debug_socket]\n", want: true},
+		{name: "explicitly true", contents: "[policy_engine.debug_socket]\nenabled = true\n", want: true},
+		{name: "explicitly false", contents: "[policy_engine.debug_socket]\nenabled = false\n", want: false},
+		{name: "the controller has its own key", contents: "[controller.debug_socket]\nenabled = false\n", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			configPath := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(configPath, []byte(tt.contents), 0o644))
+
+			cfg, err := Load(configPath)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, cfg.PolicyEngine.DebugSocket.Enabled)
+		})
+	}
 }

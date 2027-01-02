@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -401,6 +401,8 @@ func TestGenerateCode_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(registryContent), "package main")
 	assert.Contains(t, string(registryContent), "github.com/policy-engine/policies/ratelimit")
+	// The debug helper must return before the registry logs to standard output.
+	assert.Regexp(t, `(?s)func init\(\) \{[^}]*if isDebugCommand\(\) \{\s*return\s*\}.*slog\.`, string(registryContent))
 
 	// Verify build_info.go was generated
 	buildInfoPath := filepath.Join(mainPkgDir, "build_info.go")
