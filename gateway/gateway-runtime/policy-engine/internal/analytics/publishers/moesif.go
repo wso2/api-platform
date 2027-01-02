@@ -94,11 +94,7 @@ func NewMoesif(moesifCfg *config.MoesifPublisherConfig) *Moesif {
 		moesifCfg.BatchSize,
 		moesifCfg.TimerWakeupSeconds
 
-	var apiEndpoint *string
-	if moesifCfg.BaseURL != "" {
-		apiEndpoint = &moesifCfg.BaseURL
-	}
-	apiClient := moesifapi.NewAPI(moesifApplicationId, apiEndpoint, eventQueueSize, batchSize, timerWakeupSeconds)
+	apiClient := newMoesifBatchClient(moesifApplicationId, moesifCfg.BaseURL, eventQueueSize, batchSize, timerWakeupSeconds)
 	moesif := &Moesif{
 		cfg:    moesifCfg,
 		events: []*models.EventModel{},
@@ -177,6 +173,9 @@ func (m *Moesif) Close(ctx context.Context) error {
 				}
 			}
 			m.api.Flush()
+			if closer, ok := m.api.(interface{ Close() }); ok {
+				closer.Close()
+			}
 			flushed <- err
 		}()
 
