@@ -1184,7 +1184,11 @@ func (s *APIService) validateUpdateAPIRequest(existingAPIModel *model.API, req *
 
 func (s *APIService) isValidContext(context string) bool {
 	// Context can be root path (/), or follow pattern: /name, /name1/name2, /name/1.0.0, /name/v1.2.3
-	pattern := `^\/(?:[a-zA-Z0-9_-]+(?:\/(?:[a-zA-Z0-9_-]+|v?\d+(?:\.\d+)?(?:\.\d+)?))*)?\/?$`
+	// A `$version` segment is allowed wherever a name is: the gateway replaces it with the
+	// version the API is deployed at, so refusing it here would reject a context the rest of
+	// the Platform API already handles.
+	segment := `(?:[a-zA-Z0-9_-]+|\$version)`
+	pattern := `^\/` + `(?:` + segment + `(?:\/(?:` + segment + `|v?\d+(?:\.\d+)?(?:\.\d+)?))*)?` + `\/?$`
 	matched, _ := regexp.MatchString(pattern, context)
 	return matched && len(context) <= 232
 }
