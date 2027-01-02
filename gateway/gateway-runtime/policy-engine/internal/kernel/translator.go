@@ -1625,7 +1625,7 @@ func buildDynamicMetadata(analyticsStruct *structpb.Struct, mutations *RequestMu
 	namespaces := make(map[string]*structpb.Struct)
 
 	baseFields := make(map[string]*structpb.Value)
-	if analyticsStruct != nil {
+	if analyticsStruct != nil && len(analyticsStruct.Fields) > 0 {
 		baseFields["analytics_data"] = structpb.NewStructValue(analyticsStruct)
 	}
 	if mutations != nil {

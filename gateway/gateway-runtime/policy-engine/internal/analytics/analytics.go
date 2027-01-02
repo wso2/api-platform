@@ -119,6 +119,25 @@ const (
 	PropInternalLoopbackProvider string = "isInternalLoopbackProvider"
 )
 
+// RouteStaticMetadata holds the deploy-time route metadata needed to populate
+// an analytics event without round-tripping static strings through Envoy ext_proc
+// dynamic metadata.
+type RouteStaticMetadata struct {
+	APIID         string
+	APIName       string
+	APIVersion    string
+	APIContext    string
+	OperationPath string
+	APIKind       string
+	ProjectID     string
+}
+
+// RouteMetadataLookup resolves immutable route metadata by Envoy route name
+// (AccessLogCommon.RouteName) within the policy-engine process.
+type RouteMetadataLookup interface {
+	LookupRouteStaticMetadata(routeName string) (RouteStaticMetadata, bool)
+}
+
 // Analytics represents analytics collector service.
 type Analytics struct {
 	// cfg represents the server configuration.
@@ -137,6 +156,10 @@ type Analytics struct {
 	// a miss, falling back to decoding headers from the access-log entry's own
 	// metadata, so every existing caller keeps working unchanged.
 	correlationStore *correlation.Store
+	// routeMetadata resolves immutable deploy-time route metadata by Envoy route
+	// name within this process, avoiding ext_proc dynamic-metadata round-trips
+	// and preserving analytics parity when ext_proc is bypassed.
+	routeMetadata RouteMetadataLookup
 }
 
 // SetCorrelationStore wires the ext_proc↔ALS correlation store into this
@@ -145,6 +168,12 @@ type Analytics struct {
 // unset (nil) otherwise, and in every test that constructs Analytics directly.
 func (c *Analytics) SetCorrelationStore(store *correlation.Store) {
 	c.correlationStore = store
+}
+
+// SetRouteMetadataLookup wires an in-process route metadata lookup into this
+// Analytics instance. Called once at startup before serving ALS requests.
+func (c *Analytics) SetRouteMetadataLookup(lookup RouteMetadataLookup) {
+	c.routeMetadata = lookup
 }
 
 // NewAnalytics creates a new instance of Analytics. Publishers are assembled from
@@ -404,6 +433,49 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 						}
 					}
 				}
+			}
+		}
+	}
+
+	// Fill missing static route fields from the in-process route table so
+	// directly-resolved and bypassed routes do not need to round-trip immutable
+	// deploy-time strings through Envoy ext_proc dynamic metadata.
+	if c.routeMetadata != nil {
+		if routeName := logEntry.GetCommonProperties().GetRouteName(); routeName != "" {
+			if meta, ok := c.routeMetadata.LookupRouteStaticMetadata(routeName); ok {
+				fillIfEmpty := func(key, value string) {
+					if value != "" && keyValuePairsFromMetadata[key] == "" {
+						keyValuePairsFromMetadata[key] = value
+					}
+				}
+				fillIfEmpty(APIIDKey, meta.APIID)
+				fillIfEmpty(APINameKey, meta.APIName)
+				fillIfEmpty(APIVersionKey, meta.APIVersion)
+				fillIfEmpty(APIContextKey, meta.APIContext)
+				fillIfEmpty(dto.PropKeyOperationPath, meta.OperationPath)
+				fillIfEmpty(APITypeKey, meta.APIKind)
+				fillIfEmpty(ProjectIDKey, meta.ProjectID)
+			}
+		}
+	}
+
+	// Fall back to ALS-logged request headers for the dynamic headers that
+	// AnalyticsPolicy.OnRequestHeaders reads on RestApi routes (explicit
+	// FilterMetadata always wins).
+	if reqHeaders := logEntry.GetRequest().GetRequestHeaders(); len(reqHeaders) > 0 {
+		if keyValuePairsFromMetadata[AppIDKey] == "" {
+			if v := reqHeaders[AppIDKey]; v != "" {
+				keyValuePairsFromMetadata[AppIDKey] = v
+			}
+		}
+		if keyValuePairsFromMetadata[AppNameKey] == "" {
+			if v := reqHeaders[AppNameKey]; v != "" {
+				keyValuePairsFromMetadata[AppNameKey] = v
+			}
+		}
+		if keyValuePairsFromMetadata[InternalLoopbackMetadataKey] == "" {
+			if v := reqHeaders[InternalLoopbackMetadataKey]; v != "" {
+				keyValuePairsFromMetadata[InternalLoopbackMetadataKey] = "true"
 			}
 		}
 	}

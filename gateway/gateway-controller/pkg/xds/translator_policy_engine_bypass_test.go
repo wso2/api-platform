@@ -22,8 +22,10 @@ import (
 	"testing"
 
 	route "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
+	grpc_accesslogv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/grpc/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/config"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/constants"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 )
@@ -130,4 +132,264 @@ func TestLuaFilterNameMatchesListenerFilter(t *testing.T) {
 	luaFilter, err := translator.createLuaFilter()
 	require.NoError(t, err)
 	assert.Equal(t, constants.LuaFilterName, luaFilter.GetName())
+}
+
+func TestCreateRouteFromRDC_AnalyticsOnlyRestBypass(t *testing.T) {
+	const routeKey = "GET|/api/v1.0/items|"
+	cond := "request.method == 'GET'"
+
+	baseAnalyticsChain := func() *models.PolicyChain {
+		p := models.Policy{
+			Name:    constants.ANALYTICS_SYSTEM_POLICY_NAME,
+			Version: "v1",
+			Params: map[string]interface{}{
+				"request_headers":  false,
+				"response_headers": false,
+				"request_body":     false,
+				"response_body":    false,
+			},
+		}
+		return &models.PolicyChain{
+			Policies:      []models.Policy{p},
+			FaultPolicies: []models.Policy{p},
+		}
+	}
+
+	baseCfg := func() (*config.RouterConfig, *config.Config) {
+		routerCfg := testRouterConfig()
+		routerCfg.PolicyEngine.EnableEmptyChainBypass = true
+		routerCfg.PolicyEngine.Mode = "uds"
+		cfg := testConfig()
+		cfg.Analytics.Enabled = true
+		cfg.Collector.Server = config.GRPCEventServerConfig{
+			Mode:                "uds",
+			BufferFlushInterval: 1000,
+			BufferSizeBytes:     16384,
+			GRPCRequestTimeout:  5000,
+		}
+		return routerCfg, cfg
+	}
+
+	baseRDC := func(chain *models.PolicyChain) *models.RuntimeDeployConfig {
+		return &models.RuntimeDeployConfig{
+			Metadata:            models.Metadata{Kind: string(models.KindRestApi)},
+			PolicyChainResolver: models.RouteKeyResolverName,
+			PolicyChains:        map[string]*models.PolicyChain{routeKey: chain},
+			UpstreamClusters: map[string]*models.UpstreamCluster{
+				"main": {Endpoints: []models.Endpoint{{Host: "echo", Port: 80}}},
+			},
+		}
+	}
+
+	baseRoute := func() *models.Route {
+		return &models.Route{
+			Method:        "GET",
+			Path:          "/api/v1.0/items",
+			OperationPath: "/items",
+			Upstream:      models.RouteUpstream{ClusterKey: "main"},
+		}
+	}
+
+	tests := []struct {
+		name         string
+		mutate       func(routerCfg *config.RouterConfig, cfg *config.Config, rdc *models.RuntimeDeployConfig, rt *models.Route)
+		wantDisabled bool
+	}{
+		{
+			name:         "analytics-only RestApi bypasses ext_proc and lua",
+			mutate:       func(*config.RouterConfig, *config.Config, *models.RuntimeDeployConfig, *models.Route) {},
+			wantDisabled: true,
+		},
+		{
+			name: "cluster header pins default cluster when bypassed",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, _ *models.RuntimeDeployConfig, rt *models.Route) {
+				rt.Upstream.UseClusterHeader = true
+				rt.Upstream.DefaultCluster = "main"
+			},
+			wantDisabled: true,
+		},
+		{
+			name: "bypass flag off keeps engine enabled",
+			mutate: func(rc *config.RouterConfig, _ *config.Config, _ *models.RuntimeDeployConfig, _ *models.Route) {
+				rc.PolicyEngine.EnableEmptyChainBypass = false
+			},
+		},
+		{
+			name: "tracing enabled keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, cfg *config.Config, _ *models.RuntimeDeployConfig, _ *models.Route) {
+				cfg.TracingConfig.Enabled = true
+			},
+		},
+		{
+			name: "collector request_headers enabled keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, cfg *config.Config, _ *models.RuntimeDeployConfig, _ *models.Route) {
+				cfg.Collector.RequestHeaders = true
+			},
+		},
+		{
+			name: "collector response_headers enabled keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, cfg *config.Config, _ *models.RuntimeDeployConfig, _ *models.Route) {
+				cfg.Collector.ResponseHeaders = true
+			},
+		},
+		{
+			name: "collector request_body enabled keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, cfg *config.Config, _ *models.RuntimeDeployConfig, _ *models.Route) {
+				cfg.Collector.RequestBody = true
+			},
+		},
+		{
+			name: "collector response_body enabled keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, cfg *config.Config, _ *models.RuntimeDeployConfig, _ *models.Route) {
+				cfg.Collector.ResponseBody = true
+			},
+		},
+		{
+			name: "router policy_engine tcp mode keeps engine enabled",
+			mutate: func(rc *config.RouterConfig, _ *config.Config, _ *models.RuntimeDeployConfig, _ *models.Route) {
+				rc.PolicyEngine.Mode = "tcp"
+			},
+		},
+		{
+			name: "collector server tcp mode keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, cfg *config.Config, _ *models.RuntimeDeployConfig, _ *models.Route) {
+				cfg.Collector.Server.Mode = "tcp"
+			},
+		},
+		{
+			name: "policy_engine server tcp mode keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, cfg *config.Config, _ *models.RuntimeDeployConfig, _ *models.Route) {
+				cfg.PolicyEngine = map[string]interface{}{"server": map[string]interface{}{"mode": "tcp"}}
+			},
+		},
+		{
+			name: "correlation store off keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, cfg *config.Config, _ *models.RuntimeDeployConfig, _ *models.Route) {
+				cfg.Collector.CorrelationStore.Mode = "off"
+			},
+		},
+		{
+			name: "handle_upstream_faults enabled keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, cfg *config.Config, _ *models.RuntimeDeployConfig, _ *models.Route) {
+				cfg.PolicyEngine = map[string]interface{}{"fault_policies": map[string]interface{}{"handle_upstream_faults": true}}
+			},
+		},
+		{
+			name: "non-RestApi LlmProvider keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, rdc *models.RuntimeDeployConfig, _ *models.Route) {
+				rdc.Metadata.Kind = string(models.KindLlmProvider)
+			},
+		},
+		{
+			name: "non-RestApi Mcp keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, rdc *models.RuntimeDeployConfig, _ *models.Route) {
+				rdc.Metadata.Kind = string(models.KindMcp)
+			},
+		},
+		{
+			name: "non-RestApi Agent keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, rdc *models.RuntimeDeployConfig, _ *models.Route) {
+				rdc.Metadata.Kind = string(models.KindAgent)
+			},
+		},
+		{
+			name: "non-RestApi GraphQLApi keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, rdc *models.RuntimeDeployConfig, _ *models.Route) {
+				rdc.Metadata.Kind = string(models.KindGraphQLApi)
+			},
+		},
+		{
+			name: "non-direct resolver keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, rdc *models.RuntimeDeployConfig, _ *models.Route) {
+				rdc.PolicyChainResolver = "mcp"
+			},
+		},
+		{
+			name: "chain with set-headers keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, rdc *models.RuntimeDeployConfig, _ *models.Route) {
+				rdc.PolicyChains[routeKey].Policies = append(rdc.PolicyChains[routeKey].Policies, models.Policy{Name: "set-headers", Version: "v1"})
+			},
+		},
+		{
+			name: "chain with non-analytics fault policy keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, rdc *models.RuntimeDeployConfig, _ *models.Route) {
+				rdc.PolicyChains[routeKey].FaultPolicies = append(rdc.PolicyChains[routeKey].FaultPolicies, models.Policy{Name: "custom-fault", Version: "v1"})
+			},
+		},
+		{
+			name: "conditional analytics policy keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, rdc *models.RuntimeDeployConfig, _ *models.Route) {
+				rdc.PolicyChains[routeKey].Policies[0].ExecutionCondition = &cond
+			},
+		},
+		{
+			name: "analytics policy param request_headers true keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, rdc *models.RuntimeDeployConfig, _ *models.Route) {
+				rdc.PolicyChains[routeKey].Policies[0].Params["request_headers"] = true
+			},
+		},
+		{
+			name: "error format keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, _ *models.RuntimeDeployConfig, rt *models.Route) {
+				rt.ErrorFormat = "openai"
+			},
+		},
+		{
+			name: "cluster header without default cluster keeps engine enabled",
+			mutate: func(_ *config.RouterConfig, _ *config.Config, _ *models.RuntimeDeployConfig, rt *models.Route) {
+				rt.Upstream.UseClusterHeader = true
+				rt.Upstream.DefaultCluster = ""
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			routerCfg, cfg := baseCfg()
+			rdc := baseRDC(baseAnalyticsChain())
+			rt := baseRoute()
+			tt.mutate(routerCfg, cfg, rdc, rt)
+
+			translator, err := NewTranslator(createTestLogger(), routerCfg, nil, cfg)
+			require.NoError(t, err)
+			r := translator.createRouteFromRDC(routeKey, rt, rdc)
+			require.NotNil(t, r)
+
+			if tt.wantDisabled {
+				assertFilterDisabledOnRoute(t, r, constants.ExtProcFilterName)
+				assertFilterDisabledOnRoute(t, r, constants.LuaFilterName)
+				if rt.Upstream.UseClusterHeader {
+					assert.Equal(t, "main", r.GetRoute().GetCluster())
+				}
+			} else {
+				assert.NotContains(t, r.GetTypedPerFilterConfig(), constants.ExtProcFilterName)
+				assert.NotContains(t, r.GetTypedPerFilterConfig(), constants.LuaFilterName)
+			}
+		})
+	}
+}
+
+func TestTranslator_CreateGRPCAccessLog_LogsAnalyticsRequestHeaders(t *testing.T) {
+	routerCfg := testRouterConfig()
+	cfg := testConfig()
+	cfg.Collector.Server = config.GRPCEventServerConfig{
+		Mode:                "uds",
+		BufferFlushInterval: 1000,
+		BufferSizeBytes:     16384,
+		GRPCRequestTimeout:  5000,
+	}
+	translator, err := NewTranslator(createTestLogger(), routerCfg, nil, cfg)
+	require.NoError(t, err)
+
+	accessLog, err := translator.createGRPCAccessLog()
+	require.NoError(t, err)
+	grpcCfg := &grpc_accesslogv3.HttpGrpcAccessLogConfig{}
+	require.NoError(t, accessLog.GetTypedConfig().UnmarshalTo(grpcCfg))
+
+	assert.Equal(t, []string{
+		"x-wso2-application-id",
+		"x-wso2-application-name",
+		"x-wso2-internal-loopback",
+	}, grpcCfg.GetAdditionalRequestHeadersToLog())
+	assert.Equal(t, []string{"content-type"}, grpcCfg.GetAdditionalResponseHeadersToLog())
 }

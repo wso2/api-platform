@@ -328,6 +328,38 @@ func convertToStructValue(value any) (*structpb.Value, error) {
 	return structpb.NewStringValue(string(jsonBytes)), nil
 }
 
+// canOmitStaticRouteMetadata reports whether the 7 static RouteMetadata fields
+// can be omitted from analytics_data because ALS runs in the same process and
+// will resolve the exact same values directly from Kernel.GetRouteConfig(routeKey).
+func canOmitStaticRouteMetadata(execCtx *PolicyExecutionContext, analyticsData map[string]any, inProcess bool) bool {
+	if !inProcess || execCtx == nil || execCtx.server == nil || execCtx.server.kernel == nil {
+		return false
+	}
+	if execCtx.routeKey == "" || execCtx.sharedCtx == nil {
+		return false
+	}
+	for _, key := range []string{
+		APIIDKey, APINameKey, APIVersionKey, APIContextKey, OperationPathKey, APIKindKey, ProjectIDKey,
+	} {
+		if _, exists := analyticsData[key]; exists {
+			return false
+		}
+	}
+	rc := execCtx.server.kernel.GetRouteConfig(execCtx.routeKey)
+	if rc == nil {
+		return false
+	}
+	sc := execCtx.sharedCtx
+	rm := rc.Metadata
+	return sc.APIId == rm.APIId &&
+		sc.APIName == rm.APIName &&
+		sc.APIVersion == rm.APIVersion &&
+		sc.APIContext == rm.Context &&
+		sc.OperationPath == rm.OperationPath &&
+		string(sc.APIKind) == rm.APIKind &&
+		sc.ProjectID == rm.ProjectID
+}
+
 // buildAnalyticsStruct converts analytics metadata map to structpb.Struct
 // If execCtx is provided, adds system-level metadata (API name, version, etc.) to analytics_data.metadata
 //
@@ -387,28 +419,29 @@ func buildAnalyticsStruct(analyticsData map[string]any, execCtx *PolicyExecution
 
 	// Add system-level metadata if context is provided
 	if execCtx != nil && execCtx.sharedCtx != nil {
-
 		sharedCtx := execCtx.sharedCtx
-		if sharedCtx.APIId != "" {
-			fields[APIIDKey] = structpb.NewStringValue(sharedCtx.APIId)
-		}
-		if sharedCtx.APIName != "" {
-			fields[APINameKey] = structpb.NewStringValue(sharedCtx.APIName)
-		}
-		if sharedCtx.APIVersion != "" {
-			fields[APIVersionKey] = structpb.NewStringValue(sharedCtx.APIVersion)
-		}
-		if sharedCtx.APIContext != "" {
-			fields[APIContextKey] = structpb.NewStringValue(sharedCtx.APIContext)
-		}
-		if sharedCtx.OperationPath != "" {
-			fields[OperationPathKey] = structpb.NewStringValue(sharedCtx.OperationPath)
-		}
-		if sharedCtx.APIKind != "" {
-			fields[APIKindKey] = structpb.NewStringValue(string(sharedCtx.APIKind))
-		}
-		if sharedCtx.ProjectID != "" {
-			fields[ProjectIDKey] = structpb.NewStringValue(sharedCtx.ProjectID)
+		if !canOmitStaticRouteMetadata(execCtx, analyticsData, inProcess) {
+			if sharedCtx.APIId != "" {
+				fields[APIIDKey] = structpb.NewStringValue(sharedCtx.APIId)
+			}
+			if sharedCtx.APIName != "" {
+				fields[APINameKey] = structpb.NewStringValue(sharedCtx.APIName)
+			}
+			if sharedCtx.APIVersion != "" {
+				fields[APIVersionKey] = structpb.NewStringValue(sharedCtx.APIVersion)
+			}
+			if sharedCtx.APIContext != "" {
+				fields[APIContextKey] = structpb.NewStringValue(sharedCtx.APIContext)
+			}
+			if sharedCtx.OperationPath != "" {
+				fields[OperationPathKey] = structpb.NewStringValue(sharedCtx.OperationPath)
+			}
+			if sharedCtx.APIKind != "" {
+				fields[APIKindKey] = structpb.NewStringValue(string(sharedCtx.APIKind))
+			}
+			if sharedCtx.ProjectID != "" {
+				fields[ProjectIDKey] = structpb.NewStringValue(sharedCtx.ProjectID)
+			}
 		}
 		// Omitted rather than empty-stringed when the route resolved directly, so a
 		// consumer can tell "this kind has no operation dimension" from "the

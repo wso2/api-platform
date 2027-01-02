@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/metadata"
 
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 )
 
@@ -92,6 +93,15 @@ func createTestConfig() *config.Config {
 // newAccessLogServiceServer Tests
 // =============================================================================
 
+type stubRouteLookup struct{}
+
+func (stubRouteLookup) LookupRouteStaticMetadata(routeName string) (analytics.RouteStaticMetadata, bool) {
+	if routeName == "GET|/orders|*" {
+		return analytics.RouteStaticMetadata{APIID: "api-1"}, true
+	}
+	return analytics.RouteStaticMetadata{}, false
+}
+
 func TestNewAccessLogServiceServer(t *testing.T) {
 	cfg := createTestConfig()
 
@@ -100,6 +110,10 @@ func TestNewAccessLogServiceServer(t *testing.T) {
 	require.NotNil(t, server)
 	assert.NotNil(t, server.cfg)
 	assert.NotNil(t, server.analytics)
+
+	serverWithLookup := newAccessLogServiceServer(cfg, nil, stubRouteLookup{})
+	require.NotNil(t, serverWithLookup)
+	assert.NotNil(t, serverWithLookup.analytics)
 }
 
 // =============================================================================

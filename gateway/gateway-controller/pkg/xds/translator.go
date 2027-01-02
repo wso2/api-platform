@@ -573,7 +573,10 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 		}
 	}
 
-	if t.routerConfig.PolicyEngine.EnableEmptyChainBypass && !rdc.RouteNeedsPolicyEngine(routeKey, rdcRoute) {
+	bypassPolicyEngine := t.routerConfig.PolicyEngine.EnableEmptyChainBypass &&
+		(!rdc.RouteNeedsPolicyEngine(routeKey, rdcRoute) ||
+			(t.canBypassAnalyticsOnlyRestRoute() && routeOnlyNeedsAnalyticsSystemPolicy(routeKey, rdcRoute, rdc)))
+	if bypassPolicyEngine {
 		if err := disablePolicyEngineFilters(r); err != nil {
 			// Fail closed: keep the policy engine in the path rather than drop the route.
 			t.logger.Warn("Failed to build per-route filter overrides; keeping the policy engine on the route",
@@ -587,6 +590,111 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 	}
 
 	return r
+}
+
+// canBypassAnalyticsOnlyRestRoute reports whether all gateway-level invariants
+// hold so an analytics-only RestApi route can skip ext_proc and Lua while ALS
+// + in-process RouteMetadataLookup preserve full analytics parity.
+func (t *Translator) canBypassAnalyticsOnlyRestRoute() bool {
+	if t == nil || t.routerConfig == nil || t.config == nil {
+		return false
+	}
+	if !t.routerConfig.PolicyEngine.EnableEmptyChainBypass {
+		return false
+	}
+	if !t.config.IsCollectorEnabled() {
+		return false
+	}
+	if t.config.TracingConfig.Enabled {
+		return false
+	}
+	if t.config.Collector.RequestHeaders ||
+		t.config.Collector.ResponseHeaders ||
+		t.config.Collector.RequestBody ||
+		t.config.Collector.ResponseBody {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(t.routerConfig.PolicyEngine.Mode), "tcp") {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(t.config.Collector.Server.Mode), "tcp") {
+		return false
+	}
+	if t.config.PolicyEngineServerMode() == "tcp" {
+		return false
+	}
+	if t.config.CorrelationStoreDisabled() {
+		return false
+	}
+	if t.config.HandleUpstreamFaultsEnabled() {
+		return false
+	}
+	return true
+}
+
+func isAnalyticsCaptureParamTruthy(params map[string]interface{}, key string) bool {
+	raw, ok := params[key]
+	if !ok || raw == nil {
+		return false
+	}
+	switch v := raw.(type) {
+	case bool:
+		return v
+	case string:
+		lower := strings.ToLower(strings.TrimSpace(v))
+		return lower == "true" || lower == "1" || lower == "yes"
+	default:
+		// Fail closed on unexpected parameter type.
+		return true
+	}
+}
+
+func isAnalyticsOnlyPolicy(p models.Policy) bool {
+	if p.Name != constants.ANALYTICS_SYSTEM_POLICY_NAME || p.ExecutionCondition != nil {
+		return false
+	}
+	for _, key := range []string{"request_headers", "response_headers", "request_body", "response_body"} {
+		if isAnalyticsCaptureParamTruthy(p.Params, key) {
+			return false
+		}
+	}
+	return true
+}
+
+// routeOnlyNeedsAnalyticsSystemPolicy reports whether a route is a directly
+// resolved RestApi route whose entire policy and fault chains consist solely of
+// unconditional analytics system policy entries with capture flags disabled.
+func routeOnlyNeedsAnalyticsSystemPolicy(routeKey string, rdcRoute *models.Route, rdc *models.RuntimeDeployConfig) bool {
+	if rdc == nil || rdcRoute == nil {
+		return false
+	}
+	if rdc.Metadata.Kind != string(models.KindRestApi) {
+		return false
+	}
+	if !models.IsDirectlyResolved(rdc.EffectiveResolverName(rdcRoute)) {
+		return false
+	}
+	if (rdcRoute.Upstream.UseClusterHeader && rdcRoute.Upstream.DefaultCluster == "") || rdcRoute.ErrorFormat != "" {
+		return false
+	}
+	chain, ok := rdc.PolicyChains[rdc.EffectiveCanonicalChainKey(routeKey, rdcRoute)]
+	if !ok || chain == nil {
+		return false
+	}
+	if len(chain.Policies) == 0 && len(chain.FaultPolicies) == 0 {
+		return false
+	}
+	for _, p := range chain.Policies {
+		if !isAnalyticsOnlyPolicy(p) {
+			return false
+		}
+	}
+	for _, p := range chain.FaultPolicies {
+		if !isAnalyticsOnlyPolicy(p) {
+			return false
+		}
+	}
+	return true
 }
 
 // disablePolicyEngineFilters turns off, for one route, the ext_proc call to the policy
@@ -3514,6 +3622,14 @@ func (t *Translator) createGRPCAccessLog() (*accesslog.AccessLog, error) {
 				},
 				Timeout: durationpb.New(time.Duration(grpcConfig.GRPCRequestTimeout)),
 			},
+		},
+		// Populates HTTPRequestProperties.RequestHeaders for the three request headers
+		// the analytics system policy extracts on RestApi routes, so bypassed
+		// analytics-only routes retain full analytics parity via ALS.
+		AdditionalRequestHeadersToLog: []string{
+			"x-wso2-application-id",
+			"x-wso2-application-name",
+			"x-wso2-internal-loopback",
 		},
 		// populates HTTPResponseProperties.ResponseHeaders
 		// so responseContentType can resolve for a request that matched no route and
