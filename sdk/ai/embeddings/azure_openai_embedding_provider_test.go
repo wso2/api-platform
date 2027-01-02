@@ -1,19 +1,19 @@
 /*
- *  Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
  *
- *  WSO2 LLC. licenses this file to you under the Apache License,
- *  Version 2.0 (the "License"); you may not use this file except
- *  in compliance with the License.
- *  You may obtain a copy of the License at
+ * Choreo Labs licenses this file to you under the Apache License,
+ * Version 2.0 (the "License"); you may not use this file except
+ * in compliance with the License.
+ * You may obtain a copy of the License at
  *
- *  http://www.apache.org/licenses/LICENSE-2.0
+ * http://www.apache.org/licenses/LICENSE-2.0
  *
- *  Unless required by applicable law or agreed to in writing,
- *  software distributed under the License is distributed on an
- *  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
- *  KIND, either express or implied.  See the License for the
- *  specific language governing permissions and limitations
- *  under the License.
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
  */
 
 package embeddings
@@ -35,6 +35,7 @@ import (
 const azureTestClientID = "11111111-2222-3333-4444-555555555555"
 
 type azureTokenCall struct {
+	ctx     context.Context
 	scope   string
 	timeout time.Duration
 }
@@ -48,11 +49,11 @@ type fakeAzureTokens struct {
 	calls []azureTokenCall
 }
 
-func (f *fakeAzureTokens) Token(_ context.Context, scope string, timeout time.Duration) (string, error) {
+func (f *fakeAzureTokens) Token(ctx context.Context, scope string, timeout time.Duration) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.n++
-	f.calls = append(f.calls, azureTokenCall{scope: scope, timeout: timeout})
+	f.calls = append(f.calls, azureTokenCall{ctx: ctx, scope: scope, timeout: timeout})
 	if f.err != nil {
 		return "", f.err
 	}
@@ -344,6 +345,34 @@ func TestAzureOpenAIReportsTheStatus(t *testing.T) {
 		}
 		if want := `Azure OpenAI API error: status 403, body: {"error":{"code":"PermissionDenied"}}`; err.Error() != want {
 			t.Errorf("%s err = %q, want %q", name, err, want)
+		}
+	}
+}
+
+// With the engine's client the call's context reaches the token fetch, so a cancelled call
+// stops waiting for a token; with the setting off the fetch keeps its own context, as before.
+func TestAzureOpenAITokenFetchUsesTheCallContextOnlyWithTheEngineClient(t *testing.T) {
+	type key struct{}
+	for _, on := range []bool{false, true} {
+		installEngine(t, on)
+		tokens := &fakeAzureTokens{}
+		useFakeAzureIdentity(t, tokens, nil)
+		srv := newAzureServer(t)
+		p := &AzureOpenAIEmbeddingProvider{}
+		if err := p.Init(identityConfig(srv.URL, azureauthentication.WorkloadIdentity)); err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.WithValue(context.Background(), key{}, "call")
+		if _, err := p.GetEmbeddingWithContext(ctx, "a"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.GetEmbeddingsWithContext(ctx, []string{"a"}); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range tokens.snapshot() {
+			if got := c.ctx.Value(key{}) == "call"; got != on {
+				t.Errorf("engine client %v: token fetch got the call context = %v", on, got)
+			}
 		}
 	}
 }

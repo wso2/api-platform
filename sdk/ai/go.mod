@@ -132,3 +132,7 @@ require (
 	sigs.k8s.io/json v0.0.0-20250730193827-2d320260d730 // indirect
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
+
+// TEMPORARY: utils.HTTPClientFor (wso2/api-platform#4739) is not in a released sdk/core yet.
+// Remove once sdk/core is released with it and the require is bumped.
+replace github.com/wso2/api-platform/sdk/core => ../core
