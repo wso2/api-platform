@@ -402,7 +402,7 @@ func main() {
 	if cfg.IsCollectorEnabled() {
 		// Start the access log service server
 		slog.Info("Starting the ALS gRPC server...")
-		alsServer, alsAnalytics = utils.StartAccessLogServiceServer(cfg, corrStore)
+		alsServer, alsAnalytics = utils.StartAccessLogServiceServer(cfg, corrStore, k)
 	}
 
 	// Setup graceful shutdown

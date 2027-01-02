@@ -22,10 +22,31 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"time"
 
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/registry"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/resolver"
 )
+
+const retiredRouteMetadataTTL = 60 * time.Second
+
+type retiredRouteStaticMetadata struct {
+	meta      analytics.RouteStaticMetadata
+	retiredAt time.Time
+}
+
+func routeStaticMetadataFrom(rm RouteMetadata) analytics.RouteStaticMetadata {
+	return analytics.RouteStaticMetadata{
+		APIID:         rm.APIId,
+		APIName:       rm.APIName,
+		APIVersion:    rm.APIVersion,
+		APIContext:    rm.Context,
+		OperationPath: rm.OperationPath,
+		APIKind:       rm.APIKind,
+		ProjectID:     rm.ProjectID,
+	}
+}
 
 // RouteConfig holds metadata and resolver info for a single route.
 // Metadata is pre-populated at deploy time; no request-time parsing needed.
@@ -155,7 +176,14 @@ type Kernel struct {
 	// Used for value-based redaction in config dumps. Protected by mu (same lock as PolicyChains
 	// so that routes and sensitive values are always updated and read as one atomic snapshot).
 	sensitiveValues []string
+
+	// retiredRouteMetadata retains static route metadata briefly after a route is
+	// removed so in-flight ALS batches flushed after undeploy still resolve metadata.
+	// Protected by mu.
+	retiredRouteMetadata map[string]retiredRouteStaticMetadata
 }
+
+var _ analytics.RouteMetadataLookup = (*Kernel)(nil)
 
 // NewKernel creates a new Kernel instance
 func NewKernel() *Kernel {
@@ -201,10 +229,51 @@ func (k *Kernel) UnregisterRoute(metadataKey string) {
 	delete(k.PolicyChains, metadataKey)
 }
 
+// LookupRouteStaticMetadata resolves immutable deploy-time route metadata for
+// ALS analytics processing, falling back to recently retired routes within the
+// grace window.
+func (k *Kernel) LookupRouteStaticMetadata(routeName string) (analytics.RouteStaticMetadata, bool) {
+	if k == nil || routeName == "" {
+		return analytics.RouteStaticMetadata{}, false
+	}
+	k.mu.RLock()
+	defer k.mu.RUnlock()
+	if rc := k.RouteConfigs[routeName]; rc != nil {
+		return routeStaticMetadataFrom(rc.Metadata), true
+	}
+	if retired, ok := k.retiredRouteMetadata[routeName]; ok {
+		return retired.meta, true
+	}
+	return analytics.RouteStaticMetadata{}, false
+}
+
 // ApplyWholeRouteConfigs atomically replaces all route configs.
 func (k *Kernel) ApplyWholeRouteConfigs(newConfigs map[string]*RouteConfig) {
+	now := time.Now()
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	for key, entry := range k.retiredRouteMetadata {
+		if now.Sub(entry.retiredAt) > retiredRouteMetadataTTL {
+			delete(k.retiredRouteMetadata, key)
+		}
+	}
+	for key, oldCfg := range k.RouteConfigs {
+		if oldCfg == nil {
+			continue
+		}
+		if newConfigs[key] == nil {
+			if k.retiredRouteMetadata == nil {
+				k.retiredRouteMetadata = make(map[string]retiredRouteStaticMetadata)
+			}
+			k.retiredRouteMetadata[key] = retiredRouteStaticMetadata{
+				meta:      routeStaticMetadataFrom(oldCfg.Metadata),
+				retiredAt: now,
+			}
+		}
+	}
+	for key := range newConfigs {
+		delete(k.retiredRouteMetadata, key)
+	}
 	k.RouteConfigs = newConfigs
 }
 

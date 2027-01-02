@@ -132,6 +132,13 @@ type MCPConfig struct {
 	AppendResourcePathToBackend bool `koanf:"append_resource_path_to_backend"`
 }
 
+// CollectorCorrelationStoreConfig mirrors the policy-engine's correlation store
+// mode setting so the controller can fail closed on analytics-only route bypass
+// when the in-process correlation store is explicitly disabled.
+type CollectorCorrelationStoreConfig struct {
+	Mode string `koanf:"mode"`
+}
+
 // CollectorConfig holds the data-collection ("collector") configuration. The
 // collector is the shared capture pipeline (the analytics system policy plus the
 // Envoy→policy-engine ALS transport) that gathers request/response headers and
@@ -162,6 +169,8 @@ type CollectorConfig struct {
 	// configured under the shared [collector.server] section (the policy-engine reads
 	// the same section to configure its receiving ALS server).
 	Server GRPCEventServerConfig `koanf:"server"`
+	// CorrelationStore mirrors policy-engine [collector.correlation_store] mode.
+	CorrelationStore CollectorCorrelationStoreConfig `koanf:"correlation_store"`
 }
 
 // AnalyticsConfig holds analytics configuration
@@ -2985,6 +2994,64 @@ func normalizeIgnorePathPrefixes(prefixes []string) []string {
 // controller injects the analytics system policy and configures Envoy's ALS sink.
 func (c *Config) IsCollectorEnabled() bool {
 	return collector.IsEnabled(c.Analytics.Enabled, c.TrafficLogging.Enabled)
+}
+
+// CorrelationStoreDisabled reports whether the in-process ext_proc↔ALS
+// correlation store is disabled. Fails closed (returns true) when c is nil.
+func (c *Config) CorrelationStoreDisabled() bool {
+	if c == nil {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(c.Collector.CorrelationStore.Mode), "off")
+}
+
+// PolicyEngineServerMode returns the normalized policy_engine.server.mode string
+// from the shared policy-engine config block, or "" when unset.
+func (c *Config) PolicyEngineServerMode() string {
+	if c == nil || c.PolicyEngine == nil {
+		return ""
+	}
+	serverCfg, ok := c.PolicyEngine["server"].(map[string]interface{})
+	if !ok {
+		return ""
+	}
+	mode, ok := serverCfg["mode"].(string)
+	if !ok {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(mode))
+}
+
+// HandleUpstreamFaultsEnabled reports whether policy_engine.fault_policies.handle_upstream_faults
+// is enabled. Fails closed (returns true) if the key is present with an unrecognized non-nil type.
+func (c *Config) HandleUpstreamFaultsEnabled() bool {
+	if c == nil || c.PolicyEngine == nil {
+		return false
+	}
+	faultRaw, exists := c.PolicyEngine["fault_policies"]
+	if !exists || faultRaw == nil {
+		return false
+	}
+	faultCfg, ok := faultRaw.(map[string]interface{})
+	if !ok {
+		return true
+	}
+	val, exists := faultCfg["handle_upstream_faults"]
+	if !exists || val == nil {
+		return false
+	}
+	switch v := val.(type) {
+	case bool:
+		return v
+	case string:
+		parsed, err := strconv.ParseBool(strings.TrimSpace(v))
+		if err != nil {
+			return true
+		}
+		return parsed
+	default:
+		return true
+	}
 }
 
 // migrateDeprecatedAnalyticsTransport maps a deprecated [analytics].grpc_event_server

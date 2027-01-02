@@ -57,10 +57,14 @@ func checkedUInt32FromPositiveInt(fieldName string, value int) (uint32, error) {
 // corrStore may be nil (collector disabled elsewhere) -- Analytics treats a nil
 // store as "always miss", falling back to decoding headers from the access-log
 // entry's own metadata exactly as it did before this store existed.
-func newAccessLogServiceServer(cfg *config.Config, corrStore *correlation.Store) *AccessLogServiceServer {
+// routeLookup, when provided and non-nil, resolves static route metadata in-process.
+func newAccessLogServiceServer(cfg *config.Config, corrStore *correlation.Store, routeLookup ...analytics.RouteMetadataLookup) *AccessLogServiceServer {
 	analyticsInstance := analytics.NewAnalytics(cfg)
 	if corrStore != nil {
 		analyticsInstance.SetCorrelationStore(corrStore)
+	}
+	if len(routeLookup) > 0 && routeLookup[0] != nil {
+		analyticsInstance.SetRouteMetadataLookup(routeLookup[0])
 	}
 	return &AccessLogServiceServer{
 		cfg:       cfg,
@@ -94,9 +98,9 @@ func (s *AccessLogServiceServer) StreamAccessLogs(stream v3.AccessLogService_Str
 // shutdown ordering: stop the gRPC server first so no new events arrive, then call
 // Analytics.Close to flush publishers that buffer (the traffic-log HTTP sink,
 // Moesif). Without that flush, an in-flight batch is lost on every pod restart.
-func StartAccessLogServiceServer(cfg *config.Config, corrStore *correlation.Store) (*grpc.Server, *analytics.Analytics) {
+func StartAccessLogServiceServer(cfg *config.Config, corrStore *correlation.Store, routeLookup ...analytics.RouteMetadataLookup) (*grpc.Server, *analytics.Analytics) {
 	// Create a new instance of the Access Log Service Server
-	accessLogServiceServer := newAccessLogServiceServer(cfg, corrStore)
+	accessLogServiceServer := newAccessLogServiceServer(cfg, corrStore, routeLookup...)
 
 	kaParams := keepalive.ServerParameters{
 		Time:    2 * time.Hour, // Ping the client if it is idle for 2 hours
