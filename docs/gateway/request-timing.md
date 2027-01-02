@@ -61,6 +61,8 @@ A time is `null` when that step did not run:
 
 When the backend of an API with policies cannot be reached, the response times still have values, because the policies also run on the router's error response.
 
+A body time does not always mean that a policy read the body. The gateway also reads it for some of its own features, such as GenAI tracing for LLM and MCP traffic, and returning router errors in the OpenAI format on LLM routes.
+
 ## Limits
 
 - Each time is for all the policies in that step together. To see each policy, use traces.

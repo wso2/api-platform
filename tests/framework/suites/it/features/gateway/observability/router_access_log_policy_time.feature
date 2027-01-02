@@ -15,8 +15,7 @@
 # under the License.
 
 # The router's JSON access log has the time each request spent in policies, per step. Its block turns
-# the JSON format on. A time is a number of microseconds written as a string, so a row such as
-# "polReqHUs":" matches any value and never null.
+# the JSON format on. A time is a whole number of microseconds.
 @PTIME @router-access-log-policy-time
 Feature: Router access log shows the time spent in policies
   As a gateway operator
@@ -51,11 +50,11 @@ Feature: Router access log shows the time spent in policies
       """
     Then the response status code should be 200
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything" with:
-      | "polReqHUs":"  |
-      | "polReqBUs":"  |
-      | "polRespHUs":" |
-      | "polRespBUs":" |
-      | "upSvcT":"     |
+      | number in "polReqHUs"  |
+      | number in "polReqBUs"  |
+      | number in "polRespHUs" |
+      | number in "polRespBUs" |
+      | number in "upSvcT"     |
 
   @PTIME-002
   Scenario: Policies that only work on headers leave the body steps empty
@@ -75,15 +74,17 @@ Feature: Router access log shows the time spent in policies
     And I send a "GET" request to "${CTX:apiContext}/anything"
     Then the response status code should be 200
     And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything" with:
-      | "polReqHUs":"     |
-      | "polReqBUs":null  |
-      | "polRespHUs":"    |
-      | "polRespBUs":null |
+      | number in "polReqHUs"  |
+      | "polReqBUs":null       |
+      | number in "polRespHUs" |
+      | "polRespBUs":null      |
 
   @PTIME-003 @type:negative
   Scenario: A refused request has no response steps
     Given I generate a unique value from "ptime-refuse-api" and store it as "apiName"
     And I generate a unique API context from "/ptime-refuse" and store it as "apiContext"
+    And I generate a unique value from "ptime-key" and store it as "keyName"
+    And I generate a unique value from "ptime-secret-api-key-0123456789" and store it as "keyValue"
     When I create API from "resources/templates/rest-api.yaml" with values:
       | apiVersion             | ${CTX:gatewaySpecVersion} |
       | name                   | ${CTX:apiName}            |
@@ -91,18 +92,31 @@ Feature: Router access log shows the time spent in policies
       | spec.version           | v1.0                      |
       | spec.context           | ${CTX:apiContext}         |
       | spec.upstream.main.url | http://testbench:3002     |
-      | spec.operations        | [{"method":"GET","path":"/secured","policies":[{"name":"api-key-auth","version":"v1","params":{"key":"X-API-Key","in":"header"}}]}] |
+      | spec.operations        | [{"method":"GET","path":"/anything","policies":[{"name":"api-key-auth","version":"v1","params":{"key":"X-API-Key","in":"header"}}]}] |
     Then the response should be successful
     And the resource creation response should indicate successful deployment
-    When I send a "GET" request to "${CTX:apiContext}/secured" until status 401
-    And I send a "GET" request to "${CTX:apiContext}/secured"
+    When I send a "POST" request to the "gateway-controller" service at "/rest-apis/${CTX:apiName}/api-keys" with body:
+      """
+      {
+        "name": "${CTX:keyName}",
+        "apiKey": "${CTX:keyValue}"
+      }
+      """
+    Then the response status should be 201
+    # With its key the operation works, so the refusal below is for the missing key.
+    When I clear all headers
+    And I set header "X-API-Key" to "${CTX:keyValue}"
+    And I send a "GET" request to "${CTX:apiContext}/anything" until status 200
+    # Its own path, because the line of the request before can still arrive after this one is sent.
+    When I clear all headers
+    And I send a "GET" request to "${CTX:apiContext}/anything?key=none"
     Then the response status code should be 401
-    And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/secured" with:
-      | "polReqHUs":"     |
-      | "polReqBUs":null  |
-      | "polRespHUs":null |
-      | "polRespBUs":null |
-      | "upSvcT":null     |
+    And the "gateway-runtime" access log since the latest request should show a line for "${CTX:apiContext}/anything?key=none" with:
+      | number in "polReqHUs" |
+      | "polReqBUs":null      |
+      | "polRespHUs":null     |
+      | "polRespBUs":null     |
+      | "upSvcT":null         |
 
   @PTIME-004 @type:negative
   Scenario: A request that no API serves has no policy time

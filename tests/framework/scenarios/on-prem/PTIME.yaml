@@ -52,7 +52,7 @@ scenarios:
         - feature: suites/it/features/gateway/observability/router_access_log_policy_time.feature
           scenario: "Policies that only work on headers leave the body steps empty"
   - id: PTIME-003
-    title: "Send a request without credentials to an operation that requires an API key; 401, and the line has the request header time while the other three times and the backend time are null."
+    title: "Send a request without credentials to an operation that requires an API key; 401, and the line has the request header time while the other three times and the backend time are null. With a valid key the same operation answers 200."
     priority: P1
     ui:
       status: exempt
