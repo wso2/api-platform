@@ -136,6 +136,16 @@ spec:
             {{- end }}
             - name: ROUTER_ADMIN_ENABLED
               value: {{ default false $deployment.env.routerAdminEnabled | quote }}
+            {{- $drainMaxInExtraEnv := false }}
+            {{- range $deployment.extraEnv }}
+            {{- if eq (toString .name) "ROUTER_DRAIN_MAX_TIME_SECONDS" }}{{- $drainMaxInExtraEnv = true }}{{- end }}
+            {{- end }}
+            {{- if not $drainMaxInExtraEnv }}
+            # Longest wait for running requests at shutdown. 10 s of the grace period is left for
+            # the processes to exit. Set the variable in extraEnv to override it.
+            - name: ROUTER_DRAIN_MAX_TIME_SECONDS
+              value: {{ max 7 (sub (int (default 30 $deployment.terminationGracePeriodSeconds)) 10) | quote }}
+            {{- end }}
             {{- if and $redisSecret.inUse (eq $redisSecret.source "env") }}
             - name: APIP_GW_REDIS_PASSWORD
               valueFrom:

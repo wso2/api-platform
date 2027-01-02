@@ -109,7 +109,7 @@ export ROUTER_ADMIN_AUTH_ENABLED="${ROUTER_ADMIN_AUTH_ENABLED:-true}"
 # Graceful shutdown configuration (see docker-entrypoint.sh for details).
 # On SIGTERM the Router (Envoy) is drained before processes are terminated so in-flight
 # requests finish and keep-alive connections close cleanly instead of being reset.
-# Keep ROUTER_DRAIN_TIME_SECONDS under the stop timeout the container runtime applies
+# Keep ROUTER_DRAIN_MAX_TIME_SECONDS under the stop timeout the container runtime applies
 # (10s for `docker stop`, terminationGracePeriodSeconds in Kubernetes) or the container is
 # SIGKILLed mid-drain; raise it only together with that timeout. 0 disables draining.
 export ROUTER_DRAIN_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS:-5}"
@@ -119,6 +119,16 @@ case "${ROUTER_DRAIN_TIME_SECONDS}" in
         ROUTER_DRAIN_TIME_SECONDS=5
         ;;
 esac
+export ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MAX_TIME_SECONDS:-7}"
+case "${ROUTER_DRAIN_MAX_TIME_SECONDS}" in
+    *[!0-9]*)
+        log "WARN: ROUTER_DRAIN_MAX_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_MAX_TIME_SECONDS}'; using 7"
+        ROUTER_DRAIN_MAX_TIME_SECONDS=7
+        ;;
+esac
+if [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -lt "${ROUTER_DRAIN_TIME_SECONDS}" ]; then
+    ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS}"
+fi
 
 # Derive Router (Envoy) xDS config — used by envsubst on config-override.yaml
 export XDS_SERVER_HOST="${GATEWAY_CONTROLLER_HOST}"
@@ -381,6 +391,43 @@ drain_router() {
 }
 
 
+# Prints how many client requests the Router is running. The listeners share the "http" stat
+# prefix, so this leaves out the admin interface's own requests. Prints 0 before the first listener.
+running_requests() {
+    local stats
+    stats="$(/usr/local/bin/admin-request.pl "${ROUTER_ADMIN_SOCKET_PATH}" GET \
+        '/stats?filter=^http\.http\.downstream_rq_active$' 1 body 2>/dev/null)" || return 1
+    stats="${stats##* }"
+    case "${stats:=0}" in
+        *[!0-9]*) return 1 ;;
+    esac
+    echo "${stats}"
+}
+
+# Wait ROUTER_DRAIN_TIME_SECONDS, then until no request is running, up to
+# ROUTER_DRAIN_MAX_TIME_SECONDS in all. Two checks in a row must find none, so that a short gap
+# between two requests does not end the wait.
+wait_for_requests() {
+    local started=$SECONDS idle=0 running=0
+    sleep "${ROUTER_DRAIN_TIME_SECONDS}"
+    while [ $((SECONDS - started)) -lt "${ROUTER_DRAIN_MAX_TIME_SECONDS}" ]; do
+        if ! running="$(running_requests)"; then
+            log "  WARN: could not read the running requests from the Router; not waiting longer"
+            return 0
+        fi
+        if [ "${running}" -eq 0 ]; then
+            idle=$((idle + 1))
+            [ "${idle}" -ge 2 ] && return 0
+        else
+            idle=0
+        fi
+        sleep 0.5
+    done
+    if [ "${running}" -gt 0 ]; then
+        log "  WARN: ${running} request(s) still running after ${ROUTER_DRAIN_MAX_TIME_SECONDS}s; stopping anyway"
+    fi
+}
+
 # SIGTERM a tracked process and wait for it to fully exit before returning.
 stop_proc() {
     local pid_var="$1" label="$2" pid
@@ -403,9 +450,9 @@ shutdown() {
     # up quickly if it cannot be reached.
     if [ -n "$ENVOY_PID" ] && kill -0 "$ENVOY_PID" 2>/dev/null \
        && [ "${ROUTER_DRAIN_TIME_SECONDS}" -gt 0 ] 2>/dev/null; then
-        log "Draining Router (Envoy); waiting up to ${ROUTER_DRAIN_TIME_SECONDS}s for in-flight requests..."
+        log "Draining Router (Envoy); waiting ${ROUTER_DRAIN_TIME_SECONDS}s to ${ROUTER_DRAIN_MAX_TIME_SECONDS}s for in-flight requests..."
         if drain_router; then
-            sleep "${ROUTER_DRAIN_TIME_SECONDS}"
+            wait_for_requests
         fi
     fi
 

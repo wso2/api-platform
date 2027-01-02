@@ -1,5 +1,5 @@
 #!/usr/bin/perl
-# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+# Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
 #
 # Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
@@ -20,13 +20,14 @@
 # The admin interface listens on a unix socket rather than a TCP port, and bash's
 # /dev/tcp cannot reach one, so the entrypoint and the health check call this
 # instead. Prints the status code and exits non-zero when the socket cannot be
-# reached, so callers can branch on either.
+# reached, so callers can branch on either. With "body" as the last argument it
+# prints the response body instead, and exits non-zero unless the status is 200.
 #
 # perl rather than python: perl and IO::Socket::UNIX ship in the Envoy base image,
 # so reaching the admin interface costs no package of its own and does not tie the
 # health check or the shutdown drain to a python runtime being installed.
 #
-#     admin-request.pl <socket> <METHOD> <path> [timeout_seconds]
+#     admin-request.pl <socket> <METHOD> <path> [timeout_seconds] [body]
 
 use strict;
 use warnings;
@@ -38,8 +39,12 @@ use POSIX ();
 # sends one.
 use constant MAX_STATUS_BYTES => 8192;
 
+# A longer response is refused rather than cut short: the callers read single
+# stats, not /config_dump.
+use constant MAX_BODY_BYTES => 65536;
+
 if (@ARGV < 3) {
-    print STDERR "usage: admin-request.pl <socket> <METHOD> <path> [timeout]\n";
+    print STDERR "usage: admin-request.pl <socket> <METHOD> <path> [timeout] [body]\n";
     exit 2;
 }
 
@@ -67,6 +72,8 @@ $method = uc $method;
 # fractional timeout rounds up instead of disabling the bound entirely.
 my $timeout = @ARGV > 3 ? POSIX::ceil($ARGV[3]) : 3;
 $timeout = 1 if !$timeout || $timeout < 1;
+
+my $want_body = @ARGV > 4 && $ARGV[4] eq 'body';
 
 my $request = "$method $request_path HTTP/1.1\r\n"
     . "Host: localhost\r\n"
@@ -98,13 +105,15 @@ eval {
         $written += $count;
     }
 
-    # The body is read and discarded so the peer never sees a half-closed
-    # connection, but only up to the first CRLF: the status line is all that is
-    # parsed, and /config_dump responses are large.
-    while ($response !~ /\r\n/ && length($response) < MAX_STATUS_BYTES) {
+    # Without "body" the read stops at the first CRLF: the status line is all that
+    # is parsed, and /config_dump responses are large. With it, the peer ends the
+    # response by closing the connection.
+    while ($want_body || ($response !~ /\r\n/ && length($response) < MAX_STATUS_BYTES)) {
         my $chunk;
-        my $count = $connection->sysread($chunk, 256);
+        my $count = $connection->sysread($chunk, $want_body ? 4096 : 256);
+        die "read failed: $!\n" if $want_body && !defined $count;
         last if !defined $count || $count == 0;
+        die "response too large\n" if $want_body && length($response) + $count > MAX_BODY_BYTES;
         $response .= $chunk;
     }
     $connection->close();
@@ -131,5 +140,36 @@ if (@parts < 2 || $parts[1] !~ /\A[0-9]{3}\z/) {
     exit 1;
 }
 
-print "$parts[1]\n";
+if (!$want_body) {
+    print "$parts[1]\n";
+    exit 0;
+}
+
+if ($parts[1] ne '200') {
+    print STDERR "admin socket answered $parts[1]\n";
+    exit 1;
+}
+
+my ($headers, $body) = split /\r\n\r\n/, $response, 2;
+$body = '' if !defined $body;
+if ($headers =~ /^transfer-encoding:\s*chunked\s*$/im) {
+    my $decoded = '';
+    my $complete = 0;
+    while ($body =~ s/\A([0-9a-fA-F]{1,8})[^\r\n]*\r\n//) {
+        my $size = hex $1;
+        if ($size == 0) {
+            $complete = 1;
+            last;
+        }
+        last if length($body) < $size + 2;
+        $decoded .= substr($body, 0, $size);
+        substr($body, 0, $size + 2) = '';
+    }
+    if (!$complete) {
+        print STDERR "incomplete response from admin socket\n";
+        exit 1;
+    }
+    $body = $decoded;
+}
+print $body;
 exit 0;
