@@ -146,6 +146,19 @@ func TestStartReplacesAStaleSocketOnly(t *testing.T) {
 	}
 }
 
+// A second process that fails to start must not cut off the one that runs.
+func TestStartKeepsTheSocketOfARunningProcess(t *testing.T) {
+	path := filepath.Join(socketDir(t), "debug.sock")
+	startTestServer(t, path)
+	if _, err := Start(Config{SocketPath: path, LogLevel: NewLogLevel(slog.LevelInfo)}); err == nil {
+		t.Error("Start replaced a socket that is in use")
+	}
+	command, _, _ := newTestCommand(path)
+	if code := command.Run([]string{"debug", "log-level", "get"}); code != 0 {
+		t.Errorf("the running process no longer answers: exit code %d", code)
+	}
+}
+
 func TestStartFailsWithoutADirectory(t *testing.T) {
 	s, err := Start(Config{SocketPath: filepath.Join(socketDir(t), "missing", "debug.sock"), LogLevel: NewLogLevel(slog.LevelInfo)})
 	if err == nil {
@@ -198,6 +211,9 @@ func TestInvalidOverridesChangeNothing(t *testing.T) {
 		{"not JSON", `level=debug`, nil},
 		{"unknown field", `{"level":"debug","for":"15m"}`, nil},
 		{"too large", `{"level":"` + strings.Repeat("d", maxRequestBytes) + `"}`, nil},
+		{"text after the object", `{"level":"debug"}NOT_JSON`, nil},
+		{"two objects", `{"level":"debug"}{"level":"debug"}`, nil},
+		{"too large after the object", `{"level":"debug"}` + strings.Repeat(" ", maxRequestBytes), nil},
 		{"no level", `{}`, []string{"level"}},
 		{"unknown level", `{"level":"trace"}`, []string{"level"}},
 		{"quieter than configured", `{"level":"warn"}`, []string{"level"}},
@@ -319,7 +335,6 @@ func TestBlockingIsSampledOnlyDuringARecording(t *testing.T) {
 func TestRecordingRestoresTheSamplingRates(t *testing.T) {
 	for _, configured := range []int{0, 7} {
 		s := newTestServer(t, slog.LevelInfo)
-		s.cfg.MutexProfileFraction = configured
 		runtime.SetMutexProfileFraction(configured)
 		defer runtime.SetMutexProfileFraction(0)
 

@@ -24,13 +24,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // listenPrivate creates a unix socket at path that only the current user can open.
 //
 // The socket is bound inside a new directory that only this user can enter, given mode 0600 and
 // then moved to path. So it never exists with wider permissions, whatever the umask is, and the
-// process-wide umask is left alone. Moving it also replaces the socket a killed process left.
+// process-wide umask is left alone. Moving it also replaces the socket a killed process left, but
+// not one that a running process still serves.
 func listenPrivate(path string) (net.Listener, error) {
 	info, err := os.Lstat(path)
 	switch {
@@ -38,6 +40,10 @@ func listenPrivate(path string) (net.Listener, error) {
 		return nil, errors.New("a file that is not a socket is in the way")
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		return nil, err
+	}
+	if conn, err := net.DialTimeout("unix", path, time.Second); err == nil {
+		conn.Close()
+		return nil, errors.New("another process serves it")
 	}
 
 	dir, err := os.MkdirTemp(filepath.Dir(path), ".debug-")

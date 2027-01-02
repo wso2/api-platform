@@ -19,8 +19,10 @@
 package platformgateway
 
 import (
+	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/cucumber/godog"
@@ -135,15 +137,19 @@ func (g *Gateway) logLevelGoesBack(ctx context.Context, process string) error {
 		fmt.Sprintf("waiting for the %s to go back to its configured log level", process))
 }
 
-// debugProfile checks that standard output is a gzip file from its first byte: a log line in
-// front of it would break the file a user saves.
+// debugProfile checks that standard output is a complete gzip file and nothing else: a log line in
+// front of it, or a part that is missing, would break the file a user saves.
 func (g *Gateway) debugProfile(ctx context.Context, process, profile string) error {
-	out, err := g.runInProcess(ctx, process, `"$0" debug profile get `+profile+` 2>/dev/null | head -c 2 | od -An -tx1`)
+	out, err := g.runInProcess(ctx, process, `"$0" debug profile get `+profile+` 2>/dev/null`)
 	if err != nil {
 		return err
 	}
-	if got := strings.Join(strings.Fields(out), " "); got != "1f 8b" {
-		return fmt.Errorf("the %s profile starts with %q, not with the bytes of a gzip file", profile, got)
+	reader, err := gzip.NewReader(strings.NewReader(out))
+	if err == nil {
+		_, err = io.Copy(io.Discard, reader) // checks the length and the checksum at the end
+	}
+	if err != nil {
+		return fmt.Errorf("the %s profile of the %s is not a valid gzip file: %w", profile, process, err)
 	}
 	return nil
 }

@@ -91,8 +91,9 @@ func (s *Server) getProfile(w http.ResponseWriter, r *http.Request) {
 		defer runtime.SetBlockProfileRate(s.cfg.BlockProfileRate)
 		recordDelta(w, r, profileType, seconds)
 	case "mutex":
-		runtime.SetMutexProfileFraction(samplingRate(s.cfg.MutexProfileFraction, recordingMutexProfileFraction))
-		defer runtime.SetMutexProfileFraction(s.cfg.MutexProfileFraction)
+		current := runtime.SetMutexProfileFraction(-1) // reads it
+		runtime.SetMutexProfileFraction(samplingRate(current, recordingMutexProfileFraction))
+		defer runtime.SetMutexProfileFraction(current)
 		recordDelta(w, r, profileType, seconds)
 	default:
 		if err := pprof.Lookup(profileType).WriteTo(w, 0); err != nil {
@@ -120,9 +121,9 @@ func recordingSeconds(query url.Values, recorded bool) (int, error) {
 }
 
 // samplingRate keeps the rate of a process that is already sampling.
-func samplingRate(configured, recording int) int {
-	if configured > 0 {
-		return configured
+func samplingRate(current, recording int) int {
+	if current > 0 {
+		return current
 	}
 	return recording
 }

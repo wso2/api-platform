@@ -501,7 +501,7 @@ type ConfigDumpConfig struct {
 // dump) on a unix socket that only the controller's own user can open. On by default (see
 // defaultConfig); it opens no port.
 type DebugSocketConfig struct {
-	// migrate:next added/compatible
+	// migrate:next added/breaking
 	//   New. On by default: one more unix socket inside the container, no port and no route.
 	Enabled bool `koanf:"enabled"`
 }

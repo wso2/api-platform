@@ -32,6 +32,7 @@ package debugapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -69,10 +70,9 @@ type Config struct {
 	SocketPath string
 	// LogLevel is the level the process logs at.
 	LogLevel *LogLevel
-	// BlockProfileRate and MutexProfileFraction are the rates the process samples with, 0 for
-	// not at all. A block or mutex recording raises them only while it runs.
-	BlockProfileRate     int
-	MutexProfileFraction int
+	// BlockProfileRate is the rate the process samples blocking with, 0 for not at all. A
+	// recording has to put it back, and the runtime does not tell it.
+	BlockProfileRate int
 }
 
 // ConfigDumpFunc returns the loaded configuration as JSON. Secrets are always redacted. Other
@@ -184,7 +184,8 @@ func (s *Server) overrideLogLevel(w http.ResponseWriter, r *http.Request) {
 	var body logLevelOverride
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&body); err != nil {
+	// The second call checks that nothing follows the first value.
+	if decoder.Decode(&body) != nil || decoder.Decode(new(json.RawMessage)) != io.EOF {
 		writeError(w, http.StatusBadRequest, codeValidationFailed,
 			`The body must be JSON such as {"level": "debug", "duration": "15m"}.`)
 		return

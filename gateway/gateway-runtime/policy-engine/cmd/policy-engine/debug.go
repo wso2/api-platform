@@ -50,7 +50,6 @@ func startDebugServer(cfg *config.Config, level *debugapi.LogLevel, socketPath s
 	settings := debugapi.Config{SocketPath: socketPath, LogLevel: level}
 	if pprof := cfg.PolicyEngine.Admin.Pprof; pprof.Enabled {
 		settings.BlockProfileRate = pprof.BlockProfileRate
-		settings.MutexProfileFraction = pprof.MutexProfileFraction
 	}
 	server, err := debugapi.Start(settings)
 	if err != nil {

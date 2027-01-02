@@ -145,6 +145,33 @@ spec:
             the policy engine is unavailable, where they failed before. Attaching a
             policy to a route sends it back through the engine.
 
+        - keys:
+            - key: controller.debug_socket.enabled
+              type: boolean
+              default: true
+            - key: policy_engine.debug_socket.enabled
+              type: boolean
+              default: true
+          action: |
+            set - false keeps the previous behaviour. Left on, each process also opens a unix
+            socket inside its own container, for changing the log level, taking profiles and
+            reading the loaded configuration without a restart.
+
+              [controller.debug_socket]
+              enabled = false
+
+              [policy_engine.debug_socket]
+              enabled = false
+
+            Helm: gateway.config.controller.debug_socket.enabled and
+            gateway.config.policy_engine.debug_socket.enabled
+          detail: >
+            New in this release and on by default. API traffic, the management API and the
+            admin API are unchanged, and no port is opened. Only the gateway's own user can
+            open the sockets, so they are used by running a command inside the container. If a
+            socket cannot be created, for example on a read-only file system, the process logs
+            a warning and runs without it.
+
       # A gateway that does nothing behaves exactly as before.
       compatible:
         - keys:
@@ -404,28 +431,6 @@ spec:
               template = '{"status": "$ctx:response.status"}'
 
             Helm: template under gateway.config.traffic_logging.
-
-        - keys:
-            - key: controller.debug_socket.enabled
-              type: boolean
-              default: true
-            - key: policy_engine.debug_socket.enabled
-              type: boolean
-              default: true
-          action: |
-            none - each process now also opens a unix socket inside its own container, for
-            changing the log level, taking profiles and reading the loaded configuration
-            without a restart. It opens no port, only the gateway's own user can open it, and
-            if it cannot be created the gateway logs that and carries on. To leave it out:
-
-              [controller.debug_socket]
-              enabled = false
-
-              [policy_engine.debug_socket]
-              enabled = false
-
-            Helm: gateway.config.controller.debug_socket.enabled and
-            gateway.config.policy_engine.debug_socket.enabled
 
     # Keys that moved to a new name.
     renamed:
