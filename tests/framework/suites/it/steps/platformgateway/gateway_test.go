@@ -2735,6 +2735,53 @@ func TestStopUnderTrafficFailsWithoutAUsableStart(t *testing.T) {
 	require.ErrorContains(t, connectionsAskedToClose(ctx), "no gateway service was stopped")
 }
 
+func TestStopDuringRequestPublishesTheAnswerOfTheRunningRequest(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/fast" {
+			<-release
+		}
+		_, _ = w.Write([]byte("done"))
+	}))
+	t.Cleanup(server.Close)
+	g, ctx := mtlsGatewayUnderTest(t, consistentMTLSGateway(t), server)
+	stops := 0
+	stop := func(context.Context, string) error {
+		stops++
+		close(release)
+		return nil
+	}
+
+	require.Error(t, g.stopDuringRequest(ctx, stop, "gateway-runtime", "${CTX:missing}", "public.example"))
+	require.Error(t, g.stopDuringRequest(ctx, stop, "gateway-runtime", "/slow", "${CTX:missing}"))
+	require.ErrorContains(t, g.stopDuringRequest(ctx, stop, "gateway-runtime", "/fast", "public.example"), "ended before the stop")
+	require.Zero(t, stops)
+
+	require.NoError(t, g.stopDuringRequest(ctx, stop, "gateway-runtime", "/slow", "public.example"))
+	require.Equal(t, 1, stops)
+	published, err := httpx.Published(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "done", published.Text())
+}
+
+func TestStopDuringRequestReportsARequestCutByTheStop(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	g, ctx := mtlsGatewayUnderTest(t, consistentMTLSGateway(t), server)
+
+	require.ErrorContains(t, g.stopDuringRequest(ctx, func(context.Context, string) error {
+		return errors.New("docker is gone")
+	}, "gateway-runtime", "/slow", "public.example"), "docker is gone")
+	require.ErrorContains(t, g.stopDuringRequest(ctx, func(context.Context, string) error {
+		server.CloseClientConnections()
+		return nil
+	}, "gateway-runtime", "/slow", "public.example"), "without answering the running request")
+	_, err := httpx.Published(ctx)
+	require.Error(t, err)
+}
+
 func TestKeptAliveConnectionCarriesSeveralRequestsAndNamesAClosure(t *testing.T) {
 	var connections atomic.Int32
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

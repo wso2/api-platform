@@ -37,3 +37,14 @@ scenarios:
       refs:
         - feature: suites/it/features/gateway/core/graceful_shutdown.feature
           scenario: "Every kept-alive connection is asked to close before the runtime stops"
+  - id: GWSHUT-002
+    title: "Stop the gateway runtime while a request runs longer than the shortest wait but within the longest; the request is answered with 200 before the runtime stops."
+    priority: P1
+    ui:
+      status: exempt
+      reason: Stopping the runtime is an operator action on the container; no portal performs it or shows client connections.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/core/graceful_shutdown.feature
+          scenario: "A request that outlasts the shortest wait is answered before the runtime stops"

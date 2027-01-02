@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"net/http"
 	"sync"
+	"time"
 
 	"github.com/cucumber/godog"
 
@@ -34,6 +35,9 @@ import (
 )
 
 const keyShutdownTraffic = "gatewayShutdownTraffic"
+
+// requestUnderway is how long a request is given to reach the gateway before the gateway is stopped.
+const requestUnderway = 500 * time.Millisecond
 
 // serviceStopper stops a gateway service and returns once it has stopped.
 type serviceStopper func(ctx context.Context, service string) error
@@ -53,6 +57,10 @@ func (g *Gateway) registerShutdownSteps(sc *godog.ScenarioContext, stop serviceS
 	sc.Step(`^I stop the gateway service "([^"]*)" while (\d+) kept-alive HTTPS connections for "([^"]*)" keep sending GET requests to "([^"]*)"$`,
 		func(ctx context.Context, service string, connections int, host, path string) error {
 			return g.stopUnderTraffic(ctx, stop, service, connections, host, path)
+		})
+	sc.Step(`^I stop the gateway service "([^"]*)" while a GET request to "([^"]*)" for "([^"]*)" is running$`,
+		func(ctx context.Context, service, path, host string) error {
+			return g.stopDuringRequest(ctx, stop, service, path, host)
 		})
 	sc.Step(`^the gateway should have asked every one of those connections to close$`, connectionsAskedToClose)
 }
@@ -118,6 +126,53 @@ func (g *Gateway) stopUnderTraffic(
 		}
 	}
 	return tcontext.Set(ctx, keyShutdownTraffic, result)
+}
+
+// stopDuringRequest sends a GET request that the backend answers late, stops the service once the
+// gateway is running that request, and publishes its response.
+func (g *Gateway) stopDuringRequest(ctx context.Context, stop serviceStopper, service, pathExpr, hostExpr string) error {
+	host, err := stepscommon.Expand(ctx, hostExpr)
+	if err != nil {
+		return err
+	}
+	path, err := stepscommon.Expand(ctx, pathExpr)
+	if err != nil {
+		return err
+	}
+	httpx.ClearPublished(ctx)
+	kept, err := g.dialKeptAlive(ctx, host)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = kept.conn.Close() }()
+
+	type outcome struct {
+		resp *httpx.Response
+		err  error
+	}
+	answered := make(chan outcome, 1)
+	go func() {
+		resp, err := kept.get(path)
+		answered <- outcome{resp, err}
+	}()
+	// Long enough for the request to reach the gateway; an answer this early means that the request
+	// would not have been running during the stop.
+	select {
+	case early := <-answered:
+		if early.err != nil {
+			return fmt.Errorf("before the stop: %w", early.err)
+		}
+		return fmt.Errorf("the request ended before the stop: %s", early.resp.Describe())
+	case <-time.After(requestUnderway):
+	}
+	if err := stop(ctx, service); err != nil {
+		return err
+	}
+	result := <-answered
+	if result.err != nil {
+		return fmt.Errorf("the gateway stopped without answering the running request: %w", result.err)
+	}
+	return g.funnel.Publish(ctx, result.resp)
 }
 
 // getOK sends one GET request and requires status 200.
