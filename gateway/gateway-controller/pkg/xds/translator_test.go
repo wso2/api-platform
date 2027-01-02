@@ -2014,27 +2014,22 @@ func TestTranslator_CreateExtProcFilter(t *testing.T) {
 		translator, err := NewTranslator(logger, routerCfg, nil, cfg)
 		require.NoError(t, err)
 
-		filter, err := translator.createExtProcFilter()
+		filter, err := translator.createExtProcFilter(true, true)
 		assert.NoError(t, err)
 		assert.NotNil(t, filter)
 		assert.Equal(t, constants.ExtProcFilterName, filter.Name)
 	})
 
-	// mtls-auth needs every connection.* attribute; a missing one silently
-	// starves the policy engine of a fact.
-	t.Run("RequestAttributes carries every connection.* fact plus the route name", func(t *testing.T) {
+	// RequestAttributes must match what each transport/filter-chain mode can populate:
+	// HTTP sends only the route name; non-mTLS HTTPS adds TLS version and SNI;
+	// mTLS chains send every connection.* fact plus the route name.
+	t.Run("RequestAttributes scoped by listener TLS and client cert mode", func(t *testing.T) {
 		routerCfg := testRouterConfig()
 		cfg := testConfig()
 		translator, err := NewTranslator(logger, routerCfg, nil, cfg)
 		require.NoError(t, err)
 
-		filter, err := translator.createExtProcFilter()
-		require.NoError(t, err)
-
-		var extProcConfig extproc.ExternalProcessor
-		require.NoError(t, filter.GetTypedConfig().UnmarshalTo(&extProcConfig))
-
-		want := []string{
+		allAttrs := []string{
 			constants.ExtProcRequestAttributeRouteName,
 			constants.ExtProcRequestAttributeConnectionMTLS,
 			constants.ExtProcRequestAttributeConnectionPeerCertificate,
@@ -2046,7 +2041,118 @@ func TestTranslator_CreateExtProcFilter(t *testing.T) {
 			constants.ExtProcRequestAttributeConnectionRequestedServerName,
 			constants.ExtProcRequestAttributeConnectionPeerCertificateValid,
 		}
-		assert.ElementsMatch(t, want, extProcConfig.RequestAttributes)
+		httpsNoCertAttrs := []string{
+			constants.ExtProcRequestAttributeRouteName,
+			constants.ExtProcRequestAttributeConnectionTLSVersion,
+			constants.ExtProcRequestAttributeConnectionRequestedServerName,
+		}
+		httpAttrs := []string{
+			constants.ExtProcRequestAttributeRouteName,
+		}
+
+		cases := []struct {
+			name              string
+			isHTTPS           bool
+			requestClientCert bool
+			want              []string
+		}{
+			{name: "HTTP", isHTTPS: false, requestClientCert: false, want: httpAttrs},
+			{name: "HTTPS without client cert", isHTTPS: true, requestClientCert: false, want: httpsNoCertAttrs},
+			{name: "HTTPS with client cert", isHTTPS: true, requestClientCert: true, want: allAttrs},
+			{name: "HTTP ignores client cert flag via caller", isHTTPS: false, requestClientCert: true, want: httpAttrs},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				filter, err := translator.createExtProcFilter(tc.isHTTPS, tc.requestClientCert)
+				require.NoError(t, err)
+
+				var extProcConfig extproc.ExternalProcessor
+				require.NoError(t, filter.GetTypedConfig().UnmarshalTo(&extProcConfig))
+				assert.ElementsMatch(t, tc.want, extProcConfig.RequestAttributes)
+			})
+		}
+	})
+}
+
+func TestTranslator_CreateListenerWithCertRequest_ExtProcRequestAttributes(t *testing.T) {
+	logger := createTestLogger()
+	routerCfg := testRouterConfig()
+	routerCfg.DownstreamTLS.CertPath = ""
+	routerCfg.DownstreamTLS.KeyPath = ""
+	cfg := testConfig()
+	translator, err := NewTranslator(logger, routerCfg, nil, cfg)
+	require.NoError(t, err)
+
+	extractRequestAttrs := func(t *testing.T, fc *listener.FilterChain) []string {
+		t.Helper()
+		require.Len(t, fc.Filters, 1)
+		var mgr hcm.HttpConnectionManager
+		require.NoError(t, fc.Filters[0].GetTypedConfig().UnmarshalTo(&mgr))
+		for _, f := range mgr.HttpFilters {
+			if f.Name == constants.ExtProcFilterName {
+				var extProcConfig extproc.ExternalProcessor
+				require.NoError(t, f.GetTypedConfig().UnmarshalTo(&extProcConfig))
+				return extProcConfig.RequestAttributes
+			}
+		}
+		t.Fatal("ext_proc filter not found in filter chain")
+		return nil
+	}
+
+	httpAttrs := []string{constants.ExtProcRequestAttributeRouteName}
+	httpsNoCertAttrs := []string{
+		constants.ExtProcRequestAttributeRouteName,
+		constants.ExtProcRequestAttributeConnectionTLSVersion,
+		constants.ExtProcRequestAttributeConnectionRequestedServerName,
+	}
+	allAttrs := []string{
+		constants.ExtProcRequestAttributeRouteName,
+		constants.ExtProcRequestAttributeConnectionMTLS,
+		constants.ExtProcRequestAttributeConnectionPeerCertificate,
+		constants.ExtProcRequestAttributeConnectionPeerCertificateDigest,
+		constants.ExtProcRequestAttributeConnectionSubjectPeerCertificate,
+		constants.ExtProcRequestAttributeConnectionURISANPeerCertificate,
+		constants.ExtProcRequestAttributeConnectionDNSSANPeerCertificate,
+		constants.ExtProcRequestAttributeConnectionTLSVersion,
+		constants.ExtProcRequestAttributeConnectionRequestedServerName,
+		constants.ExtProcRequestAttributeConnectionPeerCertificateValid,
+	}
+
+	t.Run("HTTP listener sends only route name even if certRequest is non-off", func(t *testing.T) {
+		l, _, err := translator.createListenerWithCertRequest(nil, false, clientCertRequest{mode: clientCertEverywhere})
+		require.NoError(t, err)
+		require.Len(t, l.FilterChains, 1)
+		assert.ElementsMatch(t, httpAttrs, extractRequestAttrs(t, l.FilterChains[0]))
+	})
+
+	t.Run("HTTPS clientCertOff sends route name, tls version, and SNI", func(t *testing.T) {
+		l, _, err := translator.createListenerWithCertRequest(nil, true, clientCertRequest{mode: clientCertOff})
+		require.NoError(t, err)
+		require.Len(t, l.FilterChains, 1)
+		assert.ElementsMatch(t, httpsNoCertAttrs, extractRequestAttrs(t, l.FilterChains[0]))
+	})
+
+	t.Run("HTTPS clientCertEverywhere sends all connection attributes", func(t *testing.T) {
+		l, _, err := translator.createListenerWithCertRequest(nil, true, clientCertRequest{mode: clientCertEverywhere})
+		require.NoError(t, err)
+		require.Len(t, l.FilterChains, 1)
+		assert.ElementsMatch(t, allAttrs, extractRequestAttrs(t, l.FilterChains[0]))
+	})
+
+	t.Run("HTTPS clientCertScoped scopes mTLS attributes to asking chain", func(t *testing.T) {
+		l, _, err := translator.createListenerWithCertRequest(nil, true, clientCertRequest{
+			mode:        clientCertScoped,
+			serverNames: []string{"mtls.example.com"},
+		})
+		require.NoError(t, err)
+		require.Len(t, l.FilterChains, 2)
+		byName := map[string]*listener.FilterChain{}
+		for _, fc := range l.FilterChains {
+			byName[fc.Name] = fc
+		}
+		assert.ElementsMatch(t, allAttrs, extractRequestAttrs(t, byName[askingFilterChainName]))
+		assert.ElementsMatch(t, httpsNoCertAttrs, extractRequestAttrs(t, byName[defaultFilterChainName]))
 	})
 }
 
