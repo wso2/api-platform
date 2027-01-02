@@ -165,9 +165,11 @@ func (g *Gateway) stopDuringRequest(ctx context.Context, stop serviceStopper, se
 		resp, err := kept.get(path)
 		answered <- outcome{resp, err}
 	}()
-	// The stop has to find the request running, so it waits until the backend has it.
+	// The stop has to find the request running, so it waits until the backend has it. The answer is
+	// checked after each count, because the request can end while the count is read.
 	err = retry.Await(ctx, retry.Options{Fast: true, Interval: retry.FastInterval},
 		func(ctx context.Context) (int, error) {
+			running, err := g.backendRequests(ctx)
 			select {
 			case early := <-answered:
 				if early.err != nil {
@@ -175,7 +177,7 @@ func (g *Gateway) stopDuringRequest(ctx context.Context, stop serviceStopper, se
 				}
 				return 0, fmt.Errorf("the request ended before the stop: %s", early.resp.Describe())
 			default:
-				return g.backendRequests(ctx)
+				return running, err
 			}
 		},
 		func(running int) bool { return running > 0 },

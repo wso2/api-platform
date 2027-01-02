@@ -2794,6 +2794,33 @@ func TestStopDuringRequestPublishesTheAnswerOfTheRunningRequest(t *testing.T) {
 	require.Equal(t, "done", published.Text())
 }
 
+func TestStopDuringRequestRefusesARequestThatEndsWhileItIsCounted(t *testing.T) {
+	release := make(chan struct{})
+	var running atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		running.Store(true)
+		<-release
+	}))
+	t.Cleanup(server.Close)
+	var end sync.Once
+	stats := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		count := 0
+		if running.Load() {
+			// The request ends, and its answer arrives, before the count that includes it does.
+			end.Do(func() { close(release) })
+			<-time.After(300 * time.Millisecond)
+			count = 1
+		}
+		_, _ = fmt.Fprintf(w, "cluster.upstream_main_a.upstream_rq_active: %d\n", count)
+	})
+	g, ctx := mtlsGatewayUnderTest(t, stats, server)
+
+	require.ErrorContains(t, g.stopDuringRequest(ctx, func(context.Context, string) error {
+		t.Error("the service must not be stopped after the request ended")
+		return nil
+	}, "gateway-runtime", "/slow", "public.example"), "ended before the stop")
+}
+
 func TestStopDuringRequestReportsARequestCutByTheStop(t *testing.T) {
 	release := make(chan struct{})
 	var running atomic.Bool
