@@ -111,11 +111,15 @@ export ROUTER_ADMIN_AUTH_ENABLED="${ROUTER_ADMIN_AUTH_ENABLED:-true}"
 # requests finish and keep-alive connections close cleanly instead of being reset.
 # ROUTER_DRAIN_MAX_TIME_SECONDS fits the 30s that Kubernetes allows. `docker stop` allows 10s, so
 # there a container whose requests run longer is SIGKILLed mid-drain.
-# ROUTER_DRAIN_MIN_TIME_SECONDS=0 disables draining.
-# ROUTER_DRAIN_TIME_SECONDS is the name of the shortest wait in earlier releases.
+# ROUTER_DRAIN_MAX_TIME_SECONDS=0 disables draining.
+# ROUTER_DRAIN_TIME_SECONDS is the name of the shortest wait in earlier releases, where 0 disabled
+# draining.
 if [ -n "${ROUTER_DRAIN_TIME_SECONDS:-}" ]; then
     if [ -z "${ROUTER_DRAIN_MIN_TIME_SECONDS:-}" ]; then
-        log "WARN: ROUTER_DRAIN_TIME_SECONDS is deprecated; use ROUTER_DRAIN_MIN_TIME_SECONDS"
+        log "WARN: ROUTER_DRAIN_TIME_SECONDS is deprecated; use ROUTER_DRAIN_MIN_TIME_SECONDS, or ROUTER_DRAIN_MAX_TIME_SECONDS=0 to disable draining"
+        if [ "${ROUTER_DRAIN_TIME_SECONDS}" -eq 0 ] 2>/dev/null; then
+            ROUTER_DRAIN_MAX_TIME_SECONDS=0
+        fi
         ROUTER_DRAIN_MIN_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS}"
     fi
 fi
@@ -133,7 +137,8 @@ case "${ROUTER_DRAIN_MAX_TIME_SECONDS}" in
         ROUTER_DRAIN_MAX_TIME_SECONDS=20
         ;;
 esac
-if [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -lt "${ROUTER_DRAIN_MIN_TIME_SECONDS}" ]; then
+if [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -gt 0 ] \
+   && [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -lt "${ROUTER_DRAIN_MIN_TIME_SECONDS}" ]; then
     ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MIN_TIME_SECONDS}"
 fi
 
@@ -456,7 +461,7 @@ shutdown() {
     # drain_router goes over the admin unix socket, which is always present, and gives
     # up quickly if it cannot be reached.
     if [ -n "$ENVOY_PID" ] && kill -0 "$ENVOY_PID" 2>/dev/null \
-       && [ "${ROUTER_DRAIN_MIN_TIME_SECONDS}" -gt 0 ] 2>/dev/null; then
+       && [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -gt 0 ]; then
         log "Draining Router (Envoy); waiting ${ROUTER_DRAIN_MIN_TIME_SECONDS}s to ${ROUTER_DRAIN_MAX_TIME_SECONDS}s for in-flight requests..."
         if drain_router; then
             wait_for_requests

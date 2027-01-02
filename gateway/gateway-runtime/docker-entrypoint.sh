@@ -187,16 +187,20 @@ export ROUTER_ADMIN_AUTH_ENABLED="${ROUTER_ADMIN_AUTH_ENABLED:-true}"
 # restarts / pod evictions. The drain is issued over the Router's admin interface from
 # inside the container, so it works regardless of ROUTER_ADMIN_ENABLED.
 #   ROUTER_DRAIN_MIN_TIME_SECONDS : the shortest wait before terminating, so that new requests stop
-#       arriving and clients move away. Set to 0 to disable draining.
+#       arriving and clients move away. With 0, the Router stops as soon as no request is running.
 #   ROUTER_DRAIN_MAX_TIME_SECONDS : the longest wait, used while requests are still running; never
 #       shorter than the one above. The default fits the 30s that Kubernetes allows
 #       (terminationGracePeriodSeconds). `docker stop` / `docker compose down` allow 10s, so there
 #       a container whose requests run longer is SIGKILLed mid-drain, unless the stop timeout is
-#       raised (compose `stop_grace_period`) or this is lowered.
-# ROUTER_DRAIN_TIME_SECONDS is the name of the shortest wait in earlier releases.
+#       raised (compose `stop_grace_period`) or this is lowered. Set to 0 to disable draining.
+# ROUTER_DRAIN_TIME_SECONDS is the name of the shortest wait in earlier releases, where 0 disabled
+# draining.
 if [ -n "${ROUTER_DRAIN_TIME_SECONDS:-}" ]; then
     if [ -z "${ROUTER_DRAIN_MIN_TIME_SECONDS:-}" ]; then
-        log "WARN: ROUTER_DRAIN_TIME_SECONDS is deprecated; use ROUTER_DRAIN_MIN_TIME_SECONDS"
+        log "WARN: ROUTER_DRAIN_TIME_SECONDS is deprecated; use ROUTER_DRAIN_MIN_TIME_SECONDS, or ROUTER_DRAIN_MAX_TIME_SECONDS=0 to disable draining"
+        if [ "${ROUTER_DRAIN_TIME_SECONDS}" -eq 0 ] 2>/dev/null; then
+            ROUTER_DRAIN_MAX_TIME_SECONDS=0
+        fi
         ROUTER_DRAIN_MIN_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS}"
     fi
 fi
@@ -214,7 +218,8 @@ case "${ROUTER_DRAIN_MAX_TIME_SECONDS}" in
         ROUTER_DRAIN_MAX_TIME_SECONDS=20
         ;;
 esac
-if [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -lt "${ROUTER_DRAIN_MIN_TIME_SECONDS}" ]; then
+if [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -gt 0 ] \
+   && [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -lt "${ROUTER_DRAIN_MIN_TIME_SECONDS}" ]; then
     ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MIN_TIME_SECONDS}"
 fi
 
@@ -666,7 +671,7 @@ shutdown() {
     # drain_router goes over the admin unix socket, which is always present, and gives
     # up quickly if it cannot be reached.
     if [ -n "$ENVOY_PID" ] && kill -0 "$ENVOY_PID" 2>/dev/null \
-       && [ "${ROUTER_DRAIN_MIN_TIME_SECONDS}" -gt 0 ] 2>/dev/null; then
+       && [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -gt 0 ]; then
         log "Draining Router (Envoy); waiting ${ROUTER_DRAIN_MIN_TIME_SECONDS}s to ${ROUTER_DRAIN_MAX_TIME_SECONDS}s for in-flight requests..."
         if drain_router; then
             wait_for_requests
