@@ -289,6 +289,26 @@ Multiple profiles can be combined:
 docker compose --profile metrics --profile tracing up
 ```
 
+## Troubleshooting a running gateway
+
+The controller and the policy engine each serve a debug API on a unix socket inside their container. It opens
+no port and needs no password and no restart:
+
+```bash
+# More detail in the log for 15 minutes (1 hour at most), then back to the configured level
+docker compose exec -T gateway-controller /app/controller debug log-level set debug --for 15m
+docker compose exec -T gateway-runtime /app/policy-engine debug log-level set debug --for 15m
+
+# A profile for `go tool pprof`: heap, goroutine, cpu, block or mutex
+docker compose exec -T gateway-runtime /app/policy-engine debug profile get heap > heap.pprof
+
+# The loaded configuration, with the values that can hold a credential masked
+docker compose exec -T gateway-controller /app/controller debug config dump > controller.json
+```
+
+Add `--help` after `debug` for every command. To leave the sockets out, set `enabled = false` under
+`[controller.debug_socket]` and `[policy_engine.debug_socket]`.
+
 ## Analytics (Moesif)
 
 To publish API analytics to Moesif, set your application ID in `api-platform.env` before starting:

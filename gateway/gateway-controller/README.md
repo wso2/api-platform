@@ -816,11 +816,19 @@ The `example` field at the schema level overrides auto-generation for that compo
 
 ## Logging
 
-The Gateway-Controller uses structured logging (Zap) with configurable levels.
+The Gateway-Controller uses structured logging (`log/slog`) with configurable levels.
 
 ### Debug Mode
 
-Set `controller.logging.level = "debug"` in your config file directly, or — because the shipped
+Raise the level of a running controller for a limited time, without a restart:
+
+```bash
+docker compose exec -T gateway-controller /app/controller debug log-level set debug --for 15m
+```
+
+See [Troubleshoot a running gateway](../../docs/gateway/troubleshoot-a-running-gateway.md).
+
+To start at debug, set `controller.logging.level = "debug"` in your config file directly, or — because the shipped
 `config.toml` reads the level from an interpolation token — export the variable that token
 references (setting the env var alone does nothing unless the config has the matching token):
 
@@ -831,9 +839,8 @@ export APIP_GW_CONTROLLER_LOGGING_LEVEL=debug
 ```
 
 Debug logs include:
-- Complete API configuration payloads
+- The type and the field names of control-plane events
 - xDS snapshot details
-- Configuration diffs for updates
 
 ## Performance
 

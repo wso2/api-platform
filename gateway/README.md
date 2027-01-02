@@ -169,6 +169,20 @@ but must not be empty:
 export ROUTER_ADMIN_AUTH_ENABLED=false ROUTER_ADMIN_PASSWORD=unused
 ```
 
+### Troubleshoot a running gateway
+
+The controller and the policy engine each serve a debug API on a unix socket inside their container, and on
+no port. Change the log level, take a profile or read the loaded configuration without a restart:
+
+```bash
+docker compose exec -T gateway-runtime /app/policy-engine debug log-level set debug --for 15m
+docker compose exec -T gateway-runtime /app/policy-engine debug profile get heap > heap.pprof
+docker compose exec -T gateway-controller /app/controller debug config dump > controller.json
+```
+
+See [Troubleshoot a running gateway](../docs/gateway/troubleshoot-a-running-gateway.md) for every command, and
+[openapi.yaml](common/debugapi/openapi.yaml) for the API.
+
 ## Component Documentation
 
 - [gateway-controller/](gateway-controller/) - Control plane

@@ -85,7 +85,7 @@ Two gateway logs show what mutual TLS did with a request.
 
 `host` is the hostname the caller sent for a request the policy refused, and the host the gateway sent to the backend for a request it forwarded. To follow one API, filter on `sni`.
 
-**The policy engine's debug log** records why `mtls-auth` refused a request, such as `no_certificate`, `expired`, `not_yet_valid`, `untrusted_chain`, `invalid_certificate`, `authority_not_accepted`, `san_mismatch`, or `thumbprint_mismatch`. Set `level = "debug"` under `[policy_engine.logging]` to see it. The debug level also logs every request the policy engine handles in full, so turn it on only while you investigate a refusal. The same reason is the `mtls_auth.reason` attribute of the request's trace span.
+**The policy engine's debug log** records why `mtls-auth` refused a request, such as `no_certificate`, `expired`, `not_yet_valid`, `untrusted_chain`, `invalid_certificate`, `authority_not_accepted`, `san_mismatch`, or `thumbprint_mismatch`. To see it, [raise the log level of the running policy engine](../troubleshoot-a-running-gateway.md#change-the-log-level) while you investigate a refusal. The debug level also logs details of every other request. The same reason is the `mtls_auth.reason` attribute of the request's trace span.
 
 ## In this section
 
