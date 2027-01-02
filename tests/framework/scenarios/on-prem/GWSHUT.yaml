@@ -1,0 +1,39 @@
+# Copyright (c) 2027, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Scenario list: Gateway Runtime Graceful Shutdown (GWSHUT).
+#
+# One entry per scenario, kept by hand. A scenario that automates an entry carries its ID
+# as a tag. Each layer (ui, it) records how it covers the ID:
+#   automated    the refs assert the expected result and run in CI
+#   known-issue  the refs assert it but carry @known-issue until `issue` is fixed
+#   exempt       the layer deliberately does not test the ID, for `reason`
+#   planned      not automated in this layer yet
+# Refs are feature paths relative to tests/framework plus the exact scenario name.
+code: GWSHUT
+title: Gateway Runtime Graceful Shutdown
+scenarios:
+  - id: GWSHUT-001
+    title: "Stop the gateway runtime while clients send requests on kept-alive connections; every connection gets an answer with Connection: close before the runtime stops, and none is cut without one."
+    priority: P1
+    ui:
+      status: exempt
+      reason: Stopping the runtime is an operator action on the container; no portal performs it or shows client connections.
+    it:
+      status: automated
+      refs:
+        - feature: suites/it/features/gateway/core/graceful_shutdown.feature
+          scenario: "Every kept-alive connection is asked to close before the runtime stops"

@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -2666,6 +2666,73 @@ func TestPoolRelayFixtureUploadsTheRelayRoleAndRegistersItForCleanup(t *testing.
 	fake.uploadStatus = http.StatusConflict
 	require.ErrorContains(t, g.poolRelayFixture(ctx, "edge-lb-ca", "${CTX:relayName}"), "status 201")
 	require.Len(t, registry.Pending(), 1)
+}
+
+// shutdownServer is an HTTPS server that answers 200, and asks clients to close their connection
+// once closing is set.
+func shutdownServer(t *testing.T, closing *atomic.Bool) *httptest.Server {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if closing.Load() {
+			w.Header().Set("Connection", "close")
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestStopUnderTrafficPassesWhenEveryConnectionIsAskedToClose(t *testing.T) {
+	var closing atomic.Bool
+	g, ctx := mtlsGatewayUnderTest(t, consistentMTLSGateway(t), shutdownServer(t, &closing))
+	var stopped string
+	stop := func(_ context.Context, service string) error {
+		stopped = service
+		closing.Store(true)
+		return nil
+	}
+
+	require.ErrorContains(t, connectionsAskedToClose(ctx), "no gateway service was stopped")
+	require.NoError(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 3, "public.example", "/status"))
+	require.Equal(t, "gateway-runtime", stopped)
+	require.NoError(t, connectionsAskedToClose(ctx))
+
+	require.NoError(t, tcontext.Set(ctx, keyShutdownTraffic, "unexpected"))
+	require.ErrorContains(t, connectionsAskedToClose(ctx), "stored as string")
+}
+
+func TestStopUnderTrafficReportsConnectionsCutWithoutWarning(t *testing.T) {
+	var closing atomic.Bool
+	server := shutdownServer(t, &closing)
+	g, ctx := mtlsGatewayUnderTest(t, consistentMTLSGateway(t), server)
+	stop := func(context.Context, string) error {
+		server.CloseClientConnections()
+		return nil
+	}
+
+	require.NoError(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 3, "public.example", "/status"))
+	require.ErrorContains(t, connectionsAskedToClose(ctx), "cut 3 of 3 kept-alive connections")
+}
+
+func TestStopUnderTrafficFailsWithoutAUsableStart(t *testing.T) {
+	var closing atomic.Bool
+	g, ctx := mtlsGatewayUnderTest(t, consistentMTLSGateway(t), shutdownServer(t, &closing))
+	var stops int
+	stop := func(context.Context, string) error {
+		stops++
+		return errors.New("docker is gone")
+	}
+
+	require.ErrorContains(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 0, "public.example", "/status"), "at least one")
+	require.Error(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 1, "${CTX:missing}", "/status"))
+	require.Error(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 1, "public.example", "${CTX:missing}"))
+	closing.Store(true)
+	require.ErrorContains(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 1, "public.example", "/status"), "before the stop")
+	require.Zero(t, stops, "nothing is stopped until every connection is open")
+
+	closing.Store(false)
+	require.ErrorContains(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 2, "public.example", "/status"), "docker is gone")
+	require.Equal(t, 1, stops)
+	require.ErrorContains(t, connectionsAskedToClose(ctx), "no gateway service was stopped")
 }
 
 func TestKeptAliveConnectionCarriesSeveralRequestsAndNamesAClosure(t *testing.T) {

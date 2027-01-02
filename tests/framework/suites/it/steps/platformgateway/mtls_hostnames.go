@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -294,16 +294,30 @@ func (g *Gateway) openKeptAliveConnection(ctx context.Context, hostExpr, path st
 	if err != nil {
 		return err
 	}
-	base, err := g.topo.URL("platform-gateway", "https")
+	closeKept(ctx)
+	httpx.ClearPublished(ctx)
+	kept, err := g.dialKeptAlive(ctx, host)
 	if err != nil {
 		return err
 	}
+	// Stored before the request so the scenario hook closes it even when the request fails.
+	if err := tcontext.Set(ctx, keyKeptAliveConnection, kept); err != nil {
+		_ = kept.conn.Close()
+		return err
+	}
+	return g.sendKeptAlive(ctx, kept, path)
+}
+
+// dialKeptAlive connects to the HTTPS listener with the host as server name and Host.
+func (g *Gateway) dialKeptAlive(ctx context.Context, host string) (*keptAliveConnection, error) {
+	base, err := g.topo.URL("platform-gateway", "https")
+	if err != nil {
+		return nil, err
+	}
 	endpoint, err := url.Parse(base)
 	if err != nil {
-		return fmt.Errorf("parse gateway endpoint %q: %w", base, err)
+		return nil, fmt.Errorf("parse gateway endpoint %q: %w", base, err)
 	}
-	closeKept(ctx)
-	httpx.ClearPublished(ctx)
 	dialer := tls.Dialer{Config: &tls.Config{
 		ServerName:         host,
 		InsecureSkipVerify: true, //nolint:gosec // the scenarios assert on client certificates, not on the listener's
@@ -311,15 +325,9 @@ func (g *Gateway) openKeptAliveConnection(ctx context.Context, hostExpr, path st
 	}}
 	conn, err := dialer.DialContext(ctx, "tcp", endpoint.Host)
 	if err != nil {
-		return fmt.Errorf("opening a kept-alive HTTPS connection to %s with server name %q: %w", endpoint.Host, host, err)
+		return nil, fmt.Errorf("opening a kept-alive HTTPS connection to %s with server name %q: %w", endpoint.Host, host, err)
 	}
-	kept := &keptAliveConnection{conn: conn, reader: bufio.NewReader(conn), host: host, base: base}
-	// Stored before the request so the scenario hook closes it even when the request fails.
-	if err := tcontext.Set(ctx, keyKeptAliveConnection, kept); err != nil {
-		_ = conn.Close()
-		return err
-	}
-	return g.sendKeptAlive(ctx, kept, path)
+	return &keptAliveConnection{conn: conn, reader: bufio.NewReader(conn), host: host, base: base}, nil
 }
 
 func (g *Gateway) sendOnKeptAliveConnection(ctx context.Context, path string) error {
@@ -332,39 +340,48 @@ func (g *Gateway) sendOnKeptAliveConnection(ctx context.Context, path string) er
 	return g.sendKeptAlive(ctx, kept, path)
 }
 
-// sendKeptAlive writes one GET request on the connection, reads its whole response and
-// publishes it. A connection the gateway closed in between fails here, naming that.
+// sendKeptAlive sends one GET request on the connection and publishes its response.
 func (g *Gateway) sendKeptAlive(ctx context.Context, kept *keptAliveConnection, path string) error {
 	resolved, err := stepscommon.Expand(ctx, path)
 	if err != nil {
 		return err
 	}
-	if !strings.HasPrefix(resolved, "/") {
-		resolved = "/" + resolved
+	resp, err := kept.get(resolved)
+	if err != nil {
+		return err
+	}
+	return g.funnel.Publish(ctx, resp)
+}
+
+// get writes one GET request on the connection and reads its whole response. A connection the
+// gateway closed in between fails here, naming that.
+func (kept *keptAliveConnection) get(path string) (*httpx.Response, error) {
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
 	}
 	_ = kept.conn.SetDeadline(time.Now().Add(keptAliveTimeout))
 	started := time.Now()
-	if _, err := fmt.Fprintf(kept.conn, "GET %s HTTP/1.1\r\nHost: %s\r\nAccept: */*\r\n\r\n", resolved, kept.host); err != nil {
-		return fmt.Errorf("the kept-alive HTTPS connection could not carry another request: %w", err)
+	if _, err := fmt.Fprintf(kept.conn, "GET %s HTTP/1.1\r\nHost: %s\r\nAccept: */*\r\n\r\n", path, kept.host); err != nil {
+		return nil, fmt.Errorf("the kept-alive HTTPS connection could not carry another request: %w", err)
 	}
 	resp, err := http.ReadResponse(kept.reader, nil)
 	if err != nil {
-		return fmt.Errorf("the kept-alive HTTPS connection did not answer, so the gateway closed it: %w", err)
+		return nil, fmt.Errorf("the kept-alive HTTPS connection did not answer, so the gateway closed it: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxKeptAliveBody+1))
 	if err != nil {
-		return fmt.Errorf("reading the response on the kept-alive HTTPS connection: %w", err)
+		return nil, fmt.Errorf("reading the response on the kept-alive HTTPS connection: %w", err)
 	}
 	if len(body) > maxKeptAliveBody {
-		return fmt.Errorf("the response on the kept-alive HTTPS connection exceeds %d bytes", maxKeptAliveBody)
+		return nil, fmt.Errorf("the response on the kept-alive HTTPS connection exceeds %d bytes", maxKeptAliveBody)
 	}
 	kept.requests++
 	kept.closing = resp.Close
-	return g.funnel.Publish(ctx, &httpx.Response{
+	return &httpx.Response{
 		StatusCode: resp.StatusCode, Body: body, Headers: resp.Header.Clone(),
-		Method: http.MethodGet, URL: kept.base + resolved, Elapsed: time.Since(started),
-	})
+		Method: http.MethodGet, URL: kept.base + path, Elapsed: time.Since(started),
+	}, nil
 }
 
 // keptAliveConnectionStillOpen requires the connection to have carried exactly the given
