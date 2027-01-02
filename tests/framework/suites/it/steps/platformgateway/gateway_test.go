@@ -1,7 +1,7 @@
 /*
- * Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
- * WSO2 LLC. licenses this file to you under the Apache License,
+ * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
  * in compliance with the License.
  * You may obtain a copy of the License at
@@ -2666,6 +2666,182 @@ func TestPoolRelayFixtureUploadsTheRelayRoleAndRegistersItForCleanup(t *testing.
 	fake.uploadStatus = http.StatusConflict
 	require.ErrorContains(t, g.poolRelayFixture(ctx, "edge-lb-ca", "${CTX:relayName}"), "status 201")
 	require.Len(t, registry.Pending(), 1)
+}
+
+// shutdownServer is an HTTPS server that answers 200, and asks clients to close their connection
+// once closing is set.
+func shutdownServer(t *testing.T, closing *atomic.Bool) *httptest.Server {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if closing.Load() {
+			w.Header().Set("Connection", "close")
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestStopUnderTrafficPassesWhenEveryConnectionIsAskedToClose(t *testing.T) {
+	var closing atomic.Bool
+	g, ctx := mtlsGatewayUnderTest(t, consistentMTLSGateway(t), shutdownServer(t, &closing))
+	var stopped string
+	stop := func(_ context.Context, service string) error {
+		stopped = service
+		closing.Store(true)
+		return nil
+	}
+
+	require.ErrorContains(t, connectionsAskedToClose(ctx), "no gateway service was stopped")
+	require.NoError(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 3, "public.example", "/status"))
+	require.Equal(t, "gateway-runtime", stopped)
+	require.NoError(t, connectionsAskedToClose(ctx))
+
+	require.NoError(t, tcontext.Set(ctx, keyShutdownTraffic, "unexpected"))
+	require.ErrorContains(t, connectionsAskedToClose(ctx), "stored as string")
+}
+
+func TestStopUnderTrafficReportsConnectionsCutWithoutWarning(t *testing.T) {
+	var closing atomic.Bool
+	server := shutdownServer(t, &closing)
+	g, ctx := mtlsGatewayUnderTest(t, consistentMTLSGateway(t), server)
+	stop := func(context.Context, string) error {
+		server.CloseClientConnections()
+		return nil
+	}
+
+	require.NoError(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 3, "public.example", "/status"))
+	require.ErrorContains(t, connectionsAskedToClose(ctx), "cut 3 of 3 kept-alive connections")
+}
+
+func TestStopUnderTrafficFailsWithoutAUsableStart(t *testing.T) {
+	var closing atomic.Bool
+	g, ctx := mtlsGatewayUnderTest(t, consistentMTLSGateway(t), shutdownServer(t, &closing))
+	var stops int
+	stop := func(context.Context, string) error {
+		stops++
+		return errors.New("docker is gone")
+	}
+
+	require.ErrorContains(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 0, "public.example", "/status"), "at least one")
+	require.Error(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 1, "${CTX:missing}", "/status"))
+	require.Error(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 1, "public.example", "${CTX:missing}"))
+	closing.Store(true)
+	require.ErrorContains(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 1, "public.example", "/status"), "before the stop")
+	require.Zero(t, stops, "nothing is stopped until every connection is open")
+
+	closing.Store(false)
+	require.ErrorContains(t, g.stopUnderTraffic(ctx, stop, "gateway-runtime", 2, "public.example", "/status"), "docker is gone")
+	require.Equal(t, 1, stops)
+	require.ErrorContains(t, connectionsAskedToClose(ctx), "no gateway service was stopped")
+}
+
+// slowBackendStats answers Envoy's stats, and reports a backend request once running is set.
+func slowBackendStats(running *atomic.Bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		count := 0
+		if running.Load() {
+			count = 1
+		}
+		_, _ = fmt.Fprintf(w, "cluster.upstream_main_a.upstream_rq_active: 0\ncluster.upstream_main_b.upstream_rq_active: %d\n", count)
+	})
+}
+
+func TestSumStats(t *testing.T) {
+	for stats, want := range map[string]int{"": 0, "a.b: 2\n": 2, "a: 1\nb: 0\n\nc: 3": 4} {
+		got, err := sumStats(stats)
+		require.NoError(t, err)
+		require.Equal(t, want, got, stats)
+	}
+	for _, stats := range []string{"a", "a: ", "a: x", "a: 1\nupstream error"} {
+		_, err := sumStats(stats)
+		require.ErrorContains(t, err, "unexpected stats line", stats)
+	}
+}
+
+func TestStopDuringRequestPublishesTheAnswerOfTheRunningRequest(t *testing.T) {
+	release := make(chan struct{})
+	var running atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/fast" {
+			require.False(t, running.Load(), "the request is sent only once no earlier one is running")
+			running.Store(true)
+			<-release
+		}
+		_, _ = w.Write([]byte("done"))
+	}))
+	t.Cleanup(server.Close)
+	g, ctx := mtlsGatewayUnderTest(t, slowBackendStats(&running), server)
+	stops := 0
+	stop := func(context.Context, string) error {
+		stops++
+		require.True(t, running.Load(), "the service is stopped only once the backend has the request")
+		close(release)
+		return nil
+	}
+
+	require.Error(t, g.stopDuringRequest(ctx, stop, "gateway-runtime", "${CTX:missing}", "public.example"))
+	require.Error(t, g.stopDuringRequest(ctx, stop, "gateway-runtime", "/slow", "${CTX:missing}"))
+	require.ErrorContains(t, g.stopDuringRequest(ctx, stop, "gateway-runtime", "/fast", "public.example"), "ended before the stop")
+	require.Zero(t, stops)
+
+	running.Store(true)
+	earlierEnded := time.AfterFunc(300*time.Millisecond, func() { running.Store(false) })
+	t.Cleanup(func() { earlierEnded.Stop() })
+	require.NoError(t, g.stopDuringRequest(ctx, stop, "gateway-runtime", "/slow", "public.example"))
+	require.Equal(t, 1, stops)
+	published, err := httpx.Published(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "done", published.Text())
+}
+
+func TestStopDuringRequestRefusesARequestThatEndsWhileItIsCounted(t *testing.T) {
+	release := make(chan struct{})
+	var running atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		running.Store(true)
+		<-release
+	}))
+	t.Cleanup(server.Close)
+	var end sync.Once
+	stats := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		count := 0
+		if running.Load() {
+			// The request ends, and its answer arrives, before the count that includes it does.
+			end.Do(func() { close(release) })
+			<-time.After(300 * time.Millisecond)
+			count = 1
+		}
+		_, _ = fmt.Fprintf(w, "cluster.upstream_main_a.upstream_rq_active: %d\n", count)
+	})
+	g, ctx := mtlsGatewayUnderTest(t, stats, server)
+
+	require.ErrorContains(t, g.stopDuringRequest(ctx, func(context.Context, string) error {
+		t.Error("the service must not be stopped after the request ended")
+		return nil
+	}, "gateway-runtime", "/slow", "public.example"), "ended before the stop")
+}
+
+func TestStopDuringRequestReportsARequestCutByTheStop(t *testing.T) {
+	release := make(chan struct{})
+	var running atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		running.Store(true)
+		<-release
+	}))
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	g, ctx := mtlsGatewayUnderTest(t, slowBackendStats(&running), server)
+
+	require.ErrorContains(t, g.stopDuringRequest(ctx, func(context.Context, string) error {
+		return errors.New("docker is gone")
+	}, "gateway-runtime", "/slow", "public.example"), "docker is gone")
+	running.Store(false)
+	require.ErrorContains(t, g.stopDuringRequest(ctx, func(context.Context, string) error {
+		server.CloseClientConnections()
+		return nil
+	}, "gateway-runtime", "/slow", "public.example"), "without answering the running request")
+	_, err := httpx.Published(ctx)
+	require.Error(t, err)
 }
 
 func TestKeptAliveConnectionCarriesSeveralRequestsAndNamesAClosure(t *testing.T) {

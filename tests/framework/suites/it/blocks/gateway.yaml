@@ -1,4 +1,4 @@
-# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+# Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
 #
 # Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
@@ -435,7 +435,8 @@ blocks:
 
   # Plans stored before plan conditions: the scenarios restart gateway-controller to load plans from
   # the database, as an upgraded gateway does, so they run alone here. Plan conditions are new in
-  # the gateway management API.
+  # the gateway management API. The graceful shutdown scenario stops gateway-runtime, so it takes
+  # turns with them.
   - name: gateway-plan-upgrade
     parallel: 1
     components:
@@ -448,6 +449,10 @@ blocks:
         tags: "gateway-version>1.2.0"
         features:
           - features/gateway/core/subscription_plan_upgrade.feature
+      - name: graceful-shutdown
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/core/graceful_shutdown.feature
 
   # Every gateway provisions the shared default model endpoint "openai". Scenarios that send
   # traffic serve their Models on an endpoint of their own, so their routes, keys and analytics

@@ -1,9 +1,9 @@
 #!/bin/bash
 
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -109,16 +109,38 @@ export ROUTER_ADMIN_AUTH_ENABLED="${ROUTER_ADMIN_AUTH_ENABLED:-true}"
 # Graceful shutdown configuration (see docker-entrypoint.sh for details).
 # On SIGTERM the Router (Envoy) is drained before processes are terminated so in-flight
 # requests finish and keep-alive connections close cleanly instead of being reset.
-# Keep ROUTER_DRAIN_TIME_SECONDS under the stop timeout the container runtime applies
-# (10s for `docker stop`, terminationGracePeriodSeconds in Kubernetes) or the container is
-# SIGKILLed mid-drain; raise it only together with that timeout. 0 disables draining.
-export ROUTER_DRAIN_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS:-5}"
-case "${ROUTER_DRAIN_TIME_SECONDS}" in
-    *[!0-9]*)
-        log "WARN: ROUTER_DRAIN_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_TIME_SECONDS}'; using 5"
-        ROUTER_DRAIN_TIME_SECONDS=5
+# ROUTER_DRAIN_MAX_TIME_SECONDS fits the 30s that Kubernetes allows. `docker stop` allows 10s, so
+# there a container whose requests run longer is SIGKILLed mid-drain.
+# ROUTER_DRAIN_MAX_TIME_SECONDS=0 disables draining.
+# ROUTER_DRAIN_TIME_SECONDS is the name of the shortest wait in earlier releases, where 0 disabled
+# draining.
+if [ -n "${ROUTER_DRAIN_TIME_SECONDS:-}" ]; then
+    if [ -z "${ROUTER_DRAIN_MIN_TIME_SECONDS:-}" ]; then
+        log "WARN: ROUTER_DRAIN_TIME_SECONDS is deprecated; use ROUTER_DRAIN_MIN_TIME_SECONDS, or ROUTER_DRAIN_MAX_TIME_SECONDS=0 to disable draining"
+        if [ "${ROUTER_DRAIN_TIME_SECONDS}" -eq 0 ] 2>/dev/null; then
+            ROUTER_DRAIN_MAX_TIME_SECONDS=0
+        fi
+        ROUTER_DRAIN_MIN_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS}"
+    fi
+fi
+export ROUTER_DRAIN_MIN_TIME_SECONDS="${ROUTER_DRAIN_MIN_TIME_SECONDS:-5}"
+case "${ROUTER_DRAIN_MIN_TIME_SECONDS}" in
+    *[!0-9]*|?????*)
+        log "WARN: ROUTER_DRAIN_MIN_TIME_SECONDS must be a whole number of seconds up to 9999, got '${ROUTER_DRAIN_MIN_TIME_SECONDS}'; using 5"
+        ROUTER_DRAIN_MIN_TIME_SECONDS=5
         ;;
 esac
+export ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MAX_TIME_SECONDS:-20}"
+case "${ROUTER_DRAIN_MAX_TIME_SECONDS}" in
+    *[!0-9]*|?????*)
+        log "WARN: ROUTER_DRAIN_MAX_TIME_SECONDS must be a whole number of seconds up to 9999, got '${ROUTER_DRAIN_MAX_TIME_SECONDS}'; using 20"
+        ROUTER_DRAIN_MAX_TIME_SECONDS=20
+        ;;
+esac
+if [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -gt 0 ] \
+   && [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -lt "${ROUTER_DRAIN_MIN_TIME_SECONDS}" ]; then
+    ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MIN_TIME_SECONDS}"
+fi
 
 # Derive Router (Envoy) xDS config — used by envsubst on config-override.yaml
 export XDS_SERVER_HOST="${GATEWAY_CONTROLLER_HOST}"
@@ -381,6 +403,43 @@ drain_router() {
 }
 
 
+# Prints how many client requests the Router is running. The listeners share the "http" stat
+# prefix, so this leaves out the admin interface's own requests. Prints 0 before the first listener.
+running_requests() {
+    local stats
+    stats="$(/usr/local/bin/admin-request.pl "${ROUTER_ADMIN_SOCKET_PATH}" GET \
+        '/stats?filter=^http\.http\.downstream_rq_active$' 1 body 2>/dev/null)" || return 1
+    stats="${stats##* }"
+    case "${stats:=0}" in
+        *[!0-9]*) return 1 ;;
+    esac
+    echo "${stats}"
+}
+
+# Wait ROUTER_DRAIN_MIN_TIME_SECONDS, then until no request is running, up to
+# ROUTER_DRAIN_MAX_TIME_SECONDS in all. Two checks in a row must find none, so that a short gap
+# between two requests does not end the wait.
+wait_for_requests() {
+    local started=$SECONDS idle=0 running=0
+    sleep "${ROUTER_DRAIN_MIN_TIME_SECONDS}"
+    while [ $((SECONDS - started)) -lt "${ROUTER_DRAIN_MAX_TIME_SECONDS}" ]; do
+        if ! running="$(running_requests)"; then
+            log "  WARN: could not read the running requests from the Router; not waiting longer"
+            return 0
+        fi
+        if [ "${running}" -eq 0 ]; then
+            idle=$((idle + 1))
+            [ "${idle}" -ge 2 ] && return 0
+        else
+            idle=0
+        fi
+        sleep 0.5
+    done
+    if [ "${running}" -gt 0 ]; then
+        log "  WARN: ${running} request(s) still running after ${ROUTER_DRAIN_MAX_TIME_SECONDS}s; stopping anyway"
+    fi
+}
+
 # SIGTERM a tracked process and wait for it to fully exit before returning.
 stop_proc() {
     local pid_var="$1" label="$2" pid
@@ -402,10 +461,10 @@ shutdown() {
     # drain_router goes over the admin unix socket, which is always present, and gives
     # up quickly if it cannot be reached.
     if [ -n "$ENVOY_PID" ] && kill -0 "$ENVOY_PID" 2>/dev/null \
-       && [ "${ROUTER_DRAIN_TIME_SECONDS}" -gt 0 ] 2>/dev/null; then
-        log "Draining Router (Envoy); waiting up to ${ROUTER_DRAIN_TIME_SECONDS}s for in-flight requests..."
+       && [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -gt 0 ]; then
+        log "Draining Router (Envoy); waiting ${ROUTER_DRAIN_MIN_TIME_SECONDS}s to ${ROUTER_DRAIN_MAX_TIME_SECONDS}s for in-flight requests..."
         if drain_router; then
-            sleep "${ROUTER_DRAIN_TIME_SECONDS}"
+            wait_for_requests
         fi
     fi
 
@@ -465,6 +524,15 @@ while [ ! -S "${POLICY_ENGINE_SOCKET}" ]; do
 done
 log "Policy Engine socket ready: ${POLICY_ENGINE_SOCKET}"
 
+# Ask the client to close its connection in every response sent once the shutdown drain starts.
+# Envoy's default strategy asks gradually, over 600 s, so within the few seconds of a shutdown it
+# would ask almost no client. An operator's --rtr.drain-strategy replaces this one, because Envoy
+# does not start when an option is given twice.
+DRAIN_STRATEGY_ARGS=(--drain-strategy immediate)
+if [[ " ${ROUTER_ARGS[*]} " == *" --drain-strategy "* ]]; then
+    DRAIN_STRATEGY_ARGS=()
+fi
+
 # Start Envoy (Router) with [rtr] log prefix
 log "Starting Envoy..."
 /usr/local/bin/envoy \
@@ -472,6 +540,7 @@ log "Starting Envoy..."
     --config-yaml "${CONFIG_OVERRIDE}" \
     --log-level "${LOG_LEVEL}" \
     --concurrency "${ROUTER_CONCURRENCY}" \
+    "${DRAIN_STRATEGY_ARGS[@]}" \
     "${ROUTER_ARGS[@]}" \
     2> >(while IFS= read -r line; do echo "[rtr] $line" >&2; done) &
 ENVOY_PID=$!

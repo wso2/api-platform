@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -31,6 +31,7 @@ func Register(sc *godog.ScenarioContext, base Base, topo *runtime.Topology, funn
 	g.register(sc)
 	g.registerDefaultIdentitySteps(sc)
 	g.registerPlanStorageSteps(sc)
+	g.registerShutdownSteps(sc, s.stopService)
 	sc.Step(`^I send a GET request to the gateway controller admin health endpoint$`, s.controllerHealth)
 	sc.Step(`^I send a GET request to the router ready endpoint$`, s.routerReady)
 	sc.Step(`^I send a GET request to the router ready endpoint until status (\d+)$`, s.routerReadyUntil)

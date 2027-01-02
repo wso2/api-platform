@@ -1,3 +1,19 @@
+# Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
+#
+# Choreo Labs licenses this file to you under the Apache License,
+# Version 2.0 (the "License"); you may not use this file except
+# in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
 # Default values for the Open Choreo Gateway chart.
 # This file is intended to be exhaustive and well documented; adjust per environment.
 
@@ -1500,8 +1516,11 @@ gateway:
       #     maxSurge: 1
       #     maxUnavailable: 0
       strategy: {}
-      # Seconds the pod is given to terminate gracefully — allow time for Envoy to
-      # drain in-flight connections. Uncomment to override the Kubernetes default (30).
+      # Seconds the pod is given to terminate gracefully. At shutdown Envoy waits for running
+      # requests for up to 10 seconds less than this, so raise it if yours take longer. That wait is
+      # never set below 7 seconds, so below 17 seconds less than 10 are left for the processes to
+      # exit, and a pod with a running request may be killed first.
+      # Uncomment to override the Kubernetes default (30).
       # terminationGracePeriodSeconds: 30
       # Additional /etc/hosts entries (list of hostAlias objects).
       hostAliases: []
