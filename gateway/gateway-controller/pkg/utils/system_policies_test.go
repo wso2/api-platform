@@ -234,6 +234,24 @@ func TestInjectSystemPolicies_HeaderFlagsDefaultFalse(t *testing.T) {
 	assert.Equal(t, false, result[0].Parameters["response_headers"])
 }
 
+func TestInjectSystemPolicies_GenericMetadataFollowsTrafficLogging(t *testing.T) {
+	analyticsOnly := &config.Config{
+		Analytics:      config.AnalyticsConfig{Enabled: true},
+		TrafficLogging: config.TrafficLoggingConfig{Enabled: false},
+	}
+	resOff := InjectSystemPolicies(nil, analyticsOnly, nil)
+	assert.Len(t, resOff, 1)
+	assert.Equal(t, false, resOff[0].Parameters["generic_metadata"])
+
+	withTrafficLog := &config.Config{
+		Analytics:      config.AnalyticsConfig{Enabled: true},
+		TrafficLogging: config.TrafficLoggingConfig{Enabled: true},
+	}
+	resOn := InjectSystemPolicies(nil, withTrafficLog, nil)
+	assert.Len(t, resOn, 1)
+	assert.Equal(t, true, resOn[0].Parameters["generic_metadata"])
+}
+
 func TestInjectSystemPolicies_WithAdditionalProps(t *testing.T) {
 	cfg := &config.Config{
 		Analytics: config.AnalyticsConfig{Enabled: true},

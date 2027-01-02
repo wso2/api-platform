@@ -82,6 +82,13 @@ func TestFaultSystemPolicies_ResolvesTheSameParametersAsTheNormalChain(t *testin
 		"one resolver, so the two placements cannot drift")
 	assert.Equal(t, true, fault[0].Parameters["request_body"])
 	assert.Equal(t, false, fault[0].Parameters["response_headers"])
+	assert.Equal(t, false, fault[0].Parameters["generic_metadata"])
+
+	cfgWithTrafficLog := *cfg
+	cfgWithTrafficLog.TrafficLogging.Enabled = true
+	faultOn := FaultSystemPolicies(&cfgWithTrafficLog, nil)
+	assert.Len(t, faultOn, 1)
+	assert.Equal(t, true, faultOn[0].Parameters["generic_metadata"])
 }
 
 // Policy-specific and shared additionalProps overrides have to reach the fault placement

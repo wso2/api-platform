@@ -1571,3 +1571,91 @@ func TestOnResponseBodyChunk_GraphQL_ExtractsErrorPropertiesAtEndOfStream(t *tes
 		})
 	}
 }
+
+func TestOnResponseHeaders_GenericMetadataFlag(t *testing.T) {
+	p := &AnalyticsPolicy{}
+	makeCtx := func() *policy.ResponseHeaderContext {
+		return &policy.ResponseHeaderContext{
+			SharedContext: &policy.SharedContext{
+				AuthContext: &policy.AuthContext{
+					Authenticated: true,
+					Subject:       "user-1",
+					AuthType:      "jwt",
+				},
+				Metadata: map[string]interface{}{
+					"ratelimit:result":           []string{"huge-internal-object"},
+					BillingCustomerIDMetadataKey: "cust-1",
+					ModelPropertiesKey:           `{"model":"gpt-5"}`,
+				},
+			},
+			ResponseHeaders: policy.NewHeaders(map[string][]string{
+				"content-type": {"application/json"},
+			}),
+		}
+	}
+
+	t.Run("disabled bool omits x-wso2-metadata while keeping typed fields", func(t *testing.T) {
+		mods := p.OnResponseHeaders(context.Background(), makeCtx(), map[string]interface{}{
+			"generic_metadata": false,
+		}).(policy.DownstreamResponseHeaderModifications)
+		if _, exists := mods.AnalyticsMetadata[GenericMetadataKey]; exists {
+			t.Fatalf("expected %s to be omitted when generic_metadata=false", GenericMetadataKey)
+		}
+		if mods.AnalyticsMetadata[AuthUserIDMetadataKey] != "user-1" {
+			t.Errorf("expected auth metadata to remain populated, got %v", mods.AnalyticsMetadata[AuthUserIDMetadataKey])
+		}
+		if mods.AnalyticsMetadata[BillingCustomerIDMetadataKey] != "cust-1" {
+			t.Errorf("expected billing metadata to remain populated, got %v", mods.AnalyticsMetadata[BillingCustomerIDMetadataKey])
+		}
+		if mods.AnalyticsMetadata["response_content_type"] != "application/json" {
+			t.Errorf("expected response_content_type to remain populated, got %v", mods.AnalyticsMetadata["response_content_type"])
+		}
+	})
+
+	t.Run("disabled string omits x-wso2-metadata", func(t *testing.T) {
+		mods := p.OnResponseHeaders(context.Background(), makeCtx(), map[string]interface{}{
+			"generic_metadata": "false",
+		}).(policy.DownstreamResponseHeaderModifications)
+		if _, exists := mods.AnalyticsMetadata[GenericMetadataKey]; exists {
+			t.Fatalf("expected %s to be omitted when generic_metadata='false'", GenericMetadataKey)
+		}
+	})
+
+	for name, params := range map[string]map[string]interface{}{
+		"nil params defaults true":   nil,
+		"absent param defaults true": {},
+		"explicit bool true emits":   {"generic_metadata": true},
+		"explicit string true emits": {"generic_metadata": "true"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mods := p.OnResponseHeaders(context.Background(), makeCtx(), params).(policy.DownstreamResponseHeaderModifications)
+			if _, exists := mods.AnalyticsMetadata[GenericMetadataKey]; !exists {
+				t.Fatalf("expected %s to be emitted for params=%v", GenericMetadataKey, params)
+			}
+		})
+	}
+}
+
+func TestOnFault_GenericMetadataFlag(t *testing.T) {
+	p := &AnalyticsPolicy{}
+	faultCtx := &policy.FaultContext{
+		SharedContext: &policy.SharedContext{
+			Metadata: map[string]interface{}{"ratelimit:result": "internal"},
+		},
+	}
+
+	respOff := p.OnFault(context.Background(), faultCtx, map[string]interface{}{"generic_metadata": false})
+	if respOff != nil {
+		if _, exists := respOff.AnalyticsMetadata[GenericMetadataKey]; exists {
+			t.Fatalf("expected OnFault to omit %s when generic_metadata=false", GenericMetadataKey)
+		}
+	}
+
+	respDefault := p.OnFault(context.Background(), faultCtx, nil)
+	if respDefault == nil {
+		t.Fatal("expected OnFault to emit analytics metadata by default")
+	}
+	if _, exists := respDefault.AnalyticsMetadata[GenericMetadataKey]; !exists {
+		t.Fatalf("expected OnFault to emit %s when generic_metadata is absent", GenericMetadataKey)
+	}
+}

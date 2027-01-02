@@ -51,6 +51,15 @@ parameters:
         store keyed per request), not through Envoy dynamic metadata, and is
         then forwarded through the analytics pipeline (including the
         stdout/log and Moesif publishers).
+    generic_metadata:
+      type: boolean
+      default: true
+      description: >
+        Injected by the gateway controller from traffic_logging.enabled (not set
+        by users). When true (or absent), SharedContext.Metadata is JSON-encoded
+        into analytics metadata as x-wso2-metadata for the traffic-logging
+        publisher's $ctx:metadata['<key>'] surface. When false, serialization is
+        skipped because no other consumer reads x-wso2-metadata.
     api_kind:
       type: string
       description: >
