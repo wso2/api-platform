@@ -62,7 +62,8 @@ func TestTranslateConfigs_HTTPFiltersCreatedPerRoute(t *testing.T) {
 	require.NoError(t, err)
 	translator.SetGatewayJWKSRoute(true)
 	restT := transform.NewRestAPITransformer(routerCfg, systemCfg, map[string]models.PolicyDefinition{
-		"set-headers|v1.0.0": {Name: "set-headers", Version: "v1.0.0"},
+		"set-headers|v1.0.0":     {Name: "set-headers", Version: "v1.0.0"},
+		"request-rewrite|v1.0.0": {Name: "request-rewrite", Version: "v1.0.0"},
 	})
 	translator.SetTransformers(map[string]models.ConfigTransformer{
 		models.KindRestApi: transform.NewRegistry(restT, nil, nil, nil),
@@ -78,6 +79,11 @@ func TestTranslateConfigs_HTTPFiltersCreatedPerRoute(t *testing.T) {
 				Method:   api.Ptr(api.OperationMethod("GET")),
 				Path:     api.Ptr("/orders"),
 				Policies: &[]api.Policy{{Name: "set-headers", Version: "v1"}},
+			},
+			{
+				Method:   api.Ptr(api.OperationMethod("GET")),
+				Path:     api.Ptr("/rewrite"),
+				Policies: &[]api.Policy{{Name: "request-rewrite", Version: "v1"}},
 			},
 		},
 	}
@@ -113,6 +119,8 @@ func TestTranslateConfigs_HTTPFiltersCreatedPerRoute(t *testing.T) {
 		case name == "no-api-found", strings.HasSuffix(name, "|case-variant-guard"):
 			return []string{lua}, true
 		case strings.HasPrefix(name, "GET|/shop/orders|"):
+			return []string{extProc}, true
+		case strings.HasPrefix(name, "GET|/shop/rewrite|"):
 			return []string{extProc, lua}, true
 		case strings.HasPrefix(name, "GET|/shop/items|"):
 			return []string{}, true
@@ -134,7 +142,7 @@ func TestTranslateConfigs_HTTPFiltersCreatedPerRoute(t *testing.T) {
 			}
 		}
 	}
-	for _, prefix := range []string{"GET|/shop/items|", "GET|/shop/orders|"} {
+	for _, prefix := range []string{"GET|/shop/items|", "GET|/shop/orders|", "GET|/shop/rewrite|"} {
 		assert.True(t, slices.ContainsFunc(routeNames, func(n string) bool { return strings.HasPrefix(n, prefix) }),
 			"no route %s* was generated", prefix)
 	}
