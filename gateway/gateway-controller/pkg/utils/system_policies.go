@@ -103,7 +103,7 @@ var defaultSystemPolicies = []systemPolicyConfig{
 		},
 		// No static defaults — all four capture flags are set at injection time
 		// from cfg.Collector (see InjectSystemPolicies below).
-		Parameters: nil,
+		Parameters:         nil,
 		ExecutionCondition: nil,
 		// The collector is the one system policy that has something to say about a
 		// failure, so it is also appended to every API's fault chain. See FaultPath.
@@ -227,18 +227,20 @@ func buildSystemPolicyInstance(
 	cfg *config.Config,
 	additionalProps map[string]any,
 ) policyenginev1.PolicyInstance {
-	// Build effective default parameters, allowing runtime config to control allow_payloads.
-	effectiveDefaults := make(map[string]interface{}, len(sysPol.Parameters)+1)
+	// Build effective default parameters, allowing runtime config to control capture flags.
+	effectiveDefaults := make(map[string]interface{}, len(sysPol.Parameters)+5)
 	for k, v := range sysPol.Parameters {
 		effectiveDefaults[k] = v
 	}
 	// For the analytics (collector) system policy, propagate the payload and
-	// header capture flags from the collector config.
+	// header capture flags from the collector config, and generic_metadata
+	// from traffic logging (its sole consumer).
 	if sysPol.Name == constants.ANALYTICS_SYSTEM_POLICY_NAME {
 		effectiveDefaults["request_body"] = cfg.Collector.RequestBody
 		effectiveDefaults["response_body"] = cfg.Collector.ResponseBody
 		effectiveDefaults["request_headers"] = cfg.Collector.RequestHeaders
 		effectiveDefaults["response_headers"] = cfg.Collector.ResponseHeaders
+		effectiveDefaults["generic_metadata"] = cfg.TrafficLogging.Enabled
 	}
 
 	return policyenginev1.PolicyInstance{

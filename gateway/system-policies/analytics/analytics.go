@@ -760,7 +760,9 @@ func (a *AnalyticsPolicy) OnResponseHeaders(_ context.Context, respCtx *policy.R
 		}
 	}
 
-	populateGenericMetadata(analyticsMetadata, respCtx.SharedContext.Metadata)
+	if getGenericMetadataFlag(params) {
+		populateGenericMetadata(analyticsMetadata, respCtx.SharedContext.Metadata)
+	}
 
 	// The model gateway's facts, on the one route that records them. See model_facts.go.
 	populateModelAnalyticsMetadata(analyticsMetadata, respCtx.SharedContext.Metadata)
@@ -2715,6 +2717,22 @@ func getHeaderFlags(params map[string]interface{}) (sendRequestHeaders, sendResp
 		sendResponseHeaders = parseBoolLike(raw)
 	}
 	return sendRequestHeaders, sendResponseHeaders
+}
+
+// getGenericMetadataFlag reports whether SharedContext.Metadata should be
+// JSON-encoded into GenericMetadataKey ("x-wso2-metadata") for the traffic
+// logging publisher's $ctx:metadata['<key>'] surface. Defaults to true when
+// the parameter is absent so callers that construct AnalyticsPolicy directly
+// (including unit tests and older controllers) preserve existing behavior.
+func getGenericMetadataFlag(params map[string]interface{}) bool {
+	if params == nil {
+		return true
+	}
+	raw, ok := params["generic_metadata"]
+	if !ok {
+		return true
+	}
+	return parseBoolLike(raw)
 }
 
 // flattenHeaders renders all headers as a flat map[string]string ({"name": "v1, v2"}),
