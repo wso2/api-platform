@@ -23,8 +23,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
-	"time"
 
 	"github.com/cucumber/godog"
 
@@ -36,8 +37,9 @@ import (
 
 const keyShutdownTraffic = "gatewayShutdownTraffic"
 
-// requestUnderway is how long a request is given to reach the gateway before the gateway is stopped.
-const requestUnderway = 500 * time.Millisecond
+// backendRequestsPath reads how many requests the gateway is waiting for, per API backend. The
+// gateway's own upstreams, such as the policy engine, have other cluster names.
+const backendRequestsPath = `/stats?filter=^cluster\.upstream_.*\.upstream_rq_active$`
 
 // serviceStopper stops a gateway service and returns once it has stopped.
 type serviceStopper func(ctx context.Context, service string) error
@@ -155,15 +157,23 @@ func (g *Gateway) stopDuringRequest(ctx context.Context, stop serviceStopper, se
 		resp, err := kept.get(path)
 		answered <- outcome{resp, err}
 	}()
-	// Long enough for the request to reach the gateway; an answer this early means that the request
-	// would not have been running during the stop.
-	select {
-	case early := <-answered:
-		if early.err != nil {
-			return fmt.Errorf("before the stop: %w", early.err)
-		}
-		return fmt.Errorf("the request ended before the stop: %s", early.resp.Describe())
-	case <-time.After(requestUnderway):
+	// The stop has to find the request running, so it waits until the backend has it.
+	err = retry.Await(ctx, retry.Options{Fast: true, Interval: retry.FastInterval},
+		func(ctx context.Context) (int, error) {
+			select {
+			case early := <-answered:
+				if early.err != nil {
+					return 0, early.err
+				}
+				return 0, fmt.Errorf("the request ended before the stop: %s", early.resp.Describe())
+			default:
+				return g.backendRequests(ctx)
+			}
+		},
+		func(running int) bool { return running > 0 },
+		"waiting for the request to reach the backend")
+	if err != nil {
+		return err
 	}
 	if err := stop(ctx, service); err != nil {
 		return err
@@ -173,6 +183,40 @@ func (g *Gateway) stopDuringRequest(ctx context.Context, stop serviceStopper, se
 		return fmt.Errorf("the gateway stopped without answering the running request: %w", result.err)
 	}
 	return g.funnel.Publish(ctx, result.resp)
+}
+
+// backendRequests returns how many requests the gateway is waiting for an API backend to answer.
+func (g *Gateway) backendRequests(ctx context.Context) (int, error) {
+	base, err := g.topo.URL("platform-gateway", "envoy-admin")
+	if err != nil {
+		return 0, err
+	}
+	resp, err := g.funnel.Client().Do(ctx, httpx.Request{Method: http.MethodGet, URL: base + backendRequestsPath}, 0, 0)
+	if err != nil {
+		return 0, retry.Transient(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return 0, retry.Transient(fmt.Errorf("reading the backend requests: %s", resp.Describe()))
+	}
+	return sumStats(resp.Text())
+}
+
+// sumStats adds up the values of Envoy's text stats, one "name: value" per line.
+func sumStats(stats string) (int, error) {
+	total := 0
+	for line := range strings.Lines(stats) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		_, value, ok := strings.Cut(line, ": ")
+		count, err := strconv.Atoi(value)
+		if !ok || err != nil {
+			return 0, fmt.Errorf("unexpected stats line %q", line)
+		}
+		total += count
+	}
+	return total, nil
 }
 
 // getOK sends one GET request and requires status 200.

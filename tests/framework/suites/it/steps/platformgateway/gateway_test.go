@@ -2735,19 +2735,45 @@ func TestStopUnderTrafficFailsWithoutAUsableStart(t *testing.T) {
 	require.ErrorContains(t, connectionsAskedToClose(ctx), "no gateway service was stopped")
 }
 
+// slowBackendStats answers Envoy's stats, and reports a backend request once running is set.
+func slowBackendStats(running *atomic.Bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		count := 0
+		if running.Load() {
+			count = 1
+		}
+		_, _ = fmt.Fprintf(w, "cluster.upstream_main_a.upstream_rq_active: 0\ncluster.upstream_main_b.upstream_rq_active: %d\n", count)
+	})
+}
+
+func TestSumStats(t *testing.T) {
+	for stats, want := range map[string]int{"": 0, "a.b: 2\n": 2, "a: 1\nb: 0\n\nc: 3": 4} {
+		got, err := sumStats(stats)
+		require.NoError(t, err)
+		require.Equal(t, want, got, stats)
+	}
+	for _, stats := range []string{"a", "a: ", "a: x", "a: 1\nupstream error"} {
+		_, err := sumStats(stats)
+		require.ErrorContains(t, err, "unexpected stats line", stats)
+	}
+}
+
 func TestStopDuringRequestPublishesTheAnswerOfTheRunningRequest(t *testing.T) {
 	release := make(chan struct{})
+	var running atomic.Bool
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/fast" {
+			running.Store(true)
 			<-release
 		}
 		_, _ = w.Write([]byte("done"))
 	}))
 	t.Cleanup(server.Close)
-	g, ctx := mtlsGatewayUnderTest(t, consistentMTLSGateway(t), server)
+	g, ctx := mtlsGatewayUnderTest(t, slowBackendStats(&running), server)
 	stops := 0
 	stop := func(context.Context, string) error {
 		stops++
+		require.True(t, running.Load(), "the service is stopped only once the backend has the request")
 		close(release)
 		return nil
 	}
@@ -2766,10 +2792,14 @@ func TestStopDuringRequestPublishesTheAnswerOfTheRunningRequest(t *testing.T) {
 
 func TestStopDuringRequestReportsARequestCutByTheStop(t *testing.T) {
 	release := make(chan struct{})
-	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	var running atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		running.Store(true)
+		<-release
+	}))
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { close(release) })
-	g, ctx := mtlsGatewayUnderTest(t, consistentMTLSGateway(t), server)
+	g, ctx := mtlsGatewayUnderTest(t, slowBackendStats(&running), server)
 
 	require.ErrorContains(t, g.stopDuringRequest(ctx, func(context.Context, string) error {
 		return errors.New("docker is gone")
