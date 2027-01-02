@@ -109,9 +109,9 @@ export ROUTER_ADMIN_AUTH_ENABLED="${ROUTER_ADMIN_AUTH_ENABLED:-true}"
 # Graceful shutdown configuration (see docker-entrypoint.sh for details).
 # On SIGTERM the Router (Envoy) is drained before processes are terminated so in-flight
 # requests finish and keep-alive connections close cleanly instead of being reset.
-# Keep ROUTER_DRAIN_MAX_TIME_SECONDS under the stop timeout the container runtime applies
-# (10s for `docker stop`, terminationGracePeriodSeconds in Kubernetes) or the container is
-# SIGKILLed mid-drain; raise it only together with that timeout. 0 disables draining.
+# ROUTER_DRAIN_MAX_TIME_SECONDS fits the 30s that Kubernetes allows. `docker stop` allows 10s, so
+# there a container whose requests run longer is SIGKILLed mid-drain.
+# ROUTER_DRAIN_MIN_TIME_SECONDS=0 disables draining.
 # ROUTER_DRAIN_TIME_SECONDS is the name of the shortest wait in earlier releases.
 if [ -n "${ROUTER_DRAIN_TIME_SECONDS:-}" ]; then
     if [ -z "${ROUTER_DRAIN_MIN_TIME_SECONDS:-}" ]; then
@@ -126,11 +126,11 @@ case "${ROUTER_DRAIN_MIN_TIME_SECONDS}" in
         ROUTER_DRAIN_MIN_TIME_SECONDS=5
         ;;
 esac
-export ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MAX_TIME_SECONDS:-7}"
+export ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MAX_TIME_SECONDS:-20}"
 case "${ROUTER_DRAIN_MAX_TIME_SECONDS}" in
     *[!0-9]*)
-        log "WARN: ROUTER_DRAIN_MAX_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_MAX_TIME_SECONDS}'; using 7"
-        ROUTER_DRAIN_MAX_TIME_SECONDS=7
+        log "WARN: ROUTER_DRAIN_MAX_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_MAX_TIME_SECONDS}'; using 20"
+        ROUTER_DRAIN_MAX_TIME_SECONDS=20
         ;;
 esac
 if [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -lt "${ROUTER_DRAIN_MIN_TIME_SECONDS}" ]; then

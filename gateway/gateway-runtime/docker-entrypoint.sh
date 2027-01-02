@@ -189,12 +189,10 @@ export ROUTER_ADMIN_AUTH_ENABLED="${ROUTER_ADMIN_AUTH_ENABLED:-true}"
 #   ROUTER_DRAIN_MIN_TIME_SECONDS : the shortest wait before terminating, so that new requests stop
 #       arriving and clients move away. Set to 0 to disable draining.
 #   ROUTER_DRAIN_MAX_TIME_SECONDS : the longest wait, used while requests are still running; never
-#       shorter than the one above. Keep this LESS than the stop timeout the container runtime
-#       applies, or the container is SIGKILLed mid-drain — `docker stop` / `docker compose down` allow
-#       10s by default, Kubernetes allows terminationGracePeriodSeconds (default 30s). The
-#       default below fits the 10s Docker timeout with room left for the admin request and
-#       for the child processes to exit; raise it only together with the runtime's own stop
-#       timeout (compose `stop_grace_period`, k8s `terminationGracePeriodSeconds`).
+#       shorter than the one above. The default fits the 30s that Kubernetes allows
+#       (terminationGracePeriodSeconds). `docker stop` / `docker compose down` allow 10s, so there
+#       a container whose requests run longer is SIGKILLed mid-drain, unless the stop timeout is
+#       raised (compose `stop_grace_period`) or this is lowered.
 # ROUTER_DRAIN_TIME_SECONDS is the name of the shortest wait in earlier releases.
 if [ -n "${ROUTER_DRAIN_TIME_SECONDS:-}" ]; then
     if [ -z "${ROUTER_DRAIN_MIN_TIME_SECONDS:-}" ]; then
@@ -209,11 +207,11 @@ case "${ROUTER_DRAIN_MIN_TIME_SECONDS}" in
         ROUTER_DRAIN_MIN_TIME_SECONDS=5
         ;;
 esac
-export ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MAX_TIME_SECONDS:-7}"
+export ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MAX_TIME_SECONDS:-20}"
 case "${ROUTER_DRAIN_MAX_TIME_SECONDS}" in
     *[!0-9]*)
-        log "WARN: ROUTER_DRAIN_MAX_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_MAX_TIME_SECONDS}'; using 7"
-        ROUTER_DRAIN_MAX_TIME_SECONDS=7
+        log "WARN: ROUTER_DRAIN_MAX_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_MAX_TIME_SECONDS}'; using 20"
+        ROUTER_DRAIN_MAX_TIME_SECONDS=20
         ;;
 esac
 if [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -lt "${ROUTER_DRAIN_MIN_TIME_SECONDS}" ]; then

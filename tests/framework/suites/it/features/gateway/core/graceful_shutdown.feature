@@ -22,7 +22,7 @@ Feature: Graceful shutdown of the gateway runtime
   I want the gateway runtime to ask clients to close their connections before it stops
   So that a rolling restart or a pod eviction does not cut them off
 
-  The block sets the shortest wait at shutdown to 2 seconds and keeps the default longest one, 7.
+  The block sets the shortest wait at shutdown to 2 seconds and keeps the default longest one, 20.
 
   @GWSHUT-001
   Scenario: Every kept-alive connection is asked to close before the runtime stops
