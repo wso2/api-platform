@@ -1115,3 +1115,154 @@ func TestPublish_NoCompanyWithoutBillingCustomer(t *testing.T) {
 		assert.Equal(t, "anonymous", *published.UserId)
 	}
 }
+
+func TestMoesif_PublishFlushesAtBatchSize(t *testing.T) {
+	fake := &fakeMoesifAPI{}
+	m := &Moesif{
+		cfg: &config.MoesifPublisherConfig{
+			ApplicationID:      "test-app-id",
+			PublishInterval:    60,
+			EventQueueSize:     100,
+			BatchSize:          3,
+			TimerWakeupSeconds: 1,
+		},
+		api:    fake,
+		events: make([]*models.EventModel, 0, 3),
+		done:   make(chan struct{}),
+	}
+
+	for i := 0; i < 7; i++ {
+		m.Publish(createBaseEvent())
+	}
+
+	fake.mu.Lock()
+	batchCount := len(fake.queued)
+	batchSizes := make([]int, 0, batchCount)
+	for _, b := range fake.queued {
+		batchSizes = append(batchSizes, len(b))
+	}
+	fake.mu.Unlock()
+	assert.Equal(t, []int{3, 3}, batchSizes, "Publish should flush eagerly when len(events) reaches BatchSize")
+	assert.Len(t, m.events, 1, "one remainder event should stay buffered until tick or Close")
+
+	require.NoError(t, m.Close(context.Background()))
+	queued, flushes := fake.snapshot()
+	assert.Equal(t, 7, queued)
+	assert.Equal(t, 1, flushes)
+}
+
+func TestMoesif_PublishIsolatesDtoEventFromQueuedModel(t *testing.T) {
+	moesif := createTestMoesifWithoutAPI()
+	event := createBaseEvent()
+	origTime := event.RequestTimestamp
+	event.API.APIVersion = "v1.0"
+	event.UserIP = "192.168.1.1"
+	event.Properties[userIDPropertyKey] = "user-1"
+	event.Subscription = &dto.Subscription{BillingCustomerID: "cus-1"}
+
+	moesif.Publish(event)
+
+	// Mutate caller's dto.Event after Publish returns.
+	event.RequestTimestamp = origTime.Add(10 * time.Minute)
+	event.API.APIVersion = "v9.9"
+	event.UserIP = "10.0.0.99"
+	event.Properties[userIDPropertyKey] = "user-2"
+	event.Subscription.BillingCustomerID = "cus-2"
+
+	require.Len(t, moesif.events, 1)
+	em := moesif.events[0]
+	assert.Equal(t, origTime, *em.Request.Time)
+	assert.Equal(t, origTime.Add(100*time.Millisecond), *em.Response.Time)
+	assert.Equal(t, "v1.0", *em.Request.ApiVersion)
+	assert.Equal(t, "192.168.1.1", *em.Request.IpAddress)
+	assert.Equal(t, "user-1", *em.UserId)
+	assert.Equal(t, "cus-1", *em.CompanyId)
+}
+
+func TestMoesif_PublishEmptyHeadersJSONParity(t *testing.T) {
+	moesif := createTestMoesifWithoutAPI()
+	moesif.Publish(createBaseEvent())
+
+	require.Len(t, moesif.events, 1)
+	reqHeaders, ok := moesif.events[0].Request.Headers.(map[string]interface{})
+	require.True(t, ok)
+	assert.Empty(t, reqHeaders)
+	rspHeaders, ok := moesif.events[0].Response.Headers.(map[string]interface{})
+	require.True(t, ok)
+	assert.Empty(t, rspHeaders)
+
+	raw, err := json.Marshal(moesif.events[0])
+	require.NoError(t, err)
+	var decoded map[string]interface{}
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	reqObj := decoded["request"].(map[string]interface{})
+	rspObj := decoded["response"].(map[string]interface{})
+	assert.Equal(t, map[string]interface{}{}, reqObj["headers"])
+	assert.Equal(t, map[string]interface{}{}, rspObj["headers"])
+}
+
+func TestMoesif_ConcurrentPublishAndClose(t *testing.T) {
+	fake := &fakeMoesifAPI{}
+	m := &Moesif{
+		cfg: &config.MoesifPublisherConfig{
+			ApplicationID:      "test-app-id",
+			PublishInterval:    60,
+			EventQueueSize:     1000,
+			BatchSize:          16,
+			TimerWakeupSeconds: 1,
+		},
+		api:    fake,
+		events: make([]*models.EventModel, 0, 16),
+		done:   make(chan struct{}),
+	}
+
+	const workers = 8
+	const perWorker = 50
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ev := createBaseEvent()
+			for i := 0; i < perWorker; i++ {
+				m.Publish(ev)
+			}
+		}()
+	}
+	wg.Wait()
+
+	require.NoError(t, m.Close(context.Background()))
+	queued, flushes := fake.snapshot()
+	assert.Equal(t, workers*perWorker, queued)
+	assert.Equal(t, 1, flushes)
+}
+
+func BenchmarkMoesif_Publish(b *testing.B) {
+	fake := &fakeMoesifAPI{}
+	m := &Moesif{
+		cfg: &config.MoesifPublisherConfig{
+			ApplicationID:      "bench-app-id",
+			PublishInterval:    60,
+			EventQueueSize:     10000,
+			BatchSize:          500,
+			TimerWakeupSeconds: 3,
+		},
+		api:    fake,
+		events: make([]*models.EventModel, 0, 500),
+		done:   make(chan struct{}),
+	}
+	event := createBaseEvent()
+	event.API.APIType = "RestApi"
+	event.API.SubType = "RestApi"
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		m.Publish(event)
+		if i&1023 == 1023 {
+			fake.mu.Lock()
+			fake.queued = fake.queued[:0]
+			fake.mu.Unlock()
+		}
+	}
+}

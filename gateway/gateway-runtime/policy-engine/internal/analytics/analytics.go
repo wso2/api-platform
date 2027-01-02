@@ -39,7 +39,52 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	policy "github.com/wso2/api-platform/sdk/core/policy/v1alpha2"
+	"google.golang.org/protobuf/types/known/structpb"
 )
+
+var (
+	authMetadataPropKeys = []string{
+		dto.PropKeyAuthType, dto.PropKeyAuthIssuer, dto.PropKeyAuthCredentialID,
+		dto.PropKeyAuthTokenID, dto.PropKeyAuthAudience, dto.PropKeyAuthScopes, dto.PropKeyAuthProperties,
+		dto.PropKeyAuthAuthorized, dto.PropKeyMetadata, dto.PropKeyOperationPath,
+	}
+	nonPostTokenMetadataKeys = []string{
+		PromptTokenCountMetadataKey, CompletionTokenCountMetadataKey, TotalTokenCountMetadataKey, constants.LLMCostMetadataKey,
+	}
+)
+
+type analyticEventSlab struct {
+	event            dto.Event
+	api              dto.ExtendedAPI
+	operation        dto.Operation
+	target           dto.Target
+	application      dto.Application
+	metaInfo         dto.MetaInfo
+	subscription     dto.Subscription
+	latencies        dto.Latencies
+	trafficLatencies dto.TrafficLogLatencies
+}
+
+func recordMetadataField(kv map[string]string, typed *map[string]interface{}, key string, value *structpb.Value) {
+	if sv, ok := value.Kind.(*structpb.Value_StringValue); ok {
+		kv[key] = sv.StringValue
+		if key == constants.GuardrailHitMetadataKey {
+			if *typed == nil {
+				*typed = make(map[string]interface{}, 2)
+			}
+			(*typed)[key] = sv.StringValue
+		}
+		return
+	}
+	metadataValue := value.AsInterface()
+	if key == constants.GuardrailHitMetadataKey || key == dto.PropKeyFaultOriginalStatus || key == dto.PropKeyFaultJSONRPCCode {
+		if *typed == nil {
+			*typed = make(map[string]interface{}, 2)
+		}
+		(*typed)[key] = metadataValue
+	}
+	kv[key] = fmt.Sprintf("%v", metadataValue)
+}
 
 const lazyResourceTypeLLMProviderTemplate = "LlmProviderTemplate"
 const lazyResourceTypeProviderTemplateMapping = "ProviderTemplateMapping"
@@ -348,60 +393,57 @@ func (c *Analytics) lookupCorrelationPayload(token string) (correlation.Payload,
 }
 
 func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.Event {
-	keyValuePairsFromMetadata := make(map[string]string)
-	typedValuePairsFromMetadata := make(map[string]interface{})
+	var keyValuePairsFromMetadata map[string]string
+	var typedValuePairsFromMetadata map[string]interface{}
 	var correlationToken, traceID, spanID string
 
-	// Structured arguments only: slog formats them (including the prototext of the
-	// metadata struct below) only when debug logging is enabled.
-	slog.Debug("Log entry", "logEntry", logEntry)
+	debugEnabled := slog.Default().Enabled(context.Background(), slog.LevelDebug)
+	if debugEnabled {
+		slog.Debug("Log entry", "logEntry", logEntry)
+	}
 	if logEntry.CommonProperties != nil && logEntry.CommonProperties.Metadata != nil && logEntry.CommonProperties.Metadata.FilterMetadata != nil {
-		slog.Debug("Proceeding to filtering metadata")
-		if sv, exists := logEntry.CommonProperties.Metadata.FilterMetadata[constants.ExtProcFilterName]; exists {
-			if sv.Fields != nil {
+		if debugEnabled {
+			slog.Debug("Proceeding to filtering metadata")
+		}
+		if sv, exists := logEntry.CommonProperties.Metadata.FilterMetadata[constants.ExtProcFilterName]; exists && len(sv.Fields) > 0 {
+			if debugEnabled {
 				slog.Debug("Filter metadata", "metadata", sv)
-				for key, value := range sv.Fields {
-					if value != nil {
-						if key == "analytics_data" {
-							// Handle the analytics_data struct
-							if analyticsStruct := value.GetStructValue(); analyticsStruct != nil {
-								for analyticsKey, analyticsValue := range analyticsStruct.Fields {
-									if analyticsValue != nil {
-										switch analyticsKey {
-										case CorrelationTokenKey:
-											correlationToken = analyticsValue.GetStringValue()
-											continue
-										case TraceIDKey:
-											traceID = analyticsValue.GetStringValue()
-											continue
-										case SpanIDKey:
-											spanID = analyticsValue.GetStringValue()
-											continue
-										}
-										metadataValue := analyticsValue.AsInterface()
-										typedValuePairsFromMetadata[analyticsKey] = metadataValue
-										if stringValue, ok := metadataValue.(string); ok {
-											keyValuePairsFromMetadata[analyticsKey] = stringValue
-										} else {
-											keyValuePairsFromMetadata[analyticsKey] = fmt.Sprintf("%v", metadataValue)
-										}
+			}
+			sizeHint := len(sv.Fields)
+			if analyticsVal := sv.Fields["analytics_data"]; analyticsVal != nil {
+				if analyticsStruct := analyticsVal.GetStructValue(); analyticsStruct != nil {
+					sizeHint += len(analyticsStruct.Fields)
+				}
+			}
+			keyValuePairsFromMetadata = make(map[string]string, sizeHint)
+			for key, value := range sv.Fields {
+				if value != nil {
+					if key == "analytics_data" {
+						// Handle the analytics_data struct
+						if analyticsStruct := value.GetStructValue(); analyticsStruct != nil {
+							for analyticsKey, analyticsValue := range analyticsStruct.Fields {
+								if analyticsValue != nil {
+									switch analyticsKey {
+									case CorrelationTokenKey:
+										correlationToken = analyticsValue.GetStringValue()
+										continue
+									case TraceIDKey:
+										traceID = analyticsValue.GetStringValue()
+										continue
+									case SpanIDKey:
+										spanID = analyticsValue.GetStringValue()
+										continue
 									}
+									recordMetadataField(keyValuePairsFromMetadata, &typedValuePairsFromMetadata, analyticsKey, analyticsValue)
 								}
 							}
-						} else if key == CorrelationTokenKey || key == TraceIDKey || key == SpanIDKey {
-							// Reserved for analytics_data: a top-level key of this name
-							// comes from a policy and must not select a stored entry.
-							continue
-						} else {
-							// Handle regular string values
-							metadataValue := value.AsInterface()
-							typedValuePairsFromMetadata[key] = metadataValue
-							if stringValue, ok := metadataValue.(string); ok {
-								keyValuePairsFromMetadata[key] = stringValue
-							} else {
-								keyValuePairsFromMetadata[key] = fmt.Sprintf("%v", metadataValue)
-							}
 						}
+					} else if key == CorrelationTokenKey || key == TraceIDKey || key == SpanIDKey {
+						// Reserved for analytics_data: a top-level key of this name
+						// comes from a policy and must not select a stored entry.
+						continue
+					} else {
+						recordMetadataField(keyValuePairsFromMetadata, &typedValuePairsFromMetadata, key, value)
 					}
 				}
 			}
@@ -413,11 +455,14 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	// and continues to come from the ALS-decoded metadata above.
 	storedPayload, storeHit := c.lookupCorrelationPayload(correlationToken)
 
-	event := &dto.Event{}
-	slog.Debug("Analytics metadata", "values", keyValuePairsFromMetadata)
+	slab := new(analyticEventSlab)
+	event := &slab.event
+	if debugEnabled {
+		slog.Debug("Analytics metadata", "values", keyValuePairsFromMetadata)
+	}
 
 	// Prepare extended API
-	extendedAPI := dto.ExtendedAPI{}
+	extendedAPI := &slab.api
 	extendedAPI.APIType = keyValuePairsFromMetadata[APITypeKey]
 	// subType currently mirrors apiType; populated here so it flows through the analytics event.
 	extendedAPI.SubType = keyValuePairsFromMetadata[APITypeKey]
@@ -440,7 +485,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	originalPath, _, _ := strings.Cut(request.GetOriginalPath(), "?")
 
 	// Prepare operation
-	operation := dto.Operation{}
+	operation := &slab.operation
 	// operation.APIResourceTemplate = keyValuePairsFromMetadata[APIResourceTemplateKey]
 	if request != nil {
 		operation.APIResourceTemplate = originalPath
@@ -448,7 +493,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	}
 
 	// Prepare target
-	target := dto.Target{}
+	target := &slab.target
 	target.ResponseCacheHit = isCacheHit(logEntry)
 	if response != nil {
 		target.TargetResponseCode = int(logEntry.GetResponse().GetResponseCode().GetValue())
@@ -458,9 +503,12 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	}
 
 	// Prepare Application
-	application := &dto.Application{}
+	application := &slab.application
 	if keyValuePairsFromMetadata[AppIDKey] == Unknown {
-		application = c.getAnonymousApp()
+		application.ApplicationID = anonymousValue
+		application.ApplicationName = anonymousValue
+		application.KeyType = anonymousValue
+		application.ApplicationOwner = anonymousValue
 	} else {
 		application.ApplicationID = keyValuePairsFromMetadata[AppIDKey]
 		application.KeyType = keyValuePairsFromMetadata[AppKeyTypeKey]
@@ -487,7 +535,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 		lastUpRx := toMs(properties.TimeToLastUpstreamRxByte.Seconds, properties.TimeToLastUpstreamRxByte.Nanos)
 		lastDownTx := toMs(properties.TimeToLastDownstreamTxByte.Seconds, properties.TimeToLastDownstreamTxByte.Nanos)
 
-		event.Latencies = &dto.Latencies{
+		slab.latencies = dto.Latencies{
 			BackendLatency:           lastUpRx - firstUpTx,
 			RequestMediationLatency:  firstUpTx - lastRx,
 			ResponseLatency:          lastDownTx - firstUpRx,
@@ -501,6 +549,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 			// its siblings here.
 			Duration: lastDownTx,
 		}
+		event.Latencies = &slab.latencies
 
 		// Traffic-log latencies (microseconds), derived from the same timepoints
 		// at full precision. Kept separate from the millisecond Latencies above so
@@ -510,7 +559,7 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 		firstUpRxUs := toUs(properties.TimeToFirstUpstreamRxByte.Seconds, properties.TimeToFirstUpstreamRxByte.Nanos)
 		lastDownTxUs := toUs(properties.TimeToLastDownstreamTxByte.Seconds, properties.TimeToLastDownstreamTxByte.Nanos)
 
-		trafficLatencies := dto.TrafficLogLatencies{
+		slab.trafficLatencies = dto.TrafficLogLatencies{
 			DurationUs:                lastDownTxUs,           // DS_RX_BEG → DS_TX_END
 			RequestMediationLatencyUs: firstUpTxUs - lastRxUs, // DS_RX_END → US_TX_BEG
 		}
@@ -518,20 +567,20 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 		// US_TX_END → US_RX_BEG: time the backend spent before sending the first response byte (TTFB).
 		if properties.TimeToLastUpstreamTxByte != nil {
 			lastUpTxUs := toUs(properties.TimeToLastUpstreamTxByte.Seconds, properties.TimeToLastUpstreamTxByte.Nanos)
-			trafficLatencies.BackendLatencyUs = firstUpRxUs - lastUpTxUs
+			slab.trafficLatencies.BackendLatencyUs = firstUpRxUs - lastUpTxUs
 		}
 
 		// US_RX_BEG → DS_TX_BEG: gateway overhead processing the first response byte before writing downstream.
 		if properties.TimeToFirstDownstreamTxByte != nil {
 			firstDownTxUs := toUs(properties.TimeToFirstDownstreamTxByte.Seconds, properties.TimeToFirstDownstreamTxByte.Nanos)
-			trafficLatencies.ResponseMediationLatencyUs = firstDownTxUs - firstUpRxUs
+			slab.trafficLatencies.ResponseMediationLatencyUs = firstDownTxUs - firstUpRxUs
 		}
 
-		event.TrafficLogLatencies = &trafficLatencies
+		event.TrafficLogLatencies = &slab.trafficLatencies
 	}
 
 	// prepare metaInfo
-	metaInfo := dto.MetaInfo{}
+	metaInfo := &slab.metaInfo
 	if logEntry.GetCommonProperties().GetStreamId() != "" {
 		metaInfo.CorrelationID = logEntry.GetCommonProperties().GetStreamId()
 	} else {
@@ -556,22 +605,24 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	// Address of the listener that accepted the connection. Only used to diagnose a missing directRemoteIP
 	downstreamListener := logEntry.GetCommonProperties().GetDownstreamLocalAddress().GetSocketAddress().GetAddress()
 
-	event.MetaInfo = &metaInfo
-	event.API = &extendedAPI
-	event.Operation = &operation
-	event.Target = &target
+	event.MetaInfo = metaInfo
+	event.API = extendedAPI
+	event.Operation = operation
+	event.Target = target
 	event.Application = application
 	event.UserAgentHeader = userAgent
 	event.UserName = userName
 	event.UserIP = userIP
 	event.ProxyResponseCode = int(logEntry.GetResponse().GetResponseCode().GetValue())
 	event.RequestTimestamp = logEntry.GetCommonProperties().GetStartTime().AsTime()
-	event.Properties = make(map[string]interface{}, 0)
+	event.Properties = make(map[string]interface{}, 12)
 
 	// Set user ID from metadata if available (for analytics/Moesif integration)
 	if userID, exists := keyValuePairsFromMetadata[UserIDMetadataKey]; exists && userID != "" {
 		event.Properties[UserIDMetadataKey] = userID
-		slog.Debug("Analytics: User ID set from metadata", "userID", userID)
+		if debugEnabled {
+			slog.Debug("Analytics: User ID set from metadata", "userID", userID)
+		}
 	}
 
 	// Flag the internal loopback provider hop of an LLM proxy call — the duplicate of the
@@ -587,18 +638,16 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	// SharedContext.Metadata bag (see dto.PropKeyMetadata doc comment). Key names match
 	// the raw metadata 1:1 (see dto.PropKeyAuth* doc comment), so no case translation is
 	// needed here.
-	for _, key := range []string{
-		dto.PropKeyAuthType, dto.PropKeyAuthIssuer, dto.PropKeyAuthCredentialID,
-		dto.PropKeyAuthTokenID, dto.PropKeyAuthAudience, dto.PropKeyAuthScopes, dto.PropKeyAuthProperties,
-		dto.PropKeyAuthAuthorized, dto.PropKeyMetadata, dto.PropKeyOperationPath,
-	} {
-		if v, exists := keyValuePairsFromMetadata[key]; exists && v != "" {
-			event.Properties[key] = v
+	if len(keyValuePairsFromMetadata) > 0 {
+		for _, key := range authMetadataPropKeys {
+			if v, exists := keyValuePairsFromMetadata[key]; exists && v != "" {
+				event.Properties[key] = v
+			}
 		}
 	}
 
 	// Prepare Subscription
-	subscription := &dto.Subscription{}
+	subscription := &slab.subscription
 	subscription.BillingCustomerID = keyValuePairsFromMetadata[BillingCustomerIDKey]
 	subscription.BillingSubscriptionID = keyValuePairsFromMetadata[BillingSubscriptionIDKey]
 	subscription.Status = keyValuePairsFromMetadata[SubscriptionStatusKey]
@@ -623,9 +672,11 @@ func (c *Analytics) prepareAnalyticEvent(logEntry *v3.HTTPAccessLogEntry) *dto.E
 	// Only a POST invokes a model. Reading a stored result back (GET /responses/{id}) returns
 	// the original usage, which any policy may have reported, and which would otherwise be
 	// counted and priced as a second call. The provider and model stay on the event.
-	if method := request.GetRequestMethod(); method != corev3.RequestMethod_METHOD_UNSPECIFIED && method != corev3.RequestMethod_POST {
-		for _, key := range []string{PromptTokenCountMetadataKey, CompletionTokenCountMetadataKey, TotalTokenCountMetadataKey, constants.LLMCostMetadataKey} {
-			delete(keyValuePairsFromMetadata, key)
+	if len(keyValuePairsFromMetadata) > 0 {
+		if method := request.GetRequestMethod(); method != corev3.RequestMethod_METHOD_UNSPECIFIED && method != corev3.RequestMethod_POST {
+			for _, key := range nonPostTokenMetadataKeys {
+				delete(keyValuePairsFromMetadata, key)
+			}
 		}
 	}
 

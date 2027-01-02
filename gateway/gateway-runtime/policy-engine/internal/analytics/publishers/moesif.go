@@ -50,18 +50,61 @@ const (
 	modelAnalyticsProperty = "modelAnalytics"
 )
 
+var (
+	// emptyMoesifHeaders is shared across events that have no configured headers so
+	// Publish avoids allocating two empty maps per request while preserving the
+	// map[string]interface{} type contract expected by consumers and tests.
+	// Callers must treat this map as read-only.
+	emptyMoesifHeaders = map[string]interface{}{}
+	anonymousUserID    = anonymous
+)
+
+// moesifEventAlloc packs EventModel and its scalar pointer targets into a single
+// heap allocation and copies strings/timestamps off dto.Event so queued events
+// do not pin the caller's dto.Event graph in memory.
+type moesifEventAlloc struct {
+	model      models.EventModel
+	reqTime    time.Time
+	respTime   time.Time
+	apiVersion string
+	ipAddress  string
+	userID     string
+	companyID  string
+}
+
 // Moesif represents a Moesif publisher.
 type Moesif struct {
-	cfg       *config.MoesifPublisherConfig
-	api       moesifapi.API
-	events    []*models.EventModel
-	mu        sync.Mutex
-	done      chan struct{}
+	cfg     *config.MoesifPublisherConfig
+	api     moesifapi.API
+	events  []*models.EventModel
+	mu      sync.Mutex
+	closed  bool
+	flushMu sync.Mutex
+	done    chan struct{}
 	closeOnce sync.Once
 	// closeErr is the result of the one-and-only shutdown flush, so every caller
 	// of Close sees the same outcome rather than the second one getting a
 	// misleading nil.
 	closeErr error
+}
+
+func (m *Moesif) batchCap() int {
+	if m.cfg != nil && m.cfg.BatchSize > 0 {
+		return m.cfg.BatchSize
+	}
+	return 0
+}
+
+func (m *Moesif) flushPending(batch []*models.EventModel) {
+	if len(batch) == 0 || m.api == nil {
+		return
+	}
+	if slog.Default().Enabled(context.Background(), slog.LevelDebug) {
+		slog.Debug("Publishing events to Moesif", "count", len(batch))
+	}
+	if err := m.api.QueueEvents(batch); err != nil {
+		slog.Error("Error publishing events to Moesif", "error", err)
+	}
 }
 
 // MoesifConfig holds the configs specific for the Moesif publisher.
@@ -99,9 +142,13 @@ func NewMoesif(moesifCfg *config.MoesifPublisherConfig) *Moesif {
 		apiEndpoint = &moesifCfg.BaseURL
 	}
 	apiClient := moesifapi.NewAPI(moesifApplicationId, apiEndpoint, eventQueueSize, batchSize, timerWakeupSeconds)
+	initialCap := 0
+	if batchSize > 0 {
+		initialCap = batchSize
+	}
 	moesif := &Moesif{
 		cfg:    moesifCfg,
-		events: []*models.EventModel{},
+		events: make([]*models.EventModel, 0, initialCap),
 		api:    apiClient,
 		mu:     sync.Mutex{},
 		done:   make(chan struct{}),
@@ -114,16 +161,18 @@ func NewMoesif(moesifCfg *config.MoesifPublisherConfig) *Moesif {
 			case <-moesif.done:
 				return
 			case <-ticker.C:
+				var batch []*models.EventModel
 				moesif.mu.Lock()
-				if len(moesif.events) > 0 {
-					slog.Debug("Publishing events to Moesif", "count", len(moesif.events))
-					err := moesif.api.QueueEvents(moesif.events)
-					if err != nil {
-						slog.Error("Error publishing events to Moesif", "error", err)
-					}
-					moesif.events = []*models.EventModel{}
+				if len(moesif.events) > 0 && !moesif.closed {
+					batch = moesif.events
+					moesif.events = make([]*models.EventModel, 0, moesif.batchCap())
 				}
 				moesif.mu.Unlock()
+				if len(batch) > 0 {
+					moesif.flushMu.Lock()
+					moesif.flushPending(batch)
+					moesif.flushMu.Unlock()
+				}
 			}
 		}
 	}()
@@ -153,10 +202,11 @@ func (m *Moesif) Close(ctx context.Context) error {
 			close(m.done)
 		}
 
-		// Serialised with the ticker's publish path by the same mutex, so a tick
-		// already in flight completes first and this then finds the buffer empty
-		// — each event is queued exactly once.
+		// Serialised with the ticker and eager batch flushes: mu marks closed
+		// and drains m.events, then flushMu ensures any in-flight QueueEvents
+		// finishes before the final pending batch is queued and Flush runs.
 		m.mu.Lock()
+		m.closed = true
 		pending := m.events
 		m.events = nil
 		m.mu.Unlock()
@@ -170,12 +220,14 @@ func (m *Moesif) Close(ctx context.Context) error {
 		flushed := make(chan error, 1)
 		go func() {
 			var err error
+			m.flushMu.Lock()
 			if len(pending) > 0 {
 				slog.Info("Flushing buffered Moesif events on shutdown", "count", len(pending))
 				if qErr := m.api.QueueEvents(pending); qErr != nil {
 					err = fmt.Errorf("queueing %d buffered event(s) on shutdown: %w", len(pending), qErr)
 				}
 			}
+			m.flushMu.Unlock()
 			m.api.Flush()
 			flushed <- err
 		}()
@@ -196,9 +248,10 @@ func (m *Moesif) Close(ctx context.Context) error {
 
 // Publish publishes an event to Moesif.
 func (m *Moesif) Publish(event *dto.Event) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	slog.Debug("Preparing event to be published to Moesif")
+	debugEnabled := slog.Default().Enabled(context.Background(), slog.LevelDebug)
+	if debugEnabled {
+		slog.Debug("Preparing event to be published to Moesif")
+	}
 	uri := event.API.APIContext + event.Operation.APIResourceTemplate
 	if event.Operation.APIResourceTemplate != "" {
 		uri = event.Operation.APIResourceTemplate
@@ -213,44 +266,59 @@ func (m *Moesif) Publish(event *dto.Event) {
 	// JSON string from the access-log entry's own metadata. A repeated header keeps
 	// every value, joined with ", ". Moesif's own model wants
 	// map[string]interface{}, so the flattened map is copied in.
-	headers := map[string]interface{}{}
-	if h := hdrs.Flatten(event.Properties[dto.PropKeyRequestHeaders]); len(h) > 0 {
-		slog.Debug("Request headers (PUBLISHER): ", "requestHeaders", h)
-		for k, v := range h {
-			headers[k] = v
+	headers := emptyMoesifHeaders
+	if raw, ok := event.Properties[dto.PropKeyRequestHeaders]; ok && raw != nil {
+		if h := hdrs.Flatten(raw); len(h) > 0 {
+			if debugEnabled {
+				slog.Debug("Request headers (PUBLISHER): ", "requestHeaders", h)
+			}
+			headers = make(map[string]interface{}, len(h))
+			for k, v := range h {
+				headers[k] = v
+			}
 		}
 	}
 
-	rspHeaders := map[string]interface{}{}
-	if h := hdrs.Flatten(event.Properties[dto.PropKeyResponseHeaders]); len(h) > 0 {
-		slog.Debug("Response headers (PUBLISHER): ", "responseHeaders", h)
-		for k, v := range h {
-			rspHeaders[k] = v
+	rspHeaders := emptyMoesifHeaders
+	if raw, ok := event.Properties[dto.PropKeyResponseHeaders]; ok && raw != nil {
+		if h := hdrs.Flatten(raw); len(h) > 0 {
+			if debugEnabled {
+				slog.Debug("Response headers (PUBLISHER): ", "responseHeaders", h)
+			}
+			rspHeaders = make(map[string]interface{}, len(h))
+			for k, v := range h {
+				rspHeaders[k] = v
+			}
 		}
 	}
+
+	alloc := new(moesifEventAlloc)
+	alloc.reqTime = event.RequestTimestamp
+	alloc.respTime = event.RequestTimestamp
+	if event.Latencies != nil {
+		alloc.respTime = event.RequestTimestamp.Add(time.Duration(event.Latencies.ResponseLatency) * time.Millisecond)
+	}
+	alloc.apiVersion = event.API.APIVersion
+	alloc.ipAddress = event.UserIP
 
 	req := models.EventRequestModel{
-		Time:       &event.RequestTimestamp,
+		Time:       &alloc.reqTime,
 		Uri:        uri,
 		Verb:       event.Operation.APIMethod,
-		ApiVersion: &event.API.APIVersion,
-		IpAddress:  &event.UserIP,
+		ApiVersion: &alloc.apiVersion,
+		IpAddress:  &alloc.ipAddress,
 		Headers:    headers,
 		Body:       nil,
 	}
-	respTime := event.RequestTimestamp
-	if event.Latencies != nil {
-		respTime = event.RequestTimestamp.Add(time.Duration(event.Latencies.ResponseLatency) * time.Millisecond)
-	}
 
 	rsp := models.EventResponseModel{
-		Time:    &respTime,
+		Time:    &alloc.respTime,
 		Status:  event.ProxyResponseCode,
 		Headers: rspHeaders,
 	}
 
 	// Medatadata Map for the event
-	metadataMap := make(map[string]interface{})
+	metadataMap := make(map[string]interface{}, 24)
 	// API Metadata
 	metadataMap["correlationId"] = event.MetaInfo.CorrelationID
 	metadataMap["apiContext"] = event.API.APIContext
@@ -426,9 +494,6 @@ func (m *Moesif) Publish(event *dto.Event) {
 	// integration already reads: errorType carries the fault category (AUTH /
 	// TARGET_CONNECTIVITY / THROTTLED / OTHER), errorMessage the sub-category.
 	// All three are omitted when the request was not a gateway fault.
-	if event.ErrorType != "" {
-		metadataMap["errorType"] = event.ErrorType
-	}
 	if event.Error != nil {
 		if event.Error.ErrorCode != 0 {
 			metadataMap["errorCode"] = event.Error.ErrorCode
@@ -486,18 +551,21 @@ func (m *Moesif) Publish(event *dto.Event) {
 	}
 
 	// Determine user ID - use from event properties if available, otherwise anonymous
-	userID := anonymous
+	userIDPtr := &anonymousUserID
 	if userIDVal, ok := event.Properties[userIDPropertyKey]; ok {
 		if uid, ok := userIDVal.(string); ok && uid != "" {
-			userID = uid
-			slog.Debug("Moesif: Using authenticated user ID", "userID", userID)
+			alloc.userID = uid
+			userIDPtr = &alloc.userID
+			if debugEnabled {
+				slog.Debug("Moesif: Using authenticated user ID", "userID", uid)
+			}
 		}
 	}
 
-	eventModel := &models.EventModel{
+	alloc.model = models.EventModel{
 		Request:   req,
 		Response:  rsp,
-		UserId:    &userID,
+		UserId:    userIDPtr,
 		Metadata:  metadataMap,
 		AiContext: aiContext,
 		A2a:       a2aBlock,
@@ -506,12 +574,31 @@ func (m *Moesif) Publish(event *dto.Event) {
 	// Set company ID to the billing customer of a paid subscription, and remove the
 	// anonymous user so that Moesif does not link it to that company
 	if event.Subscription != nil && event.Subscription.BillingCustomerID != "" {
-		companyID := event.Subscription.BillingCustomerID
-		eventModel.CompanyId = &companyID
-		if userID == anonymous {
-			eventModel.UserId = nil
+		alloc.companyID = event.Subscription.BillingCustomerID
+		alloc.model.CompanyId = &alloc.companyID
+		if userIDPtr == &anonymousUserID {
+			alloc.model.UserId = nil
 		}
 	}
-	m.events = append(m.events, eventModel)
-	slog.Debug("Event added to the queue", "queueSize", len(m.events))
+
+	var batch []*models.EventModel
+	m.mu.Lock()
+	m.events = append(m.events, &alloc.model)
+	queueSize := len(m.events)
+	if m.api != nil && !m.closed {
+		if batchSize := m.batchCap(); batchSize > 0 && queueSize >= batchSize {
+			batch = m.events
+			m.events = make([]*models.EventModel, 0, batchSize)
+		}
+	}
+	m.mu.Unlock()
+
+	if debugEnabled {
+		slog.Debug("Event added to the queue", "queueSize", queueSize)
+	}
+	if len(batch) > 0 {
+		m.flushMu.Lock()
+		m.flushPending(batch)
+		m.flushMu.Unlock()
+	}
 }
