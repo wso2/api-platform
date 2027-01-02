@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -195,7 +195,9 @@ func GatewayRuntime() *components.Definition {
 			"ROUTER_ADMIN_HOST":       "0.0.0.0",
 			// The suite's helpers call the admin endpoint without credentials, so this
 			// environment opts out of the listener's basic auth explicitly.
-			"ROUTER_ADMIN_AUTH_ENABLED": "false",
+			"ROUTER_ADMIN_AUTH_ENABLED":     "false",
+			"ROUTER_DRAIN_MIN_TIME_SECONDS": "2",
+			// The name released gateways up to 1.2.0 and 2026.09.24 read.
 			"ROUTER_DRAIN_TIME_SECONDS": "2",
 		},
 

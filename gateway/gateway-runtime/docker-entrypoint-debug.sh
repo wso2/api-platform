@@ -112,11 +112,18 @@ export ROUTER_ADMIN_AUTH_ENABLED="${ROUTER_ADMIN_AUTH_ENABLED:-true}"
 # Keep ROUTER_DRAIN_MAX_TIME_SECONDS under the stop timeout the container runtime applies
 # (10s for `docker stop`, terminationGracePeriodSeconds in Kubernetes) or the container is
 # SIGKILLed mid-drain; raise it only together with that timeout. 0 disables draining.
-export ROUTER_DRAIN_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS:-5}"
-case "${ROUTER_DRAIN_TIME_SECONDS}" in
+# ROUTER_DRAIN_TIME_SECONDS is the name of the shortest wait in earlier releases.
+if [ -n "${ROUTER_DRAIN_TIME_SECONDS:-}" ]; then
+    if [ -z "${ROUTER_DRAIN_MIN_TIME_SECONDS:-}" ]; then
+        log "WARN: ROUTER_DRAIN_TIME_SECONDS is deprecated; use ROUTER_DRAIN_MIN_TIME_SECONDS"
+        ROUTER_DRAIN_MIN_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS}"
+    fi
+fi
+export ROUTER_DRAIN_MIN_TIME_SECONDS="${ROUTER_DRAIN_MIN_TIME_SECONDS:-5}"
+case "${ROUTER_DRAIN_MIN_TIME_SECONDS}" in
     *[!0-9]*)
-        log "WARN: ROUTER_DRAIN_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_TIME_SECONDS}'; using 5"
-        ROUTER_DRAIN_TIME_SECONDS=5
+        log "WARN: ROUTER_DRAIN_MIN_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_MIN_TIME_SECONDS}'; using 5"
+        ROUTER_DRAIN_MIN_TIME_SECONDS=5
         ;;
 esac
 export ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MAX_TIME_SECONDS:-7}"
@@ -126,8 +133,8 @@ case "${ROUTER_DRAIN_MAX_TIME_SECONDS}" in
         ROUTER_DRAIN_MAX_TIME_SECONDS=7
         ;;
 esac
-if [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -lt "${ROUTER_DRAIN_TIME_SECONDS}" ]; then
-    ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_TIME_SECONDS}"
+if [ "${ROUTER_DRAIN_MAX_TIME_SECONDS}" -lt "${ROUTER_DRAIN_MIN_TIME_SECONDS}" ]; then
+    ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MIN_TIME_SECONDS}"
 fi
 
 # Derive Router (Envoy) xDS config — used by envsubst on config-override.yaml
@@ -404,12 +411,12 @@ running_requests() {
     echo "${stats}"
 }
 
-# Wait ROUTER_DRAIN_TIME_SECONDS, then until no request is running, up to
+# Wait ROUTER_DRAIN_MIN_TIME_SECONDS, then until no request is running, up to
 # ROUTER_DRAIN_MAX_TIME_SECONDS in all. Two checks in a row must find none, so that a short gap
 # between two requests does not end the wait.
 wait_for_requests() {
     local started=$SECONDS idle=0 running=0
-    sleep "${ROUTER_DRAIN_TIME_SECONDS}"
+    sleep "${ROUTER_DRAIN_MIN_TIME_SECONDS}"
     while [ $((SECONDS - started)) -lt "${ROUTER_DRAIN_MAX_TIME_SECONDS}" ]; do
         if ! running="$(running_requests)"; then
             log "  WARN: could not read the running requests from the Router; not waiting longer"
@@ -449,8 +456,8 @@ shutdown() {
     # drain_router goes over the admin unix socket, which is always present, and gives
     # up quickly if it cannot be reached.
     if [ -n "$ENVOY_PID" ] && kill -0 "$ENVOY_PID" 2>/dev/null \
-       && [ "${ROUTER_DRAIN_TIME_SECONDS}" -gt 0 ] 2>/dev/null; then
-        log "Draining Router (Envoy); waiting ${ROUTER_DRAIN_TIME_SECONDS}s to ${ROUTER_DRAIN_MAX_TIME_SECONDS}s for in-flight requests..."
+       && [ "${ROUTER_DRAIN_MIN_TIME_SECONDS}" -gt 0 ] 2>/dev/null; then
+        log "Draining Router (Envoy); waiting ${ROUTER_DRAIN_MIN_TIME_SECONDS}s to ${ROUTER_DRAIN_MAX_TIME_SECONDS}s for in-flight requests..."
         if drain_router; then
             wait_for_requests
         fi
@@ -513,9 +520,9 @@ done
 log "Policy Engine socket ready: ${POLICY_ENGINE_SOCKET}"
 
 # Ask the client to close its connection in every response sent once the shutdown drain starts.
-# Envoy's default strategy asks gradually, over 600 s, so within ROUTER_DRAIN_TIME_SECONDS it would
-# ask almost no client. An operator's --rtr.drain-strategy replaces this one, because Envoy does not
-# start when an option is given twice.
+# Envoy's default strategy asks gradually, over 600 s, so within the few seconds of a shutdown it
+# would ask almost no client. An operator's --rtr.drain-strategy replaces this one, because Envoy
+# does not start when an option is given twice.
 DRAIN_STRATEGY_ARGS=(--drain-strategy immediate)
 if [[ " ${ROUTER_ARGS[*]} " == *" --drain-strategy "* ]]; then
     DRAIN_STRATEGY_ARGS=()

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -236,19 +236,21 @@ func TestPlatformGatewayReleasedConfigProfilesAssembleVersionSpecificLayers(t *t
 func TestComposeRuntimeBoundsItsShutdownDrain(t *testing.T) {
 	env := composeServiceEnv(t, "gateway-runtime")
 
-	drain, ok := env["ROUTER_DRAIN_TIME_SECONDS"]
+	drain, ok := env["ROUTER_DRAIN_MIN_TIME_SECONDS"]
 	require.True(t, ok,
-		"gateway-runtime does not set ROUTER_DRAIN_TIME_SECONDS. The entrypoint's own default "+
+		"gateway-runtime does not set ROUTER_DRAIN_MIN_TIME_SECONDS. The entrypoint's own default "+
 			"leaves less headroom inside docker's 10s stop timeout than the suites need")
 	require.Equal(t, "2", drain,
-		"ROUTER_DRAIN_TIME_SECONDS is %q; it must stay well inside docker's stop timeout", drain)
+		"ROUTER_DRAIN_MIN_TIME_SECONDS is %q; it must stay well inside docker's stop timeout", drain)
+	require.Equal(t, drain, env["ROUTER_DRAIN_TIME_SECONDS"],
+		"released gateways read only the earlier name, so it must carry the same value")
 
 	doc := composeFile(t)
 	services := doc["services"].(map[string]any)
 	runtime := services["gateway-runtime"].(map[string]any)
 	require.Equal(t, "30s", runtime["stop_grace_period"],
 		"gateway-runtime must raise stop_grace_period above the drain, so a later increase to "+
-			"ROUTER_DRAIN_TIME_SECONDS cannot silently reintroduce the mid-drain SIGKILL")
+			"ROUTER_DRAIN_MIN_TIME_SECONDS cannot silently reintroduce the mid-drain SIGKILL")
 }
 
 // A policy fetching keys from the testbench OIDC provider over HTTPS must verify the provider's
