@@ -27,6 +27,7 @@ import (
 
 	core "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	listener "github.com/envoyproxy/go-control-plane/envoy/config/listener/v3"
+	extproc "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	tlsinspectorv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/listener/tls_inspector/v3"
 	hcm "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
@@ -392,6 +393,29 @@ func tlsTransportSocket(t *testing.T, translator *Translator, requestClientCerti
 // same address, buffer limit and network filters, on the HTTPS port, with
 // the TLS Inspector and a TLS transport socket that asks for a client
 // certificate when requestClientCertificate is true.
+func rewriteExtProcRequestAttrs(t *testing.T, f *listener.Filter, attrs []string) *listener.Filter {
+	t.Helper()
+	cloned := proto.Clone(f).(*listener.Filter)
+	var mgr hcm.HttpConnectionManager
+	require.NoError(t, cloned.GetTypedConfig().UnmarshalTo(&mgr))
+	for _, hf := range mgr.GetHttpFilters() {
+		if hf.GetName() == constants.ExtProcFilterName {
+			var cfg extproc.ExternalProcessor
+			require.NoError(t, hf.GetTypedConfig().UnmarshalTo(&cfg))
+			cfg.RequestAttributes = attrs
+			cfgAny, err := anypb.New(&cfg)
+			require.NoError(t, err)
+			hf.ConfigType = &hcm.HttpFilter_TypedConfig{TypedConfig: cfgAny}
+			mgrAny, err := anypb.New(&mgr)
+			require.NoError(t, err)
+			cloned.ConfigType = &listener.Filter_TypedConfig{TypedConfig: mgrAny}
+			return cloned
+		}
+	}
+	t.Fatal("ext_proc filter not found")
+	return nil
+}
+
 func singleChainHTTPSListener(t *testing.T, translator *Translator, httpListener *listener.Listener, requestClientCertificate bool) *listener.Listener {
 	t.Helper()
 	want := proto.Clone(httpListener).(*listener.Listener)
@@ -404,6 +428,8 @@ func singleChainHTTPSListener(t *testing.T, translator *Translator, httpListener
 		ConfigType: &listener.ListenerFilter_TypedConfig{TypedConfig: inspectorAny},
 	}}
 	require.Len(t, want.GetFilterChains(), 1)
+	require.Len(t, want.FilterChains[0].Filters, 1)
+	want.FilterChains[0].Filters[0] = rewriteExtProcRequestAttrs(t, want.FilterChains[0].Filters[0], extProcRequestAttributes(true, requestClientCertificate))
 	want.FilterChains[0].TransportSocket = tlsTransportSocket(t, translator, requestClientCertificate)
 	return want
 }
@@ -479,19 +505,36 @@ func TestTranslator_HTTPSListener_Scoped(t *testing.T) {
 		assert.Equal(t, SecretNameDownstreamListenerCert, tlsCtx.GetCommonTlsContext().GetTlsCertificateSdsSecretConfigs()[0].GetName())
 	})
 
-	t.Run("both chains carry identical network filters", func(t *testing.T) {
+	t.Run("both chains carry identical network filters except mTLS ext_proc attributes", func(t *testing.T) {
 		require.Len(t, asking.GetFilters(), len(fallback.GetFilters()))
 		for i := range asking.GetFilters() {
-			assert.True(t, proto.Equal(asking.GetFilters()[i], fallback.GetFilters()[i]), "filter %d differs", i)
+			wantFallback := asking.GetFilters()[i]
+			if i == 0 {
+				wantFallback = rewriteExtProcRequestAttrs(t, asking.GetFilters()[i], extProcRequestAttributes(true, false))
+			}
+			assert.True(t, proto.Equal(wantFallback, fallback.GetFilters()[i]), "filter %d differs", i)
 		}
-		for _, fc := range chains {
+		for _, tc := range []struct {
+			fc   *listener.FilterChain
+			want []string
+		}{
+			{fc: asking, want: extProcRequestAttributes(true, true)},
+			{fc: fallback, want: extProcRequestAttributes(true, false)},
+		} {
 			manager := &hcm.HttpConnectionManager{}
-			require.NoError(t, fc.GetFilters()[0].GetTypedConfig().UnmarshalTo(manager))
+			require.NoError(t, tc.fc.GetFilters()[0].GetTypedConfig().UnmarshalTo(manager))
 			assert.Equal(t, SharedRouteConfigName, manager.GetRds().GetRouteConfigName())
 			assert.True(t, manager.GetNormalizePath().GetValue())
 			assert.True(t, manager.GetMergeSlashes())
 			assert.Equal(t, hcm.HttpConnectionManager_SANITIZE_SET, manager.GetForwardClientCertDetails())
 			assert.NotNil(t, manager.GetSetCurrentClientCertDetails())
+			var extProcCfg extproc.ExternalProcessor
+			for _, hf := range manager.GetHttpFilters() {
+				if hf.GetName() == constants.ExtProcFilterName {
+					require.NoError(t, hf.GetTypedConfig().UnmarshalTo(&extProcCfg))
+				}
+			}
+			assert.ElementsMatch(t, tc.want, extProcCfg.RequestAttributes)
 		}
 	})
 

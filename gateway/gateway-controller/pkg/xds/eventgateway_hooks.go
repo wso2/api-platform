@@ -121,7 +121,7 @@ const EnvoyOriginalPathHeader = envoyOriginalPathHeader
 
 // CreateExtProcFilter exposes createExtProcFilter for use by EventGatewayXDSHooks implementations.
 func (t *Translator) CreateExtProcFilter() (*hcm.HttpFilter, error) {
-	return t.createExtProcFilter()
+	return t.createExtProcFilter(true, true)
 }
 
 // CreateLuaFilter exposes createLuaFilter for use by EventGatewayXDSHooks implementations.

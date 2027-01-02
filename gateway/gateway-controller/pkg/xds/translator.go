@@ -73,7 +73,6 @@ import (
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/health"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/models"
 	"github.com/wso2/api-platform/gateway/gateway-controller/pkg/storage"
-	"google.golang.org/protobuf/proto"
 	anypb "google.golang.org/protobuf/types/known/anypb"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -1648,14 +1647,12 @@ func (t *Translator) createListener(virtualHosts []*route.VirtualHost, isHTTPS b
 // none, all, or only those whose SNI is one of its server names. Every filter
 // chain carries the same network filters, so routing and policy do not depend
 // on the chain a connection lands on.
-func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.VirtualHost, isHTTPS bool, certRequest clientCertRequest) (*listener.Listener, *route.RouteConfiguration, error) {
-	routeConfig := t.createRouteConfiguration(virtualHosts)
-
+func (t *Translator) buildListenerHCMFilter(isHTTPS, requestClientCert bool) (*listener.Filter, error) {
 	// Create router filter with typed config
 	routerConfig := &router.Router{}
 	routerAny, err := anypb.New(routerConfig)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create router config: %w", err)
+		return nil, fmt.Errorf("failed to create router config: %w", err)
 	}
 
 	// Build HTTP filters chain
@@ -1666,20 +1663,20 @@ func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.Virtual
 	// there never reaches the policy engine.
 	rbacFilter, err := createRBACFilter()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create rbac filter: %w", err)
+		return nil, fmt.Errorf("failed to create rbac filter: %w", err)
 	}
 	httpFilters = append(httpFilters, rbacFilter)
 
 	// Add ext_proc filter for policy engine
-	extProcFilter, err := t.createExtProcFilter()
+	extProcFilter, err := t.createExtProcFilter(isHTTPS, requestClientCert)
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create ext_proc filter: %w", err)
+		return nil, fmt.Errorf("failed to create ext_proc filter: %w", err)
 	}
 	httpFilters = append(httpFilters, extProcFilter)
 
 	luaFilter, err := t.createLuaFilter()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create lua filter: %w", err)
+		return nil, fmt.Errorf("failed to create lua filter: %w", err)
 	}
 	httpFilters = append(httpFilters, luaFilter)
 
@@ -1749,7 +1746,7 @@ func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.Virtual
 	if t.routerConfig.AccessLogs.Enabled || t.config.IsCollectorEnabled() {
 		accessLogs, err := t.createAccessLogConfig()
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to create access log config: %w", err)
+			return nil, fmt.Errorf("failed to create access log config: %w", err)
 		}
 		manager.AccessLog = accessLogs
 	}
@@ -1757,13 +1754,29 @@ func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.Virtual
 	// Add tracing if enabled
 	tracingConfig, err := t.createTracingConfig()
 	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create tracing config: %w", err)
+		return nil, fmt.Errorf("failed to create tracing config: %w", err)
 	}
 	if tracingConfig != nil {
 		manager.Tracing = tracingConfig
 	}
 
 	pbst, err := anypb.New(manager)
+	if err != nil {
+		return nil, err
+	}
+
+	return &listener.Filter{
+		Name: wellknown.HTTPConnectionManager,
+		ConfigType: &listener.Filter_TypedConfig{
+			TypedConfig: pbst,
+		},
+	}, nil
+}
+
+func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.VirtualHost, isHTTPS bool, certRequest clientCertRequest) (*listener.Listener, *route.RouteConfiguration, error) {
+	routeConfig := t.createRouteConfiguration(virtualHosts)
+
+	hcmFilter, err := t.buildListenerHCMFilter(isHTTPS, isHTTPS && certRequest.mode != clientCertOff)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1781,12 +1794,7 @@ func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.Virtual
 
 	// Create filter chain
 	filterChain := &listener.FilterChain{
-		Filters: []*listener.Filter{{
-			Name: wellknown.HTTPConnectionManager,
-			ConfigType: &listener.Filter_TypedConfig{
-				TypedConfig: pbst,
-			},
-		}},
+		Filters: []*listener.Filter{hcmFilter},
 	}
 
 	filterChains := []*listener.FilterChain{filterChain}
@@ -1812,9 +1820,13 @@ func (t *Translator) createListenerWithCertRequest(virtualHosts []*route.Virtual
 			if err != nil {
 				return nil, nil, err
 			}
+			defaultHCMFilter, err := t.buildListenerHCMFilter(true, false)
+			if err != nil {
+				return nil, nil, err
+			}
 			filterChains = append(filterChains, &listener.FilterChain{
 				Name:            defaultFilterChainName,
-				Filters:         cloneFilters(filterChain.Filters),
+				Filters:         []*listener.Filter{defaultHCMFilter},
 				TransportSocket: defaultSocket,
 			})
 		}
@@ -2998,14 +3010,6 @@ func (t *Translator) downstreamTransportSocket(requestClientCertificate bool) (*
 	}, nil
 }
 
-func cloneFilters(filters []*listener.Filter) []*listener.Filter {
-	out := make([]*listener.Filter, 0, len(filters))
-	for _, f := range filters {
-		out = append(out, proto.Clone(f).(*listener.Filter))
-	}
-	return out
-}
-
 // Filter chain names of an HTTPS listener that asks only some hostnames for a
 // client certificate.
 const (
@@ -3994,8 +3998,37 @@ func createRBACFilter() (*hcm.HttpFilter, error) {
 	}, nil
 }
 
+// extProcRequestAttributes returns only the Envoy CEL request attributes that
+// can actually be populated for a given listener/filter-chain transport mode.
+// Plain HTTP cannot carry TLS or peer-certificate state, and non-mTLS HTTPS
+// chains never request client certificates.
+func extProcRequestAttributes(isHTTPS, requestClientCert bool) []string {
+	if !isHTTPS {
+		return []string{constants.ExtProcRequestAttributeRouteName}
+	}
+	if !requestClientCert {
+		return []string{
+			constants.ExtProcRequestAttributeRouteName,
+			constants.ExtProcRequestAttributeConnectionTLSVersion,
+			constants.ExtProcRequestAttributeConnectionRequestedServerName,
+		}
+	}
+	return []string{
+		constants.ExtProcRequestAttributeRouteName,
+		constants.ExtProcRequestAttributeConnectionMTLS,
+		constants.ExtProcRequestAttributeConnectionPeerCertificate,
+		constants.ExtProcRequestAttributeConnectionPeerCertificateDigest,
+		constants.ExtProcRequestAttributeConnectionSubjectPeerCertificate,
+		constants.ExtProcRequestAttributeConnectionURISANPeerCertificate,
+		constants.ExtProcRequestAttributeConnectionDNSSANPeerCertificate,
+		constants.ExtProcRequestAttributeConnectionTLSVersion,
+		constants.ExtProcRequestAttributeConnectionRequestedServerName,
+		constants.ExtProcRequestAttributeConnectionPeerCertificateValid,
+	}
+}
+
 // createExtProcFilter creates an Envoy ext_proc filter for policy engine integration
-func (t *Translator) createExtProcFilter() (*hcm.HttpFilter, error) {
+func (t *Translator) createExtProcFilter(isHTTPS, requestClientCert bool) (*hcm.HttpFilter, error) {
 	policyEngine := t.routerConfig.PolicyEngine
 
 	// Create ext_proc configuration
@@ -4015,18 +4048,7 @@ func (t *Translator) createExtProcFilter() (*hcm.HttpFilter, error) {
 		// Always allow mode override: the policy engine sets the per-request body mode
 		// (skip/buffered/streamed); without this Envoy would ignore it and never send bodies.
 		AllowModeOverride: true,
-		RequestAttributes: []string{
-			constants.ExtProcRequestAttributeRouteName,
-			constants.ExtProcRequestAttributeConnectionMTLS,
-			constants.ExtProcRequestAttributeConnectionPeerCertificate,
-			constants.ExtProcRequestAttributeConnectionPeerCertificateDigest,
-			constants.ExtProcRequestAttributeConnectionSubjectPeerCertificate,
-			constants.ExtProcRequestAttributeConnectionURISANPeerCertificate,
-			constants.ExtProcRequestAttributeConnectionDNSSANPeerCertificate,
-			constants.ExtProcRequestAttributeConnectionTLSVersion,
-			constants.ExtProcRequestAttributeConnectionRequestedServerName,
-			constants.ExtProcRequestAttributeConnectionPeerCertificateValid,
-		},
+		RequestAttributes: extProcRequestAttributes(isHTTPS, requestClientCert),
 		// Response attributes tell the engine WHO produced an error response. Without
 		// them a backend's own 503 and the router's "no healthy upstream" 503 are
 		// indistinguishable, so error handling can only approximate the split with a
