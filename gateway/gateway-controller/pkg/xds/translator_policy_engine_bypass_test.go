@@ -36,7 +36,7 @@ import (
 // pkg/transform.
 func TestCreateRouteFromRDC_PolicyEngineBypass(t *testing.T) {
 	const routeKey = "GET|/api/v1.0/items|"
-	withPolicy := &models.PolicyChain{Policies: []models.Policy{{Name: "set-headers", Version: "v1"}}}
+	withRewritePolicy := &models.PolicyChain{Policies: []models.Policy{{Name: "request-rewrite", Version: "v1"}}}
 
 	tests := []struct {
 		name          string
@@ -47,10 +47,10 @@ func TestCreateRouteFromRDC_PolicyEngineBypass(t *testing.T) {
 	}{
 		{name: "empty chain, bypass on", bypassOn: true, chain: &models.PolicyChain{}, wantDisabled: true},
 		{name: "empty chain, bypass off", bypassOn: false, chain: &models.PolicyChain{}, wantDisabled: false},
-		{name: "chain with a policy, bypass on", bypassOn: true, chain: withPolicy, wantDisabled: false},
+		{name: "chain with a policy, bypass on", bypassOn: true, chain: withRewritePolicy, wantDisabled: false},
 		{name: "cluster header, empty chain, bypass on", bypassOn: true, chain: &models.PolicyChain{}, clusterHeader: true, wantDisabled: true},
 		{name: "cluster header, empty chain, bypass off", bypassOn: false, chain: &models.PolicyChain{}, clusterHeader: true, wantDisabled: false},
-		{name: "cluster header, chain with a policy, bypass on", bypassOn: true, chain: withPolicy, clusterHeader: true, wantDisabled: false},
+		{name: "cluster header, chain with a policy, bypass on", bypassOn: true, chain: withRewritePolicy, clusterHeader: true, wantDisabled: false},
 	}
 
 	for _, tt := range tests {
@@ -98,12 +98,151 @@ func TestCreateRouteFromRDC_PolicyEngineBypass(t *testing.T) {
 
 			if !tt.wantDisabled {
 				assert.NotContains(t, perFilter, constants.ExtProcFilterName, "ext_proc must stay on")
-				assert.NotContains(t, perFilter, constants.LuaFilterName, "lua must stay on")
+				// An empty chain with bypass off still only runs no Lua-transforming policies.
+				if tt.chain != nil && len(tt.chain.Policies) == 0 {
+					assertFilterDisabledOnRoute(t, r, constants.LuaFilterName)
+				} else {
+					assert.NotContains(t, perFilter, constants.LuaFilterName, "lua must stay on")
+				}
 				return
 			}
 
 			assertFilterDisabledOnRoute(t, r, constants.ExtProcFilterName)
 			assertFilterDisabledOnRoute(t, r, constants.LuaFilterName)
+		})
+	}
+}
+
+func TestCreateRouteFromRDC_LuaFilterDisabledForNonRewritingChains(t *testing.T) {
+	const routeKey = "GET|/api/v1.0/items|"
+
+	tests := []struct {
+		name           string
+		kind           string
+		resolver       string
+		chain          *models.PolicyChain
+		wantLuaDisable bool
+	}{
+		{
+			name:           "analytics only",
+			kind:           string(models.KindRestApi),
+			resolver:       models.RouteKeyResolverName,
+			chain:          &models.PolicyChain{Policies: []models.Policy{{Name: constants.ANALYTICS_SYSTEM_POLICY_NAME, Version: "v1"}}},
+			wantLuaDisable: true,
+		},
+		{
+			name:           "set-headers only",
+			kind:           string(models.KindRestApi),
+			resolver:       models.RouteKeyResolverName,
+			chain:          &models.PolicyChain{Policies: []models.Policy{{Name: "set-headers", Version: "v1"}}},
+			wantLuaDisable: true,
+		},
+		{
+			name:     "basic-ratelimit + set-headers + analytics",
+			kind:     string(models.KindRestApi),
+			resolver: models.RouteKeyResolverName,
+			chain: &models.PolicyChain{Policies: []models.Policy{
+				{Name: "basic-ratelimit", Version: "v1"},
+				{Name: "set-headers", Version: "v1"},
+				{Name: constants.ANALYTICS_SYSTEM_POLICY_NAME, Version: "v1"},
+			}},
+			wantLuaDisable: true,
+		},
+		{
+			name:           "request-rewrite keeps Lua on",
+			kind:           string(models.KindRestApi),
+			resolver:       models.RouteKeyResolverName,
+			chain:          &models.PolicyChain{Policies: []models.Policy{{Name: "request-rewrite", Version: "v1"}}},
+			wantLuaDisable: false,
+		},
+		{
+			name:           "host-rewrite keeps Lua on",
+			kind:           string(models.KindRestApi),
+			resolver:       models.RouteKeyResolverName,
+			chain:          &models.PolicyChain{Policies: []models.Policy{{Name: "host-rewrite", Version: "v1"}}},
+			wantLuaDisable: false,
+		},
+		{
+			name:           "dynamic-endpoint keeps Lua on",
+			kind:           string(models.KindRestApi),
+			resolver:       models.RouteKeyResolverName,
+			chain:          &models.PolicyChain{Policies: []models.Policy{{Name: "dynamic-endpoint", Version: "v1"}}},
+			wantLuaDisable: false,
+		},
+		{
+			name:           "unknown custom policy keeps Lua on",
+			kind:           string(models.KindRestApi),
+			resolver:       models.RouteKeyResolverName,
+			chain:          &models.PolicyChain{Policies: []models.Policy{{Name: "custom-rewriter", Version: "v1"}}},
+			wantLuaDisable: false,
+		},
+		{
+			name:     "unknown fault policy keeps Lua on",
+			kind:     string(models.KindRestApi),
+			resolver: models.RouteKeyResolverName,
+			chain: &models.PolicyChain{
+				Policies:      []models.Policy{{Name: "set-headers", Version: "v1"}},
+				FaultPolicies: []models.Policy{{Name: "custom-fault", Version: "v1"}},
+			},
+			wantLuaDisable: false,
+		},
+		{
+			name:           "non-RestApi keeps Lua on",
+			kind:           string(models.KindLlmProvider),
+			resolver:       models.RouteKeyResolverName,
+			chain:          &models.PolicyChain{Policies: []models.Policy{{Name: "set-headers", Version: "v1"}}},
+			wantLuaDisable: false,
+		},
+		{
+			name:           "non-direct resolver keeps Lua on",
+			kind:           string(models.KindRestApi),
+			resolver:       "mcp",
+			chain:          &models.PolicyChain{Policies: []models.Policy{{Name: "set-headers", Version: "v1"}}},
+			wantLuaDisable: false,
+		},
+		{
+			name:           "nil chain keeps Lua on",
+			kind:           string(models.KindRestApi),
+			resolver:       models.RouteKeyResolverName,
+			chain:          nil,
+			wantLuaDisable: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			routerCfg := testRouterConfig()
+			routerCfg.PolicyEngine.EnableEmptyChainBypass = true
+			translator, err := NewTranslator(createTestLogger(), routerCfg, nil, testConfig())
+			require.NoError(t, err)
+
+			chains := map[string]*models.PolicyChain{}
+			if tt.chain != nil {
+				chains[routeKey] = tt.chain
+			}
+			rdc := &models.RuntimeDeployConfig{
+				Metadata:            models.Metadata{Kind: tt.kind},
+				PolicyChainResolver: tt.resolver,
+				PolicyChains:        chains,
+				UpstreamClusters: map[string]*models.UpstreamCluster{
+					"main": {Endpoints: []models.Endpoint{{Host: "echo", Port: 80}}},
+				},
+			}
+			rdcRoute := &models.Route{
+				Method:        "GET",
+				Path:          "/api/v1.0/items",
+				OperationPath: "/items",
+				Upstream:      models.RouteUpstream{ClusterKey: "main"},
+			}
+
+			r := translator.createRouteFromRDC(routeKey, rdcRoute, rdc)
+			require.NotNil(t, r)
+			assert.NotContains(t, r.GetTypedPerFilterConfig(), constants.ExtProcFilterName, "ext_proc must stay on")
+			if tt.wantLuaDisable {
+				assertFilterDisabledOnRoute(t, r, constants.LuaFilterName)
+			} else {
+				assert.NotContains(t, r.GetTypedPerFilterConfig(), constants.LuaFilterName, "lua must stay on")
+			}
 		})
 	}
 }

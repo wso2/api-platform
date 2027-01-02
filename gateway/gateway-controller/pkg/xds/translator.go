@@ -584,9 +584,82 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			// still stripped, so a client cannot steer the request through it.
 			r.GetRoute().ClusterSpecifier = &route.RouteAction_Cluster{Cluster: cluster}
 		}
+	} else if !routeNeedsLuaFilter(routeKey, rdcRoute, rdc) {
+		if err := disableLuaFilter(r); err != nil {
+			// Fail closed: keep Lua in the path rather than drop the route.
+			t.logger.Warn("Failed to build per-route Lua override; keeping Lua on the route",
+				"route", routeKey, "error", err)
+		}
 	}
 
 	return r
+}
+
+// knownNoLuaTransformPolicies lists built-in policies verified not to set
+// RequestMutations Path, Host, or Method (or UpstreamName/Lua dynamic metadata).
+// Fail closed: any policy not in this set keeps Envoy's request_transformation.lua
+// filter enabled on the route.
+var knownNoLuaTransformPolicies = map[string]struct{}{
+	constants.ANALYTICS_SYSTEM_POLICY_NAME: {},
+	config.MtlsAuthPolicyName:              {},
+	"set-headers":                          {},
+	"remove-headers":                       {},
+	"basic-ratelimit":                      {},
+	"advanced-ratelimit":                   {},
+	"jwt-auth":                             {},
+	"api-key-auth":                         {},
+	"basic-auth":                           {},
+	"opaque-token-auth":                    {},
+	"subscription-validation":              {},
+	"cors":                                 {},
+	"log-message":                          {},
+	"backend-jwt":                          {},
+}
+
+// routeNeedsLuaFilter reports whether Envoy's request_transformation.lua filter
+// must stay enabled on a route. Lua only replays path, host, and method rewrites
+// placed in ext_proc dynamic metadata, so RestApi routes resolved directly whose
+// chain contains exclusively verified non-rewriting policies can skip instantiating
+// the Lua filter entirely.
+func routeNeedsLuaFilter(routeKey string, rdcRoute *models.Route, rdc *models.RuntimeDeployConfig) bool {
+	if rdc == nil || rdcRoute == nil {
+		return true
+	}
+	if rdc.Metadata.Kind != string(models.KindRestApi) {
+		return true
+	}
+	if !models.IsDirectlyResolved(rdc.EffectiveResolverName(rdcRoute)) {
+		return true
+	}
+	chain, ok := rdc.PolicyChains[rdc.EffectiveCanonicalChainKey(routeKey, rdcRoute)]
+	if !ok || chain == nil {
+		return true
+	}
+	for _, p := range chain.Policies {
+		if _, safe := knownNoLuaTransformPolicies[p.Name]; !safe {
+			return true
+		}
+	}
+	for _, p := range chain.FaultPolicies {
+		if _, safe := knownNoLuaTransformPolicies[p.Name]; !safe {
+			return true
+		}
+	}
+	return false
+}
+
+// disableLuaFilter turns off only Envoy's request_transformation.lua filter for a route,
+// leaving ext_proc active.
+func disableLuaFilter(r *route.Route) error {
+	luaOff, err := disabledFilterConfig()
+	if err != nil {
+		return fmt.Errorf("lua per-route override: %w", err)
+	}
+	if r.TypedPerFilterConfig == nil {
+		r.TypedPerFilterConfig = map[string]*anypb.Any{}
+	}
+	r.TypedPerFilterConfig[constants.LuaFilterName] = luaOff
+	return nil
 }
 
 // disablePolicyEngineFilters turns off, for one route, the ext_proc call to the policy
