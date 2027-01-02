@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -35,7 +35,7 @@ LATEST_TAG_ARG := $(if $(filter false,$(PUSH_LATEST)),,-t $(IMAGE_NAME):latest)
 POLICIES_EXPORT_DIR ?= ../target/build/gateway-controller/policies
 POLICIES_DEV_LAUNCH_DIR ?= ../gateway-builder/target/output/gateway-controller/policies
 
-.PHONY: help build build-coverage-image build-debug push clean build-and-push-multiarch test test-go test-python test-pythonbridge proto test-proto extract-policies setup-python-dev
+.PHONY: help build build-coverage-image build-debug push clean build-and-push-multiarch test test-go test-envoy-debug test-python test-pythonbridge proto test-proto extract-policies setup-python-dev
 
 PYTHON ?= python3
 
@@ -212,10 +212,13 @@ build-and-push-multiarch: ## Build and push Gateway Runtime Docker image for mul
 	@echo "  ✓ Extracted build-manifest.yaml"
 	@echo "Multi-arch Docker image built and pushed: $(IMAGE_NAME):$(VERSION)"
 
-test: test-go ## Run policy-engine Go tests
+test: test-go test-envoy-debug ## Run policy-engine and envoy-debug Go tests
 
 test-go: ## Run policy-engine Go tests
 	cd policy-engine && go test -v $$(go list ./... | grep -v /testutils) -cover -coverprofile=unit-test-coverage.txt
+
+test-envoy-debug: ## Run envoy-debug Go tests
+	cd router/envoy-debug && go test -v -cover ./...
 
 test-pythonbridge: ## Run Python bridge Go tests
 	cd policy-engine && go test -v ./internal/pythonbridge

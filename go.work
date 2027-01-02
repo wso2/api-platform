@@ -12,6 +12,7 @@ use (
 	./gateway/gateway-builder
 	./gateway/gateway-controller
 	./gateway/gateway-runtime/policy-engine
+	./gateway/gateway-runtime/router/envoy-debug
 	./gateway/sample-policies/transform-payload-case
 	./gateway/system-policies/a2a
 	./gateway/system-policies/analytics

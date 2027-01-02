@@ -1,7 +1,7 @@
 # --------------------------------------------------------------------
-# Copyright (c) 2025, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2025-2027, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -183,6 +183,16 @@ RUN if [ "$PYTHON_SDK_SOURCE" = "local" ]; then \
 # pip freeze --path reports only packages in the specified directory,
 RUN pip3 freeze --path /app/python-libs > /app/python-libs/requirements-lock.txt
 
+# envoy-debug builder: the command for troubleshooting a running Router. It is separate from the
+# policy engine, and goes into every image that Envoy is in.
+FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm AS envoy-debug-builder
+ARG TARGETOS
+ARG TARGETARCH
+WORKDIR /envoy-debug
+COPY router/envoy-debug/ ./
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags "-s -w" -o /envoy-debug/envoy-debug .
+
 # Stage 3b: dlv installer (builds dlv for the debug stage)
 FROM golang:1.26.11-bookworm AS debug-dlv-builder
 RUN --mount=type=cache,target=/go/pkg/mod \
@@ -223,10 +233,11 @@ COPY router/config/config-override.yaml /etc/envoy/config-override.yaml
 COPY docker-entrypoint-debug.sh /usr/local/bin/docker-entrypoint.sh
 COPY health-check.sh /usr/local/bin/health-check.sh
 COPY admin-request.pl /usr/local/bin/admin-request.pl
+COPY --from=envoy-debug-builder /envoy-debug/envoy-debug /app/envoy-debug
 COPY --from=target configs/llm-pricing/ /home/wso2/conf/llm-pricing/
 COPY --from=target LICENSE /app/LICENSE
 
-RUN chmod +x /app/policy-engine /usr/local/bin/dlv /usr/local/bin/docker-entrypoint.sh /usr/local/bin/health-check.sh /usr/local/bin/admin-request.pl
+RUN chmod +x /app/policy-engine /app/envoy-debug /usr/local/bin/dlv /usr/local/bin/docker-entrypoint.sh /usr/local/bin/health-check.sh /usr/local/bin/admin-request.pl
 
 ENV GATEWAY_CONTROLLER_HOST=gateway-controller \
     LOG_LEVEL=info
@@ -285,10 +296,11 @@ COPY router/config/config-override.yaml /etc/envoy/config-override.yaml
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 COPY health-check.sh /usr/local/bin/health-check.sh
 COPY admin-request.pl /usr/local/bin/admin-request.pl
+COPY --from=envoy-debug-builder /envoy-debug/envoy-debug /app/envoy-debug
 COPY --from=target configs/llm-pricing/ /home/wso2/conf/llm-pricing/
 COPY --from=target LICENSE /app/LICENSE
 
-RUN chmod +x /app/policy-engine /usr/local/bin/docker-entrypoint.sh /usr/local/bin/health-check.sh /usr/local/bin/admin-request.pl
+RUN chmod +x /app/policy-engine /app/envoy-debug /usr/local/bin/docker-entrypoint.sh /usr/local/bin/health-check.sh /usr/local/bin/admin-request.pl
 
 # Writable paths are owned by the root group with group perms matching the owner,
 # so OpenShift's arbitrary UID (always in GID 0) can write to them.
