@@ -1,4 +1,4 @@
-# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+# Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
 #
 # Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
@@ -510,7 +510,8 @@ blocks:
           - features/gateway/mtls/hostnames.feature
 
   # Metrics are turned on (metrics.toml) and their counts read, so runners take turns on a
-  # gateway of their own.
+  # gateway of their own. The debug-socket runner needs that too: it changes the log level of the
+  # whole process and reads its log.
   - name: gateway-metrics
     parallel: 1
     components:
@@ -523,6 +524,11 @@ blocks:
       - name: metrics
         features:
           - features/gateway/observability/metrics.feature
+      # Scenarios GWDBG (scenarios/on-prem/GWDBG.yaml).
+      - name: debug-socket
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/observability/debug_socket.feature
 
   # Audit with every output on (stdout, a file and the testbench webhook): the overlay would make
   # every other runner write audit records too, so each gets its own instance. The masked block
