@@ -1,9 +1,9 @@
 #!/bin/bash
 
 # --------------------------------------------------------------------
-# Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
+# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
 #
-# Choreo Labs licenses this file to you under the Apache License,
+# WSO2 LLC. licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -278,22 +278,10 @@ YAML
                     - name: admin
                       domains: ["*"]
                       routes:
-                        # This listener serves the read-only views. Draining, the log level and
-                        # heap dumps are for the admin socket only.
+                        # The shutdown handler drains over the admin socket; this listener
+                        # serves the read-only views.
                         - match:
                             prefix: "/drain_listeners"
-                          direct_response:
-                            status: 403
-                        - match:
-                            prefix: "/logging"
-                          direct_response:
-                            status: 403
-                        - match:
-                            prefix: "/heap_dump"
-                          direct_response:
-                            status: 403
-                        - match:
-                            prefix: "/peak_heap_dump"
                           direct_response:
                             status: 403
                         - match:
@@ -336,9 +324,8 @@ CONFIG_OVERRIDE=$(envsubst < /etc/envoy/config-override.yaml)
 # anything arriving from the network comes through the authenticated front listener above.
 #
 # allow_paths keeps that socket to the endpoints this image actually needs — the health
-# check, the shutdown drain, the read-only views used for debugging, and the log level and heap
-# dumps used to troubleshoot a running Router. Everything else is refused with 403 by the
-# admin interface itself, so it is refused on the front listener too.
+# check, the shutdown drain, and the read-only views used for debugging. Everything else is
+# refused with 403 by the admin interface itself, so it is refused on the front listener too.
 # This sets which endpoints are served; it is not a process isolation boundary.
 #
 # Entries are matched against the path INCLUDING its query string, which is why the
@@ -346,7 +333,6 @@ CONFIG_OVERRIDE=$(envsubst < /etc/envoy/config-override.yaml)
 # Two of them cannot be: "/runtime" exact, because a prefix also admits /runtime_modify;
 # and "/stats" exact plus "/stats?" and "/stats/prometheus" prefixes, because a bare
 # "/stats" prefix also admits the mutating /stats/recentlookups/{clear,enable,disable}.
-# "/logging" takes the levels to set in its query string and answers POST only.
 rm -f "${ROUTER_ADMIN_SOCKET_PATH}"
 CONFIG_OVERRIDE="${CONFIG_OVERRIDE}
 admin:
@@ -367,10 +353,6 @@ admin:
     - prefix: \"/memory\"
     - prefix: \"/config_dump\"
     - prefix: \"/drain_listeners\"
-    - exact: \"/logging\"
-    - prefix: \"/logging?\"
-    - exact: \"/heap_dump\"
-    - exact: \"/peak_heap_dump\"
 "
 
 # Track child PIDs

@@ -1,6 +1,6 @@
 # Troubleshoot a running gateway
 
-Change the log level, take a profile or read the loaded configuration of a gateway while it runs. Nothing restarts, so the problem is still there when you look.
+Change the log level, take a profile or read the loaded configuration of the policy engine and the gateway controller while they run. Nothing restarts, so the problem is still there when you look.
 
 This page is for the platform administrator who operates the gateway.
 
@@ -14,9 +14,8 @@ You call it with the gateway's own binary, run inside the container with `docker
 |---|---|---|
 | Policy engine | `gateway-runtime` | `/app/policy-engine debug` |
 | Gateway controller | `gateway-controller` | `/app/controller debug` |
-| Router (Envoy) | `gateway-runtime` | `curl` on the Router's own admin socket |
 
-The first two take the same commands:
+Both take the same commands:
 
 | Command | What it does |
 |---|---|
@@ -40,20 +39,6 @@ The process goes back to its configured level by itself: after 15 minutes if you
 
 The debug level writes a lot, including details of every request, so keep the time short. Policies write to the same log, and some log the values they work with, such as a rate limit key taken from a request header. Check who can read the logs before you turn it on.
 
-The Router keeps a new level until you set it back:
-
-```bash
-kubectl exec <runtime-pod> -- curl -s -X POST --unix-socket /var/run/api-platform/envoy-admin.sock "http://localhost/logging?paths=upstream:debug,connection:debug"
-```
-
-To set it back, use the level the Router started with: the `LOG_LEVEL` environment variable, `info` by default.
-
-```bash
-kubectl exec <runtime-pod> -- curl -s -X POST --unix-socket /var/run/api-platform/envoy-admin.sock "http://localhost/logging?paths=upstream:info,connection:info"
-```
-
-> **Warning:** Do not set the Router's `http`, `router` or `ext_proc` loggers to debug, and do not use `level=debug`, which sets all of them. They print request headers, including access tokens.
-
 The Python executor's level is the `LOG_LEVEL` environment variable, and changing it needs a restart.
 
 ## Take a profile
@@ -71,12 +56,6 @@ go tool pprof -http=: heap.pprof
 | `block`, `mutex` | Slow because of waiting or locks | Records for `--seconds` |
 
 `--seconds` is 30 by default and 120 at most. One profile is taken at a time. A profile is binary, so do not add `-t` to `kubectl exec`.
-
-For the Router's own memory, get a heap dump from its admin socket. `/peak_heap_dump` shows the moment it used the most:
-
-```bash
-kubectl exec <runtime-pod> -- curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/heap_dump > envoy-heap.pprof
-```
 
 ## Read the loaded configuration
 

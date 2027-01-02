@@ -187,11 +187,11 @@ docker compose exec gateway-runtime \
   sh -c 'curl -s --unix-socket "${ROUTER_ADMIN_SOCKET_PATH:-/var/run/api-platform/envoy-admin.sock}" http://localhost/config_dump'
 ```
 
-The socket serves the read-only views (`/config_dump`, `/clusters`, `/listeners`, `/stats`, `/stats/prometheus`,
-`/server_info`, `/certs`, `/memory`, `/runtime`), `/ready`, `/drain_listeners` for the shutdown drain, and
-`/logging`, `/heap_dump` and `/peak_heap_dump` for troubleshooting. Anything else, such as `/quitquitquit`
-or `/runtime_modify`, returns `403`. The drain, the log level and the heap dumps work only over the socket: the
-listener below returns `403` for them, so a credential for that listener is read-only.
+Only the read-only views (`/config_dump`, `/clusters`, `/listeners`, `/stats`, `/stats/prometheus`,
+`/server_info`, `/certs`, `/memory`, `/runtime`), `/ready` and `/drain_listeners` are served.
+Anything else, such as `/quitquitquit`, `/logging` or `/runtime_modify`, returns `403`.
+`/drain_listeners` is an action, used by the shutdown drain, and works only over the socket: the
+listener below returns `403` for it, so a credential for that listener is read-only.
 
 Set `ROUTER_ADMIN_ENABLED=true` only to reach it from outside the container, for example to scrape
 Envoy's metrics with Prometheus. A credential is then required: the runtime refuses to start
@@ -240,7 +240,7 @@ All policies must be compiled into the runtime via the Gateway Builder. See the 
 | Process | Level it starts with | Change it while it runs |
 |---|---|---|
 | Policy Engine | `policy_engine.logging.level` in `config.toml` | `/app/policy-engine debug log-level set debug --for 15m` |
-| Router | `LOG_LEVEL` | `POST /logging` on the [admin socket](#router-admin-interface) |
+| Router | `LOG_LEVEL` | Set `LOG_LEVEL` and restart the container |
 | Python Executor | `LOG_LEVEL` | Not possible; restart the container |
 
 [Troubleshoot a running gateway](../../docs/gateway/troubleshoot-a-running-gateway.md) shows how.
