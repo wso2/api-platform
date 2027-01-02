@@ -120,9 +120,10 @@ AVAILABLE_CPUS=$(detect_cpus)
 
 # Prefix each line of a process's output with a tag. awk reads in blocks and
 # flushes per line; a bash `while read` loop reads one byte per syscall and
-# costs a full core under per-request logging.
+# costs a full core under per-request logging. Without -W interactive, the
+# image's awk (mawk) waits for a full block, which holds the latest lines back.
 prefix_lines() {
-    awk -v p="$1 " '{ print p $0; fflush() }'
+    awk -W interactive -v p="$1 " '{ print p $0; fflush() }'
 }
 
 # Performance tuning configuration
