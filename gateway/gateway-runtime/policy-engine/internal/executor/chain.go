@@ -170,9 +170,9 @@ func (c *ChainExecutor) ExecuteRequestHeaderPolicies(
 			noteUpstreamRedirect(ctx, mod.UpstreamName)
 		}
 
-		metrics.PolicyExecutionsTotal.WithLabelValues(spec.Name, spec.Version, api, route, executionStatus(action)).Inc()
+		metrics.IncPolicyExecutions(spec.Name, spec.Version, api, route, executionStatus(action))
 		recordPolicyDecision(span, action, nil)
-		metrics.PolicyDurationSeconds.WithLabelValues(spec.Name, spec.Version, api, route).Observe(executionTime.Seconds())
+		metrics.ObservePolicyDuration(spec.Name, spec.Version, api, route, executionTime.Seconds())
 
 		if span.IsRecording() {
 			span.SetAttributes(attribute.Int64(constants.AttrPolicyExecutionTimeNS, executionTime.Nanoseconds()))
@@ -325,9 +325,9 @@ func (c *ChainExecutor) ExecuteRequestPolicies(ctx context.Context, policyList [
 		executionTime := time.Since(policyStartTime)
 
 		// Record policy execution metrics
-		metrics.PolicyExecutionsTotal.WithLabelValues(spec.Name, spec.Version, api, route, executionStatus(action)).Inc()
+		metrics.IncPolicyExecutions(spec.Name, spec.Version, api, route, executionStatus(action))
 		recordPolicyDecision(span, action, nil)
-		metrics.PolicyDurationSeconds.WithLabelValues(spec.Name, spec.Version, api, route).Observe(executionTime.Seconds())
+		metrics.ObservePolicyDuration(spec.Name, spec.Version, api, route, executionTime.Seconds())
 
 		// Add execution time attribute
 		if span.IsRecording() {
@@ -499,9 +499,9 @@ func (c *ChainExecutor) ExecuteResponseHeaderPolicies(
 			}
 		}
 
-		metrics.PolicyExecutionsTotal.WithLabelValues(spec.Name, spec.Version, api, route, executionStatus(action)).Inc()
+		metrics.IncPolicyExecutions(spec.Name, spec.Version, api, route, executionStatus(action))
 		recordPolicyDecision(span, action, nil)
-		metrics.PolicyDurationSeconds.WithLabelValues(spec.Name, spec.Version, api, route).Observe(executionTime.Seconds())
+		metrics.ObservePolicyDuration(spec.Name, spec.Version, api, route, executionTime.Seconds())
 
 		if span.IsRecording() {
 			span.SetAttributes(attribute.Int64(constants.AttrPolicyExecutionTimeNS, executionTime.Nanoseconds()))
@@ -655,9 +655,9 @@ func (c *ChainExecutor) ExecuteResponsePolicies(ctx context.Context, policyList 
 		executionTime := time.Since(policyStartTime)
 
 		// Record policy execution metrics
-		metrics.PolicyExecutionsTotal.WithLabelValues(spec.Name, spec.Version, api, route, executionStatus(action)).Inc()
+		metrics.IncPolicyExecutions(spec.Name, spec.Version, api, route, executionStatus(action))
 		recordPolicyDecision(span, action, nil)
-		metrics.PolicyDurationSeconds.WithLabelValues(spec.Name, spec.Version, api, route).Observe(executionTime.Seconds())
+		metrics.ObservePolicyDuration(spec.Name, spec.Version, api, route, executionTime.Seconds())
 
 		// Add execution time attribute
 		if span.IsRecording() {
@@ -811,9 +811,9 @@ func (c *ChainExecutor) ExecuteStreamingRequestPolicies(
 		}
 		executionTime := time.Since(policyStartTime)
 
-		metrics.PolicyExecutionsTotal.WithLabelValues(spec.Name, spec.Version, api, route, executionStatus(action)).Inc()
+		metrics.IncPolicyExecutions(spec.Name, spec.Version, api, route, executionStatus(action))
 		recordPolicyDecision(span, action, &ps.decision)
-		metrics.PolicyDurationSeconds.WithLabelValues(spec.Name, spec.Version, api, route).Observe(executionTime.Seconds())
+		metrics.ObservePolicyDuration(spec.Name, spec.Version, api, route, executionTime.Seconds())
 
 		ps.addExecutionTime(executionTime)
 
@@ -958,9 +958,9 @@ func (c *ChainExecutor) ExecuteStreamingResponsePolicies(
 		}
 		executionTime := time.Since(policyStartTime)
 
-		metrics.PolicyExecutionsTotal.WithLabelValues(spec.Name, spec.Version, api, route, executionStatus(action)).Inc()
+		metrics.IncPolicyExecutions(spec.Name, spec.Version, api, route, executionStatus(action))
 		recordPolicyDecision(span, action, &ps.decision)
-		metrics.PolicyDurationSeconds.WithLabelValues(spec.Name, spec.Version, api, route).Observe(executionTime.Seconds())
+		metrics.ObservePolicyDuration(spec.Name, spec.Version, api, route, executionTime.Seconds())
 
 		ps.addExecutionTime(executionTime)
 

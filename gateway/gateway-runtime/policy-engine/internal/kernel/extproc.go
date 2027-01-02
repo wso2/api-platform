@@ -616,7 +616,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		}
 
 		// Track request metrics
-		metrics.RequestsTotal.WithLabelValues("request_headers", rm.RouteName, rm.APIName, rm.APIVersion).Inc()
+		metrics.IncRequestsTotal("request_headers", rm.RouteName, rm.APIName, rm.APIVersion)
 
 		// Resolution ran and failed: answered with the sterile generic response, the
 		// failure kind reaching only the log, the metric and the span. Never a fallback
@@ -633,7 +633,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			recordResolutionDenial(parentSpan, denial)
 			tracing.RecordHTTPOutcome(span, failureOutcome)
 			tracing.RecordHTTPOutcome(parentSpan, failureOutcome)
-			metrics.RequestDurationSeconds.WithLabelValues("request_headers", rm.RouteName).Observe(time.Since(startTime).Seconds())
+			metrics.ObserveRequestDuration("request_headers", rm.RouteName, time.Since(startTime).Seconds())
 			if slog.Default().Enabled(ctx, slog.LevelDebug) {
 				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", responseForLog(resp))
 			}
@@ -644,7 +644,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		// to buffer, and run nothing until the body arrives.
 		if outcome == bindPending {
 			resp := pendingResolutionResponse((*execCtx).pending.prepared.Requirements)
-			metrics.RequestDurationSeconds.WithLabelValues("request_headers", rm.RouteName).Observe(time.Since(startTime).Seconds())
+			metrics.ObserveRequestDuration("request_headers", rm.RouteName, time.Since(startTime).Seconds())
 			if slog.Default().Enabled(ctx, slog.LevelDebug) {
 				slog.DebugContext(ctx, "ext_proc response", "phase", "request_headers", "resp", responseForLog(resp))
 			}
@@ -667,7 +667,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			tracing.RecordHTTPOutcome(span, outcome)
 			tracing.RecordHTTPOutcome(parentSpan, outcome)
 			metrics.RouteLookupFailuresTotal.Inc()
-			metrics.RequestDurationSeconds.WithLabelValues("request_headers", rm.RouteName).Observe(time.Since(startTime).Seconds())
+			metrics.ObserveRequestDuration("request_headers", rm.RouteName, time.Since(startTime).Seconds())
 			slog.ErrorContext(ctx, "Policy chain not found for route, returning 500",
 				"error_id", errorID,
 				"route", rm.RouteName,
@@ -706,7 +706,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		}
 
 		resp, err := (*execCtx).processRequestHeaders(ctx)
-		metrics.RequestDurationSeconds.WithLabelValues("request_headers", rm.RouteName).Observe(time.Since(startTime).Seconds())
+		metrics.ObserveRequestDuration("request_headers", rm.RouteName, time.Since(startTime).Seconds())
 		if span.IsRecording() {
 			if err != nil {
 				span.RecordError(err)
@@ -763,7 +763,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		}
 
 		routeName := (*execCtx).routeKey
-		metrics.RequestsTotal.WithLabelValues("request_body", routeName, "", "").Inc()
+		metrics.IncRequestsTotal("request_body", routeName, "", "")
 
 		// Track body bytes
 		if body := req.GetRequestBody(); body != nil {
@@ -781,7 +781,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 			(*execCtx).recordResolutionAttributes(parentSpan)
 		}
 
-		metrics.RequestDurationSeconds.WithLabelValues("request_body", routeName).Observe(time.Since(startTime).Seconds())
+		metrics.ObserveRequestDuration("request_body", routeName, time.Since(startTime).Seconds())
 		if span.IsRecording() {
 			if err != nil {
 				span.RecordError(err)
@@ -835,14 +835,14 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		}
 
 		routeName := (*execCtx).routeKey
-		metrics.RequestsTotal.WithLabelValues("response_headers", routeName, "", "").Inc()
+		metrics.IncRequestsTotal("response_headers", routeName, "", "")
 
 		// Record who produced this response before any policy runs, so error handling
 		// can distinguish a backend's own error from one the router generated.
 		(*execCtx).responseCodeDetails = extractResponseProvenance(req)
 
 		resp, err := (*execCtx).processResponseHeaders(ctx, req.GetResponseHeaders())
-		metrics.RequestDurationSeconds.WithLabelValues("response_headers", routeName).Observe(time.Since(startTime).Seconds())
+		metrics.ObserveRequestDuration("response_headers", routeName, time.Since(startTime).Seconds())
 		if span.IsRecording() {
 			if err != nil {
 				span.RecordError(err)
@@ -897,7 +897,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		}
 
 		routeName := (*execCtx).routeKey
-		metrics.RequestsTotal.WithLabelValues("response_body", routeName, "", "").Inc()
+		metrics.IncRequestsTotal("response_body", routeName, "", "")
 
 		// Track body bytes
 		if body := req.GetResponseBody(); body != nil {
@@ -905,7 +905,7 @@ func (s *ExternalProcessorServer) handleProcessingPhase(ctx context.Context, req
 		}
 
 		resp, err := (*execCtx).processResponseBody(ctx, req.GetResponseBody())
-		metrics.RequestDurationSeconds.WithLabelValues("response_body", routeName).Observe(time.Since(startTime).Seconds())
+		metrics.ObserveRequestDuration("response_body", routeName, time.Since(startTime).Seconds())
 		if span.IsRecording() {
 			if err != nil {
 				span.RecordError(err)
