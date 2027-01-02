@@ -144,13 +144,13 @@ func newConnectRoundTripper(cfg Config, dialFn func(context.Context, string, str
 
 func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	ctx := req.Context()
-	// RoundTrip must close the body even when it fails. Once write starts, write closes it.
-	bodySent := false
-	defer func() {
-		if !bodySent {
-			closeRequestBody(req)
-		}
-	}()
+	// The body must be closed on every path, and both the write and the end of ctx close
+	// it too, so it is wrapped to be closed only once.
+	if req.Body != nil && req.Body != http.NoBody {
+		req = req.WithContext(ctx) // a copy: the caller's request must not change
+		req.Body = &closeOnceBody{Reader: req.Body, close: sync.OnceValue(req.Body.Close)}
+		defer closeRequestBody(req)
+	}
 
 	// Validate the origin BEFORE any network activity aimed at it — this is
 	// the entire point of this mode. A generic error is returned; the
@@ -221,7 +221,6 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	// Closing the connection does not end a body Read that blocks on its own source, so
 	// the body is closed too if ctx ends during the write.
 	stopBody := context.AfterFunc(ctx, func() { closeRequestBody(req) })
-	bodySent = true
 	err = write(conn)
 	stopBody()
 	if err != nil {
@@ -244,6 +243,15 @@ func (c *connectRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	resp.Body = &connOwningBody{ReadCloser: resp.Body, conn: rawConn, stopWatch: stopWatch, release: release}
 	return resp, nil
 }
+
+// closeOnceBody is a request body whose Close reaches the caller's body only once: a body
+// need not tolerate a second Close.
+type closeOnceBody struct {
+	io.Reader
+	close func() error
+}
+
+func (b *closeOnceBody) Close() error { return b.close() }
 
 // errResponseHeaderTimeout reports that Timeouts.ResponseHeader passed. Like
 // http.Transport's own error it is a net.Error whose Timeout is true, and it names no

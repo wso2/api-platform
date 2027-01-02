@@ -419,6 +419,20 @@ func TestConnLimiter(t *testing.T) {
 	again()
 }
 
+// stalledBody is a request body whose Read blocks until Close, and whose Close panics when
+// called twice, as a body that closes a channel does.
+type stalledBody chan struct{}
+
+func (b stalledBody) Read([]byte) (int, error) {
+	<-b
+	return 0, io.ErrClosedPipe
+}
+
+func (b stalledBody) Close() error {
+	close(b)
+	return nil
+}
+
 // closeRecorder is a request body that records whether it was closed.
 type closeRecorder struct {
 	io.Reader
@@ -515,8 +529,8 @@ func TestManualCONNECT_FailedDialClosesTheBody(t *testing.T) {
 }
 
 // TestManualCONNECT_StalledBodyEndsWithTheContext: a request body whose Read blocks on its
-// own source must not hold the call, and with it the origin's connection slot, past the request's
-// context.
+// own source must not hold the call, and with it the origin's connection slot, past the
+// request's context, and is closed only once.
 func TestManualCONNECT_StalledBodyEndsWithTheContext(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -537,11 +551,9 @@ func TestManualCONNECT_StalledBodyEndsWithTheContext(t *testing.T) {
 	}()
 	client := manualConnectClient(t, "http://"+ln.Addr().String())
 
-	pr, pw := io.Pipe()
-	defer pw.Close() // never written: the body's Read blocks
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:9/", pr)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:9/", make(stalledBody))
 	done := make(chan error, 1)
 	go func() {
 		resp, err := client.Do(req)
@@ -558,5 +570,4 @@ func TestManualCONNECT_StalledBodyEndsWithTheContext(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the call outlived its context")
 	}
-
 }
