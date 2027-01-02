@@ -584,6 +584,8 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			// still stripped, so a client cannot steer the request through it.
 			r.GetRoute().ClusterSpecifier = &route.RouteAction_Cluster{Cluster: cluster}
 		}
+	} else {
+		t.tryOffloadStaticHeaderPolicies(r, routeKey, rdcRoute, rdc, false)
 	}
 
 	return r
