@@ -18,9 +18,12 @@
 package analytics
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -35,6 +38,7 @@ import (
 
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/correlation"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/dto"
+	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/analytics/publishers"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/config"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/constants"
 	"github.com/wso2/api-platform/gateway/gateway-runtime/policy-engine/internal/metrics"
@@ -266,4 +270,44 @@ func headersFromJSON(b *testing.B, raw string) map[string]string {
 		b.Fatalf("headersFromJSON: %v", err)
 	}
 	return m
+}
+
+// BenchmarkAnalytics_Process_Moesif measures prepareAnalyticEvent + Moesif.Publish
+// end-to-end against a local no-op HTTP endpoint so no external network is used.
+func BenchmarkAnalytics_Process_Moesif(b *testing.B) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	b.Cleanup(srv.Close)
+
+	cfg := &config.Config{
+		Analytics: config.AnalyticsConfig{
+			Enabled:           true,
+			EnabledPublishers: []string{MoesifAnalyticsPublisher},
+			Publishers: config.AnalyticsPublishersConfig{
+				Moesif: config.MoesifPublisherConfig{
+					ApplicationID:      "bench-app-id",
+					BaseURL:            srv.URL,
+					PublishInterval:    60,
+					EventQueueSize:     100000,
+					BatchSize:          500,
+					TimerWakeupSeconds: 60,
+				},
+			},
+		},
+	}
+	moesifPub := publishers.NewMoesif(&cfg.Analytics.Publishers.Moesif)
+	b.Cleanup(func() { _ = moesifPub.Close(context.Background()) })
+	a := &Analytics{
+		cfg:        cfg,
+		publishers: []publishers.Publisher{moesifPub},
+	}
+	entry := benchmarkLogEntryNoHeaderMetadata()
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		a.Process(entry)
+	}
 }

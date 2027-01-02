@@ -173,10 +173,11 @@ var statusFaults = map[int]statusFault{
 // Precedence: a matching response flag, then — for a response the gateway
 // synthesized — the status code, then a generic error for any other 4xx/5xx.
 func classifyFault(logEntry *v3.HTTPAccessLogEntry) faultClassification {
-	flags := logEntry.GetCommonProperties().GetResponseFlags()
-	for _, candidate := range flagFaults {
-		if candidate.set(flags) {
-			return faultClassification{ErrorType: candidate.category, SubCategory: candidate.subCategory}
+	if flags := logEntry.GetCommonProperties().GetResponseFlags(); flags != nil {
+		for _, candidate := range flagFaults {
+			if candidate.set(flags) {
+				return faultClassification{ErrorType: candidate.category, SubCategory: candidate.subCategory}
+			}
 		}
 	}
 
