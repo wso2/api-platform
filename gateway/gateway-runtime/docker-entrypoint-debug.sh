@@ -125,15 +125,15 @@ if [ -n "${ROUTER_DRAIN_TIME_SECONDS:-}" ]; then
 fi
 export ROUTER_DRAIN_MIN_TIME_SECONDS="${ROUTER_DRAIN_MIN_TIME_SECONDS:-5}"
 case "${ROUTER_DRAIN_MIN_TIME_SECONDS}" in
-    *[!0-9]*)
-        log "WARN: ROUTER_DRAIN_MIN_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_MIN_TIME_SECONDS}'; using 5"
+    *[!0-9]*|?????*)
+        log "WARN: ROUTER_DRAIN_MIN_TIME_SECONDS must be a whole number of seconds up to 9999, got '${ROUTER_DRAIN_MIN_TIME_SECONDS}'; using 5"
         ROUTER_DRAIN_MIN_TIME_SECONDS=5
         ;;
 esac
 export ROUTER_DRAIN_MAX_TIME_SECONDS="${ROUTER_DRAIN_MAX_TIME_SECONDS:-20}"
 case "${ROUTER_DRAIN_MAX_TIME_SECONDS}" in
-    *[!0-9]*)
-        log "WARN: ROUTER_DRAIN_MAX_TIME_SECONDS must be a whole number of seconds, got '${ROUTER_DRAIN_MAX_TIME_SECONDS}'; using 20"
+    *[!0-9]*|?????*)
+        log "WARN: ROUTER_DRAIN_MAX_TIME_SECONDS must be a whole number of seconds up to 9999, got '${ROUTER_DRAIN_MAX_TIME_SECONDS}'; using 20"
         ROUTER_DRAIN_MAX_TIME_SECONDS=20
         ;;
 esac

@@ -1517,7 +1517,9 @@ gateway:
       #     maxUnavailable: 0
       strategy: {}
       # Seconds the pod is given to terminate gracefully. At shutdown Envoy waits for running
-      # requests for up to 10 seconds less than this, so raise it if yours take longer.
+      # requests for up to 10 seconds less than this, so raise it if yours take longer. That wait is
+      # never set below 7 seconds, so below 17 seconds less than 10 are left for the processes to
+      # exit, and a pod with a running request may be killed first.
       # Uncomment to override the Kubernetes default (30).
       # terminationGracePeriodSeconds: 30
       # Additional /etc/hosts entries (list of hostAlias objects).

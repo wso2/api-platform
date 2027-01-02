@@ -158,8 +158,9 @@ spec:
             {{- if eq (toString .name) "ROUTER_DRAIN_MAX_TIME_SECONDS" }}{{- $drainMaxInExtraEnv = true }}{{- end }}
             {{- end }}
             {{- if not $drainMaxInExtraEnv }}
-            # Longest wait for running requests at shutdown. 10 s of the grace period is left for
-            # the processes to exit. Set the variable in extraEnv to override it.
+            # Longest wait for running requests at shutdown: 10 s less than the grace period, to let
+            # the processes exit, but at least 7 s. A grace period below 17 s leaves less than that
+            # 10 s. Set the variable in extraEnv to override it.
             - name: ROUTER_DRAIN_MAX_TIME_SECONDS
               value: {{ max 7 (sub (int (default 30 $deployment.terminationGracePeriodSeconds)) 10) | quote }}
             {{- end }}
