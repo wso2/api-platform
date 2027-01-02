@@ -130,7 +130,7 @@ Configuration is via environment variables. The `docker-entrypoint.sh` script ap
 | `ROUTER_ADMIN_HTPASSWD_FILE` | — | htpasswd file (`{SHA}` entries) for that listener. Preferred over the two below |
 | `ROUTER_ADMIN_USERNAME` / `ROUTER_ADMIN_PASSWORD` | — | Credential for that listener, when no htpasswd file is given. The username may contain only letters, digits, `.`, `_` and `-`, and the password must not start or end with whitespace; otherwise the container exits at startup |
 | `ROUTER_ADMIN_AUTH_ENABLED` | `true` | `false` serves that listener without authentication, and no credential is needed. For local and test stacks only |
-| `ROUTER_DRAIN_TIME_SECONDS` | `5` | How long shutdown waits for in-flight requests, in whole seconds; `0` skips the drain, and any other value that is not a whole number falls back to `5` with a warning. The container's stop timeout (Docker 10 s, Kubernetes 30 s by default) must cover this plus up to 3 s for the drain request and the time the processes take to exit |
+| `ROUTER_DRAIN_TIME_SECONDS` | `5` | How long shutdown waits for in-flight requests, in whole seconds. Every response sent in that time asks the client to close its connection. `0` skips the drain, and any other value that is not a whole number falls back to `5` with a warning. The container's stop timeout (Docker 10 s, Kubernetes 30 s by default) must cover this plus up to 3 s for the drain request and the time the processes take to exit |
 | `PYTHON_POLICY_WORKERS` | `4` | Python Executor gRPC worker pool size |
 | `PYTHON_POLICY_MAX_CONCURRENT` | `100` | Max concurrent Python policy executions |
 | `PYTHON_POLICY_TIMEOUT` | `30` | Python policy execution timeout (seconds) |

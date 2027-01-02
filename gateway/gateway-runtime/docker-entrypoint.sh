@@ -1,9 +1,9 @@
 #!/bin/bash
 
 # --------------------------------------------------------------------
-# Copyright (c) 2026, WSO2 LLC. (https://www.wso2.com).
+# Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
 #
-# WSO2 LLC. licenses this file to you under the Apache License,
+# Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
 # in compliance with the License.
 # You may obtain a copy of the License at
@@ -704,6 +704,15 @@ while [ ! -S "${POLICY_ENGINE_SOCKET}" ]; do
 done
 log "Policy Engine socket ready: ${POLICY_ENGINE_SOCKET}"
 
+# Ask the client to close its connection in every response sent once the shutdown drain starts.
+# Envoy's default strategy asks gradually, over 600 s, so within ROUTER_DRAIN_TIME_SECONDS it would
+# ask almost no client. An operator's --rtr.drain-strategy replaces this one, because Envoy does not
+# start when an option is given twice.
+DRAIN_STRATEGY_ARGS=(--drain-strategy immediate)
+if [[ " ${ROUTER_ARGS[*]} " == *" --drain-strategy "* ]]; then
+    DRAIN_STRATEGY_ARGS=()
+fi
+
 # Start Envoy (Router) with [rtr] log prefix
 log "Starting Envoy..."
 /usr/local/bin/envoy \
@@ -711,6 +720,7 @@ log "Starting Envoy..."
     --config-yaml "${CONFIG_OVERRIDE}" \
     --log-level "${LOG_LEVEL}" \
     --concurrency "${ROUTER_CONCURRENCY}" \
+    "${DRAIN_STRATEGY_ARGS[@]}" \
     "${ROUTER_ARGS[@]}" \
     2> >(prefix_lines "[rtr]" >&2) &
 ENVOY_PID=$!
