@@ -584,6 +584,8 @@ func (t *Translator) createRouteFromRDC(routeKey string, rdcRoute *models.Route,
 			// still stripped, so a client cannot steer the request through it.
 			r.GetRoute().ClusterSpecifier = &route.RouteAction_Cluster{Cluster: cluster}
 		}
+	} else if t.tryOffloadStaticRequestRewritePolicies(r, routeKey, rdcRoute, rdc) {
+		// Offloaded statically to Envoy LuaPerRoute; ext_proc disabled and default cluster pinned.
 	}
 
 	return r
