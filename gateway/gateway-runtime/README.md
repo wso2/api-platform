@@ -168,18 +168,17 @@ docker run gateway-runtime --py.workers 8
 
 Envoy's admin interface listens on a unix socket inside the container
 (`ROUTER_ADMIN_SOCKET_PATH`), and on no port. The health check and the shutdown drain
-use that socket, so neither needs any configuration. To read it yourself, no credential is needed:
+use that socket, so neither needs any configuration. To use it yourself, run
+[`envoy-debug`](#troubleshoot-a-running-router) in the container. No credential is needed.
 
-```bash
-docker compose exec gateway-runtime \
-  sh -c 'curl -s --unix-socket "${ROUTER_ADMIN_SOCKET_PATH:-/var/run/api-platform/envoy-admin.sock}" http://localhost/config_dump'
-```
+It serves the read-only views (`/config_dump`, `/clusters`, `/listeners`, `/stats`, `/stats/prometheus`,
+`/server_info`, `/certs`, `/memory`, `/runtime`) and `/ready`, and over the socket only:
 
-Only the read-only views (`/config_dump`, `/clusters`, `/listeners`, `/stats`, `/stats/prometheus`,
-`/server_info`, `/certs`, `/memory`, `/runtime`), `/ready` and `/drain_listeners` are served.
-Anything else, such as `/quitquitquit`, `/logging` or `/runtime_modify`, returns `403`.
-`/drain_listeners` is an action, used by the shutdown drain, and works only over the socket: the
-listener below returns `403` for it, so a credential for that listener is read-only.
+- `/drain_listeners`, for the shutdown drain
+- `/logging`, `/heap_dump` and `/peak_heap_dump`, for troubleshooting
+
+Anything else, such as `/quitquitquit` or `/runtime_modify`, returns `403`. The listener below also returns
+`403` for what is over the socket only, so a credential for that listener is read-only.
 
 Set `ROUTER_ADMIN_ENABLED=true` only to reach it from outside the container, for example to scrape
 Envoy's metrics with Prometheus. A credential is then required: the runtime refuses to start
@@ -191,6 +190,55 @@ channel. It accepts connections once the Router has received its first configura
 controller. For Docker Compose,
 `docker-compose.router-admin.yaml` sets all of this up; see the
 [Gateway README](../README.md#router-admin-interface).
+
+### Troubleshoot a running Router
+
+`/app/envoy-debug` looks inside the running Router (Envoy) over its admin socket. Nothing restarts, so the
+problem is still there when you look. The examples use Kubernetes. With Docker Compose, replace
+`kubectl exec <pod> --` with `docker compose exec -T gateway-runtime`.
+
+| Command | What it does |
+|---|---|
+| `envoy-debug get <path>` | Prints an admin page as Envoy returns it, such as `/clusters` or `/stats`. It only reads |
+| `envoy-debug log-level get` | Shows the log level, and when a change ends |
+| `envoy-debug log-level set <level> [--for 15m]` | Logs more about connections and backends for a limited time |
+| `envoy-debug log-level reset` | Goes back to the level the Router started with now |
+| `envoy-debug config dump [--show-values]` | Prints the loaded configuration as JSON |
+
+**Is a backend reachable and healthy?**
+
+```bash
+kubectl exec <pod> -- /app/envoy-debug get /clusters
+kubectl exec <pod> -- /app/envoy-debug get "/stats?filter=upstream_cx_connect_fail"
+```
+
+**Log more for a while.** The level goes back by itself: after 15 minutes if you leave out `--for`, and after
+one hour at most. You can close the terminal, the timer runs in the container.
+
+```bash
+kubectl exec <pod> -- /app/envoy-debug log-level set debug --for 15m
+```
+
+This changes the loggers `conn_handler`, `connection`, `pool` and `upstream`, which print addresses and the
+reasons for failures. `--loggers` picks others. Some, such as `http`, `router` and `ext_proc`, can print request
+headers and bodies, so they also need `--allow-sensitive`. Check who can read the logs before you add it.
+
+**See what uses the memory.** `/peak_heap_dump` shows the moment the Router used the most. The files are in `pprof`
+format. They show how much memory is in use, but no function names, because Envoy's own image ships without them.
+
+```bash
+kubectl exec <pod> -- /app/envoy-debug get /heap_dump > envoy-heap.pprof
+```
+
+**Read the loaded configuration.** Header values, bodies, certificates and other values that can hold a credential
+are masked, and `--show-values` shows them. The path of a backend URL is always shown, so check it before you share
+the file.
+
+```bash
+kubectl exec <pod> -- /app/envoy-debug config dump > envoy-config.json
+```
+
+If a change is missing there, look for `rejected` in the container's log: Envoy writes why it refused a configuration.
 
 ## Development
 
@@ -210,9 +258,10 @@ gateway-runtime/
 ├── policy-engine/                  # Go ext_proc service
 ├── python-executor/                # Python policy runtime
 └── router/
-    └── config/
-        ├── envoy-bootstrap.yaml    # Envoy bootstrap config
-        └── config-override.yaml   # xDS cluster definition
+    ├── config/
+    │   ├── envoy-bootstrap.yaml    # Envoy bootstrap config
+    │   └── config-override.yaml   # xDS cluster definition
+    └── envoy-debug/                # Command to troubleshoot a running Router
 ```
 
 ### Debug Mode

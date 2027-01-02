@@ -146,12 +146,16 @@ See the [Gateway Runtime README](gateway-runtime/README.md#environment-variables
 ### Router admin interface
 
 The Router's (Envoy) admin interface is not exposed on a port by default, and needs no credential.
-Read it over its unix socket inside the container:
+Use it from inside the container with `envoy-debug`, without a restart:
 
 ```bash
-docker compose exec gateway-runtime \
-  curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump
+docker compose exec -T gateway-runtime /app/envoy-debug get /clusters
+docker compose exec -T gateway-runtime /app/envoy-debug log-level set debug --for 15m
+docker compose exec -T gateway-runtime /app/envoy-debug get /heap_dump > envoy-heap.pprof
+docker compose exec -T gateway-runtime /app/envoy-debug config dump > envoy-config.json
 ```
+
+See [Troubleshoot a running Router](gateway-runtime/README.md#troubleshoot-a-running-router) for every command.
 
 To serve it on `http://localhost:9901`, and to include the Router's own metrics in Prometheus, choose
 a password and add the override file:

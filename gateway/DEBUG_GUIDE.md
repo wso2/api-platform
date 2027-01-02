@@ -534,11 +534,11 @@ import pdb; pdb.set_trace()
 | 8443 | Router HTTPS ingress | HTTPS |
 | 15000 | Sample Backend | HTTP |
 
-The Router (Envoy) admin interface has no port by default. Read it from inside the container:
+The Router (Envoy) admin interface has no port by default. Use it from inside the container with
+[`envoy-debug`](gateway-runtime/README.md#troubleshoot-a-running-router):
 
 ```bash
-docker compose exec gateway-runtime \
-  curl -s --unix-socket /var/run/api-platform/envoy-admin.sock http://localhost/config_dump
+docker compose exec -T gateway-runtime /app/envoy-debug config dump --show-values
 ```
 
 ### Python Executor Environment Variables
