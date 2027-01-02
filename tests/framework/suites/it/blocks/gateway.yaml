@@ -1,4 +1,4 @@
-# Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+# Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
 #
 # Choreo Labs licenses this file to you under the Apache License,
 # Version 2.0 (the "License"); you may not use this file except
@@ -520,6 +520,12 @@ blocks:
           matrix: [sqlite, postgres, sqlserver]
       - name: testbench
     runners:
+      # Changes the log level of the whole Router and reads its log, so it must not run next to
+      # others. Scenarios RTRDBG (scenarios/on-prem/RTRDBG.yaml).
+      - name: router-debug
+        tags: "gateway-version>1.2.0"
+        features:
+          - features/gateway/observability/router_debug.feature
       - name: metrics
         features:
           - features/gateway/observability/metrics.feature

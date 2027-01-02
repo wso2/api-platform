@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026, Choreo Labs LLC. (https://choreolabs.com).
+ * Copyright (c) 2026-2027, Choreo Labs LLC. (https://choreolabs.com).
  *
  * Choreo Labs licenses this file to you under the Apache License,
  * Version 2.0 (the "License"); you may not use this file except
@@ -1438,6 +1438,7 @@ func (g *Gateway) register(sc *godog.ScenarioContext) {
 	sc.Step(`^the gateway should record a control-plane artifact id for the "([^"]*)" artifact "([^"]*)"$`,
 		g.assertCPArtifactID)
 
+	g.registerRouterDebugSteps(sc)
 	g.registerTimeoutSteps(sc)
 	g.registerAuditSteps(sc)
 	g.registerConfigSteps(sc)
