@@ -24,6 +24,9 @@ definition of something. Put it in root `common/` instead when anything outside
   (`sdk/core/counters`): the messages a policy engine and its gateway-controller
   exchange on the counter sync stream, a JSON codec for gRPC, and the method name.
   Both ends must encode the same messages, so they are defined once, here.
+- `debugapi/` — the debug API of both processes (log level, profiles, config dump) on a
+  unix socket that only the process's own user can open, and the `debug` command that
+  calls it. Its contract is [`openapi.yaml`](debugapi/openapi.yaml).
 
 ## Usage
 
